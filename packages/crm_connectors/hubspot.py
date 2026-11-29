@@ -1,7 +1,7 @@
 """HubSpot, read-only: companies, contacts and deals from the CRM v3 objects API, 100 a page.
 
-Auth is a private-app access token with the `crm.objects.companies.read`, `crm.objects.contacts.read` and
-`crm.objects.deals.read` scopes (sent as `Authorization: Bearer`).
+Auth is a service key (or a legacy private-app token) with the `crm.objects.companies.read`,
+`crm.objects.contacts.read` and `crm.objects.deals.read` scopes (sent as `Authorization: Bearer`).
 """
 
 from __future__ import annotations

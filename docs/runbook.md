@@ -7,12 +7,20 @@ the connector cannot change the CRM.
 
 **HubSpot** (a super admin does this once, about 10 minutes):
 
-1. In HubSpot, open **Settings** (the gear), then **Integrations**, then **Private Apps** (some accounts show
-   it as **Legacy Apps**). Click **Create a private app**.
+HubSpot calls this a **service key**. A super admin, or a user with **Developer tools access**, does this
+once, in about 5 minutes:
+
+1. In HubSpot's left menu, open **Development**, then **Keys**, then **Service keys** (some accounts show it
+   under **Settings > Integrations > Service Keys**). Click **Create service key**.
 2. Name it `GTM Stack (read-only)`.
-3. On **Scopes**, tick only `crm.objects.companies.read`, `crm.objects.contacts.read` and
-   `crm.objects.deals.read`. Leave every `write` scope off.
-4. Click **Create app**, then **Show token**, and copy it. This is `HUBSPOT_TOKEN`.
+3. Click **Add new scope**. Use **Find a scope** to tick only `crm.objects.companies.read`,
+   `crm.objects.contacts.read` and `crm.objects.deals.read`, then click **Update**. Leave every `write` scope
+   off.
+4. Click **Create**, then confirm.
+5. Open the key's name, click **Show**, then **Copy**. This is `HUBSPOT_TOKEN`.
+
+Accounts that still offer **Private Apps** can use a private app with the same three scopes instead; its
+access token works the same way.
 
 **Salesforce** (an admin does this once; sandboxes work the same way):
 
@@ -29,7 +37,7 @@ the connector cannot change the CRM.
    token refresh comes with the sync release.
 
 Keep tokens in environment variables or a secrets manager, never in a file in the repo or typed on a command
-line. A HubSpot private-app token does not expire, so rotate it on a schedule (section 6).
+line. A HubSpot service key does not expire, so rotate it on a schedule (section 6).
 
 ## 2. Run an import
 
@@ -104,4 +112,5 @@ Setup, once: **Settings > Environments > New environment** named `crm-live`, lim
 ## 6. Rotate a token
 
 Make the new token, replace the secret or environment variable, run an import to confirm, then delete the old
-token in the CRM (HubSpot: the private app's **Rotate** button does both).
+token in the CRM (HubSpot: open the service key, click **Rotate**, then **Rotate and expire later**, which keeps the old key
+working for 7 days; or turn on **Automatic rotation** every 3, 6 or 12 months).

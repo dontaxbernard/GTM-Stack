@@ -2,7 +2,7 @@
 
 Read-only: the connector's policy has no writes, so nothing in the CRM can change. Settings come from the
 environment, never the command line (a token on the command line ends up in shell history):
-  HUBSPOT_TOKEN                                         a HubSpot private-app token (read scopes only)
+  HUBSPOT_TOKEN                                         a HubSpot service key (read scopes only)
   SALESFORCE_INSTANCE_URL, SALESFORCE_ACCESS_TOKEN      a Salesforce org URL and access token
 Writes `out/crm/<crm>/warehouse.db` and the scorecard (`scorecard.md`, `.json`, `.html`). The out folder is
 gitignored: it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
