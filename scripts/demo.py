@@ -5,18 +5,22 @@
 2. engine: read the engine's sealed plans and lessons into `engine_link` (read-only, fail closed).
 3. guard: show the fail-closed decisions for a pretend CRM.
 4. eval: run the tiny golden set through a stub system with the mock judge, then the CI gate and drift check.
+5. dedupe (Build 1): find the planted duplicate accounts exactly, none in clean data, and write a merge plan
+   that applies nothing.
 Exits 1 if any step does not give the expected answer.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import dedupe
 import dq_checks as dq
 import eval_harness as ev
 import gtm_guard as guard
@@ -78,8 +82,6 @@ def step_audit(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
     say(f"audit: {len(tables['accounts'])} accounts, {len(tables['contacts'])} contacts loaded into {db.name}")
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL (planted, expected)'}  {r.name}: {r.detail}")
-    say(f"  planted duplicate accounts (included in the count above, for the dedupe step to find later): "
-        f"{len(planted.answer_key['duplicate_accounts'])}")
     clean = dq_suite(sample_data.generate(n_accounts, plants=False).tables)
     say(f"audit: planted problems found exactly: {'yes' if not misses else 'NO ' + '; '.join(misses)}")
     say(f"audit: clean data passes every check: {'yes' if clean.passed else 'NO'}")
@@ -153,10 +155,30 @@ def step_eval(say: Callable[[str], None]) -> bool:
     return gate.passed and drift.passed and caught
 
 
+def step_dedupe(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
+    conn = warehouse.connect(out / "warehouse.db")
+    accounts = warehouse.rows(conn, "accounts")
+    conn.close()
+    planted = json.loads((out / "csv" / "answer_key.json").read_text(encoding="utf-8"))["duplicate_accounts"]
+    result = dedupe.find_duplicates(accounts)
+    check = dedupe.score(result, planted)
+    (out / "merge_plan.json").write_text(json.dumps(dedupe.merge_plan(result), indent=2) + "\n", encoding="utf-8")
+    clean = dedupe.find_duplicates(sample_data.generate(n_accounts, plants=False).tables["accounts"])
+    kinds = {k: sum(m.kind == k for m in result.matches) for k in ("spelling", "domain_alias", "subsidiary")}
+    safe = sum(m.action == "safe" for m in result.matches)
+    say(f"dedupe: found {len(result.matches)} duplicate accounts, planted {len(planted)} "
+        f"({', '.join(f'{n} {k}' for k, n in kinds.items())})")
+    say(f"dedupe: {safe} safe, {len(result.matches) - safe} need review; plan written to merge_plan.json "
+        "(nothing applied)")
+    say(f"dedupe: found exactly the planted duplicates: {'yes' if check.passed else 'NO ' + check.detail}")
+    say(f"dedupe: clean data has no duplicates: {'yes' if not clean.matches else 'NO'}")
+    return check.passed and not clean.matches
+
+
 def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=ROOT / "out")
-    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval"))
+    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe"))
     ap.add_argument("--accounts", type=int, default=2000)
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -165,9 +187,12 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
         "engine": lambda: step_engine(args.out, say),
         "guard": lambda: step_guard(say),
         "eval": lambda: step_eval(say),
+        "dedupe": lambda: step_dedupe(args.out, args.accounts, say),
     }
     chosen = [args.only] if args.only else list(steps)
-    if "engine" in chosen and "audit" not in chosen and not (args.out / "warehouse.db").exists():
+    needs_db = {"engine", "dedupe"} & set(chosen)
+    built = (args.out / "warehouse.db").exists() and (args.out / "csv" / "answer_key.json").exists()
+    if needs_db and "audit" not in chosen and not built:
         chosen.insert(0, "audit")
     failed = [name for name in chosen if not steps[name]()]
     say("demo: all steps gave the expected answer" if not failed else f"demo: FAILED: {', '.join(failed)}")

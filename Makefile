@@ -4,7 +4,7 @@ PY ?= .venv/bin/python
 ENGINE_COMMIT := 70bbce4a77d581c7eab062dc0efa61f45f351677
 # shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
-export PYTHONPATH := packages:scripts
+export PYTHONPATH := packages:scripts:builds/01_revenue_data
 
 .PHONY: setup test lint demo eval audit
 
@@ -16,7 +16,7 @@ setup:
 
 lint:
 	$(PY) -m ruff check .
-	$(PY) -m mypy packages scripts
+	$(PY) -m mypy packages scripts builds
 
 test: lint
 	$(PY) -m pytest --cov --cov-report=term-missing --cov-fail-under=100
