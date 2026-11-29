@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,10 @@ def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     assert "audit: clean data passes every check: yes" in lines
     assert any(line.startswith("engine: 4 sealed arms linked, 4 joined") for line in lines)
     assert "eval: a run scoring under the floor is blocked by the gate: yes" in lines
+    assert "dedupe: found 8 duplicate accounts, planted 8 (3 spelling, 3 domain_alias, 2 subsidiary)" in lines
+    assert "dedupe: found exactly the planted duplicates: yes" in lines
+    assert "dedupe: clean data has no duplicates: yes" in lines
+    assert json.loads((tmp_path / "merge_plan.json").read_text())["applied"] is False
     assert (tmp_path / "scorecard.html").exists() and (tmp_path / "sample.sql").exists()
 
 
@@ -69,3 +74,33 @@ def test_found_vs_planted_reports_mismatches() -> None:
 def test_stub_brief_refuses_without_sources() -> None:
     assert demo.stub_brief({"account": "A", "sources": []})["refused"] is True
     assert demo.stub_brief({"account": "A", "sources": ["s1"]})["citations"] == ["s1"]
+
+
+def test_dedupe_step_alone_builds_the_warehouse_first(tmp_path: Path) -> None:
+    code, lines = run(tmp_path, "--only", "dedupe")
+    assert code == 0 and lines[0].startswith("audit:") and "dedupe: clean data has no duplicates: yes" in lines
+
+
+def test_dedupe_step_fails_on_a_wrong_answer_key_or_a_clean_false_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run(tmp_path, "--only", "audit")[0] == 0
+    key = tmp_path / "csv" / "answer_key.json"
+    good = json.loads(key.read_text())
+    key.write_text(json.dumps(dict(good, duplicate_accounts=good["duplicate_accounts"][1:])))
+    code, lines = run(tmp_path, "--only", "dedupe")
+    assert code == 1 and "dedupe: found exactly the planted duplicates: NO found 8, planted 7, 0 missing, 1 extra" in lines
+    key.write_text(json.dumps(good))
+    real = demo.dedupe.find_duplicates
+    calls: list[int] = []
+
+    def second_call_finds_one(rows: Any) -> Any:
+        calls.append(1)
+        result = real(rows)
+        if len(calls) == 2:  # the clean run
+            return demo.dedupe.Result((demo.dedupe.Match("a", "b", "spelling", "safe"),), 0, 0)
+        return result
+
+    monkeypatch.setattr(demo.dedupe, "find_duplicates", second_call_finds_one)
+    code, lines = run(tmp_path, "--only", "dedupe")
+    assert code == 1 and "dedupe: clean data has no duplicates: NO" in lines

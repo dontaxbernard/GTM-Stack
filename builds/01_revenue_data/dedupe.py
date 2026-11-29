@@ -1,0 +1,117 @@
+"""Build 1: find duplicate accounts and propose merges. Nothing is written; merges need a person's yes.
+
+Accounts are grouped by base domain. In each group the record with the most source systems survives, and
+every other record is a duplicate of it. A duplicate whose name differs from the survivor's is flagged for
+review, because a company sharing a domain may be a separate customer.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from typing import Any
+
+import dq_checks as dq
+
+# What each kind means, written into the merge plan for the person reading it. The names follow the answer key.
+KINDS = {
+    "spelling": "same name after case and spacing, same domain: safe to merge once approved",
+    "domain_alias": "same name, domain differs only below the base domain: safe to merge once approved",
+    "subsidiary": "different name on the same base domain: may be a separate company, so it needs review",
+}
+
+
+@dataclass(frozen=True)
+class Match:
+    duplicate_id: str
+    survivor_id: str
+    kind: str  # "spelling" | "domain_alias" | "subsidiary"
+    action: str  # "safe" | "needs_review"
+
+    def key(self) -> str:
+        """Same format as the sample data's answer key."""
+        return f"{self.duplicate_id}>{self.survivor_id}:{self.kind}"
+
+
+@dataclass(frozen=True)
+class Result:
+    matches: tuple[Match, ...]
+    already_merged: int
+    unusable: int
+
+
+def _host(domain: object) -> str | None:
+    if not isinstance(domain, str):
+        return None
+    host = domain.strip().lower().rstrip(".")
+    return host if "." in host else None
+
+
+def base_domain(domain: object) -> str | None:
+    """The cleaned last two labels, or None for an empty, non-text or dotless domain."""
+    host = _host(domain)
+    # shortcut: the last two labels are wrong for suffixes like .co.uk; use the Public Suffix List for real domains.
+    return None if host is None else ".".join(host.split(".")[-2:])
+
+
+def _sources(value: object) -> int | None:
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else None
+    except json.JSONDecodeError:
+        return None
+    return len(parsed) if isinstance(parsed, dict) else None
+
+
+def _name(value: object) -> str:
+    return " ".join(str(value).casefold().split())
+
+
+def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
+    # shortcut: the base domain is the only identity, so one company on two domains is never found and a shared or
+    # personal-email domain pulls unrelated accounts into one group; add name and source-id matching for real CRM data.
+    groups: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
+    merged = unusable = 0
+    for row in accounts:
+        if row.get("merged_into"):
+            merged += 1
+            continue
+        key, sources = base_domain(row.get("domain")), _sources(row.get("source_ids"))
+        if key is None or sources is None:
+            unusable += 1
+            continue
+        groups[key].append((sources, row))
+    matches = []
+    for members in groups.values():
+        # shortcut: "most source systems wins" stands in for "best record", and ties use plain string order
+        # (acc-10 before acc-2); use record completeness and recency once real feeds carry them.
+        members.sort(key=lambda m: (-m[0], m[1]["account_id"]))
+        survivor = members[0][1]
+        for _, dup in members[1:]:
+            # shortcut: names only match through case and spacing, so a real typo is reported as `subsidiary`
+            # (needs review, never safe); add an edit-distance check if reviewers see too many.
+            same_name = _name(dup.get("name")) == _name(survivor.get("name"))
+            if not same_name:
+                kind = "subsidiary"
+            elif _host(dup["domain"]) == _host(survivor["domain"]):
+                kind = "spelling"
+            else:
+                kind = "domain_alias"
+            matches.append(Match(dup["account_id"], survivor["account_id"], kind,
+                                 "safe" if same_name else "needs_review"))  # fmt: skip
+    return Result(tuple(sorted(matches, key=lambda m: m.duplicate_id)), merged, unusable)
+
+
+def score(result: Result, answer_key: Sequence[str]) -> dq.CheckResult:
+    """Exact comparison with the answer key: anything missing or extra fails."""
+    found, planted = {m.key() for m in result.matches}, set(answer_key)
+    missing, extra = len(planted - found), len(found - planted)
+    return dq.CheckResult("duplicates", missing + extra == 0, missing + extra, 0,
+                          f"found {len(found)}, planted {len(planted)}, {missing} missing, {extra} extra")  # fmt: skip
+
+
+def merge_plan(result: Result) -> dict[str, Any]:
+    """Only ids, kinds and actions: no names, domains or contact data. `applied` is always False here."""
+    return {"matches": [asdict(m) for m in result.matches], "kinds": KINDS, "already_merged": result.already_merged,
+            "unusable": result.unusable, "applied": False}  # fmt: skip
