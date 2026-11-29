@@ -79,6 +79,7 @@ class Provider:
     custom_endpoint: bool = False
     oauth: OAuth | None = None  # needs client_id, client_secret and refresh_token; headers get "access_token"
     check_settings: Callable[[Mapping[str, str]], None] | None = None  # raises IntegrationError on bad settings
+    timeout: float = 10.0  # seconds per call; a model writing an answer needs longer
 
     def policy(self, base_url: str | None = None) -> guard.Policy:
         base = (base_url or self.base_url).rstrip("/")
@@ -154,8 +155,11 @@ def connect(conn: sqlite3.Connection, tenant: str, name: str, secret_refs: Mappi
         raise IntegrationError(f"{name}: settings must be text, from {', '.join(sorted(allowed)) or 'none'}")
     if p.custom_endpoint:
         url = urlsplit(settings.get("base_url", ""))
-        if url.scheme != "https" or not url.hostname or url.query or url.fragment or url.username:
-            raise IntegrationError(f"{name}: base_url must be an https address with no query or login")
+        # Plain http only to this machine itself (a model served next to GTM Stack): nothing crosses a network.
+        local = url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
+        if (url.scheme != "https" and not local) or not url.hostname or url.query or url.fragment or url.username:
+            raise IntegrationError(f"{name}: base_url must be an https address (or http://localhost) with no query "
+                                   "or login")  # fmt: skip
     if p.check_settings is not None:
         try:
             p.check_settings(settings)
@@ -215,10 +219,10 @@ def secrets(c: Connection, env: Mapping[str, str] | None = None) -> dict[str, st
 def client(c: Connection, *, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
            approve: Callable[[guard.Action], bool] | None = None, env: Mapping[str, str] | None = None,
            sleep: Callable[[float], None] = time.sleep, attempts: int = 3,
-           timeout: float = 10.0) -> Client:  # fmt: skip
+           timeout: float | None = None) -> Client:  # fmt: skip
     """A guarded Client for this connection, with the business's own credentials in its headers. For an OAuth
     provider this first fetches an access token, which lasts about an hour: build clients per run."""
-    values = secrets(c, env)
+    values, timeout = secrets(c, env), c.provider.timeout if timeout is None else timeout
     if c.provider.oauth is not None:
         values["access_token"] = access_token(c, c.provider.oauth, values, transport=transport, audit=audit,
                                               monitor=monitor, sleep=sleep, timeout=timeout)  # fmt: skip
@@ -325,8 +329,10 @@ def disconnect(conn: sqlite3.Connection, tenant: str, name: str) -> None:
     get(conn, tenant, name)
     with conn:
         conn.execute("DELETE FROM enrichment_cache WHERE tenant = ? AND provider = ?", (tenant, name))
+        conn.execute("DELETE FROM llm_evals WHERE tenant = ? AND provider = ?", (tenant, name))
+        conn.execute("DELETE FROM llm_usage WHERE tenant = ? AND provider = ?", (tenant, name))
         conn.execute("DELETE FROM integrations WHERE tenant = ? AND provider = ?", (tenant, name))
-        _event(conn, tenant, name, "disconnected", "references and cached answers deleted")
+        _event(conn, tenant, name, "disconnected", "references, cached answers and eval results deleted")
 
 
 def events(conn: sqlite3.Connection, tenant: str) -> list[dict[str, Any]]:

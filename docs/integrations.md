@@ -82,10 +82,16 @@ ZoomInfo's own sign-in (not the OAuth refresh used for calendars) is not built y
 
 Real calendar booking for inbound uses the same connect, test and turn-on steps: see [calendar.md](calendar.md).
 
+## AI models
+
+The copilot can use the business's own model (Claude, OpenAI, Gemini, Azure OpenAI or self-hosted). It adds one
+step, `evaluate`, which must pass before the model can be turned on: see [llm.md](llm.md).
+
 ## Turn off or offboard
 
 - `disable PROVIDER` stops using a provider and keeps its settings.
-- `disconnect PROVIDER` turns it off, deletes the secret references and the provider's cached answers, and logs
+- `disconnect PROVIDER` turns it off, deletes the secret references and the provider's cached answers (and a
+  model's eval results), and logs
   the step. Then revoke the key at the provider and delete the variable.
 
 `make integrations ARGS="--tenant acme events"` shows every step in order and never shows a secret.

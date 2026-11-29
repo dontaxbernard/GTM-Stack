@@ -33,7 +33,9 @@ Connect Clay, Apollo, People Data Labs or ZoomInfo with your own account. Keys s
 reference such as `env:GTM_ACME_APOLLO_KEY` is saved. Connect, test, turn on and disconnect are all
 `make integrations ARGS="..."` commands; see [docs/integrations.md](docs/integrations.md). Inbound routing can
 hold time on the reps' own Google or Outlook calendars, connected the same way: see
-[docs/calendar.md](docs/calendar.md). The demo uses sample enrichment and a sample calendar.
+[docs/calendar.md](docs/calendar.md). The account copilot can answer with your own AI model (Claude, OpenAI,
+Gemini, Azure OpenAI or self-hosted), turned on only after it passes the copilot's golden set: see
+[docs/llm.md](docs/llm.md). The demo uses sample enrichment, a sample calendar and the stand-in model.
 
 ## Run on sample data
 

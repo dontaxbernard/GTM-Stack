@@ -4,7 +4,8 @@
     connect PROVIDER --secret NAME=env:VAR ...       store references to the secrets (never the values), off
     test PROVIDER                                    one harmless read with the business's own key
     enable PROVIDER | disable PROVIDER               turn on (needs a passing test) or off
-    disconnect PROVIDER                              offboarding: off, references and cached answers deleted
+    disconnect PROVIDER                              offboarding: off, references, cached answers and evals deleted
+    evaluate PROVIDER                                an AI model: run the copilot's golden set (needed to turn it on)
     enrich DOMAIN ...                                look companies up through the enabled providers, in order
     events                                           what happened, in order
 
@@ -28,7 +29,7 @@ import integrations as ig
 import warehouse
 from gtm_guard.client import Monitor, Transport, UrllibTransport
 from integrations import calendar as _calendar  # noqa: F401 (registers the calendar providers)
-from integrations import enrichment
+from integrations import enrichment, llm
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,7 +57,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     c.add_argument("--secret", action="append", default=[])
     c.add_argument("--setting", action="append", default=[])
     c.add_argument("--priority", type=int, default=100)
-    for name in ("test", "enable", "disable", "disconnect"):
+    for name in ("test", "evaluate", "enable", "disable", "disconnect"):
         sub.add_parser(name).add_argument("provider")
     sub.add_parser("enrich").add_argument("domains", nargs="+")
     args = ap.parse_args(argv)
@@ -97,6 +98,10 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
     if args.cmd == "test":
         ok, detail = ig.test(conn, t, args.provider, transport=transport, audit=audit, monitor=monitor, env=env)
         say(("passed: " if ok else "failed: ") + detail)
+        return 0 if ok else 1
+    if args.cmd == "evaluate":
+        ok, detail = llm.evaluate(conn, t, args.provider, transport=transport, audit=audit, monitor=monitor, env=env)
+        say(("passed: " if ok else "failed: ") + detail + (f". Next: enable {args.provider}." if ok else ""))
         return 0 if ok else 1
     if args.cmd == "enable":
         ig.enable(conn, t, args.provider)
