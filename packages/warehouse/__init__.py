@@ -61,4 +61,5 @@ def load(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]]
 def rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
     if not table.isidentifier():
         raise ValueError(f"bad table name {table}")
+    # The table name is checked as an identifier just above.
     return [dict(r) for r in conn.execute(f"SELECT * FROM {table}")]  # nosec B608

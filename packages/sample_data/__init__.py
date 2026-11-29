@@ -200,6 +200,7 @@ def write_sql(ds: Dataset, path: Path) -> Path:
             for row in ds.tables[name]:
                 cols = ", ".join(row)
                 vals = ", ".join(sql_literal(v) for v in row.values())
-                # Names come from our fixed TABLES and generated rows; every value goes through sql_literal.
+                # Table names are our fixed TABLES; column names are trusted keys of our generated rows (not checked);
+                # every value goes through sql_literal.
                 fh.write(f"INSERT INTO {name} ({cols}) VALUES ({vals});\n")  # nosec B608
     return path

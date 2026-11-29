@@ -15,7 +15,9 @@ setup:
 	$(PY) scripts/check_engine_pin.py $(ENGINE_COMMIT)
 
 # Bandit scans shipped code only; tests use assert by design.
-# shortcut: Bandit 1.9.4 prints harmless "nosec encountered" warnings on f-strings; ignore them until an upgrade stops it.
+# shortcut: Bandit 1.9.4 prints 9 harmless "nosec encountered" warnings on the f-string SQL lines (each nosec is still
+# needed: removing one fails the scan); re-check when Bandit is upgraded past 1.9.4.
+# shortcut: the scan list (packages scripts builds) is fixed; add any new top-level code folder to it when one is created.
 lint:
 	$(PY) -m ruff check .
 	$(PY) -m mypy packages scripts builds
