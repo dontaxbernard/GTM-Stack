@@ -8,6 +8,7 @@ review, because a company sharing a domain may be a separate customer.
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -21,7 +22,7 @@ POLICY = guard.Policy(reads={}, writes={"crm": frozenset({"merge_accounts"})})
 
 # What each kind means, written into the merge plan for the person reading it. The names follow the answer key.
 KINDS = {
-    "spelling": "same name after case and spacing, same domain: safe to merge once approved",
+    "spelling": "same name after case, spacing, punctuation and legal form, same domain: safe to merge once approved",
     "domain_alias": "same name, domain differs only below the base domain: safe to merge once approved",
     "subsidiary": "different name on the same base domain: may be a separate company, so it needs review",
 }
@@ -47,9 +48,12 @@ class Result:
 
 
 def _host(domain: object) -> str | None:
+    """Lower-case host from a domain, a website URL or an address ("https://www.Acme.com/x", "info@acme.com")."""
     if not isinstance(domain, str):
         return None
-    host = domain.strip().lower().rstrip(".")
+    host = domain.strip().lower()
+    host = host.rsplit("@", 1)[-1].split("://", 1)[-1]
+    host = host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0].rstrip(".")
     return host if "." in host else None
 
 
@@ -59,6 +63,16 @@ TWO_LABEL_SUFFIXES = frozenset([
     "ac.uk", "co.uk", "gov.uk", "org.uk", "ltd.uk", "plc.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp",
     "co.kr", "co.in", "co.il", "co.za", "com.br", "com.mx", "com.ar", "com.sg", "com.hk", "com.cn", "com.tr",
     "com.tw",
+])  # fmt: skip
+# Second-level labels a country uses like a top-level domain ("acme.com.pl", "foo.co.ke"), for suffixes not listed.
+GENERIC_SECOND_LEVEL = frozenset(["com", "co", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "nic"])
+# Hosting platforms that give each customer a subdomain: the registrable part is one label deeper, so two shops on
+# myshopify.com are two companies, not a parent and its subsidiary.
+PLATFORM_SUFFIXES = frozenset([
+    "myshopify.com", "github.io", "gitlab.io", "wixsite.com", "herokuapp.com", "vercel.app", "netlify.app",
+    "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "webflow.io",
+    "squarespace.com", "wordpress.com", "blogspot.com", "substack.com", "notion.site", "framer.website",
+    "carrd.co", "weebly.com", "godaddysites.com", "hubspotpagebuilder.com", "onrender.com", "fly.dev",
 ])  # fmt: skip
 # Domains many unrelated accounts share (webmail): grouping on them would merge strangers, so they never group.
 SHARED_DOMAINS = frozenset([
@@ -75,7 +89,10 @@ def base_domain(domain: object) -> str | None:
     if host is None:
         return None
     labels = host.split(".")
-    n = 3 if ".".join(labels[-2:]) in TWO_LABEL_SUFFIXES and len(labels) > 2 else 2
+    suffix = ".".join(labels[-2:])
+    public = suffix in TWO_LABEL_SUFFIXES or suffix in PLATFORM_SUFFIXES or (
+        labels[-2] in GENERIC_SECOND_LEVEL and len(labels[-1]) == 2)  # com.pl, co.ke: a country's own "com"
+    n = 3 if public and len(labels) > 2 else 2
     base = ".".join(labels[-n:])
     return None if base in SHARED_DOMAINS else base
 
@@ -88,8 +105,28 @@ def _sources(value: object) -> int | None:
     return len(parsed) if isinstance(parsed, dict) else None
 
 
-def _name(value: object) -> str:
-    return " ".join(str(value).casefold().split())
+# Legal-form words dropped from the end of a name before comparing ("Globex Corp." = "Globex Corporation"). Only
+# forms that say nothing about which entity it is; country forms (GmbH, AG, SA, BV, Pty, plc) are kept, because
+# "Siemens AG" and "Siemens SA" are different companies, and so are words like "Holdings" or "Group".
+LEGAL_SUFFIXES = frozenset(["inc", "incorporated", "corp", "corporation", "co", "company", "llc", "ltd", "limited"])
+
+
+def _name(value: object) -> tuple[str, str]:
+    """(name, legal form): case, spacing, punctuation and "&" do not count, and a trailing legal form is split off."""
+    words = re.sub(r"[^\w\s]", " ", str(value).casefold().replace("&", " and ")).split()
+    form = ""
+    if len(words) > 1 and words[-1] in LEGAL_SUFFIXES:
+        form = {"incorporated": "inc", "corporation": "corp", "company": "co", "limited": "ltd"}.get(words[-1],
+                                                                                                   words[-1])
+        words.pop()
+    return " ".join(words), form
+
+
+def same_name(a: object, b: object) -> bool:
+    """One name with or without its legal form ("Initech LLC" = "Initech"). Two different forms ("Acme Inc" and
+    "Acme Ltd") may be two legal entities with their own billing, so they are not the same name."""
+    (name_a, form_a), (name_b, form_b) = _name(a), _name(b)
+    return name_a == name_b and (form_a == form_b or not form_a or not form_b)
 
 
 def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
@@ -113,17 +150,17 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
         members.sort(key=lambda m: (-m[0], m[1]["account_id"]))
         survivor = members[0][1]
         for _, dup in members[1:]:
-            # shortcut: names only match through case and spacing, so a real typo is reported as `subsidiary`
-            # (needs review, never safe); add an edit-distance check if reviewers see too many.
-            same_name = _name(dup.get("name")) == _name(survivor.get("name"))
-            if not same_name:
+            # shortcut: names match through case, spacing, punctuation and legal form only, so a real typo is
+            # reported as `subsidiary` (needs review, never safe); add an edit-distance check if reviewers see many.
+            same = same_name(dup.get("name"), survivor.get("name"))
+            if not same:
                 kind = "subsidiary"
             elif _host(dup["domain"]) == _host(survivor["domain"]):
                 kind = "spelling"
             else:
                 kind = "domain_alias"
             matches.append(Match(dup["account_id"], survivor["account_id"], kind,
-                                 "safe" if same_name else "needs_review"))  # fmt: skip
+                                 "safe" if same else "needs_review"))  # fmt: skip
     return Result(tuple(sorted(matches, key=lambda m: m.duplicate_id)), merged, unusable)
 
 
