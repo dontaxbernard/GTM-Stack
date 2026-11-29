@@ -3,6 +3,9 @@ name = "gtm-stack"
 version = "0.1.0"
 description = "The GTM stack around the GTM Engine: shared data model, data-quality checks, evals and a fail-closed guard."
 requires-python = ">=3.11"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
+classifiers = ["License :: Other/Proprietary License", "Private :: Do Not Upload"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

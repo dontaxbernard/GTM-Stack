@@ -59,3 +59,8 @@ The engine's own numbers (tests, coverage, guard rules, stress trials) are in [P
 
 Vendor-neutral names (campaign, arm, sequence, company). No real company data, ever. Standard library only
 in `packages/` unless a dependency is approved. 100% line + branch coverage with tests for every refusal path.
+
+## License
+
+Proprietary. All rights reserved: see [LICENSE](LICENSE). The repository being public grants no right to use,
+copy, modify or distribute it.
