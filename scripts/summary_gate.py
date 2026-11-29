@@ -24,7 +24,7 @@ WORDS = """
     have id if in is live may merges missing month newest no null observed of old older owner pass passes planted
     point problems projected quality rate readable referential result revenue row rows safe schema seed seen stopped
     than the threshold timestamps to unreadable valid
-    contacts crm import loaded object opportunities returned skipped some
+    contacts crm import loaded meet object opportunities returned skipped target
 """
 ALLOWED = frozenset(WORDS.split())
 WORD = re.compile(r"[A-Za-z]+")

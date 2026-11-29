@@ -94,7 +94,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
     conn.close()
     report = suite(tables)
-    card = f"CRM import: {'all checks pass' if report.passed else 'some checks fail'}\n\n{counts_table(imp)}\n" \
+    met = sum(r.passed for r in report.results)
+    card = f"CRM import: {met} of {len(report.results)} checks meet target\n\n{counts_table(imp)}\n" \
            f"{report.to_markdown()}"
     (out / "scorecard.md").write_text(card, encoding="utf-8")
     (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")

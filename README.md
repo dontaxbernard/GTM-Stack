@@ -1,9 +1,11 @@
 # gtm-stack
 
-GTM Stack runs a company's go-to-market data around the GTM Engine. It reads your CRM (HubSpot or Salesforce,
-read-only), scores its data quality, finds duplicate accounts, turns buying signals into routed leads, keeps
-integrations reliable, checks AI output against an eval gate, and routes inbound leads with a brief for the rep.
-The engine decides what to test in outreach and whether it won.
+GTM Stack reads a company's CRM (HubSpot or Salesforce), changes nothing in it, and grades its data: how
+complete the accounts are, how many look duplicated, and how many contacts and deals point at no account.
+Around that it runs the rest of a go-to-market stack: signal-based outbound, reliable integrations, an AI
+copilot with an eval gate, and inbound routing, alongside the GTM Engine, which decides what to test in
+outreach and whether it won. Today the CRM import and its scorecard run on real data; the other builds run on
+sample data until the sync release connects them.
 
 Results, architecture and each build's metric: [OVERVIEW.md](OVERVIEW.md). Operating it day to day:
 [docs/runbook.md](docs/runbook.md).
@@ -19,7 +21,7 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
 ```
-make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; standard library only, no setup needed
+make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ only, no `make setup` needed
 ```
 
 It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).

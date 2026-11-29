@@ -350,7 +350,7 @@ def test_import_cli_scores_a_hubspot_pull_and_its_card_passes_the_summary_gate(t
     assert code == 0
     out = tmp_path / "crm" / "hubspot"
     card = (out / "scorecard.md").read_text(encoding="utf-8")
-    assert card.startswith("CRM import: some checks fail")
+    assert card.startswith("CRM import: 4 of 8 checks meet target")
     assert "| accounts | 3 | 1 | 4 |" in card and "| contacts | 2 | 2 | 4 |" in card
     assert summary_gate.problems(card) == []
     assert json.loads((out / "scorecard.json").read_text())["passed"] is False and (out / "scorecard.html").exists()

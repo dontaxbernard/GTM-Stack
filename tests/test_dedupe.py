@@ -78,6 +78,16 @@ def test_base_domain_cleanup() -> None:
     assert dedupe.base_domain(None) is None and dedupe.base_domain("") is None
 
 
+def test_two_label_suffixes_and_webmail_never_merge_strangers() -> None:
+    assert dedupe.base_domain("eu.acme.co.uk") == "acme.co.uk" and dedupe.base_domain("hooli.com.au") == "hooli.com.au"
+    assert dedupe.base_domain("co.uk") == "co.uk" and dedupe.base_domain("Mail.GMAIL.com") is None
+    rows = [{"account_id": f"a{i}", "domain": d, "name": f"N{i}", "source_ids": '{"crm": "x"}', "merged_into": None}
+            for i, d in enumerate(["acme.co.uk", "globex.co.uk", "initech.com.au", "hooli.com.au", "gmail.com",
+                                   "gmail.com", "uk.acme.co.uk"])]  # fmt: skip
+    result = dedupe.find_duplicates(rows)
+    assert [m.key() for m in result.matches] == ["a6>a0:subsidiary"] and result.unusable == 2
+
+
 def test_merge_plan_applies_nothing_and_holds_no_names_or_domains() -> None:
     rows = [acc("acc-a", "alder.test"), acc("acc-b", "www.alder.test"), acc("acc-c", "alder.test", name="Other")]
     plan = dedupe.merge_plan(dedupe.find_duplicates(rows), {"acc-b": "refused"})

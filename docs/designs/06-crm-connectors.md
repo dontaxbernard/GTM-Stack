@@ -113,3 +113,9 @@ read declared for POST to exact `/search` paths only, rather than loosening GG4 
   drops hidden fields comes with the mapping PR.
 - `email_hash` is unsalted SHA-256, so it is pseudonymous, not anonymous; treat `out/crm/` as personal data.
 - Amounts are stored in each deal's own currency.
+- HubSpot open-deal stages are pipeline stage ids (`appointmentscheduled`, or numbers in custom pipelines);
+  the mapping file will name them.
+- A Salesforce access token expires within hours, so the Salesforce live check works soon after a token is
+  made, until token refresh ships.
+- Dedupe knows the common two-label public suffixes (`co.uk`, `com.au`, ...), not the full Public Suffix List,
+  and never groups webmail domains.
