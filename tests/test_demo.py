@@ -11,6 +11,7 @@ import dedupe
 import demo
 import eval_harness as ev
 import gtm_guard as guard
+import inbound
 import outbound
 import pytest
 import reliability
@@ -36,6 +37,21 @@ RELIABILITY_LINES = {
     "after 0 / 0 / 0",
     "reliability: Build 2 picks none of the 5 contacts just emailed: yes",
     "reliability: clean data leaves the DLQ empty and fires no alert: yes",
+}
+
+INBOUND_LINES = {
+    "inbound: 37 submissions: 19 routed (15 to the account's rep, 4 to an SDR), 2 nurture, 4 support, 3 repeats, "
+    "3 redeliveries, 2 bots, 2 bad addresses, 2 malformed; counts add up and match the planted: yes",
+    "inbound: time to first context p50 0.5 s, p95 4.25 s, max 4.25 s; routing p50 0.35 s, p95 4.25 s (simulated)",
+    "inbound: every lead inside the 6 s budget: yes (with batch retry defaults and no budget: max 43.65 s, 2 over)",
+    "inbound: every lead has a rep, the account's own when it has one: yes",
+    "inbound: fallbacks 2 calendar skipped, 2 enrichment unavailable, 1 no slot from sdr-04; DLQ 4; exactly the "
+    "planted outages: yes",
+    "inbound: CRM and calendar writes without a person's yes: 0 written, 36 refused and audited: yes",
+    "inbound: re-run: 0 new rows, 0 new touches, no lead routed twice: yes",
+    "inbound: Build 2 picks none of the 5 known contacts who wrote in: yes",
+    "inbound: alerts R1 dlq_not_empty, R2 calls_failed, R4 seam_failed, exactly the planted: yes",
+    "inbound: clean data uses no fallback, leaves the DLQ empty and fires no alert: yes",
 }
 
 
@@ -90,6 +106,7 @@ def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "outbound_plan.json").read_text())["applied"] is False
     assert (tmp_path / "scorecard.html").exists() and (tmp_path / "sample.sql").exists()
     assert set(lines) >= RELIABILITY_LINES
+    assert set(lines) >= INBOUND_LINES
 
 
 def test_engine_step_alone_builds_the_warehouse_first(tmp_path: Path) -> None:
@@ -413,7 +430,7 @@ def test_audit_runs_without_the_engine(tmp_path: Path) -> None:
             f"sys.argv = ['demo', '--out', {str(tmp_path)!r}, '--accounts', '200', '--only', 'audit']; "
             "runpy.run_path('scripts/demo.py', run_name='__main__')")  # fmt: skip
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(root / p) for p in ("packages", "scripts",
-           "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability", "builds/04_copilot_evals"))}  # fmt: skip
+           "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability", "builds/04_copilot_evals", "builds/05_inbound_routing"))}  # fmt: skip
     done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert "demo: all steps gave the expected answer" in done.stdout
@@ -448,3 +465,33 @@ def test_reliability_step_fails_when_an_answer_is_wrong(tmp_path: Path, monkeypa
     code, lines = run(tmp_path, "--only", "reliability")
     assert code == 1 and lines[-1] == "demo: FAILED: reliability"
     assert any(x.startswith("reliability: webhooks:") and x.endswith(": NO") for x in lines)
+
+
+def test_inbound_step_alone_rebuilds_the_warehouse_so_it_can_be_re_run(tmp_path: Path) -> None:
+    for _ in range(2):
+        code, lines = run(tmp_path, "--only", "inbound")
+        assert code == 0 and lines[0].startswith("audit:") and set(lines) >= INBOUND_LINES, lines
+    plan = json.loads((tmp_path / "inbound_plan.json").read_text())
+    packets = json.loads((tmp_path / "inbound_packets.json").read_text())
+    assert plan["applied"] is False and len(packets) == plan["counts"]["routed"] == 19
+    assert "@" not in json.dumps(plan) and "@" not in json.dumps(packets)  # hashes and domains only, no address
+
+
+def test_inbound_step_fails_on_a_wrong_answer_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = inbound.sample
+
+    def one_less(*a: Any, **kw: Any) -> Any:
+        smp = real(*a, **kw)
+        return dataclasses.replace(smp, answer_key={**smp.answer_key, "spam": smp.answer_key["spam"] - 1})
+
+    monkeypatch.setattr(inbound, "sample", one_less)
+    code, lines = run(tmp_path, "--only", "inbound")
+    assert code == 1 and lines[-1] == "demo: FAILED: inbound"
+    assert any(x.startswith("inbound: 37 submissions") and x.endswith(": NO") for x in lines)
+
+
+def test_inbound_step_fails_when_a_write_goes_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = inbound.inbound_clients
+    monkeypatch.setattr(inbound, "inbound_clients", lambda *a, **kw: real(*a, **kw, approve=lambda _: True))
+    code, lines = run(tmp_path, "--only", "inbound")
+    assert code == 1 and any(x.startswith("inbound: CRM and calendar writes") and x.endswith(": NO") for x in lines)

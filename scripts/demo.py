@@ -18,6 +18,9 @@
    for the planted problems. A clean run fires none.
 8. copilot (Build 4): answer an AE's research, call prep and objection requests over the warehouse, with every
    source read through the guard, checked, and cited.
+9. inbound (Build 5): route a day of form and email submissions to a rep with a context packet, inside the latency
+   budget, with redeliveries, repeats, bots and outages handled exactly as planted, and no CRM write without a
+   person's yes. A clean run uses no fallback.
 Exits 1 if any step does not give the expected answer.
 """
 
@@ -36,6 +39,7 @@ import dedupe
 import dq_checks as dq
 import eval_harness as ev
 import gtm_guard as guard
+import inbound
 import lessons
 import outbound
 import reliability
@@ -480,11 +484,118 @@ def step_reliability(out: Path, n_accounts: int, say: Callable[[str], None]) -> 
     return all(ok.values())
 
 
+def _inbound(conn: Any, out: Path, *, plants: bool, known: Sequence[str], lessons_: Sequence[Mapping[str, Any]],
+             defaults: bool = False) -> dict[str, Any]:  # fmt: skip
+    """One inbound run on `conn`, then the same submissions again. `defaults` uses Build 3's batch retry settings
+    with no latency budget, to show what the budget saves."""
+    warehouse.migrate(conn)
+    tables = _tables(conn)
+    smp = inbound.sample(tables, plants=plants, known=known)
+    corpus = copilot.build_corpus(tables, lessons_, now=sample_data.AS_OF)
+    model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+    dlq_path = out / ("inbound_dlq.json" if plants and not defaults else f"inbound_dlq-{plants}-{defaults}.json")
+    dlq_path.unlink(missing_ok=True)
+    clock, audit, monitor, crm = inbound.SimClock(), guard.ListAudit(), Monitor(), inbound.MockCRM()
+    retry: dict[str, Any] = {"attempts": 4, "timeout": 10.0, "backoff": guard.Backoff()} if defaults else {}
+    clients = inbound.inbound_clients(clock, smp.outages, audit=audit, monitor=monitor, crm=crm, **retry)
+    dlq = guard.DeadLetterQueue(dlq_path)
+    first = inbound.process(conn, smp.submissions, clients=clients, clock=clock, corpus=corpus, model=model, dlq=dlq,
+                            monitor=monitor, budget=None if defaults else inbound.BUDGET_S)  # fmt: skip
+    rep = inbound.report(first, monitor, len(dlq.list()))
+    before = {t: len(warehouse.rows(conn, t)) for t in ("inbound_leads", "touches")}
+    again = inbound.process(conn, smp.submissions, clients=clients, clock=clock, corpus=corpus, model=model, dlq=dlq,
+                            monitor=Monitor())  # fmt: skip
+    after = {t: len(warehouse.rows(conn, t)) for t in ("inbound_leads", "touches")}
+    return {"sample": smp, "first": first, "again": again, "report": rep, "audit": audit.records, "crm": crm,
+            "corpus": corpus, "new_rows": {t: after[t] - before[t] for t in after}, "tables": _tables(conn),
+            "dlq": sorted(v["reason"] for v in dlq.list().values())}  # fmt: skip
+
+
+def step_inbound(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
+    audit = guard.ListAudit()
+    conn = warehouse.connect(out / "warehouse.db")
+    _, lessons_ = copilot.read_sources(conn, copilot.LESSONS, audit=audit)
+    known = _picked(_tables(conn))[:5]
+    mem = warehouse.connect(":memory:")
+    conn.backup(mem)
+    got = _inbound(conn, out, plants=True, known=known, lessons_=lessons_)
+    conn.close()
+    slow = _inbound(mem, out, plants=True, known=known, lessons_=lessons_, defaults=True)
+    mem.close()
+    clean_conn = warehouse.connect(":memory:")
+    warehouse.migrate(clean_conn)
+    for name, rows in sample_data.generate(n_accounts, plants=False).tables.items():
+        warehouse.load(clean_conn, name, rows)
+    clean = _inbound(clean_conn, out, plants=False, known=(), lessons_=lessons_)
+    clean_conn.close()
+    rep, key, leads = got["report"], got["sample"].answer_key, got["first"].leads
+    c, lat = rep["counts"], rep["latency_s"]
+    (out / "inbound_plan.json").write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+    packets = [{"submission_id": lead.submission_id, **lead.packet} for lead in leads]
+    (out / "inbound_packets.json").write_text(json.dumps(packets, indent=2) + "\n", encoding="utf-8")
+    grounded = copilot.grounded_check(got["corpus"])
+    answers = [p[k] for p in packets for k in ("brief", "touchpoints", "objection") if p[k] is not None]
+    writes = [r for r in got["audit"] if r["operation"] in ("assign_lead", "hold_slot")]
+    accounts = {a["account_id"]: a for a in got["tables"]["accounts"]}
+    moved = [lead for lead in leads if any(f.startswith("no slot from") for f in lead.fallbacks)]
+    timeouts = set(key["enrichment_timeouts"])
+    ok = {
+        "counts": sum(c[k] for k in inbound.COUNTS) == c["submissions"]
+        and all(c[k] == key[k] for k in ("redelivered", "duplicate", "spam", "invalid_email", "bad_shape")),
+        "owned": all(lead.owner_id for lead in leads) and all(
+            (lead.route == "owner") == bool(accounts.get(lead.account_id or "", {}).get("owner_id")) for lead in leads),
+        "budget": lat["over_budget"] == 0 and bool(leads) and slow["report"]["latency_s"]["over_budget"] > 0,
+        "fallbacks": got["dlq"] == sorted(["bad submission shape"] * 2 + ["enrichment unavailable"] * len(timeouts))
+        and {lead.submission_id for lead in leads if "enrichment unavailable" in lead.fallbacks}
+        == {s["submission_id"] for s in got["sample"].submissions if str(s.get("email", "")).rsplit("@", 1)[-1]
+            in timeouts} and bool(moved) and not any(lead.owner_id in key["calendars_down"] for lead in leads),
+        "packets": all(grounded(a, ev.Case("inbound", {}, {})).passed for a in answers)
+        and all(set(lead.partial) <= {"copilot refused: brief"} for lead in leads if lead.account_id),
+        "writes": got["first"].writes["written"] == 0 and not got["crm"].received
+        and got["first"].writes["refused"] == len(writes) == c["routed"] + sum(lead.slot is not None for lead in leads)
+        and all(r["decision"] == "deny" and r["rule_id"] == "GG6" for r in writes),
+        "rerun": got["new_rows"] == {"inbound_leads": 0, "touches": 0} and not got["again"].leads
+        and got["again"].counts["redelivered"] == c["submissions"] - c["bad_shape"],
+        "loop": len(key["known_contacts"]) == len(known) > 0
+        and not set(known) & set(_picked(got["tables"])),
+        "alerts": rep["monitor"]["alerts"] == ["R1 dlq_not_empty", "R2 calls_failed", "R4 seam_failed"],
+        "clean": not clean["dlq"] and not clean["report"]["monitor"]["alerts"] and bool(clean["first"].leads)
+        and not any(lead.fallbacks for lead in clean["first"].leads),
+    }  # fmt: skip
+    yes = {k: "yes" if v else "NO" for k, v in ok.items()}
+    to_owner = sum(lead.route == "owner" for lead in leads)
+    say(f"inbound: {c['submissions']} submissions: {c['routed']} routed ({to_owner} to the account's rep, "
+        f"{c['routed'] - to_owner} to an SDR), {c['nurture']} nurture, {c['support']} support, {c['duplicate']} "
+        f"repeats, {c['redelivered']} redeliveries, {c['spam']} bots, {c['invalid_email']} bad addresses, "
+        f"{c['bad_shape']} malformed; counts add up and match the planted: {yes['counts']}")
+    say(f"inbound: time to first context p50 {lat['context_p50']:g} s, p95 {lat['context_p95']:g} s, max "
+        f"{lat['context_max']:g} s; routing p50 {lat['route_p50']:g} s, p95 {lat['route_p95']:g} s (simulated)")
+    s_lat = slow["report"]["latency_s"]
+    say(f"inbound: every lead inside the {inbound.BUDGET_S:g} s budget: {yes['budget']} (with batch retry defaults "
+        f"and no budget: max {s_lat['context_max']:g} s, {s_lat['over_budget']} over)")
+    say(f"inbound: every lead has a rep, the account's own when it has one: {yes['owned']}")
+    fb = ", ".join(f"{n} {k}" for k, n in sorted(rep["fallbacks"].items())) or "none"
+    say(f"inbound: fallbacks {fb}; DLQ {len(got['dlq'])}; exactly the planted outages: {yes['fallbacks']}")
+    no_brief = sum("copilot refused: brief" in lead.partial for lead in leads)
+    say(f"inbound: {len(answers)} copilot answers in {len(packets)} packets, every one cites only real sources; every "
+        f"known account gets its touchpoints and likely objection ({no_brief} briefs refused: no deal or fresh signal "
+        f"to cite): {yes['packets']}")
+    say(f"inbound: CRM and calendar writes without a person's yes: {got['first'].writes['written']} written, "
+        f"{got['first'].writes['refused']} refused and audited: {yes['writes']}")
+    say(f"inbound: re-run: {got['new_rows']['inbound_leads']} new rows, {got['new_rows']['touches']} new touches, "
+        f"no lead routed twice: {yes['rerun']}")
+    say(f"inbound: Build 2 picks none of the {len(known)} known contacts who wrote in: {yes['loop']}")
+    say(f"inbound: alerts {', '.join(rep['monitor']['alerts']) or 'none'}, exactly the planted: {yes['alerts']}")
+    say(f"inbound: clean data uses no fallback, leaves the DLQ empty and fires no alert: {yes['clean']}")
+    say("inbound: plan written to inbound_plan.json and packets to inbound_packets.json (nothing applied)")
+    return all(ok.values())
+
+
 def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound", "reliability",
-                                       "copilot"))
+                                       "copilot", "inbound"))
     ap.add_argument("--company-ai-outputs", type=Path, help="JSON lines of the company-supplied AI's golden answers")
     ap.add_argument("--lessons-dir", type=Path, help="check the lesson write-ups in this engine lessons folder")
     ap.add_argument("--write-results", action="store_true", help="rewrite each prompt version's committed results")
@@ -508,12 +619,13 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
         "outbound": lambda: step_outbound(args.out, args.accounts, say),
         "reliability": lambda: step_reliability(args.out, args.accounts, say),
         "copilot": lambda: step_copilot(args.out, say),
+        "inbound": lambda: step_inbound(args.out, args.accounts, say),
     }
     chosen = [args.only] if args.only else list(steps)
-    needs_db = {"engine", "dedupe", "outbound", "reliability", "copilot"} & set(chosen)
+    needs_db = {"engine", "dedupe", "outbound", "reliability", "copilot", "inbound"} & set(chosen)
     built = (args.out / "warehouse.db").exists() and (args.out / "csv" / "answer_key.json").exists()
-    # reliability changes the warehouse, so it always starts from a fresh one and can be re-run.
-    if needs_db and "audit" not in chosen and (not built or "reliability" in chosen):
+    # reliability and inbound change the warehouse, so they always start from a fresh one and can be re-run.
+    if needs_db and "audit" not in chosen and (not built or {"reliability", "inbound"} & set(chosen)):
         chosen.insert(0, "audit")
     failed = [name for name in chosen if not steps[name]()]
     say("demo: all steps gave the expected answer" if not failed else f"demo: FAILED: {', '.join(failed)}")
