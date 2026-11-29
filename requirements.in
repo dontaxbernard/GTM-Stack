@@ -10,3 +10,4 @@ ruff>=0.8
 mypy>=1.13
 types-pyyaml
 hypothesis>=6.150
+bandit==1.9.4

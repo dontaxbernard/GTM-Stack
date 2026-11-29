@@ -14,9 +14,12 @@ setup:
 	$(PY) -m pip install --no-deps "$(ENGINE_SRC)"
 	$(PY) scripts/check_engine_pin.py $(ENGINE_COMMIT)
 
+# Bandit scans shipped code only; tests use assert by design.
+# shortcut: Bandit 1.9.4 prints harmless "nosec encountered" warnings on f-strings; ignore them until an upgrade stops it.
 lint:
 	$(PY) -m ruff check .
 	$(PY) -m mypy packages scripts builds
+	$(PY) -m bandit -q -r packages scripts builds
 
 test: lint
 	$(PY) -m pytest --cov --cov-report=term-missing --cov-fail-under=100
