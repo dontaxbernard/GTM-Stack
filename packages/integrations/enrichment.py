@@ -83,7 +83,7 @@ def _apollo_lookup(c: Client, domain: str) -> Answer:
     return headcount(org.get("estimated_num_employees")), funding_stage(org.get("latest_funding_stage"))
 
 
-def _apollo_test(c: Client, s: Mapping[str, str]) -> str:
+def _apollo_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
     _apollo_lookup(c, "apollo.io")
     return "apollo: key accepted"
 
@@ -100,7 +100,7 @@ def _pdl_lookup(c: Client, domain: str) -> Answer:
     return headcount(body.get("employee_count")), funding_stage(body.get("latest_funding_stage"))
 
 
-def _pdl_test(c: Client, s: Mapping[str, str]) -> str:
+def _pdl_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
     _pdl_lookup(c, "peopledatalabs.com")
     return "pdl: key accepted"
 
@@ -121,12 +121,12 @@ def _zoominfo_lookup(c: Client, domain: str) -> Answer:
     return headcount(attrs.get("employeeCount")), None
 
 
-def _zoominfo_test(c: Client, s: Mapping[str, str]) -> str:
+def _zoominfo_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
     _zoominfo_lookup(c, "zoominfo.com")
     return "zoominfo: token accepted"
 
 
-def _clay_test(c: Client, s: Mapping[str, str]) -> str:
+def _clay_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
     """No call: Clay has nothing harmless to read. Checks the webhook URL and the receive secret instead."""
     _check_clay(s)
     return "clay: settings look right; Clay is not called until a person approves a send"

@@ -27,6 +27,7 @@ import gtm_guard as guard
 import integrations as ig
 import warehouse
 from gtm_guard.client import Monitor, Transport, UrllibTransport
+from integrations import calendar as _calendar  # noqa: F401 (registers the calendar providers)
 from integrations import enrichment
 
 ROOT = Path(__file__).resolve().parent.parent

@@ -38,11 +38,23 @@ def secret_prefix(tenant: str) -> str:
     """Every environment variable a business's references name starts with this, so one business can never point
     at another's key (or at the host's own settings): tenant "acme-eu" -> "GTM_ACME_EU_"."""
     return "GTM_" + tenant.upper().replace("-", "_") + "_"
+
+
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
 class IntegrationError(RuntimeError):
     """A step was refused. The message names the provider and the reason, never a secret's value."""
+
+
+@dataclass(frozen=True)
+class OAuth:
+    """A provider signed in with OAuth: the business's own app (client id and secret) and a refresh token from its
+    one-time consent. A short-lived access token is fetched with them when a run starts and kept only in memory.
+    `token_url` may name a setting in braces, such as Microsoft's `{tenant_id}`."""
+
+    token_url: str
+    scope: str = ""
 
 
 @dataclass(frozen=True)
@@ -55,7 +67,8 @@ class Provider:
     base_url: str
     needs: tuple[str, ...]  # names of the secret values this provider needs, such as ("api_key",)
     reads: Mapping[str, str]  # operation -> URL path prefix
-    test: Callable[[Client, Mapping[str, str]], str]  # one harmless read (client, secrets) -> detail; raises on failure
+    # One harmless read (client, secrets, settings) -> detail; raises on failure.
+    test: Callable[[Client, Mapping[str, str], Mapping[str, str]], str]
     headers: Callable[[Mapping[str, str]], Mapping[str, str]]
     writes: Mapping[str, str] = field(default_factory=dict)
     post_reads: frozenset[str] = frozenset()  # reads the API only accepts as POST
@@ -64,6 +77,8 @@ class Provider:
     paid: bool = False  # each lookup costs the business a credit: never retried, and capped per day
     # The business gives its own endpoint (settings["base_url"], https only), as for a self-hosted model.
     custom_endpoint: bool = False
+    oauth: OAuth | None = None  # needs client_id, client_secret and refresh_token; headers get "access_token"
+    check_settings: Callable[[Mapping[str, str]], None] | None = None  # raises IntegrationError on bad settings
 
     def policy(self, base_url: str | None = None) -> guard.Policy:
         base = (base_url or self.base_url).rstrip("/")
@@ -74,11 +89,14 @@ class Provider:
 
 
 REGISTRY: dict[str, Provider] = {}
+OAUTH_NEEDS = ("client_id", "client_secret", "refresh_token")
 
 
 def register(provider: Provider) -> Provider:
     if provider.kind not in KINDS or not NAME.fullmatch(provider.name) or provider.name in REGISTRY:
         raise ValueError(f"bad or duplicate provider {provider.name!r}")
+    if provider.oauth is not None and not set(OAUTH_NEEDS) <= set(provider.needs):
+        raise ValueError(f"{provider.name}: an OAuth provider needs {', '.join(OAUTH_NEEDS)}")
     REGISTRY[provider.name] = provider
     return provider
 
@@ -138,6 +156,11 @@ def connect(conn: sqlite3.Connection, tenant: str, name: str, secret_refs: Mappi
         url = urlsplit(settings.get("base_url", ""))
         if url.scheme != "https" or not url.hostname or url.query or url.fragment or url.username:
             raise IntegrationError(f"{name}: base_url must be an https address with no query or login")
+    if p.check_settings is not None:
+        try:
+            p.check_settings(settings)
+        except IntegrationError as err:
+            raise IntegrationError(f"{name}: {err}") from None
     limit = settings.get("daily_limit", "0")
     if not (limit.isascii() and limit.isdigit() and int(limit) <= 100_000):
         raise IntegrationError(f"{name}: daily_limit must be a whole number from 0 to 100000")
@@ -193,13 +216,55 @@ def client(c: Connection, *, transport: Transport, audit: guard.AuditSink, monit
            approve: Callable[[guard.Action], bool] | None = None, env: Mapping[str, str] | None = None,
            sleep: Callable[[float], None] = time.sleep, attempts: int = 3,
            timeout: float = 10.0) -> Client:  # fmt: skip
-    """A guarded Client for this connection, with the business's own credentials in its headers."""
-    headers = {"Accept": "application/json", **c.provider.headers(secrets(c, env))}
+    """A guarded Client for this connection, with the business's own credentials in its headers. For an OAuth
+    provider this first fetches an access token, which lasts about an hour: build clients per run."""
+    values = secrets(c, env)
+    if c.provider.oauth is not None:
+        values["access_token"] = access_token(c, c.provider.oauth, values, transport=transport, audit=audit,
+                                              monitor=monitor, sleep=sleep, timeout=timeout)  # fmt: skip
+    headers = {"Accept": "application/json", **c.provider.headers(values)}
     base = base_url(c)
     # A paid lookup is sent once: a timed-out call the provider did serve would be billed again on a retry.
     return Client(c.provider.name, base, c.provider.policy(base), transport=transport, audit=audit,
                   monitor=monitor, approve=approve, attempts=1 if c.provider.paid else attempts, sleep=sleep,
                   timeout=timeout, headers=headers)  # fmt: skip
+
+
+def token_url(c: Connection, oauth: OAuth) -> str:
+    url = oauth.token_url
+    for key, value in c.settings.items():
+        url = url.replace("{" + key + "}", value)
+    parts = urlsplit(url)
+    if "{" in url or parts.scheme != "https" or not parts.hostname:
+        raise IntegrationError(f"{c.provider.name}: a setting the sign-in address needs is missing")
+    return url
+
+
+def access_token(c: Connection, oauth: OAuth, values: Mapping[str, str], *, transport: Transport,
+                 audit: guard.AuditSink, monitor: Monitor, sleep: Callable[[float], None] = time.sleep,
+                 timeout: float = 10.0) -> str:  # fmt: skip
+    """Trade the business's refresh token for an access token at the provider's sign-in endpoint (a read: it
+    changes nothing, and the token is never stored or logged)."""
+    url = token_url(c, oauth)
+    parts = urlsplit(url)
+    origin, system = f"{parts.scheme}://{parts.netloc}", f"{c.provider.name}-signin"
+    policy = guard.Policy(reads={system: frozenset({"token"})}, targets={f"{system}.token": url},
+                          post_reads={system: frozenset({"token"})})  # fmt: skip
+    form = {"grant_type": "refresh_token", "client_id": values["client_id"],
+            "client_secret": values["client_secret"], "refresh_token": values["refresh_token"]}  # fmt: skip
+    if oauth.scope:
+        form["scope"] = oauth.scope
+    signin = Client(system, origin, policy, transport=transport, audit=audit, monitor=monitor, attempts=2,
+                    sleep=sleep, timeout=timeout, headers={"Accept": "application/json"})  # fmt: skip
+    try:
+        body = signin.call("token", "POST", parts.path, form=form).json()
+    except CallFailed as err:
+        hint = " (sign in again: the refresh token was revoked or expired)" if err.status in (400, 401) else ""
+        raise IntegrationError(f"{c.provider.name}: sign-in failed, HTTP {err.status}{hint}") from None
+    token = body.get("access_token") if isinstance(body, Mapping) else None
+    if not isinstance(token, str) or not token:
+        raise IntegrationError(f"{c.provider.name}: sign-in gave no access token")
+    return token
 
 
 def base_url(c: Connection) -> str:
@@ -214,7 +279,7 @@ def test(conn: sqlite3.Connection, tenant: str, name: str, *, transport: Transpo
     try:
         values = secrets(c, env)
         detail, ok = c.provider.test(client(c, transport=transport, audit=audit, monitor=monitor, env=env,
-                                            sleep=sleep), values), True  # fmt: skip
+                                            sleep=sleep), values, c.settings), True  # fmt: skip
     except IntegrationError as err:
         detail, ok = str(err), False
     except CallFailed as err:
