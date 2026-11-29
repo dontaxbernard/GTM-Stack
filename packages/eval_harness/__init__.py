@@ -17,6 +17,8 @@ from typing import Any, Protocol
 from dq_checks import CheckResult, Schema, matches_schema
 
 METRICS = ("length", "refusal_rate", "schema_valid_rate", "judge_score")
+# Rates and scores run from 0 to 1, so drift measures them in points; anything else (length) moves in percent.
+POINTS = frozenset({"refusal_rate", "schema_valid_rate", "judge_score"})
 
 
 class GoldenSetError(ValueError):
@@ -92,6 +94,39 @@ class EvalReport:
                            "failed": [r.case_id for r in self.results if not r.passed]}, indent=2)  # fmt: skip
 
 
+class Summary(Protocol):
+    """What a gate or drift check compares against: a fresh `EvalReport` or a committed `Baseline`."""
+
+    @property
+    def prompt_version(self) -> str: ...
+    @property
+    def golden_version(self) -> str: ...
+    @property
+    def pass_rate(self) -> float: ...
+    @property
+    def metrics(self) -> Mapping[str, float]: ...
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """A run accepted earlier, read back from its committed `EvalReport.to_json()` file."""
+
+    prompt_version: str
+    golden_version: str
+    pass_rate: float
+    metrics: Mapping[str, float]
+
+    @classmethod
+    def from_json(cls, text: str) -> Baseline:
+        try:
+            d = json.loads(text)
+            out = cls(str(d["prompt_version"]), str(d["golden_version"]), float(d["pass_rate"]),
+                      {m: float(d["metrics"][m]) for m in METRICS})  # fmt: skip
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GoldenSetError("baseline file is not an eval report") from exc
+        return out
+
+
 @dataclass(frozen=True)
 class GateResult:
     passed: bool
@@ -148,6 +183,58 @@ def citations_check(field_name: str = "citations") -> Check:
     return check
 
 
+def refusal_check() -> Check:
+    """Refused exactly when the golden label says the sources cannot answer (`expected.refuse`, default no)."""
+
+    def check(output: Mapping[str, Any], case: Case) -> CheckResult:
+        want, got = bool(case.expected.get("refuse")), output.get("refused") is True
+        return CheckResult("refusal", got == want, float(got), float(want),
+                           f"refused: {'yes' if got else 'no'}, expected {'yes' if want else 'no'}")  # fmt: skip
+
+    return check
+
+
+def expected_citations_check(field_name: str = "citations") -> Check:
+    """At least one of `expected.cite_any` (when given) and every one of `expected.cite_all` was cited."""
+
+    def check(output: Mapping[str, Any], case: Case) -> CheckResult:
+        raw = output.get(field_name)
+        cited = set(raw) if isinstance(raw, list) else set()
+        any_of, all_of = set(case.expected.get("cite_any") or ()), set(case.expected.get("cite_all") or ())
+        missing = sorted(all_of - cited) + (["one of cite_any"] if any_of and not any_of & cited else [])
+        return CheckResult("expected_citations", not missing, len(missing), 0,
+                           f"missing: {', '.join(missing)}" if missing else "cites what the label expects")  # fmt: skip
+
+    return check
+
+
+def precision_check(field_name: str = "citations") -> Check:
+    """Nothing cited outside what the label allows (`cite_any`, `cite_all` and `allow`), so citing everything
+    can't pass. A label with none of the three allows no citation at all."""
+
+    def check(output: Mapping[str, Any], case: Case) -> CheckResult:
+        raw = output.get(field_name)
+        cited = set(raw) if isinstance(raw, list) else set()
+        allowed = {str(x) for k in ("cite_any", "cite_all", "allow") for x in case.expected.get(k) or ()}
+        extra = sorted(cited - allowed)
+        detail = f"cites {len(extra)} sources the label does not allow" if extra else "cites only what the label allows"
+        return CheckResult("precision", not extra, len(extra), 0, detail)
+
+    return check
+
+
+def mentions_check(field_name: str = "answer") -> Check:
+    """Every phrase in `expected.mention` appears in the answer (case-insensitive)."""
+
+    def check(output: Mapping[str, Any], case: Case) -> CheckResult:
+        text = str(output.get(field_name, "")).lower()
+        missing = [m for m in case.expected.get("mention") or () if str(m).lower() not in text]
+        detail = f"missing: {', '.join(missing)}" if missing else "mentions what the label expects"
+        return CheckResult("mentions", not missing, len(missing), 0, detail)
+
+    return check
+
+
 def deterministic(output: Mapping[str, Any], case: Case, checks: Sequence[Check]) -> list[CheckResult]:
     return [c(output, case) for c in checks]
 
@@ -188,7 +275,7 @@ def run_eval(
     return EvalReport(prompt_version, golden_version, tuple(results))
 
 
-def gate(report: EvalReport, baseline: EvalReport, *, min_pass_rate: float, max_drop: float) -> GateResult:
+def gate(report: EvalReport, baseline: Summary, *, min_pass_rate: float, max_drop: float) -> GateResult:
     """CI gate: fail if the pass rate is under the floor or fell too far below the last accepted run."""
     reasons = []
     if not report.results:
@@ -196,16 +283,18 @@ def gate(report: EvalReport, baseline: EvalReport, *, min_pass_rate: float, max_
     if report.golden_version != baseline.golden_version:
         reasons.append(f"golden set changed ({baseline.golden_version} -> {report.golden_version}): re-baseline")
     if report.pass_rate < min_pass_rate:
-        reasons.append(f"pass rate {report.pass_rate:.0%} is under {min_pass_rate:.0%}")
+        reasons.append(f"pass rate {report.pass_rate:.1%} is under {min_pass_rate:.0%}")
     if baseline.pass_rate - report.pass_rate > max_drop:
-        reasons.append(f"pass rate fell {baseline.pass_rate - report.pass_rate:.0%} (allowed {max_drop:.0%})")
+        reasons.append(f"pass rate fell {(baseline.pass_rate - report.pass_rate) * 100:.1f} points (allowed "
+                       f"{max_drop * 100:.0f})")
     return GateResult(not reasons, tuple(reasons))
 
 
 def drift(
-    logged: Sequence[Mapping[str, float]], baseline: EvalReport, *, metrics: Sequence[str], max_shift: float
+    logged: Sequence[Mapping[str, float]], baseline: Summary, *, metrics: Sequence[str], max_shift: float
 ) -> DriftReport:
-    """Compare logged traffic to the baseline, metric by metric (relative shift). Missing data fails."""
+    """Compare logged traffic to the baseline, metric by metric: points for rates and scores, relative change
+    otherwise. Missing data fails."""
     if not logged:
         return DriftReport(False, {}, ("no logged traffic",))
     base = baseline.metrics
@@ -217,7 +306,8 @@ def drift(
             reasons.append(f"{m}: missing from the baseline or from some logged rows")
             continue
         now, then = fmean(values), base[m]
-        shifts[m] = abs(now - then) / abs(then) if then else abs(now)
+        shifts[m] = abs(now - then) if m in POINTS or not then else abs(now - then) / abs(then)
         if shifts[m] > max_shift:
-            reasons.append(f"{m} moved {shifts[m]:.0%} (allowed {max_shift:.0%})")
+            unit = " points" if m in POINTS or not then else "%"
+            reasons.append(f"{m} moved {shifts[m] * 100:.0f}{unit} (allowed {max_shift * 100:.0f}{unit})")
     return DriftReport(not reasons, shifts, tuple(reasons))

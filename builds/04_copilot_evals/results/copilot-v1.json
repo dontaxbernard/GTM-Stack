@@ -1,0 +1,32 @@
+{
+  "prompt_version": "copilot-v1",
+  "golden_version": "v1",
+  "pass_rate": 0.555556,
+  "metrics": {
+    "length": 243.888889,
+    "refusal_rate": 0.111111,
+    "schema_valid_rate": 1.0,
+    "judge_score": 0.9
+  },
+  "failed": [
+    "call_prep-013",
+    "call_prep-014",
+    "call_prep-015",
+    "call_prep-016",
+    "objection-023",
+    "objection-024",
+    "objection-025",
+    "objection-026",
+    "objection-027",
+    "objection-028",
+    "objection-030",
+    "objection-032",
+    "objection-033",
+    "objection-034",
+    "objection-035",
+    "objection-036"
+  ],
+  "cases": 36,
+  "prompt_sha256": "1aaec88d7dacbff734f3e05c51fc93317514af13ef7adde5cd3cb890acfd74bd",
+  "golden_sha256": "6b6a2845aff34146af8886f99c1e2bc530db94cd503c2122f11565f0dfb0356b"
+}

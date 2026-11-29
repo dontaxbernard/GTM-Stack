@@ -146,3 +146,13 @@ def test_load_can_skip_rows_already_there_and_counts_only_new_ones() -> None:
     assert warehouse.load(conn, "t", [{"id": "a", "v": 1}]) == 1
     assert warehouse.load(conn, "t", [{"id": "a", "v": 2}, {"id": "b", "v": 3}], skip_existing=True) == 1
     assert warehouse.rows(conn, "t") == [{"id": "a", "v": 1}, {"id": "b", "v": 3}]
+
+
+def test_read_lessons_checks_every_lesson_with_the_engine_schema(tmp_path: Path) -> None:
+    _, les, _ = copy_fixtures(tmp_path)
+    assert [x["id"] for x in engine_link.read_lessons(FIX / "lessons")] == ["les-20261128-question-subjects-technical-buyers-x8r2"]
+    with pytest.raises(engine_link.EngineLinkError, match="not found"):
+        engine_link.read_lessons(tmp_path / "missing")
+    (les / "bad.md").write_text("---\ntitle: missing everything\n---\n")
+    with pytest.raises(engine_link.EngineLinkError, match=r"bad\.md"):
+        engine_link.read_lessons(les)

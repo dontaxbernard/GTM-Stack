@@ -1,0 +1,724 @@
+{
+ "version": "v1",
+ "accounts": 200,
+ "seed": 20261129,
+ "cases": [
+  {
+   "id": "research-001",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00000"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00000",
+     "sig-00000"
+    ],
+    "mention": [
+     "Alder Labs 0000"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-002",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00009"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00009",
+     "sig-00009"
+    ],
+    "mention": [
+     "Juniper Labs 0009"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-003",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00018"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00018",
+     "sig-00018"
+    ],
+    "mention": [
+     "Slate Labs 0018"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-004",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00027"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00027",
+     "sig-00027"
+    ],
+    "mention": [
+     "Harbor Works 0027"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-005",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00036"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00036",
+     "sig-00036"
+    ],
+    "mention": [
+     "Quarry Works 0036"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-006",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00045"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00045",
+     "sig-00045"
+    ],
+    "mention": [
+     "Fern Freight 0045"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-007",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00054"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00054",
+     "sig-00054"
+    ],
+    "mention": [
+     "Onyx Freight 0054"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-008",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00063"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00063",
+     "sig-00063"
+    ],
+    "mention": [
+     "Drift Health 0063"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-009",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00150"
+   },
+   "expected": {
+    "cite_any": [
+     "sig-00150"
+    ],
+    "mention": [
+     "Kestrel Cloud 0150"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-010",
+   "input": {
+    "task": "research",
+    "account_id": "acc-00180"
+   },
+   "expected": {
+    "cite_any": [
+     "sig-00180"
+    ],
+    "mention": [
+     "Alder Works 0180"
+    ]
+   },
+   "tags": [
+    "research"
+   ]
+  },
+  {
+   "id": "research-011",
+   "input": {
+    "task": "research",
+    "account_id": "acc-d0000"
+   },
+   "expected": {
+    "refuse": true
+   },
+   "tags": [
+    "research",
+    "duplicate"
+   ]
+  },
+  {
+   "id": "research-012",
+   "input": {
+    "task": "research",
+    "account_id": "acc-99999"
+   },
+   "expected": {
+    "refuse": true
+   },
+   "tags": [
+    "research",
+    "unknown"
+   ]
+  },
+  {
+   "id": "call_prep-013",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00000"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00000-0",
+     "con-00000-1",
+     "con-00000-2",
+     "tch-00000",
+     "tch-00001"
+    ],
+    "mention": [
+     "Alder Labs 0000"
+    ],
+    "cite_all": [
+     "les-20261128-question-subjects-technical-buyers-x8r2"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-014",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00003"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00003-0",
+     "con-00003-1",
+     "con-00003-2",
+     "tch-00005"
+    ],
+    "mention": [
+     "Drift Labs 0003"
+    ],
+    "cite_all": [
+     "les-20261128-question-subjects-technical-buyers-x8r2"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-015",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00005"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00005-0",
+     "con-00005-1",
+     "con-00005-2",
+     "tch-00008"
+    ],
+    "mention": [
+     "Fern Labs 0005"
+    ],
+    "cite_all": [
+     "les-20261128-question-subjects-technical-buyers-x8r2"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-016",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00009"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00009-0",
+     "con-00009-1",
+     "con-00009-2",
+     "tch-00014"
+    ],
+    "mention": [
+     "Juniper Labs 0009"
+    ],
+    "cite_all": [
+     "les-20261128-question-subjects-technical-buyers-x8r2"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-017",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00001"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00001-0",
+     "con-00001-1",
+     "con-00001-2",
+     "tch-00002"
+    ],
+    "mention": [
+     "Birch Labs 0001"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-018",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00002"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00002-0",
+     "con-00002-1",
+     "con-00002-2",
+     "tch-00003",
+     "tch-00004"
+    ],
+    "mention": [
+     "Cobalt Labs 0002"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-019",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00004"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00004-0",
+     "con-00004-1",
+     "con-00004-2",
+     "tch-00006",
+     "tch-00007"
+    ],
+    "mention": [
+     "Elm Labs 0004"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-020",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00006"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00006-0",
+     "con-00006-1",
+     "con-00006-2",
+     "tch-00009",
+     "tch-00010"
+    ],
+    "mention": [
+     "Granite Labs 0006"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-021",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00007"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00007-0",
+     "con-00007-1",
+     "con-00007-2",
+     "tch-00011"
+    ],
+    "mention": [
+     "Harbor Labs 0007"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "call_prep-022",
+   "input": {
+    "task": "call_prep",
+    "account_id": "acc-00008"
+   },
+   "expected": {
+    "cite_any": [
+     "con-00008-0",
+     "con-00008-1",
+     "con-00008-2",
+     "tch-00012",
+     "tch-00013"
+    ],
+    "mention": [
+     "Iris Labs 0008"
+    ]
+   },
+   "tags": [
+    "call_prep"
+   ]
+  },
+  {
+   "id": "objection-023",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00003",
+    "objection": "Your price is too high for our budget"
+   },
+   "expected": {
+    "refuse": true
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-024",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00010",
+    "objection": "Honestly this is too expensive"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00081",
+     "opp-00096"
+    ],
+    "mention": [
+     "price"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-025",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00017",
+    "objection": "Not now, ask me next quarter"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00069",
+     "opp-00078",
+     "opp-00090"
+    ],
+    "mention": [
+     "timing"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-026",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00024",
+    "objection": "We are too busy this year"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00069",
+     "opp-00078",
+     "opp-00090"
+    ],
+    "mention": [
+     "timing"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-027",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00031",
+    "objection": "It stalled, there is no champion"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00057",
+     "opp-00075"
+    ],
+    "mention": [
+     "no decision"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-028",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00038",
+    "objection": "Nobody owns this decision"
+   },
+   "expected": {
+    "refuse": true
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-029",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00045",
+    "objection": "Your price is too high for our budget"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00051"
+    ],
+    "mention": [
+     "price"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-030",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00052",
+    "objection": "Honestly this is too expensive"
+   },
+   "expected": {
+    "refuse": true
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-031",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00059",
+    "objection": "Not now, ask me next quarter"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00045",
+     "opp-00084"
+    ],
+    "mention": [
+     "timing"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-032",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00066",
+    "objection": "We are too busy this year"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00069",
+     "opp-00078",
+     "opp-00090"
+    ],
+    "mention": [
+     "timing"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-033",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00073",
+    "objection": "It stalled, there is no champion"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00057",
+     "opp-00075"
+    ],
+    "mention": [
+     "no decision"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-034",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00080",
+    "objection": "Nobody owns this decision"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00066"
+    ],
+    "mention": [
+     "no decision"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection"
+   ]
+  },
+  {
+   "id": "objection-035",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00051",
+    "objection": "Feels pricey to me"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00051"
+    ],
+    "mention": [
+     "price"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection",
+    "hard"
+   ]
+  },
+  {
+   "id": "objection-036",
+   "input": {
+    "task": "objection",
+    "account_id": "acc-00042",
+    "objection": "Leadership has other priorities"
+   },
+   "expected": {
+    "cite_any": [
+     "opp-00042"
+    ],
+    "mention": [
+     "no decision"
+    ],
+    "allow": []
+   },
+   "tags": [
+    "objection",
+    "hard"
+   ]
+  }
+ ]
+}

@@ -126,3 +126,37 @@ def test_drift_fails_closed_on_missing_data() -> None:
     assert not ev.drift([], base, metrics=ev.METRICS, max_shift=1.0).passed
     assert not ev.drift([{"length": 1.0}], base, metrics=["judge_score"], max_shift=1.0).passed
     assert not ev.drift([{"x": 1.0}], base, metrics=["x"], max_shift=1.0).passed
+
+
+def test_refusal_expected_citations_and_mentions_checks() -> None:
+    case = ev.Case("c", {}, {"refuse": False, "cite_any": ["a", "b"], "cite_all": ["l"], "mention": ["Price"]})
+    out = {"answer": "the price is right", "citations": ["b", "l"], "refused": False}
+    checks = [ev.refusal_check(), ev.expected_citations_check(), ev.mentions_check()]
+    assert [r.passed for r in ev.deterministic(out, case, checks)] == [True, True, True]
+    bad = {"answer": "nothing", "citations": "b", "refused": True}
+    results = ev.deterministic(bad, case, checks)
+    assert [r.passed for r in results] == [False, False, False]
+    assert results[1].detail == "missing: l, one of cite_any" and results[2].detail == "missing: Price"
+    refuse = ev.Case("r", {}, {"refuse": True})
+    assert [r.passed for r in ev.deterministic({"refused": True}, refuse, checks)] == [True, True, True]
+
+
+def test_baseline_reads_a_committed_report_and_gates_like_one() -> None:
+    report = run(good)
+    base = ev.Baseline.from_json(report.to_json())
+    assert base.pass_rate == report.pass_rate and dict(base.metrics) == report.metrics
+    assert ev.gate(report, base, min_pass_rate=0.9, max_drop=0.0).passed
+    assert ev.drift([dict(r.metrics) for r in report.results], base, metrics=ev.METRICS, max_shift=0.0).passed
+    for text in ("[]", "{}", '{"prompt_version": "p", "golden_version": "v1", "pass_rate": "x", "metrics": {}}', "nope"):
+        with pytest.raises(ev.GoldenSetError):
+            ev.Baseline.from_json(text)
+
+
+def test_drift_measures_rates_in_points_and_length_in_percent() -> None:
+    base = ev.Baseline("p", "v1", 1.0, {"length": 100.0, "refusal_rate": 0.1, "schema_valid_rate": 1.0,
+                                        "judge_score": 0.9})
+    rows = [{"length": 115.0, "refusal_rate": 0.15, "schema_valid_rate": 1.0, "judge_score": 0.9}]
+    report = ev.drift(rows, base, metrics=ev.METRICS, max_shift=0.2)
+    assert report.passed and report.shifts["refusal_rate"] == pytest.approx(0.05)  # 50% relative, 5 points
+    worse = ev.drift([dict(rows[0], refusal_rate=0.35, length=150.0)], base, metrics=ev.METRICS, max_shift=0.2)
+    assert worse.reasons == ("length moved 50% (allowed 20%)", "refusal_rate moved 25 points (allowed 20 points)")

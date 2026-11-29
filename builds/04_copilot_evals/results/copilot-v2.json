@@ -1,0 +1,20 @@
+{
+  "prompt_version": "copilot-v2",
+  "golden_version": "v1",
+  "pass_rate": 0.888889,
+  "metrics": {
+    "length": 389.305556,
+    "refusal_rate": 0.194444,
+    "schema_valid_rate": 1.0,
+    "judge_score": 0.9
+  },
+  "failed": [
+    "objection-024",
+    "objection-029",
+    "objection-035",
+    "objection-036"
+  ],
+  "cases": 36,
+  "prompt_sha256": "2e295691ef84e69738aef25df78845d1c9216fc1065d4cdba9a617bb0db879fa",
+  "golden_sha256": "6b6a2845aff34146af8886f99c1e2bc530db94cd503c2122f11565f0dfb0356b"
+}

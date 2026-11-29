@@ -1,0 +1,305 @@
+{
+ "version": "v1",
+ "cases": [
+  {
+   "id": "good-audit-question",
+   "input": {
+    "lesson": {
+     "id": "les-golden-good-audit-question",
+     "mechanism": "When {{persona}} is mid-audit, a question about {{trigger_event}} reads as a peer check-in.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261104-question-subjects-k2p9",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 1150
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": []
+   },
+   "tags": [
+    "lesson",
+    "pass"
+   ]
+  },
+  {
+   "id": "good-short-opener",
+   "input": {
+    "lesson": {
+     "id": "les-golden-good-short-opener",
+     "mechanism": "Busy buyers decide in the preview pane, so when the first line names their own metric they open the rest.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261105-short-openers-m4q1",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 640
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": []
+   },
+   "tags": [
+    "lesson",
+    "pass"
+   ]
+  },
+  {
+   "id": "good-cfo-timing",
+   "input": {
+    "lesson": {
+     "id": "les-golden-good-cfo-timing",
+     "mechanism": "When the CFO is closing the quarter, a note that offers a later date lands as respect for their calendar.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261102-cfo-quarter-end-t7c1",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": []
+   },
+   "tags": [
+    "lesson",
+    "pass"
+   ]
+  },
+  {
+   "id": "good-proof-first",
+   "input": {
+    "lesson": {
+     "id": "les-golden-good-proof-first",
+     "mechanism": "Because prospects in regulated teams must justify every new vendor, a customer proof point gives them the cover to reply.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261106-proof-first-h3n8",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      },
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261107-proof-first-h3n9",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 700
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": []
+   },
+   "tags": [
+    "lesson",
+    "pass"
+   ]
+  },
+  {
+   "id": "good-hiring-trigger",
+   "input": {
+    "lesson": {
+     "id": "les-golden-good-hiring-trigger",
+     "mechanism": "After they post a role for a RevOps Lead, buyers are rebuilding the process and want outside patterns while it is still open.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261108-hiring-trigger-p5w2",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": []
+   },
+   "tags": [
+    "lesson",
+    "pass"
+   ]
+  },
+  {
+   "id": "good-usage-dip",
+   "input": {
+    "lesson": {
+     "id": "les-golden-good-usage-dip",
+     "mechanism": "If usage dips for two weeks, the Head of Growth is already asking why, so a check-in that brings the numbers reads as help.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261109-usage-dip-q9k4",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 520
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": []
+   },
+   "tags": [
+    "lesson",
+    "pass"
+   ]
+  },
+  {
+   "id": "short-mechanism",
+   "input": {
+    "lesson": {
+     "id": "les-golden-short-mechanism",
+     "mechanism": "When {{persona}} is busy, short wins.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261110-short-wins-a1b2",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "mechanism_length"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail"
+   ]
+  },
+  {
+   "id": "seller-side-cause",
+   "input": {
+    "lesson": {
+     "id": "les-golden-seller-side-cause",
+     "mechanism": "Our new template uses a bolder subject line and a cleaner layout, and the sequence engine sends it at nine sharp.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261111-template-b2c3",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "buyer_side_cause"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail"
+   ]
+  },
+  {
+   "id": "no-cause-word",
+   "input": {
+    "lesson": {
+     "id": "les-golden-no-cause-word",
+     "mechanism": "The VP Engineering persona replies more often to a plain-text email with a single question and no images at all.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261112-plain-text-c3d4",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "buyer_side_cause"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail"
+   ]
+  },
+  {
+   "id": "no-evidence",
+   "input": {
+    "lesson": {
+     "id": "les-golden-no-evidence",
+     "mechanism": "When {{persona}} has just raised a round, they are hiring fast and a message about onboarding speed meets that pressure.",
+     "evidence": []
+    }
+   },
+   "expected": {
+    "fails": [
+     "cites_evidence"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail"
+   ]
+  },
+  {
+   "id": "evidence-without-decision",
+   "input": {
+    "lesson": {
+     "id": "les-golden-evidence-without-decision",
+     "mechanism": "Because their board meets monthly, buyers in fintech reply to notes that arrive the week before it with a clear ask.",
+     "evidence": [
+      {
+       "client_ref": "c-1a2b3c4d",
+       "relative_lift": 0.2,
+       "delivered_per_arm": 800
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "cites_evidence"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail"
+   ]
+  },
+  {
+   "id": "short-and-unbacked",
+   "input": {
+    "lesson": {
+     "id": "les-golden-short-and-unbacked",
+     "mechanism": "Subject lines matter.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261113-subjects-d4e5",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 0
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "buyer_side_cause",
+     "cites_evidence",
+     "mechanism_length"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail"
+   ]
+  }
+ ]
+}

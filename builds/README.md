@@ -9,5 +9,5 @@ Each build lands as its own pull request and reuses the shared packages.
 3. `03_reliability`: typed clients, webhooks, retry, idempotency, dead-letter queue, monitoring. See
    [its README](03_reliability/README.md)
 4. `04_copilot_evals`: account research copilot with citations, full evals and drift, plus evals of the
-   AI-written lesson write-ups from the engine's `/gtm` sessions
+   AI-written lesson write-ups from the engine's `/gtm` sessions. See [its README](04_copilot_evals/README.md)
 5. `05_inbound_routing`: form/email in, enrichment, scoring, routing, context packet for the rep

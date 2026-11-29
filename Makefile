@@ -4,9 +4,9 @@ PY ?= .venv/bin/python
 ENGINE_COMMIT := 70bbce4a77d581c7eab062dc0efa61f45f351677
 # shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
-export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability
+export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability:builds/04_copilot_evals
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept
 
 setup:
 	python3 -m venv .venv
@@ -35,8 +35,20 @@ test: lint
 demo:
 	$(PY) scripts/demo.py --out out
 
+# The CI regression gate: exits 1 if the accepted prompt version falls under the floor or below its committed result.
 eval:
-	$(PY) scripts/demo.py --out out --only eval
+	$(PY) scripts/demo.py --out out --only eval $(EVAL_ARGS)
+
+# After a reviewed prompt or golden change: rewrite each prompt version's committed results, then commit them.
+eval-results:
+	$(PY) scripts/demo.py --out out --only eval --write-results
+
+# Only in a reviewed PR that accepts a new prompt version (ACCEPTED in copilot.py): the gate's new baseline.
+eval-accept:
+	$(PY) scripts/demo.py --out out --only eval --write-results --accept
+
+copilot:
+	$(PY) scripts/demo.py --out out --only copilot
 
 audit:
 	$(PY) scripts/demo.py --out out --only audit $(AUDIT_ARGS)

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import copilot
 import dedupe
 import demo
 import eval_harness as ev
@@ -38,13 +39,34 @@ RELIABILITY_LINES = {
 }
 
 
+EVAL_LINES = {
+    "eval: 36 golden cases (golden v1), 3 prompt versions; committed results match a fresh run: yes",
+    "eval: copilot-v1: pass rate 55.6% (20 of 36), blocked by the gate (pass rate 55.6% is under 85%; pass rate fell "
+    "38.9 points (allowed 5))",
+    "eval: copilot-v2: pass rate 88.9% (32 of 36), blocked by the gate (pass rate fell 5.6 points (allowed 5))",
+    "eval: copilot-v3: pass rate 94.4% (34 of 36) [accepted]",
+    "eval: gate on copilot-v3 against the accepted run (94.4%; floor 85%, max drop 5%): pass",
+    "eval: known misses: objection-035, objection-036",
+    "eval: lesson write-ups meeting the engine's rules (as the brief states them): 6 of 12 golden; checks match the "
+    "labels on 12 of 12",
+    "eval: lessons in the engine fixtures meeting the rules: 1 of 1",
+    "eval: the company-supplied AI: not yet configured (no seat yet); nothing evaluated, not counted as a pass",
+    "drift: 400 logged requests over 4 weeks against the reference week 2026-W45: 1 alert(s): 2026-W48 refusal_rate "
+    "moved 31 points (allowed 20 points)",
+    "drift: alerts fire only for the planted week (new territory not yet in the warehouse): yes",
+    "drift: clean traffic fires no alert: yes",
+}
+
+
 def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     code, lines = run(tmp_path)
     assert code == 0, lines
     assert "audit: planted problems found exactly: yes" in lines
     assert "audit: clean data passes every check: yes" in lines
     assert any(line.startswith("engine: 4 sealed arms linked, 4 joined") for line in lines)
-    assert "eval: a run scoring under the floor is blocked by the gate: yes" in lines
+    assert set(lines) >= EVAL_LINES
+    assert "copilot: every answer cites only real sources: yes; answers written to copilot_answers.json" in lines
+    assert any(x.startswith("copilot: 6 reads, every one a declared read (GG5): yes") for x in lines)
     assert "dedupe: found 8 duplicate accounts, planted 8 (3 spelling, 3 domain_alias, 2 subsidiary)" in lines
     assert "dedupe: found exactly the planted duplicates: yes" in lines
     assert "dedupe: clean data has no duplicates: yes" in lines
@@ -104,7 +126,7 @@ def test_demo_fails_when_the_engine_files_are_refused(tmp_path: Path, monkeypatc
 def test_guard_and_eval_steps_report_unexpected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(guard, "decide", lambda a, p: guard.GuardDecision(guard.Decision.ALLOW, "X", ""))
     assert run(tmp_path, "--only", "guard")[0] == 1
-    monkeypatch.setattr(ev, "gate", lambda *a, **k: ev.GateResult(True, ()))
+    monkeypatch.setattr(ev, "gate", lambda *a, **k: ev.GateResult(False, ("forced",)))
     assert run(tmp_path, "--only", "eval")[0] == 1
 
 
@@ -116,9 +138,102 @@ def test_found_vs_planted_reports_mismatches() -> None:
     assert demo.found_vs_planted(report, ds.tables, key, dupes) == ["referential:account_id->account_id: found 3, planted 0"]
 
 
-def test_stub_brief_refuses_without_sources() -> None:
-    assert demo.stub_brief({"account": "A", "sources": []})["refused"] is True
-    assert demo.stub_brief({"account": "A", "sources": ["s1"]})["citations"] == ["s1"]
+def test_eval_step_alone_needs_no_warehouse_and_writes_its_reports(tmp_path: Path) -> None:
+    code, lines = run(tmp_path, "--only", "eval")
+    assert code == 0 and set(lines) >= EVAL_LINES and not (tmp_path / "warehouse.db").exists()
+    drift = json.loads((tmp_path / "drift_report.json").read_text())
+    assert drift["alerts"] == ["2026-W48 refusal_rate moved 31 points (allowed 20 points)"]
+    report = json.loads((tmp_path / "eval_report.json").read_text())
+    assert report["gate"]["passed"] and report["company_ai"] == "not yet configured"
+    logged = (tmp_path / "copilot_traffic.jsonl").read_text().splitlines()
+    assert len(logged) == 400 and set(json.loads(logged[0])) == {"week", *ev.METRICS}
+
+
+def results_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    results = tmp_path / "results"
+    results.mkdir()
+    for p in copilot.RESULTS.glob("*.json"):
+        (results / p.name).write_text(p.read_text())
+    monkeypatch.setattr(copilot, "RESULTS", results)
+    monkeypatch.setattr(copilot, "ACCEPTED_RESULT", results / "accepted.json")
+    return results
+
+
+def test_eval_step_fails_when_a_committed_result_is_stale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results = results_copy(tmp_path, monkeypatch)
+    real = (results / "copilot-v1.json").read_text()
+    (results / "copilot-v1.json").unlink()
+    code, lines = run(tmp_path, "--only", "eval")
+    assert code == 1 and any(x.endswith("committed results match a fresh run: NO (copilot-v1)") for x in lines)
+    assert run(tmp_path, "--only", "eval", "--write-results")[0] == 0
+    assert (results / "copilot-v1.json").read_text() == real
+    assert run(tmp_path, "--only", "eval")[0] == 0
+
+
+def test_a_regression_cannot_re_baseline_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results = results_copy(tmp_path, monkeypatch)
+    monkeypatch.setattr(copilot, "ACCEPTED", "copilot-v2")  # accepting the worse version without re-accepting
+    assert run(tmp_path, "--only", "eval", "--write-results")[0] == 1  # results rewritten, the bar stays
+    code, lines = run(tmp_path, "--only", "eval")
+    assert code == 1 and any("pass rate fell 5.6 points" in x and "accepted.json is copilot-v3" in x for x in lines)
+    assert run(tmp_path, "--only", "eval", "--accept")[0] == 0  # the deliberate, reviewed step
+    assert ev.Baseline.from_json((results / "accepted.json").read_text()).prompt_version == "copilot-v2"
+
+
+def test_eval_step_checks_a_lessons_folder_and_names_what_fails(tmp_path: Path) -> None:
+    les = tmp_path / "lessons"
+    les.mkdir()
+    src = sorted(copilot.LESSONS.glob("*.md"))[0]
+    text = src.read_text()
+    (les / src.name).write_text(text)
+    code, lines = run(tmp_path, "--only", "eval", "--lessons-dir", str(les))
+    assert code == 0 and any(x.startswith(f"eval: lessons in {les} meeting the rules: 1 of 1") for x in lines)
+    (les / src.name).write_text(text.replace("evidence:\n", "evidence: []\nx_evidence:\n", 1))
+    code, lines = run(tmp_path, "--only", "eval", "--lessons-dir", str(les))
+    assert code == 1 and any("fails cites_evidence" in x for x in lines)
+
+
+def test_eval_step_gates_the_company_supplied_ai_on_the_same_golden_set(tmp_path: Path) -> None:
+    corpus, _, _ = copilot.eval_corpus()
+    cases = ev.load_golden(copilot.GOLDEN, version="v1")
+    path = tmp_path / "company.jsonl"
+    for version, want in (("copilot-v3", 0), ("copilot-v1", 1)):  # v1 stands in for a worse outside model
+        model = copilot.MockModel(copilot.load_prompt(version))
+        path.write_text("".join(json.dumps({"input": dict(c.input), "output": copilot.ask(corpus, model, c.input)})
+                                + "\n" for c in cases))
+        code, lines = run(tmp_path, "--only", "eval", "--company-ai-outputs", str(path))
+        assert code == want, lines
+    assert any(x.startswith("eval: the company-supplied AI: pass rate 55.6% on the same golden set, gate FAIL")
+               for x in lines)
+    assert json.loads((tmp_path / "eval_report.json").read_text())["company_ai"]["pass_rate"] == pytest.approx(20 / 36)
+
+
+@pytest.mark.parametrize("content", [None, "{not json\n", '{"input": {}}\n'])
+def test_a_bad_company_ai_answers_file_is_refused_not_a_crash(tmp_path: Path, content: str | None) -> None:
+    path = tmp_path / "company.jsonl"
+    if content is not None:
+        path.write_text(content)
+    code, lines = run(tmp_path, "--only", "eval", "--company-ai-outputs", str(path))
+    assert code == 1 and any(x.startswith("eval: the company-supplied AI: answers file refused (") for x in lines)
+
+
+def test_the_company_ai_requests_carry_the_sources_the_copilot_retrieved(tmp_path: Path) -> None:
+    assert run(tmp_path, "--only", "eval")[0] == 0
+    rows = [json.loads(x) for x in (tmp_path / "company_ai_requests.jsonl").read_text().splitlines()]
+    assert len(rows) == 36 and rows[0]["prompt_version"] == copilot.ACCEPTED and rows[0]["prompt"].startswith("You are")
+    assert [s["id"] for s in rows[0]["sources"]][:2] == ["opp-00000", "sig-00000"]
+    assert next(r for r in rows if r["input"]["account_id"] == "acc-99999")["sources"] == []
+
+
+def test_copilot_step_fails_when_a_read_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert run(tmp_path, "--only", "copilot")[0] == 0
+    monkeypatch.setattr(copilot, "LESSONS", tmp_path / "missing")
+    with pytest.raises(engine_link.EngineLinkError, match="engine folder not found"):
+        run(tmp_path, "--only", "copilot")
+    monkeypatch.undo()
+    monkeypatch.setattr(sample_data, "AS_OF", sample_data.AS_OF.replace(year=2027))  # every signal is now stale
+    code, lines = run(tmp_path, "--only", "copilot")
+    assert code == 1 and any("corpus checks pass: NO" in x and "exactly the planted ones: NO" in x for x in lines)
 
 
 def test_dedupe_step_alone_builds_the_warehouse_first(tmp_path: Path) -> None:
@@ -267,7 +382,7 @@ def test_audit_runs_without_the_engine(tmp_path: Path) -> None:
             f"sys.argv = ['demo', '--out', {str(tmp_path)!r}, '--accounts', '200', '--only', 'audit']; "
             "runpy.run_path('scripts/demo.py', run_name='__main__')")  # fmt: skip
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(root / p) for p in ("packages", "scripts",
-           "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability"))}  # fmt: skip
+           "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability", "builds/04_copilot_evals"))}  # fmt: skip
     done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert "demo: all steps gave the expected answer" in done.stdout

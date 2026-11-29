@@ -45,5 +45,8 @@ jobs:
         env:
           GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
         run: python -m pytest --cov --cov-report=term-missing --cov-fail-under=100
+      # Build 4's regression gate on its own line, so a red eval is visible by name (the demo below runs it too).
+      - name: Eval regression gate (golden set, accepted prompt, lesson rules, drift)
+        run: make eval PY=python
       - name: Demo runs cold and gives the expected answers
         run: make demo PY=python
