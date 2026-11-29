@@ -16,14 +16,15 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-# Every word the scorecard's templates can print (dq_checks, dedupe and the demo's audit step), and the column
-# names its checks use. A new template word must be added here, in a reviewed PR.
+# Every word the scorecard's templates can print (dq_checks, dedupe, the demo's audit step and crm_import), and
+# the column names its checks use. A new template word must be added here, in a reviewed PR.
 WORDS = """
     a account accounts all and any applied approved are at audit check checks clean columns completeness count data
     days detail duplicate duplicates empty every exactly expected extra fail failed fails feed fields found freshness
     have id if in is live may merges missing month newest no null observed of old older owner pass passes planted
     point problems projected quality rate readable referential result revenue row rows safe schema seed seen stopped
     than the threshold timestamps to unreadable valid
+    contacts crm import loaded object opportunities returned skipped some
 """
 ALLOWED = frozenset(WORDS.split())
 WORD = re.compile(r"[A-Za-z]+")
