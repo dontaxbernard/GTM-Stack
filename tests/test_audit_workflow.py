@@ -1,7 +1,10 @@
-"""The scheduled audit workflow, read as text (no YAML library): read-only, no secrets, same pinned Actions."""
+"""The scheduled audit workflow: it parses as YAML (GitHub silently ignores a file that does not), and it is
+read-only, has no secrets and uses the same pinned Actions as CI."""
 
 import re
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = (ROOT / ".github/workflows/audit.yml").read_text(encoding="utf-8")
@@ -10,6 +13,18 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 def pins(text: str) -> set[str]:
     return set(re.findall(r"uses: (\S+@[0-9a-f]{40})", text))
+
+
+def test_parses_as_yaml_with_both_triggers_and_one_job() -> None:
+    doc = yaml.safe_load(AUDIT)
+    triggers = doc[True]  # YAML 1.1 reads the bare key `on` as True
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert triggers["schedule"] == [{"cron": "17 14 * * *"}]
+    assert doc["permissions"] == {"contents": "read"} and list(doc["jobs"]) == ["audit"]
+    runs = [step["run"] for step in doc["jobs"]["audit"]["steps"] if "run" in step]
+    assert runs[0] == 'make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"'
+    assert runs[1].startswith('cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo "No scorecard:')
+    assert isinstance(yaml.safe_load(CI)[True], dict)  # the same check on the workflow that already works
 
 
 def test_runs_daily_and_by_hand() -> None:

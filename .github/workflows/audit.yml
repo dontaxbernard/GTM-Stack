@@ -29,4 +29,5 @@ jobs:
         run: make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"
       - name: Put the scorecard on the run's summary page
         if: always()
-        run: cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo "No scorecard: the audit stopped before writing it." >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo "No scorecard: the audit stopped before writing it." >> "$GITHUB_STEP_SUMMARY"
