@@ -43,7 +43,7 @@ daily audit.
 | `scripts/demo.py` | The demo: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, Build 4's eval gate, lesson checks and drift detection give the expected answers, and Build 5 routes inbound inside its latency budget |
 
 The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportunities`, `usage_daily`,
-`billing`, `engine_link`. Everything joins on `account_id`; engine campaigns join through `segment_id`.
+`billing`, `engine_link`. Builds add their own: `webhook_events` (Build 3) and `inbound_leads` (Build 5). Everything joins on `account_id`; engine campaigns join through `segment_id`.
 
 ## How this connects to the GTM Engine
 

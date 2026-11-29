@@ -1,7 +1,6 @@
 # Build 5: inbound qualification and routing
 
-Status: draft 2, revised after EGM review (summary at the end). Governed by Ponytail (DietrichGebert/ponytail at `ebd8654`, full mode): the smallest change
-that solves the problem. Every known limit is named in a code comment or listed under Known limits.
+Status: draft 3. Every known limit is named in a code comment or listed under Known limits.
 
 ## Problem
 
@@ -55,7 +54,7 @@ same key.
 
 **Stages**, oldest submission first:
 
-1. Shape: the six string fields, a known channel (`form`, `email`), and a received time with a time zone,
+1. Shape: a mapping with the six string fields, a submission id of up to 128 safe characters, a known channel (`form`, `email`), and a received time with a time zone,
    stored as UTC text. Otherwise DLQ `bad submission shape`, not stored.
 2. `submission_id` already in `inbound_leads`: `redelivered`.
 3. The hidden `website` field filled: `spam`. Address fails `email-validator` (syntax only): `invalid_email`.
@@ -74,7 +73,8 @@ same key.
 11. Slot: the first free 30-minute slot at least 15 minutes out, within 5 days (it spans a weekend), not
     already offered in this batch or saved in `inbound_leads`. Routing latency is read here.
 12. The CRM assignment; the calendar hold only if the assignment went through. Save the row with its write
-    state (and a touch for a known contact).
+    state, `crm_status`: `pending_approval`, `failed`, `assigned` (CRM has it, no hold yet) or `done` (and a
+    touch for a known contact).
 
 **Latency budget.** A `SimClock` holds simulated seconds per submission: mocks advance it by their latency
 (enrichment 0.35 s, calendar 0.15 s), a timeout by the full timeout, and Client's backoff sleeps on it.
@@ -95,7 +95,8 @@ and costs 0 s.
 | Under 0.5 s left for a calendar call | Skipped; the rep books by hand |
 | New account, or the copilot refuses | Packet marked partial, with what is known |
 | A write is refused (no person's yes) | `crm_status = pending_approval`; no hold; `retry_writes` sends it again later |
-| An approved write fails | `failed`, DLQ item with its body; `retry_writes` sends it again |
+| An approved write fails | `failed`, DLQ item with its body; `retry_writes` sends it again, and a success clears the item |
+| A saved slot has passed or been taken by retry time | `retry_writes(now=)` finds the next free one first |
 
 **Context packet.** Topic and enrichment, then three `copilot.ask` calls with the accepted prompt:
 `research` (brief), `call_prep` (touchpoints and the segment's engine lessons), and `objection` with the
@@ -147,24 +148,3 @@ negative tests, at 100% line and branch coverage.
 - Only known contacts become touches, so Build 2 can still email other contacts at that account.
 - The likely objection is the segment's most common loss reason, not what the buyer said.
 - The duplicate rule is per address, so two people at one company are two leads.
-
-## EGM review summary
-
-Three fresh reviewers (design critic, structural, implementation readiness with zoom-out) read draft 1 and the
-code; reports in [reviews/05-inbound-routing](reviews/05-inbound-routing/). Changes in draft 2:
-
-- A repeat counts only against a routed lead, within 24 hours either side; a nurtured or support request no
-  longer swallows a later demo request, and an out-of-order delivery is caught.
-- Writes: the hold waits for the CRM assignment; each lead's write state and slot are saved; `retry_writes`
-  resends unfinished writes with the same key; a failed write's DLQ item carries its body.
-- No slot is offered twice. "Not found" is treated like "unavailable" for demo and pricing requests. A lead
-  whose calendars all fail stays with its first SDR.
-- The budget cuts tries to fit the time left instead of skipping whole calls, so both timed-out leads keep a
-  slot. Routing latency is read once the rep and slot are final; `route_max` is reported.
-- Build 2's fit and timing rule and company check are now public (`fit_timing`, `valid_company`) and reused.
-  `process` is split into `_intake`, `_book`, `_write` and `_assign`.
-- Docs: the copilot answer count counts only copilot output; the headline is the bound under failure; the
-  limits above were added.
-
-Left as named limits: one writer at a time, pseudonymous hashes, no buyer text in the packet, per-address
-duplicates.

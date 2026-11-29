@@ -508,7 +508,7 @@ def _inbound(conn: Any, dlq_path: Path, *, plants: bool, known: Sequence[str],
     rep = inbound.report(first, monitor, len(dlq.list()))
     before = {t: len(warehouse.rows(conn, t)) for t in ("inbound_leads", "touches")}
     again = run(Monitor())
-    retried = inbound.retry_writes(conn, clients, dlq)
+    retried = inbound.retry_writes(conn, clients, dlq, now=sample_data.AS_OF)
     after = {t: len(warehouse.rows(conn, t)) for t in ("inbound_leads", "touches")}
     return {"sample": smp, "first": first, "again": again, "retried": retried, "report": rep, "audit": audit.records,
             "crm": crm, "corpus": corpus, "new_rows": {t: after[t] - before[t] for t in after},

@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -41,6 +42,7 @@ POLICY = guard.Policy(
 SUBMISSION_SCHEMA: dq.Schema = {"submission_id": str, "channel": str, "received_at": str, "email": str,
                                 "message": str, "website": str}  # fmt: skip
 CHANNELS = ("form", "email")
+SUBMISSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # an id, never free text (it is stored and sent to the CRM)
 SDRS = ("sdr-01", "sdr-02", "sdr-03", "sdr-04")
 TOPICS = {  # first match wins; anything else is "general"
     "support": ("log in", "login", "bug", "error", "support", "broken"),
@@ -139,7 +141,7 @@ class Lead:
     slot: str | None
     context_s: float  # received -> packet ready
     route_s: float  # received -> rep and slot final
-    crm_status: str  # "pending_approval" | "assigned" | "failed"
+    crm_status: str  # "pending_approval" | "failed" | "assigned" (CRM has it, hold not yet) | "done"
     fallbacks: tuple[str, ...]  # an outside system failed, or the budget left no time for it
     partial: tuple[str, ...]  # the packet is missing a part (a new account, or the copilot refused)
     packet: Mapping[str, Any] = field(repr=False)
@@ -325,11 +327,13 @@ def _intake(submissions: Sequence[Any], dlq: guard.DeadLetterQueue, monitor: Mon
     (by id only). An empty batch fails the seam too: a form feed that delivers nothing is usually broken."""
     valid: list[dict[str, Any]] = []
     for s in submissions:
-        ok = dq.matches_schema(s, SUBMISSION_SCHEMA) and s["channel"] in CHANNELS
+        ok = isinstance(s, Mapping) and dq.matches_schema(s, SUBMISSION_SCHEMA) and s["channel"] in CHANNELS \
+            and SUBMISSION_ID.fullmatch(s["submission_id"]) is not None
         when = _when(s["received_at"]) if ok else None
         if when is None:
             sid = s.get("submission_id") if isinstance(s, Mapping) else None
-            dlq.put({"kind": "inbound", "submission_id": sid if isinstance(sid, str) else None}, "bad submission shape")
+            sid = sid if isinstance(sid, str) and SUBMISSION_ID.fullmatch(sid) else None  # never queue free text
+            dlq.put({"kind": "inbound", "submission_id": sid}, "bad submission shape")
         else:
             valid.append(dict(s, received_at=_ts(when)))
     ok = bool(submissions) and len(valid) == len(submissions)
@@ -341,45 +345,59 @@ def _intake(submissions: Sequence[Any], dlq: guard.DeadLetterQueue, monitor: Mon
 
 def _write(client: Client, op: str, path: str, body: Mapping[str, Any], writes: dict[str, int],
            dlq: guard.DeadLetterQueue) -> str:  # fmt: skip
-    """One guarded write: `written`, `refused` (no person's yes) or `failed` (queued with its body to replay)."""
+    """One guarded write: `written`, `refused` (no person's yes) or `failed` (queued with its body). A write that
+    goes through clears its own queued failure, so the DLQ alert ends with it."""
+    item = {"kind": op, **body}
     try:
         client.call(op, "POST", path, body=body)
     except guard.GuardRefused:
         outcome = "refused"
     except CallFailed:
-        dlq.put({"kind": op, **body}, f"{op} failed")
+        dlq.put(item, f"{op} failed")
         outcome = "failed"
     else:
         outcome = "written"
+        for item_id in [k for k, v in dlq.list().items() if v["item"] == item]:
+            dlq.replay(item_id, lambda _: None)
     writes[outcome] += 1
     return outcome
 
 
 def _assign(clients: Mapping[str, Client], row: Mapping[str, Any], writes: dict[str, int],
             dlq: guard.DeadLetterQueue) -> str:  # fmt: skip
-    """The CRM assignment, then the calendar hold only once the CRM has the lead (no hold for a lead it lacks).
-    The bodies come from the saved row, so a retry sends the same idempotency key."""
-    sid, rep = row["submission_id"], row["owner_id"]
-    body = {"submission_id": sid, "owner_id": rep, "route": row["route"]}
-    status = {"written": "assigned", "refused": "pending_approval", "failed": "failed"}[
-        _write(clients["crm"], "assign_lead", "/v1/leads", body, writes, dlq)]  # fmt: skip
+    """The CRM assignment (unless the CRM already has it), then the calendar hold only once it does. The bodies
+    come from the saved row, so a retry sends the same idempotency key. Returns the lead's new write state."""
+    sid, rep, status = row["submission_id"], row["owner_id"], row["crm_status"]
+    if status != "assigned":
+        body = {"submission_id": sid, "owner_id": rep, "route": row["route"]}
+        status = {"written": "assigned", "refused": "pending_approval", "failed": "failed"}[
+            _write(clients["crm"], "assign_lead", "/v1/leads", body, writes, dlq)]  # fmt: skip
     if status == "assigned" and row["slot"]:
-        _write(clients["calendar"], "hold_slot", f"/v1/calendars/{rep}/holds", {"submission_id": sid,
-               "slot": row["slot"]}, writes, dlq)  # fmt: skip
-    return status
+        body = {"submission_id": sid, "slot": row["slot"]}
+        held = _write(clients["calendar"], "hold_slot", f"/v1/calendars/{rep}/holds", body, writes, dlq)
+        return "done" if held == "written" else "assigned"
+    return "done" if status == "assigned" else status
 
 
-def retry_writes(conn: sqlite3.Connection, clients: Mapping[str, Client], dlq: guard.DeadLetterQueue) -> dict[str, int]:
-    """Send again every routed lead's writes that have not gone through: after a person's yes, or once the CRM is
-    back. Same bodies, same idempotency keys, so a write the CRM already applied is applied once."""
+def retry_writes(conn: sqlite3.Connection, clients: Mapping[str, Client], dlq: guard.DeadLetterQueue, *,
+                 now: datetime) -> dict[str, int]:  # fmt: skip
+    """Send again every routed lead's unfinished writes (assignment or hold): after a person's yes, or once a
+    system is back. Before a hold, the saved slot is checked again: one now past or taken is replaced by the
+    rep's next free slot, or dropped (the rep books by hand)."""
     writes = {"written": 0, "refused": 0, "failed": 0}
-    rows = conn.execute("SELECT * FROM inbound_leads WHERE outcome = 'routed' AND crm_status != 'assigned' "
-                        "ORDER BY received_at, submission_id").fetchall()  # fmt: skip
+    rows = [dict(r) for r in conn.execute("SELECT * FROM inbound_leads WHERE outcome = 'routed' AND crm_status != "
+                                          "'done' ORDER BY received_at, submission_id")]  # fmt: skip
+    taken = {(r["owner_id"], r["slot"]) for r in warehouse.rows(conn, "inbound_leads") if r["slot"]}
     for row in rows:
-        status = _assign(clients, dict(row), writes, dlq)
+        if row["slot"]:
+            mine = (row["owner_id"], row["slot"])
+            start = max(now, datetime.fromisoformat(row["slot"]) - MIN_LEAD)
+            row["slot"] = _first_slot(clients["calendar"], row["owner_id"], start, taken - {mine})
+            taken = (taken - {mine}) | ({(row["owner_id"], row["slot"])} if row["slot"] else set())
+        row["crm_status"] = _assign(clients, row, writes, dlq)
         with conn:
-            conn.execute("UPDATE inbound_leads SET crm_status = ? WHERE submission_id = ?",
-                         (status, row["submission_id"]))  # fmt: skip
+            conn.execute("UPDATE inbound_leads SET crm_status = ?, slot = ? WHERE submission_id = ?",
+                         (row["crm_status"], row["slot"], row["submission_id"]))  # fmt: skip
     return writes
 
 

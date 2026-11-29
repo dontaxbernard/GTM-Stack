@@ -16,6 +16,7 @@ import warehouse
 from gtm_guard.client import Monitor, Request, Response
 
 AT = "2026-11-27T10:00:00Z"  # a Friday, inside working hours
+NOW = datetime.fromisoformat(AT)
 
 
 @pytest.fixture
@@ -140,7 +141,8 @@ def test_calendar_offers_free_working_hour_slots_and_takes_holds() -> None:
 
 
 @pytest.mark.parametrize("bad", [
-    "not a mapping", {"submission_id": "x"}, sub(extra="field"), sub(channel="fax"), sub(received_at="yesterday"),
+    "not a mapping", None, 5, ["submission_id"], sub(submission_id="x@y.test"), sub(submission_id=""),
+    sub(submission_id="a" * 129), {"submission_id": "x"}, sub(extra="field"), sub(channel="fax"), sub(received_at="yesterday"),
     sub(received_at="2026-11-27T10:00:00"), sub(website=True), sub(submission_id=7),
 ])  # fmt: skip
 def test_malformed_submissions_go_to_the_queue_and_are_never_stored(conn: sqlite3.Connection, tmp_path: Path,
@@ -315,6 +317,10 @@ def test_all_calendars_down_leaves_the_booking_to_the_rep(conn: sqlite3.Connecti
     assert sdr.fallbacks[-1] == "no slot found: the rep books by hand" and len(sdr.fallbacks) == len(inbound.SDRS)
     assert sdr.route_s == pytest.approx(1.75)  # later tries are cut to one each to stay inside the budget
     assert sdr.owner_id == inbound.sdr_for(sample_data.email_hash(email))  # stays with its own SDR
+    approved = inbound.inbound_clients(run.clock, inbound.Outages(), audit=run.audit, monitor=run.monitor,
+                                       crm=run.crm, approve=lambda a: True)  # fmt: skip
+    assert inbound.retry_writes(conn, approved, run.dlq, now=NOW) == {"written": 2, "refused": 0, "failed": 0}
+    assert run.row("a")["crm_status"] == run.row("b")["crm_status"] == "done"  # no slot: nothing to hold
 
 
 def test_with_no_budget_every_sdr_calendar_is_tried(conn: sqlite3.Connection, tmp_path: Path) -> None:
@@ -339,7 +345,7 @@ def test_without_a_persons_yes_no_write_reaches_the_crm_or_calendar(conn: sqlite
     writes = [r for r in run.audit.records if r["method"] == "POST"]
     assert [(r["operation"], r["decision"], r["rule_id"]) for r in writes] == [("assign_lead", "deny", "GG6")]
     assert result.leads[0].crm_status == "pending_approval"  # no hold for a lead the CRM does not have
-    assert inbound.retry_writes(conn, run.clients, run.dlq) == {"written": 0, "refused": 1, "failed": 0}
+    assert inbound.retry_writes(conn, run.clients, run.dlq, now=NOW) == {"written": 0, "refused": 1, "failed": 0}
 
 
 def test_approved_writes_carry_the_same_idempotency_key_on_every_run(tmp_path: Path) -> None:
@@ -371,9 +377,9 @@ def test_a_failed_assignment_is_queued_with_its_body_and_retried_once_back(conn:
     assert item == {"item": {"kind": "assign_lead", "submission_id": "s1", "owner_id": lead.owner_id,
                              "route": "sdr"}, "reason": "assign_lead failed"}  # fmt: skip
     run.clients["crm"].transport = real
-    assert inbound.retry_writes(conn, run.clients, run.dlq) == {"written": 2, "refused": 0, "failed": 0}
-    assert run.row("s1")["crm_status"] == "assigned"
-    assert inbound.retry_writes(conn, run.clients, run.dlq) == {"written": 0, "refused": 0, "failed": 0}
+    assert inbound.retry_writes(conn, run.clients, run.dlq, now=NOW) == {"written": 2, "refused": 0, "failed": 0}
+    assert run.row("s1")["crm_status"] == "done" and not run.dlq.list()  # the queued failure is cleared
+    assert inbound.retry_writes(conn, run.clients, run.dlq, now=NOW) == {"written": 0, "refused": 0, "failed": 0}
 
 
 def test_a_hold_is_only_sent_after_the_crm_has_the_lead(conn: sqlite3.Connection, tmp_path: Path) -> None:
@@ -505,3 +511,34 @@ def test_no_slot_is_offered_twice_within_or_across_batches(conn: sqlite3.Connect
     later = run([sub("b", email=f"q@{acc['domain']}")]).leads
     slots = [lead.slot for lead in (*first, *later)]
     assert None not in slots and len(set(slots)) == 4 and {lead.owner_id for lead in first} == {acc["owner_id"]}
+
+
+def test_a_refused_hold_after_an_assignment_is_retried_on_its_own(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    run = Run(conn, tmp_path, approve=lambda a: a.operation == "assign_lead")
+    [lead] = run([sub()]).leads
+    assert lead.crm_status == "assigned" and run.row("s1")["slot"] == lead.slot
+    run.clients = inbound.inbound_clients(run.clock, inbound.Outages(), audit=run.audit, monitor=run.monitor,
+                                          crm=run.crm, approve=lambda a: True)  # fmt: skip
+    assert inbound.retry_writes(conn, run.clients, run.dlq, now=NOW) == {"written": 1, "refused": 0, "failed": 0}
+    assert run.row("s1")["crm_status"] == "done" and len(run.crm.received) == 1  # the CRM is not sent it again
+
+
+def test_a_retry_replaces_a_slot_that_is_past_and_drops_one_with_no_free_time(conn: sqlite3.Connection,
+                                                                             tmp_path: Path) -> None:  # fmt: skip
+    run = Run(conn, tmp_path)
+    [lead] = run([sub()]).leads
+    assert lead.slot is not None
+    later = datetime.fromisoformat(lead.slot) + timedelta(days=1)
+    run.clients = inbound.inbound_clients(run.clock, inbound.Outages(), audit=run.audit, monitor=run.monitor,
+                                          crm=run.crm, approve=lambda a: True)  # fmt: skip
+    inbound.retry_writes(conn, run.clients, run.dlq, now=later)
+    fresh = run.row("s1")["slot"]
+    assert fresh is not None and fresh >= (later + inbound.MIN_LEAD).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert run.row("s1")["crm_status"] == "done"
+    run2 = Run(conn, tmp_path, inbound.Outages(calendars_down=frozenset(inbound.SDRS)))
+    assert run2([sub("s2", email=f"z@{qualifying_new_domain()}")]).leads[0].slot is None
+    with conn:
+        conn.execute("UPDATE inbound_leads SET slot = ? WHERE submission_id = 's2'", (lead.slot,))
+    inbound.retry_writes(conn, inbound.inbound_clients(run2.clock, inbound.Outages(calendars_down=frozenset(
+        inbound.SDRS)), audit=run2.audit, monitor=run2.monitor, crm=run2.crm, approve=lambda a: True), run2.dlq, now=NOW)
+    assert run.row("s2")["slot"] is None and run.row("s2")["crm_status"] == "done"  # the rep books by hand
