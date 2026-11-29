@@ -27,6 +27,12 @@ make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ on
 It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
 
+## Connect your own enrichment
+
+Connect Clay, Apollo, People Data Labs or ZoomInfo with your own account. Keys stay in your environment: only a
+reference such as `env:GTM_ACME_APOLLO_KEY` is saved. Connect, test, turn on and disconnect are all
+`make integrations ARGS="..."` commands; see [docs/integrations.md](docs/integrations.md).
+
 ## Run on sample data
 
 ```

@@ -9,6 +9,7 @@ Rules, checked in order:
   GG3  the operation is neither a declared read nor a declared write      -> deny
   GG7  the policy declares targets, and the URL is not this operation's   -> deny
   GG4  a declared read sent with a method that can change data            -> deny
+  GG8  a declared read the API only takes as POST (search, free/busy)     -> allow
   GG5  a declared read                                                    -> allow
   GG6  a declared write                                                   -> ask a person
   GG0  anything goes wrong inside the guard                               -> deny
@@ -59,6 +60,8 @@ class Policy:
     writes: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # "system.operation" -> URL prefix. When any is declared, every call must match its operation's own.
     targets: Mapping[str, str] = field(default_factory=dict)
+    # Reads (each also in `reads`) that the outside API only accepts as POST, such as a search or free/busy query.
+    post_reads: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,8 @@ def _decide(action: Action, policy: Policy) -> GuardDecision:
         if prefix is None or not _on_target(action.target, prefix):
             return GuardDecision(Decision.DENY, "GG7", f"target not declared for {action.operation}")
     if action.operation in reads:
+        if action.method.upper() == "POST" and action.operation in policy.post_reads.get(action.system, ()):
+            return GuardDecision(Decision.ALLOW, "GG8", "declared read the API takes as POST")
         if action.method.upper() not in SAFE_METHODS:
             return GuardDecision(Decision.DENY, "GG4", f"read {action.operation} sent as {action.method.upper()}")
         return GuardDecision(Decision.ALLOW, "GG5", "declared read")
