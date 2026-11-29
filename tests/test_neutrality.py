@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from gtm_guard.vendor_gate import load_banned
+from gtm_guard.vendor_gate import load_banned, status
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -68,6 +68,9 @@ def test_no_tracked_path_or_file_names_a_banned_vendor() -> None:
         if os.environ.get("CI"):
             pytest.fail("the vendor-name gate has no digests: set the GTM_BANNED_DIGESTS secret for CI")
         pytest.skip("no banned digests configured locally (GTM_BANNED_DIGESTS or ~/.config/gtm/banned-digests)")
+    if status(BANNED) == "placeholder":
+        # Shown as a skip, never a pass: a placeholder digest matches nothing real.
+        pytest.skip("vendor-name gate not yet configured: placeholder digest only, so this checks nothing real")
     offenders: list[str] = []
     for path in tracked_files():
         rel = path.relative_to(REPO).as_posix()

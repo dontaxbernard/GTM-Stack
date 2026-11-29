@@ -12,7 +12,7 @@ evaluated, and how inbound closes the loop. Everything runs on generated sample 
 ```
 make setup ENGINE_SRC=../gtm-platform   # venv, hash-checked pins, the engine at its pinned commit
 make demo                               # end to end on sample data; exits 1 if any step is wrong
-make test                               # ruff, mypy strict, Bandit, pip-audit, pytest with 100% line + branch coverage
+make test                               # ruff, mypy strict, Bandit, pip-audit (needs network), pytest, 100% coverage
 make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
 make eval                               # eval gate + drift on the golden set only
 ```
@@ -21,9 +21,13 @@ Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `70
 access to the engine repo.
 
 Vendor-name gate: not yet configured. The `GTM_BANNED_DIGESTS` secret holds a placeholder until an email vendor
-is onboarded, so every run is mock, and `GTM_SENDING_MODE=live` refuses to start until a real digest replaces it. The demo writes everything to `out/` (not committed), including
-`out/scorecard.html`, the data-quality scorecard (also as `.json` and `.md`). See
-[Build 1's README](builds/01_revenue_data/README.md) for the metric and the daily audit.
+is onboarded, so every run is mock, and `GTM_SENDING_MODE=live` refuses to start until a real digest replaces it.
+Live mode is only that claim for now: no code sends anything yet. pip-audit checks `requirements.txt` only, not
+the engine, which is installed from git.
+
+The demo writes everything to `out/` (not committed), including `out/scorecard.html`, the data-quality scorecard
+(also as `.json` and `.md`). See [Build 1's README](builds/01_revenue_data/README.md) for the metric and the
+daily audit.
 
 ## What's here
 

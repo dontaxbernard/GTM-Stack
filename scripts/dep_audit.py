@@ -17,7 +17,11 @@ from importlib import metadata
 from pathlib import Path
 
 PIP_AUDIT_VERSION = "2.10.1"
-# shortcut: the PyPI advisory feed is live, so a new disclosure can turn a rerun red; that is the daily audit's job.
+# shortcut: PyPI's feed can miss advisories OSV has, and OSV is blocked only by the cloud dev proxy; switch to "osv"
+# once that proxy allows api.osv.dev. The feed is live, so a new disclosure can turn any PR red until it is triaged.
+# shortcut: audits requirements.txt only, not the engine (installed from git with --no-deps, no PyPI advisories);
+# audit the engine's own requirements when its constraint file is reachable here.
+# shortcut: needs network, so `make lint`/`make test` fail offline; split it out if offline runs are ever needed.
 SERVICE = "pypi"
 MAX_ALLOW = timedelta(days=90)
 ROOT = Path(__file__).resolve().parent.parent

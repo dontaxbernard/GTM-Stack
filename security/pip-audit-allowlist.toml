@@ -1,5 +1,6 @@
 # Advisories `make lint` (scripts/dep_audit.py) lets through after a person triaged them as false positives.
 # One block per advisory, all three fields required; an entry past its expiry (at most 90 days out) fails the audit.
+# shortcut: on that date every open PR goes red too, by design; re-triage a day or two before an entry expires.
 #
 # [[ignore]]
 # id = "GHSA-xxxx-xxxx-xxxx"

@@ -18,6 +18,9 @@ from pathlib import Path
 PLACEHOLDER = "d73961cb9e817517dafc14e424b8823f0eeae0d22204a4543894dd536242a825"
 DIGEST_RE = re.compile(r"^([0-9a-f]{64}):([1-9][0-9]?)$")
 MODES = ("mock", "live")
+# shortcut: only scripts/demo.py calls require_ready, because nothing sends yet; Build 4's sender must call it too.
+# shortcut: any well-formed digest other than the placeholder counts as configured (it cannot be checked against a
+# name the repo never holds); the neutrality test in CI is what proves the digest matches nothing in the repo.
 
 
 class VendorNotConfigured(RuntimeError):
