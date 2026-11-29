@@ -13,7 +13,8 @@ CREATE TABLE inbound_leads (
     owner_id TEXT,
     route TEXT,
     slot TEXT,
-    -- For a routed lead: pending_approval (no person's yes yet), assigned, or failed. Not assigned is retried.
+    -- For a routed lead: pending_approval (no person's yes yet), failed, assigned (CRM has it, no hold yet) or
+    -- done. Anything not done is retried.
     crm_status TEXT,
     duplicate_of TEXT REFERENCES inbound_leads (submission_id)
 );
