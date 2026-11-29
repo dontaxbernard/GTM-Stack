@@ -9,15 +9,16 @@ import make_engine_fixtures
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = "70bbce4a77d581c7eab062dc0efa61f45f351677"
+PIN = "8fc6f40c121d7807ae898aa724de9aa790b7e1eb"
 
 
 def test_every_copy_of_the_engine_pin_agrees() -> None:
-    # The pin lives in four places; a bump that misses one would test one engine and ship another.
+    # The pin lives in five places; a bump that misses one would test one engine and ship another.
     make = re.findall(r"^ENGINE_COMMIT := ([0-9a-f]{40})$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.M)
     ci = re.findall(r"ref: ([0-9a-f]{40})", (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     readme = re.findall(r"at commit `([0-9a-f]{7})`", (ROOT / "README.md").read_text(encoding="utf-8"))
-    assert make == [PIN] and ci == [PIN] and readme == [PIN[:7], PIN[:7]]
+    portfolio = re.findall(r"pinned commit, `([0-9a-f]{7})`", (ROOT / "PORTFOLIO.md").read_text(encoding="utf-8"))
+    assert make == [PIN] and ci == [PIN] and readme == [PIN[:7], PIN[:7]] and portfolio == [PIN[:7]]
 
 
 class Dist:

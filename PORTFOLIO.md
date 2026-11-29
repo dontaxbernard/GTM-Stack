@@ -8,13 +8,14 @@ evaluation and inbound routing. Short on time? Start with [Review this in 10 min
 
 [gtm-platform](https://github.com/dontaxbernard/gtm-platform) (private; access on request) decides what to
 test in outbound email and whether it won, then turns results into lessons that carry across companies.
-This repo installs it at one pinned commit, `70bbce4`.
+This repo installs it at one pinned commit, `8fc6f40`.
 
 - Sealed, pre-registered tests: a plan edited after it was sealed is refused. Minimums of 300/500/1,000
   emails delivered per variant for low/medium/high confidence (80/90/95% chance to beat the control).
 - Lessons are promoted at 2+ companies for a segment lesson, 3+ for a universal one.
 - A fail-closed guard with 14 rules: anything not explicitly allowed is refused.
-- 1,170 tests; 100% line + branch coverage on the engine package; ~230 stress-test scenarios across two trials.
+- 1,242+ tests (1,242 at engine PR 25; PRs 26-32 add more); 100% line + branch coverage on the engine package;
+  ~230 stress-test scenarios across two trials.
 - A live read-only run against a real sending tool: no files saved, no key exposed.
 - No AI model calls: promotion and the weekly loop are deterministic.
 
