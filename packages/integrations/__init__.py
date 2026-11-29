@@ -80,6 +80,7 @@ class Provider:
     oauth: OAuth | None = None  # needs client_id, client_secret and refresh_token; headers get "access_token"
     check_settings: Callable[[Mapping[str, str]], None] | None = None  # raises IntegrationError on bad settings
     timeout: float = 10.0  # seconds per call; a model writing an answer needs longer
+    base_for: Callable[[Mapping[str, str]], str] | None = None  # the API address from settings (Mailgun's region)
 
     def policy(self, base_url: str | None = None) -> guard.Policy:
         base = (base_url or self.base_url).rstrip("/")
@@ -272,6 +273,8 @@ def access_token(c: Connection, oauth: OAuth, values: Mapping[str, str], *, tran
 
 
 def base_url(c: Connection) -> str:
+    if c.provider.base_for is not None:
+        return c.provider.base_for(c.settings)
     return c.settings.get("base_url", c.provider.base_url) if c.provider.custom_endpoint else c.provider.base_url
 
 
@@ -331,6 +334,7 @@ def disconnect(conn: sqlite3.Connection, tenant: str, name: str) -> None:
         conn.execute("DELETE FROM enrichment_cache WHERE tenant = ? AND provider = ?", (tenant, name))
         conn.execute("DELETE FROM llm_evals WHERE tenant = ? AND provider = ?", (tenant, name))
         conn.execute("DELETE FROM llm_usage WHERE tenant = ? AND provider = ?", (tenant, name))
+        # The send log and do-not-email list stay: they are the business's record of consent and opt-outs.
         conn.execute("DELETE FROM integrations WHERE tenant = ? AND provider = ?", (tenant, name))
         _event(conn, tenant, name, "disconnected", "references, cached answers and eval results deleted")
 

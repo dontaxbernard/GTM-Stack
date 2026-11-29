@@ -6,6 +6,9 @@
     enable PROVIDER | disable PROVIDER               turn on (needs a passing test) or off
     disconnect PROVIDER                              offboarding: off, references, cached answers and evals deleted
     evaluate PROVIDER                                an AI model: run the copilot's golden set (needed to turn it on)
+    email-test                                       draft mode only: one test draft to the sender's own mailbox
+    suppress EMAIL                                   add an address to the do-not-email list (kept as a hash)
+    sends                                            every email handled, by message id (recipients as hashes)
     enrich DOMAIN ...                                look companies up through the enabled providers, in order
     events                                           what happened, in order
 
@@ -21,6 +24,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +33,7 @@ import integrations as ig
 import warehouse
 from gtm_guard.client import Monitor, Transport, UrllibTransport
 from integrations import calendar as _calendar  # noqa: F401 (registers the calendar providers)
-from integrations import enrichment, llm
+from integrations import enrichment, llm, mail
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,7 +49,7 @@ def _pairs(values: Sequence[str], what: str) -> dict[str, str]:
 
 
 def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping[str, str] | None = None,
-        say: Callable[[str], None] = print) -> int:  # fmt: skip
+        say: Callable[[str], None] = print, ask: Callable[[str], str] = input) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(prog="connect")
     ap.add_argument("--db", default=str(ROOT / "out" / "warehouse.db"))
     ap.add_argument("--tenant", default="default")
@@ -60,6 +64,9 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     for name in ("test", "evaluate", "enable", "disable", "disconnect"):
         sub.add_parser(name).add_argument("provider")
     sub.add_parser("enrich").add_argument("domains", nargs="+")
+    sub.add_parser("suppress").add_argument("address")
+    sub.add_parser("sends")
+    sub.add_parser("email-test")
     args = ap.parse_args(argv)
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     conn = warehouse.connect(args.db)
@@ -67,6 +74,8 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     transport = transport or UrllibTransport()
     audit, monitor = guard.ListAudit(), Monitor()
     try:
+        if args.cmd == "email-test":
+            return _email_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
         return _step(args, conn, transport, audit, monitor, env, say)
     except ig.IntegrationError as err:
         say(f"refused: {err}")
@@ -99,6 +108,15 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
         ok, detail = ig.test(conn, t, args.provider, transport=transport, audit=audit, monitor=monitor, env=env)
         say(("passed: " if ok else "failed: ") + detail)
         return 0 if ok else 1
+    if args.cmd == "suppress":
+        mail.suppress(conn, t, args.address)
+        say("added to the do-not-email list")
+        return 0
+    if args.cmd == "sends":
+        for row in mail.sends(conn, t):
+            say(f"{row['at']}  {row['message_id']:<24} {row['provider']:<12} {row['mode']:<8} {row['status']} "
+                f"{row['detail'] or ''}".rstrip())
+        return 0
     if args.cmd == "evaluate":
         ok, detail = llm.evaluate(conn, t, args.provider, transport=transport, audit=audit, monitor=monitor, env=env)
         say(("passed: " if ok else "failed: ") + detail + (f". Next: enable {args.provider}." if ok else ""))
@@ -124,6 +142,32 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
             say(f"{domain}: {json.dumps(enricher.company(domain), sort_keys=True)}")
         except enrichment.Unavailable:
             say(f"{domain}: every provider failed; try again later")
+    return 0
+
+
+def _email_test(t: str, conn: Any, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
+                env: Mapping[str, str] | None, say: Callable[[str], None],
+                ask: Callable[[str], str]) -> int:  # fmt: skip
+    """The first real call to a mail provider: one draft, addressed to the sender itself, after a yes typed here."""
+    mailer = mail.Mailer(conn, t, lambda c, **kw: ig.client(c, transport=transport, audit=audit, monitor=monitor,
+                                                            env=env, **kw))  # fmt: skip
+    if mailer.mode != "draft":
+        say(f"refused: email-test only makes a draft; {mailer.connection.provider.name} is in {mailer.mode} mode")
+        return 1
+    sender = mailer.connection.settings["from"]
+
+    def approve(action: guard.Action) -> bool:
+        say(mailer.pending)
+        return ask(f"Put this draft in the Drafts folder of {sender}? Type yes: ").strip().lower() in ("y", "yes")
+
+    mailer.approve = approve
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    out = mailer.send(mail.Message(f"email-test.{stamp}", sender, "GTM Stack test draft",
+                                   "This draft checks that GTM Stack can reach this mailbox. Delete it any time."))
+    if out.status != "drafted":
+        say(f"not sent: {out.detail}")
+        return 1
+    say(f"drafted: {out.detail}. Check the Drafts folder of {sender}.")
     return 0
 
 

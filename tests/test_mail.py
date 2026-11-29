@@ -1,0 +1,418 @@
+import base64
+import email
+import json
+import sqlite3
+from collections.abc import Iterator
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import connect as cli
+import gtm_guard as guard
+import integrations as ig
+import outbound
+import pytest
+import warehouse
+from gtm_guard.client import Client, Monitor, Request, Response
+from integrations import mail
+
+ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value"}
+OAUTH = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_SECRET", "refresh_token": "env:GTM_ACME_REFRESH"}
+KEY = {"api_key": "env:GTM_ACME_KEY"}
+FOOT = {"unsubscribe": "optout@acme.com", "postal_address": "1 Main St, Springfield, IL 62701"}
+LIVE = {"mode": "live", **FOOT}
+DRAFT = {"mode": "draft", **FOOT}
+BASE = {"gmail": {"from": "sdr@acme.com"}, "outlook_mail": {"from": "sdr@acme.com", "directory_id": "dir-1"},
+        "sendgrid": {"from": "sdr@acme.com"}, "mailgun": {"from": "sdr@acme.com", "domain": "mg.acme.com"}}  # fmt: skip
+REFS = {"gmail": OAUTH, "outlook_mail": OAUTH, "sendgrid": KEY, "mailgun": KEY}
+MSG = mail.Message("acc-1.con-1.0", "Prospect@Example.com", "Quick idea for Alder", "Hi Ana,\nShort note.")
+
+
+class Fake:
+    def __init__(self, routes: dict[str, tuple[int, Any]] | None = None) -> None:
+        self.routes = {
+            "/token": (200, {"access_token": "at"}), "/dir-1/oauth2/v2.0/token": (200, {"access_token": "at"}),
+            "/gmail/v1/users/me/profile": (200, {"emailAddress": "SDR@acme.com"}),
+            "/gmail/v1/users/me/messages/send": (200, {"id": "g-1"}), "/gmail/v1/users/me/drafts": (200, {"id": "d-1"}),
+            "/v1.0/me": (200, {"mail": "sdr@acme.com", "userPrincipalName": "sdr@acme.com"}),
+            "/v1.0/me/sendMail": (202, b""), "/v1.0/me/messages": (201, {"id": "o-1"}),
+            "/v3/scopes": (200, {"scopes": ["mail.send"]}), "/v3/mail/send": (202, b""),
+            "/v3/domains/mg.acme.com": (200, {"domain": {"state": "active"}}),
+            "/v3/mg.acme.com/messages": (200, {"id": "<m-1@mg.acme.com>"}), **(routes or {})}  # fmt: skip
+        self.sent: list[Request] = []
+
+    def send(self, request: Request, timeout: float) -> Response:
+        self.sent.append(request)
+        status, body = self.routes.get(urlsplit(request.url).path, (404, None))
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        headers = {"X-Message-Id": "sg-1"} if request.url.endswith("/v3/mail/send") else {}
+        return Response(status, headers, raw)
+
+    def writes(self) -> list[Request]:
+        return [r for r in self.sent if r.method == "POST" and not r.url.endswith("token")]
+
+
+@pytest.fixture
+def conn() -> Iterator[sqlite3.Connection]:
+    c = warehouse.connect(":memory:")
+    warehouse.migrate(c)
+    yield c
+    c.close()
+
+
+def on(conn: sqlite3.Connection, name: str, fake: Fake | None = None, /, **settings: str) -> None:
+    ig.connect(conn, "acme", name, REFS[name], settings={**BASE[name], **settings})
+    ok, detail = ig.test(conn, "acme", name, transport=fake or Fake(), audit=guard.ListAudit(), monitor=Monitor(),
+                         env=ENV, sleep=lambda s: None)  # fmt: skip
+    assert ok, detail
+    ig.enable(conn, "acme", name)
+
+
+def mailer(conn: sqlite3.Connection, fake: Fake, *, yes: bool = True) -> mail.Mailer:
+    def client(c: ig.Connection, **kw: Any) -> Client:
+        return ig.client(c, transport=fake, audit=guard.ListAudit(), monitor=Monitor(), env=ENV,
+                         sleep=lambda s: None, **kw)  # fmt: skip
+
+    return mail.Mailer(conn, "acme", client, approve=(lambda a: True) if yes else None)
+
+
+# --- connect and test -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, settings, reason", [
+    ("gmail", {"from": "not-an-address"}, "from must be"),
+    ("gmail", {"from": "a@acme.com", "mode": "loud"}, "mode must be"),
+    ("sendgrid", {"from": "a@acme.com", "mode": "draft"}, "preview, live"),
+    ("gmail", {"from": "a@acme.com", "mode": "live", "postal_address": "1 Main St, Springfield"}, "unsubscribe"),
+    ("gmail", {"from": "a@acme.com", "mode": "live", "unsubscribe": "o@acme.com"}, "postal_address"),
+    ("gmail", {"from": "a@acme.com", "from_name": "Ana\r\nBcc: x@y.com"}, "one line"),
+    ("mailgun", {"from": "a@acme.com", "domain": "bad domain"}, "sending domain"),
+    ("mailgun", {"from": "a@acme.com", "domain": "mg.acme.com", "region": "asia"}, "us or eu"),
+])  # fmt: skip
+def test_bad_settings_are_refused(conn: sqlite3.Connection, name: str, settings: dict[str, str], reason: str) -> None:
+    with pytest.raises(ig.IntegrationError, match=reason):
+        ig.connect(conn, "acme", name, REFS[name], settings=settings)
+
+
+@pytest.mark.parametrize("name", list(BASE))
+def test_each_provider_passes_a_read_only_test(conn: sqlite3.Connection, name: str) -> None:
+    fake = Fake()
+    on(conn, name, fake)
+    assert not fake.writes()  # the test sends no email and makes no draft
+
+
+@pytest.mark.parametrize("name, route, reason", [
+    ("gmail", ("/gmail/v1/users/me/profile", (200, {"emailAddress": "other@acme.com"})), "not the from address"),
+    ("outlook_mail", ("/v1.0/me", (200, [])), "not the from address"),
+    ("sendgrid", ("/v3/scopes", (200, {"scopes": ["stats.read"]})), "Mail Send permission"),
+    ("mailgun", ("/v3/domains/mg.acme.com", (200, {"domain": {"state": "unverified"}})), "not verified"),
+    ("mailgun", ("/v3/domains/mg.acme.com", (200, [])), "not verified"),
+])  # fmt: skip
+def test_a_test_fails_when_the_account_cannot_send_as_from(conn: sqlite3.Connection, name: str,
+                                                          route: tuple[str, Any], reason: str) -> None:  # fmt: skip
+    ig.connect(conn, "acme", name, REFS[name], settings=BASE[name])
+    ok, detail = ig.test(conn, "acme", name, transport=Fake(dict([route])), audit=guard.ListAudit(),
+                         monitor=Monitor(), env=ENV, sleep=lambda s: None)  # fmt: skip
+    assert not ok and reason in detail
+
+
+def test_mailgun_from_must_be_on_the_domain_and_eu_uses_the_eu_api(conn: sqlite3.Connection) -> None:
+    ig.connect(conn, "acme", "mailgun", KEY, settings={"from": "a@other.com", "domain": "mg.acme.com"})
+    ok, detail = ig.test(conn, "acme", "mailgun", transport=Fake(), audit=guard.ListAudit(), monitor=Monitor(),
+                         env=ENV)  # fmt: skip
+    assert not ok and "sending domain" in detail
+    c = ig.connect(conn, "acme", "mailgun", KEY, settings={**BASE["mailgun"], "region": "eu"})
+    assert ig.base_url(c) == "https://api.eu.mailgun.net"
+
+
+def test_one_email_provider_at_a_time(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail")
+    ig.connect(conn, "acme", "sendgrid", KEY, settings=BASE["sendgrid"])
+    ig.test(conn, "acme", "sendgrid", transport=Fake(), audit=guard.ListAudit(), monitor=Monitor(), env=ENV)
+    with pytest.raises(ig.IntegrationError, match="turn off gmail first"):
+        ig.enable(conn, "acme", "sendgrid")
+
+
+# --- preview (the default) ----------------------------------------------------------------------------------------
+
+
+def test_preview_is_the_default_and_sends_nothing(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail")
+    fake = Fake()
+    m = mailer(conn, fake)
+    assert m.mode == "preview"
+    assert m.send(MSG).status == "previewed" and not fake.sent
+    (row,) = mail.sends(conn, "acme")
+    assert (row["mode"], row["status"]) == ("preview", "previewed")
+    stored = json.dumps([dict(r) for r in conn.execute("SELECT * FROM email_sends")])
+    assert "example.com" not in stored.lower() and mail.email_hash(" prospect@example.com") in stored
+
+
+# --- checks before every message -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("message, reason", [
+    (mail.Message("bad id!", "a@b.com", "s", "b"), "bad message id"),
+    (mail.Message("m1", "a@b.com\r\nBcc: c@d.com", "s", "b"), "bad recipient"),
+    (mail.Message("m1", "a@b.com", "Hi\r\nBcc: c@d.com", "b"), "subject"),
+    (mail.Message("m1", "a@b.com", "s", " "), "body"),
+])  # fmt: skip
+def test_malformed_messages_are_skipped(conn: sqlite3.Connection, message: mail.Message, reason: str) -> None:
+    on(conn, "gmail")
+    out = mailer(conn, Fake()).send(message)
+    assert out.status == "skipped" and reason in out.detail
+
+
+def test_suppressed_recipients_are_never_sent(conn: sqlite3.Connection) -> None:
+    on(conn, "sendgrid", mode="live", **{k: v for k, v in LIVE.items() if k != "mode"})
+    mail.suppress(conn, "acme", "prospect@example.com")
+    mail.suppress(conn, "acme", "PROSPECT@example.com", "bounced")  # idempotent
+    fake = Fake()
+    assert mailer(conn, fake).send(MSG).detail == "the recipient is on the do-not-email list" and not fake.sent
+    with pytest.raises(mail.MailError):
+        mail.suppress(conn, "acme", "nope")
+
+
+# --- draft and live -------------------------------------------------------------------------------------------
+
+
+def test_gmail_draft_lands_in_drafts_with_the_message(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **DRAFT)
+    fake = Fake()
+    out = mailer(conn, fake).send(MSG)
+    assert (out.status, out.detail) == ("drafted", "d-1")
+    (req,) = fake.writes()
+    assert req.url.endswith("/drafts")
+    raw = json.loads(req.body or b"{}")["message"]["raw"]
+    parsed = email.message_from_bytes(base64.urlsafe_b64decode(raw))
+    assert parsed["To"] == MSG.to and parsed["From"] == "sdr@acme.com" and parsed["List-Unsubscribe"]
+    assert "62701" in parsed.get_payload()  # a draft carries the footer: a person may send it as is
+
+
+def test_live_gmail_send_carries_the_footer_and_unsubscribe_header(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE, from_name="Ana at Acme")
+    fake = Fake()
+    out = mailer(conn, fake).send(MSG)
+    assert (out.status, out.detail) == ("sent", "g-1")
+    parsed = email.message_from_bytes(base64.urlsafe_b64decode(json.loads(fake.writes()[0].body or b"{}")["raw"]))
+    assert parsed["From"] == "Ana at Acme <sdr@acme.com>"
+    assert parsed["List-Unsubscribe"] == "<mailto:optout@acme.com?subject=unsubscribe>"
+    text = parsed.get_payload()
+    assert "1 Main St, Springfield, IL 62701" in text and "optout@acme.com" in text
+
+
+def test_each_message_id_is_sent_at_most_once(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    fake = Fake()
+    m = mailer(conn, fake)
+    assert m.send(MSG).status == "sent"
+    assert m.send(MSG).detail == "this message id was already handled" and len(fake.writes()) == 1
+    assert m.send(mail.Message("m2", "b@example.com", "s", "b")).status == "sent" and len(fake.writes()) == 2
+    assert sum(r.url.endswith("/token") for r in fake.sent) == 1  # one sign-in per run, reused
+
+
+def test_a_preview_does_not_spend_the_id(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail")
+    assert mailer(conn, Fake()).send(MSG).status == "previewed"
+    on(conn, "gmail", **LIVE)
+    assert mailer(conn, Fake()).send(MSG).status == "sent"
+
+
+def test_without_a_persons_yes_nothing_is_sent(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    fake = Fake()
+    out = mailer(conn, fake, yes=False).send(MSG)
+    assert out.status == "refused" and not fake.writes()
+    assert mail.sends(conn, "acme")[0]["status"] == "refused"
+
+
+@pytest.mark.parametrize("name, extra", [("outlook_mail", {}), ("sendgrid", {}), ("mailgun", {})])
+def test_live_sends_for_the_other_providers(conn: sqlite3.Connection, name: str, extra: dict[str, str]) -> None:
+    on(conn, name, **LIVE, from_name="Ana", **extra)
+    fake = Fake()
+    out = mailer(conn, fake).send(MSG)
+    assert out.status == "sent"
+    (req,) = fake.writes()
+    if name == "outlook_mail":
+        body = json.loads(req.body or b"{}")
+        assert body["saveToSentItems"] is True and "optout@acme.com" in body["message"]["body"]["content"]
+    elif name == "sendgrid":
+        body = json.loads(req.body or b"{}")
+        assert out.detail == "sg-1" and body["headers"]["List-Unsubscribe"].startswith("<mailto:optout@acme.com")
+        assert body["tracking_settings"]["open_tracking"]["enable"] is False and body["from"]["name"] == "Ana"
+    else:
+        form = parse_qs((req.body or b"").decode())
+        assert form["to"] == [MSG.to] and form["h:List-Unsubscribe"] and out.detail == "<m-1@mg.acme.com>"
+        assert req.headers["Authorization"].startswith("Basic ")
+
+
+def test_outlook_draft_and_failed_sends_are_recorded(conn: sqlite3.Connection) -> None:
+    on(conn, "outlook_mail", **DRAFT)
+    assert mailer(conn, Fake()).send(MSG).detail == "o-1"
+    ig.disable(conn, "acme", "outlook_mail")
+    on(conn, "sendgrid", **LIVE)
+    out = mailer(conn, Fake({"/v3/mail/send": (400, {})})).send(mail.Message("m2", MSG.to, "s", "b"))
+    assert (out.status, out.detail) == ("failed", "HTTP 400")
+    assert mail.sends(conn, "acme")[-1]["status"] == "failed"
+
+
+def test_odd_replies_still_count_as_sent(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    assert mailer(conn, Fake({"/gmail/v1/users/me/messages/send": (200, [])})).send(MSG).detail == ""
+    on(conn, "gmail", **DRAFT)
+    out = mailer(conn, Fake({"/gmail/v1/users/me/drafts": (200, [])})).send(mail.Message("m3", MSG.to, "s", "b"))
+    assert out.status == "drafted"
+    ig.disable(conn, "acme", "gmail")
+    on(conn, "outlook_mail", **DRAFT)
+    out = mailer(conn, Fake({"/v1.0/me/messages": (201, [])})).send(mail.Message("m4", MSG.to, "s", "b"))
+    assert out.status == "drafted"
+    ig.disable(conn, "acme", "outlook_mail")
+    on(conn, "mailgun", **LIVE)
+    out = mailer(conn, Fake({"/v3/mg.acme.com/messages": (200, [])})).send(mail.Message("m5", MSG.to, "s", "b"))
+    assert out.status == "sent"
+
+
+def test_the_daily_limit_stops_sending(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE, daily_limit="1")
+    m = mailer(conn, Fake())
+    assert m.send(MSG).status == "sent"
+    assert m.send(mail.Message("m2", "b@example.com", "s", "b")).detail == "today's sending limit is spent"
+
+
+def test_no_provider_on_is_an_error(conn: sqlite3.Connection) -> None:
+    with pytest.raises(ig.IntegrationError, match="no email provider is on"):
+        mailer(conn, Fake())
+
+
+def test_preview_text_shows_what_the_recipient_sees() -> None:
+    text = json.loads(mail.preview_text(MSG, {**BASE["gmail"], **LIVE}))
+    assert text["subject"] == MSG.subject and "62701" in text["body"] and "List-Unsubscribe" in text["headers"]
+
+
+# --- Build 2 ---------------------------------------------------------------------------------------------------
+
+
+def test_build_2_sends_each_leads_first_step_through_the_mailer(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **DRAFT)
+    fake = Fake()
+    enroll = mailer(conn, fake).enroll(lambda contact_id: None if contact_id == "c-x" else f"{contact_id}@example.com")
+    steps = outbound.write_sequence({"kind": "hiring", "account": "Alder", "role": "VP Sales"})["steps"]
+    leads = [outbound.Lead("acc-1", c, "VP Sales", "o-1", "crm", 80, "sig-1", "hiring", tuple(steps))
+             for c in ("c-1", "c-x")]  # fmt: skip
+    synced = outbound.sync(leads, enroll)
+    assert (synced.written, synced.refused) == (1, 0) and len(fake.writes()) == 1
+    assert enroll(guard.Action("crm", "enroll_sequence", "POST", "x"), {"account_id": "a", "contact_id": "c-1",
+                                                                         "steps": []}) is False  # fmt: skip
+
+
+# --- command line ---------------------------------------------------------------------------------------------
+
+
+def test_command_line_suppress_and_sends(tmp_path: Any, conn: sqlite3.Connection) -> None:
+    db, out = str(tmp_path / "w.db"), list[str]()
+    assert cli.run(["--db", db, "--tenant", "acme", "suppress", "a@example.com"], say=out.append) == 0
+    c = warehouse.connect(db)
+    on(c, "gmail")
+    mailer(c, Fake()).send(MSG)
+    c.close()
+    assert cli.run(["--db", db, "--tenant", "acme", "sends"], say=out.append) == 0
+    assert out[0] == "added to the do-not-email list" and "acc-1.con-1.0" in out[1] and "previewed" in out[1]
+
+
+# --- id lifecycle, one-click unsubscribe, approval preview ---------------------------------------------------
+
+
+def test_a_clear_failure_or_a_no_frees_the_id_and_an_unclear_one_spends_it(conn: sqlite3.Connection) -> None:
+    on(conn, "sendgrid", **LIVE)
+    assert mailer(conn, Fake({"/v3/mail/send": (401, {})})).send(MSG).status == "failed"
+    assert mailer(conn, Fake(), yes=False).send(MSG).status == "refused"
+    assert mailer(conn, Fake({"/v3/mail/send": (500, {})})).send(MSG).status == "unknown"
+    out = mailer(conn, Fake()).send(MSG)
+    assert out.detail == "this message id was already handled"  # it may have gone out: never risk a second copy
+    assert "may have been sent" in mail.sends(conn, "acme")[0]["detail"]
+
+
+def test_a_failed_sign_in_frees_the_id(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    assert mailer(conn, Fake({"/token": (400, {})})).send(MSG).status == "failed"
+    assert mailer(conn, Fake()).send(MSG).status == "sent"
+
+
+def test_an_id_another_worker_holds_is_skipped(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    with conn:
+        conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status) VALUES "
+                     "('acme', ?, 'gmail', ?, 'live', 'h', 'sending')", (MSG.message_id, ig._now()))  # fmt: skip
+    fake = Fake()
+    assert mailer(conn, fake).send(MSG).detail == "this message id was already handled" and not fake.writes()
+    on(conn, "gmail")
+    assert mailer(conn, fake).send(MSG).detail == "this message id was already handled"
+
+
+def test_one_click_unsubscribe_when_the_business_has_a_web_address(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE, unsubscribe_url="https://acme.com/unsubscribe?list=sales")
+    fake = Fake()
+    mailer(conn, fake).send(MSG)
+    parsed = email.message_from_bytes(base64.urlsafe_b64decode(json.loads(fake.writes()[0].body or b"{}")["raw"]))
+    assert " ".join(parsed["List-Unsubscribe"].split()).startswith("<https://acme.com/unsubscribe?list=sales>, <mailto:")
+    assert parsed["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+    assert "unsubscribe at https://acme.com/unsubscribe?list=sales" in parsed.get_payload()
+    with pytest.raises(ig.IntegrationError, match="unsubscribe_url"):
+        ig.connect(conn, "acme", "gmail", OAUTH, settings={**BASE["gmail"], "unsubscribe_url": "http://x y"})
+
+
+def test_the_approver_sees_the_message_before_saying_yes(conn: sqlite3.Connection) -> None:
+    on(conn, "outlook_mail", **LIVE, from_name="Ana")
+    fake, seen = Fake(), list[str]()
+
+    def client(c: ig.Connection, **kw: Any) -> Client:
+        return ig.client(c, transport=fake, audit=guard.ListAudit(), monitor=Monitor(), env=ENV, **kw)
+
+    def approve(action: guard.Action) -> bool:
+        seen.append(m.pending)
+        return True
+
+    m = mail.Mailer(conn, "acme", client, approve=approve)
+    assert m.send(MSG).status == "sent" and m.pending == ""
+    assert "62701" in seen[0] and MSG.subject in seen[0]
+    body = json.loads(fake.writes()[0].body or b"{}")
+    assert body["message"]["from"] == {"emailAddress": {"address": "sdr@acme.com", "name": "Ana"}}
+
+
+def test_mailgun_accepts_from_on_the_domain_itself(conn: sqlite3.Connection) -> None:
+    ig.connect(conn, "acme", "mailgun", KEY, settings={"from": "a@acme.com", "domain": "acme.com"})
+    routes = {"/v3/domains/acme.com": (200, {"domain": {"state": "active"}})}
+    assert ig.test(conn, "acme", "mailgun", transport=Fake(routes), audit=guard.ListAudit(), monitor=Monitor(),
+                   env=ENV)[0]  # fmt: skip
+
+
+def test_build_2_counts_previews_as_not_enrolled_and_a_no_as_refused(conn: sqlite3.Connection) -> None:
+    steps = outbound.write_sequence({"kind": "hiring", "account": "Alder", "role": "VP Sales"})["steps"]
+    lead = outbound.Lead("acc-1", "c-1", "VP Sales", "o-1", "crm", 80, "sig-1", "hiring", tuple(steps))
+    on(conn, "gmail")
+    synced = outbound.sync([lead], mailer(conn, Fake()).enroll(lambda c: "p@example.com"))
+    assert (synced.written, synced.refused) == (0, 0)
+    on(conn, "gmail", **LIVE)
+    synced = outbound.sync([lead], mailer(conn, Fake(), yes=False).enroll(lambda c: "p@example.com"))
+    assert (synced.written, synced.refused) == (0, 1)
+
+
+def test_command_line_email_test_makes_one_draft_to_the_sender(tmp_path: Any) -> None:
+    db, out = str(tmp_path / "w.db"), list[str]()
+    c = warehouse.connect(db)
+    warehouse.migrate(c)
+    on(c, "gmail", **DRAFT)
+    c.close()
+    fake = Fake()
+
+    def run(answer: str) -> int:
+        return cli.run(["--db", db, "--tenant", "acme", "email-test"], transport=fake, env=ENV, say=out.append,
+                       ask=lambda prompt: answer)  # fmt: skip
+
+    assert run("n") == 1 and not fake.writes() and out[-1] == "not sent: not approved by a person"
+    assert run("y") == 0 and out[-1] == "drafted: d-1. Check the Drafts folder of sdr@acme.com."
+    raw = json.loads(fake.writes()[0].body or b"{}")["message"]["raw"]
+    assert email.message_from_bytes(base64.urlsafe_b64decode(raw))["To"] == "sdr@acme.com"
+    c = warehouse.connect(db)
+    on(c, "gmail", **LIVE)
+    c.close()
+    assert run("y") == 1 and "only makes a draft" in out[-1]

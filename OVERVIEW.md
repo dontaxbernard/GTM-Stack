@@ -81,8 +81,9 @@ each gate above is a named step. Locally: `make setup ENGINE_SRC=../gtm-platform
   (ZoomInfo experimental; Clay waits on the hosted app's receive address; see
   [docs/integrations.md](docs/integrations.md)). Inbound routing can hold time on the reps' own Google or
   Outlook calendar ([docs/calendar.md](docs/calendar.md)), and the copilot can use the business's own AI model
-  once it passes the golden set ([docs/llm.md](docs/llm.md)). Billing and the email platform are still mocks,
-  and the demo uses mock enrichment.
+  once it passes the golden set ([docs/llm.md](docs/llm.md)). Outbound email can go through the business's own
+  Gmail, Outlook, SendGrid or Mailgun, preview-only by default ([docs/email.md](docs/email.md)). Billing is
+  still a mock, and the demo uses mock enrichment and sends no email.
 - Builds 2 to 5 run on the sample warehouse; pointing them at the imported CRM warehouse comes with the
   sync release, along with incremental scheduled syncs and Salesforce token refresh.
 - Build 4's demo model is a deterministic stand-in: its pass rate measures retrieval and prompt settings, not how a
