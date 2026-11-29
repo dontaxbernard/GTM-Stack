@@ -81,9 +81,38 @@ def qualifying_new_domain() -> str:
 
 
 @pytest.mark.parametrize(("message", "kind"), [("Can we see a DEMO?", "demo"), ("pricing for 50 seats", "pricing"),
-                                               ("I can't log in, demo broken", "support"), ("hello", "general")])
+                                               ("I can't log in, demo broken", "demo"), ("hello", "general")])
 def test_topic_reads_the_message(message: str, kind: str) -> None:
     assert inbound.topic(message) == kind
+
+
+@pytest.mark.parametrize(("message", "kind"), [
+    ("Our data is an error-prone mess, we'd like a walkthrough", "demo"),  # sales intent outranks a support word
+    ("Not interested in a demo, just want docs", "general"),  # a negated word does not count
+    ("We don\u2019t need a quote", "general"),
+    ("Need a proposal for procurement", "pricing"),
+    ("Password reset email never arrives", "support"),
+    ("Is the logins page down?", "general"),  # whole words only: "logins" is not "login"
+    ("How do I replace a user?", "support"), ("Please cancel my contract", "support"),  # customers, not buyers
+    ("Refund my purchase", "support"), ("How much is it?", "pricing"),
+    ("We are not looking for a demo, login fails", "support"),
+    ("Not interested in a demo or pricing, the export is broken", "support"),  # a negated list does not count
+])  # fmt: skip
+def test_topic_matches_whole_words_and_puts_sales_first(message: str, kind: str) -> None:
+    assert inbound.topic(message) == kind
+
+
+@pytest.mark.parametrize(("name", "size", "floor"), [
+    ("topics.json", 29, 27),  # the set the keywords were written against
+    ("topics-heldout.json", 30, 17),  # written afterwards and never tuned on: the honest score (57%)
+])  # fmt: skip
+def test_topic_keeps_its_floor_on_the_labeled_messages(name: str, size: int, floor: int) -> None:
+    labeled = json.loads((Path(__file__).parents[1] / "fixtures/inbound" / name).read_text(encoding="utf-8"))
+    rows = labeled["messages"]
+    got = [(r["topic"], inbound.topic(r["message"])) for r in rows]
+    assert len(rows) == size and sum(want == have for want, have in got) >= floor
+    sales = [have for want, have in got if want in ("demo", "pricing")]
+    assert "support" not in sales  # no sales request is sent to support
 
 
 def test_score_uses_enrichment_and_falls_back_to_warehouse_headcount() -> None:
@@ -484,6 +513,41 @@ def test_a_shared_domain_goes_to_the_oldest_account_or_its_merge_target(conn: sq
     run = Run(conn, tmp_path)
     a, b = run([sub("a", email=f"x@{acc['domain']}"), sub("b", email="x@merged.test")]).leads
     assert a.account_id == acc["account_id"] and b.account_id == other["account_id"]
+
+
+def test_an_address_matches_its_account_through_case_and_subdomains(conn: sqlite3.Connection,
+                                                                     tmp_path: Path) -> None:  # fmt: skip
+    acc = account(conn)
+    with conn:
+        conn.execute("UPDATE accounts SET domain = ? WHERE account_id = ?", (acc["domain"].upper() + ".",
+                                                                               acc["account_id"]))  # fmt: skip
+        conn.execute("INSERT INTO accounts (account_id, domain, name, owner_id, source_ids) VALUES "
+                     "('acc-zzzz', 'gmail.com', 'Webmail', 'rep-99', '{}')")  # no base domain: never matched by it
+    run = Run(conn, tmp_path)
+    leads = run([sub("a", email=f"x@{acc['domain']}"), sub("b", email=f"y@eu.{acc['domain']}"),
+                 sub("c", email=f"z@mail.{acc['domain']}"), sub("d", email="w@gmail.com")]).leads  # fmt: skip
+    assert [lead.account_id for lead in leads[:3]] == [acc["account_id"]] * 3
+    assert run.row("d")["account_id"] == "acc-zzzz"  # exact domain still matches
+
+
+def test_a_base_domain_two_accounts_share_matches_neither(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    acc = account(conn)
+    with conn:
+        conn.execute("INSERT INTO accounts (account_id, domain, name, owner_id, source_ids) VALUES "
+                     "('acc-zzzz', ?, 'Other Co', 'rep-99', '{}')", ("us." + acc["domain"],))  # fmt: skip
+    run = Run(conn, tmp_path)
+    run([sub("a", email=f"x@eu.{acc['domain']}"), sub("b", email=f"x@us.{acc['domain']}")])
+    assert run.row("a")["account_id"] is None  # ambiguous: no account rather than maybe the wrong one
+    assert run.row("b")["account_id"] == "acc-zzzz"  # an exact domain still wins
+
+
+def test_an_unlisted_country_suffix_never_joins_strangers(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    with conn:
+        conn.execute("INSERT INTO accounts (account_id, domain, name, owner_id, source_ids) VALUES "
+                     "('acc-zzzz', 'acme.com.pl', 'Acme', 'rep-99', '{}')")  # fmt: skip
+    run = Run(conn, tmp_path)
+    run([sub("a", email="x@other.com.pl"), sub("b", email="x@eu.acme.com.pl")])
+    assert run.row("a")["account_id"] is None and run.row("b")["account_id"] == "acc-zzzz"
 
 
 def test_an_open_deal_is_routed_whatever_the_score_and_lost_deals_are_not(conn: sqlite3.Connection,

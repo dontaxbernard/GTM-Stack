@@ -1,0 +1,126 @@
+{
+ "note": "Held-out labeled inbound messages (fictional), written after the keywords were set. Never tune TOPICS against these: they measure the classifier honestly. The floor in tests/test_inbound.py only rises.",
+ "version": 1,
+ "messages": [
+  {
+   "message": "Hi, we'd like to schedule a product tour for our ops team.",
+   "topic": "demo"
+  },
+  {
+   "message": "Can your team give us a quick overview call?",
+   "topic": "demo"
+  },
+  {
+   "message": "We're comparing you against two other tools this month.",
+   "topic": "demo"
+  },
+  {
+   "message": "My manager asked me to set up a meeting with your sales rep.",
+   "topic": "demo"
+  },
+  {
+   "message": "Is there a sandbox we can try before committing?",
+   "topic": "demo"
+  },
+  {
+   "message": "Looking for a demo of the routing feature.",
+   "topic": "demo"
+  },
+  {
+   "message": "We want to move off spreadsheets and onto something like this. Who can I talk to?",
+   "topic": "demo"
+  },
+  {
+   "message": "We'd like to pilot this with one team first.",
+   "topic": "demo"
+  },
+  {
+   "message": "What are your plans and how are they priced?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Rough cost for 25 reps?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can you share a price sheet?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Our finance team needs a formal quote by Friday.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Is there an annual discount?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Do you have nonprofit pricing?",
+   "topic": "pricing"
+  },
+  {
+   "message": "The dashboard won't load for anyone on our team.",
+   "topic": "support"
+  },
+  {
+   "message": "I'm locked out of my account.",
+   "topic": "support"
+  },
+  {
+   "message": "Data export gives me an error every time.",
+   "topic": "support"
+  },
+  {
+   "message": "How do I connect my calendar?",
+   "topic": "support"
+  },
+  {
+   "message": "We were billed for 10 seats but only use 6, can you fix it?",
+   "topic": "support"
+  },
+  {
+   "message": "The Salesforce sync is broken again.",
+   "topic": "support"
+  },
+  {
+   "message": "Please delete my account.",
+   "topic": "support"
+  },
+  {
+   "message": "Our webhook isn't firing since Tuesday.",
+   "topic": "support"
+  },
+  {
+   "message": "Can you send me your media kit?",
+   "topic": "general"
+  },
+  {
+   "message": "Where are you based?",
+   "topic": "general"
+  },
+  {
+   "message": "Do you have a public roadmap?",
+   "topic": "general"
+  },
+  {
+   "message": "I'd like to write a guest post for your blog.",
+   "topic": "general"
+  },
+  {
+   "message": "Just wanted to say I love the product.",
+   "topic": "general"
+  },
+  {
+   "message": "Unsubscribe me please.",
+   "topic": "general"
+  },
+  {
+   "message": "We need GDPR and data residency answers before procurement signs.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Not looking to buy, just want to understand the category.",
+   "topic": "general"
+  }
+ ]
+}
