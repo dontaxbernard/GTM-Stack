@@ -55,7 +55,8 @@ def _ts(dt: datetime) -> str:
 
 
 def generate(n_accounts: int = 2000, *, seed: int = SEED, plants: bool = True, usage_days: int = 365) -> Dataset:
-    rng = random.Random(seed)
+    # Seeded on purpose so the sample data repeats; never used for secrets.
+    rng = random.Random(seed)  # nosec B311
     key: dict[str, list[str]] = {k: [] for k in ("duplicate_accounts", "missing_owner", "stale_signals",
                                                   "orphan_contacts", "late_billing")}  # fmt: skip
     segments = [{"segment_id": segment_id(v), "name": v.title(), "rules": json.dumps({"vertical": v}), "version": 1}
@@ -199,5 +200,7 @@ def write_sql(ds: Dataset, path: Path) -> Path:
             for row in ds.tables[name]:
                 cols = ", ".join(row)
                 vals = ", ".join(sql_literal(v) for v in row.values())
-                fh.write(f"INSERT INTO {name} ({cols}) VALUES ({vals});\n")
+                # Table names are our fixed TABLES; column names are trusted keys of our generated rows (not checked);
+                # every value goes through sql_literal.
+                fh.write(f"INSERT INTO {name} ({cols}) VALUES ({vals});\n")  # nosec B608
     return path

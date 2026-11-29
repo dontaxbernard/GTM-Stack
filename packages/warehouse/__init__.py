@@ -51,7 +51,8 @@ def load(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]]
     cols = list(rows[0])
     if not table.isidentifier() or not all(c.isidentifier() for c in cols):
         raise ValueError(f"bad table or column name in {table}")
-    sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
+    # Names are checked as identifiers just above; values are bound with ?.
+    sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"  # nosec B608
     with conn:
         conn.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
     return len(rows)
@@ -60,4 +61,5 @@ def load(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]]
 def rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
     if not table.isidentifier():
         raise ValueError(f"bad table name {table}")
-    return [dict(r) for r in conn.execute(f"SELECT * FROM {table}")]
+    # The table name is checked as an identifier just above.
+    return [dict(r) for r in conn.execute(f"SELECT * FROM {table}")]  # nosec B608
