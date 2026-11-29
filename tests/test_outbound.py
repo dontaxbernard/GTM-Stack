@@ -21,7 +21,7 @@ def ts(days_ago: float) -> str:
     return (NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def sig(sid: str = "s1", aid: str = "a1", strength: Any = 1.0, kind: Any = "funding", seen: Any = None) -> dict[str, Any]:
+def sig(sid: str = "s1", aid: str | None = "a1", strength: Any = 1.0, kind: Any = "funding", seen: Any = None) -> dict[str, Any]:
     return {"signal_id": sid, "account_id": aid, "kind": kind, "strength": strength,
             "seen_at": ts(1) if seen is None else seen, "source": "test"}
 
@@ -113,7 +113,7 @@ def test_unknown_and_merged_accounts_are_counted() -> None:
 
 
 def test_customers_and_open_deals_are_suppressed_but_lost_deals_are_not() -> None:
-    opps = [{"account_id": "a1", "stage": "closed", "outcome": "won"},
+    opps: list[dict[str, Any]] = [{"account_id": "a1", "stage": "closed", "outcome": "won"},
             {"account_id": "a2", "stage": "proposal", "outcome": None},
             {"account_id": "a3", "stage": "closed", "outcome": "lost"}]
     ids = ("a1", "a2", "a3")
@@ -181,7 +181,7 @@ def test_a_score_under_60_is_below_threshold() -> None:
 def test_most_senior_untouched_contact_wins() -> None:
     contacts = [con("c1", seniority="manager"), con("c4", seniority="vp"), con("c3", seniority="vp"),
                 con("c2", seniority="director"), con("c0", seniority=None), con("c9", seniority="intern")]
-    touches = [{"contact_id": "c3", "at": ts(5)}, {"contact_id": "c4", "at": ts(31)}, {"contact_id": None, "at": ts(1)}]
+    touches: list[dict[str, Any]] = [{"contact_id": "c3", "at": ts(5)}, {"contact_id": "c4", "at": ts(31)}, {"contact_id": None, "at": ts(1)}]
     r = run(tables(contacts=contacts, touches=touches))
     assert r.leads[0].contact_id == "c4"  # c3 is the senior tie-winner but was emailed 5 days ago
     r = run(tables(contacts=[con("c0", seniority=None), con("c9", seniority="intern")]))

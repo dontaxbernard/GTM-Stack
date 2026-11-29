@@ -1,0 +1,7 @@
+# Advisories `make lint` (scripts/dep_audit.py) lets through after a person triaged them as false positives.
+# One block per advisory, all three fields required; an entry past its expiry (at most 90 days out) fails the audit.
+#
+# [[ignore]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# reason = "Only affects the server mode, which this repo never runs."
+# expires = 2027-02-27

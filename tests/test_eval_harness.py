@@ -18,7 +18,7 @@ def golden(tmp_path: Path, data: Any) -> Path:
     return path
 
 
-CASES = [
+CASES: list[dict[str, Any]] = [
     {"id": "c1", "input": {"sources": ["s1"]}, "expected": {}, "tags": ["x"]},
     {"id": "c2", "input": {"sources": ["s2"]}, "expected": {}},
 ]

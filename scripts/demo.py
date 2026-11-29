@@ -35,6 +35,7 @@ import reliability
 import sample_data
 import warehouse
 from gtm_guard.client import Monitor
+from gtm_guard.vendor_gate import VendorNotConfigured, require_ready
 
 ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT_SCHEMA: dq.Schema = {
@@ -367,6 +368,11 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
     ap.add_argument("--accounts", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=sample_data.SEED, help="seed for the audit step's sample data")
     args = ap.parse_args(argv)
+    try:
+        require_ready()
+    except VendorNotConfigured as e:
+        say(f"demo: REFUSED: {e}")
+        return 1
     args.out.mkdir(parents=True, exist_ok=True)
     steps: dict[str, Callable[[], bool]] = {
         "audit": lambda: step_audit(args.out, args.accounts, say, args.seed),

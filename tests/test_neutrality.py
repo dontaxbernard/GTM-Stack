@@ -1,7 +1,8 @@
 """This repo names no vendor (same gate as the engine): a regression gate over every tracked file's path and content.
 
 Banned names are SHA-256 digests of their lowercase letters, kept outside the repository so the repo
-carries no trace of them, not even a digest: the `GTM_BANNED_DIGESTS` environment variable (a GitHub
+carries no trace of them, not even a digest (the one digest in the repo is the placeholder's,
+which names no one: see `gtm_guard.vendor_gate`): the `GTM_BANNED_DIGESTS` environment variable (a GitHub
 Actions secret in CI) or the file named by `GTM_BANNED_DIGESTS_FILE` (default
 `~/.config/gtm/banned-digests`), one `<sha256>:<length>` per line or comma-separated. In CI the gate
 fails when no digest is configured; locally it is skipped.
@@ -20,29 +21,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from gtm_guard.vendor_gate import load_banned
 
 REPO = Path(__file__).resolve().parent.parent
-
-DIGEST_RE = re.compile(r"^([0-9a-f]{64}):([1-9][0-9]?)$")
-
-
-def load_banned(env: dict[str, str] | None = None) -> dict[str, int]:
-    """sha256(lowercase name) -> length, from GTM_BANNED_DIGESTS or GTM_BANNED_DIGESTS_FILE."""
-    env = dict(os.environ) if env is None else env
-    raw = env.get("GTM_BANNED_DIGESTS", "")
-    path = Path(env.get("GTM_BANNED_DIGESTS_FILE", "~/.config/gtm/banned-digests")).expanduser()
-    if not raw.strip() and path.is_file():
-        raw = path.read_text(encoding="utf-8")
-    out: dict[str, int] = {}
-    for item in re.split(r"[\s,]+", raw.strip().lower()):
-        if not item:
-            continue
-        m = DIGEST_RE.match(item)
-        if not m:
-            raise ValueError("banned digests must be <sha256>:<length>")
-        out[m.group(1)] = int(m.group(2))
-    return out
-
 
 BANNED: dict[str, int] = load_banned()
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "node_modules"}
@@ -80,17 +61,6 @@ def test_gate_detects_a_banned_name() -> None:
         assert list(banned_hits("GTM_XZZZZZZZZZX_KEY")) == ["xzzzzzzzzzx"]
     finally:
         del BANNED[hashlib.sha256(fake.encode()).hexdigest()]
-
-
-def test_digest_configuration(tmp_path: Path) -> None:
-    digest = hashlib.sha256(b"zzzzzzzzz").hexdigest()
-    assert load_banned({"GTM_BANNED_DIGESTS": f"{digest}:9"}) == {digest: 9}
-    listed = tmp_path / "banned"
-    listed.write_text(f"# none\n{digest}:9\n".replace("# none\n", ""))
-    assert load_banned({"GTM_BANNED_DIGESTS_FILE": str(listed)}) == {digest: 9}
-    assert load_banned({"GTM_BANNED_DIGESTS_FILE": str(tmp_path / "missing")}) == {}
-    with pytest.raises(ValueError):
-        load_banned({"GTM_BANNED_DIGESTS": "not-a-digest"})
 
 
 def test_no_tracked_path_or_file_names_a_banned_vendor() -> None:

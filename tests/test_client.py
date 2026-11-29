@@ -32,7 +32,8 @@ class Scripted:
 
 
 def make(transport: Any, **kw: Any) -> tuple[c.Client, g.ListAudit, c.Monitor, list[float]]:
-    audit, monitor, slept = g.ListAudit(), c.Monitor(), []
+    audit, monitor = g.ListAudit(), c.Monitor()
+    slept: list[float] = []
     cl = c.Client("crm", "https://crm.test/", POLICY, transport=transport, audit=audit, monitor=monitor,
                   sleep=slept.append, backoff=g.Backoff(base=1, factor=2, max_delay=5), **kw)  # fmt: skip
     return cl, audit, monitor, slept

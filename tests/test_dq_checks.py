@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import dq_checks as dq
 
@@ -48,7 +49,7 @@ def test_freshness_fails_closed_on_bad_or_missing_timestamps() -> None:
     assert not dq.freshness([{"t": "garbage"}], "t", max_age=day, now=NOW).passed
     # A timezone-less timestamp is ambiguous, so it never counts as fresh.
     assert not dq.freshness([{"t": "2026-11-28T00:00:00"}], "t", max_age=day, now=NOW).passed
-    mixed = [{"t": "2026-11-28T00:00:00Z"}, {"t": None}]
+    mixed: list[dict[str, Any]] = [{"t": "2026-11-28T00:00:00Z"}, {"t": None}]
     assert not dq.freshness(mixed, "t", max_age=day, now=NOW).passed
     assert dq.freshness(mixed, "t", max_age=day, now=NOW, every_row=True).observed == 1
 
@@ -80,7 +81,7 @@ def test_suite_report_outputs_and_empty_suite_fails() -> None:
 
 
 def test_completeness_counts_rows_with_every_field_filled() -> None:
-    rows = [{"a": 1, "b": "x"}, {"a": 0, "b": "y"}, {"a": None, "b": "z"}, {"a": 2, "b": ""}]
+    rows: list[dict[str, Any]] = [{"a": 1, "b": "x"}, {"a": 0, "b": "y"}, {"a": None, "b": "z"}, {"a": 2, "b": ""}]
     r = dq.completeness(rows, ("a", "b"), min_rate=0.5)
     assert (r.name, r.passed, r.observed, r.threshold) == ("completeness", True, 0.5, 0.5)  # 0 is filled
     assert r.detail == "2 of 4 rows have all 2 fields"

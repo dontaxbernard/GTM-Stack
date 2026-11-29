@@ -6,8 +6,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import dedupe
 import demo
+import eval_harness as ev
+import gtm_guard as guard
+import outbound
 import pytest
+import reliability
+import sample_data
 from warehouse import engine_link
 
 
@@ -72,15 +78,15 @@ def test_engine_step_alone_builds_the_warehouse_first(tmp_path: Path) -> None:
 
 
 def test_demo_fails_when_planted_problems_are_missed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = demo.sample_data.generate
+    real = sample_data.generate
 
-    def wrong_key(n: int, plants: bool = True, seed: int = demo.sample_data.SEED) -> Any:
+    def wrong_key(n: int, plants: bool = True, seed: int = sample_data.SEED) -> Any:
         ds = real(n, plants=plants, seed=seed)
         if plants:
             ds.answer_key["stale_signals"] = []  # the checks now find stale signals nobody planted
         return ds
 
-    monkeypatch.setattr(demo.sample_data, "generate", wrong_key)
+    monkeypatch.setattr(sample_data, "generate", wrong_key)
     code, lines = run(tmp_path, "--only", "audit")
     assert code == 1 and lines[-1] == "demo: FAILED: audit"
 
@@ -96,15 +102,15 @@ def test_demo_fails_when_the_engine_files_are_refused(tmp_path: Path, monkeypatc
 
 
 def test_guard_and_eval_steps_report_unexpected_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(demo.guard, "decide", lambda a, p: demo.guard.GuardDecision(demo.guard.Decision.ALLOW, "X", ""))
+    monkeypatch.setattr(guard, "decide", lambda a, p: guard.GuardDecision(guard.Decision.ALLOW, "X", ""))
     assert run(tmp_path, "--only", "guard")[0] == 1
-    monkeypatch.setattr(demo.ev, "gate", lambda *a, **k: demo.ev.GateResult(True, ()))
+    monkeypatch.setattr(ev, "gate", lambda *a, **k: ev.GateResult(True, ()))
     assert run(tmp_path, "--only", "eval")[0] == 1
 
 
 def test_found_vs_planted_reports_mismatches() -> None:
-    ds = demo.sample_data.generate(100)
-    dupes = demo.dedupe.find_duplicates(ds.tables["accounts"])
+    ds = sample_data.generate(100)
+    dupes = dedupe.find_duplicates(ds.tables["accounts"])
     report = demo.dq_suite(ds.tables, dupes)
     key = dict(ds.answer_key, orphan_contacts=[])
     assert demo.found_vs_planted(report, ds.tables, key, dupes) == ["referential:account_id->account_id: found 3, planted 0"]
@@ -130,17 +136,17 @@ def test_dedupe_step_fails_on_a_wrong_answer_key_or_a_clean_false_match(
     code, lines = run(tmp_path, "--only", "dedupe")
     assert code == 1 and "dedupe: found exactly the planted duplicates: NO found 8, planted 7, 0 missing, 1 extra" in lines
     key.write_text(json.dumps(good))
-    real = demo.dedupe.find_duplicates
+    real = dedupe.find_duplicates
     calls: list[int] = []
 
     def second_call_finds_one(rows: Any) -> Any:
         calls.append(1)
         result = real(rows)
         if len(calls) == 2:  # the clean run
-            return demo.dedupe.Result((demo.dedupe.Match("a", "b", "spelling", "safe"),), 0, 0)
+            return dedupe.Result((dedupe.Match("a", "b", "spelling", "safe"),), 0, 0)
         return result
 
-    monkeypatch.setattr(demo.dedupe, "find_duplicates", second_call_finds_one)
+    monkeypatch.setattr(dedupe, "find_duplicates", second_call_finds_one)
     code, lines = run(tmp_path, "--only", "dedupe")
     assert code == 1 and "dedupe: clean data has no duplicates: NO" in lines
 
@@ -166,7 +172,7 @@ def test_outbound_step_fails_on_a_wrong_answer_key(tmp_path: Path) -> None:
 
 def test_outbound_step_reports_each_broken_proof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert run(tmp_path, "--only", "audit")[0] == 0
-    ob = demo.outbound
+    ob = outbound
     with monkeypatch.context() as m:
         real = ob.write_sequence
         m.setattr(ob, "write_sequence", lambda inp: {"steps": [dict(s, body=s["body"] + " {acount}")
@@ -200,15 +206,15 @@ def test_outbound_step_reports_each_broken_proof(tmp_path: Path, monkeypatch: py
 
 
 def key_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Any) -> list[str]:
-    real = demo.sample_data.generate
+    real = sample_data.generate
 
-    def wrong(n: int, plants: bool = True, seed: int = demo.sample_data.SEED) -> Any:
+    def wrong(n: int, plants: bool = True, seed: int = sample_data.SEED) -> Any:
         ds = real(n, plants=plants, seed=seed)
         if plants:
             change(ds.answer_key)
         return ds
 
-    monkeypatch.setattr(demo.sample_data, "generate", wrong)
+    monkeypatch.setattr(sample_data, "generate", wrong)
     code, lines = run(tmp_path, "--only", "audit")
     assert code == 1
     return (tmp_path / "scorecard.md").read_text().splitlines()[0:1] + lines
@@ -225,15 +231,15 @@ def test_audit_fails_on_each_wrong_metric_answer(tmp_path: Path, monkeypatch: py
 
 
 def test_audit_says_when_clean_data_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = demo.dedupe.find_duplicates
+    real = dedupe.find_duplicates
 
     def clean_finds_one(rows: Any) -> Any:
         result = real(rows)
         if len(rows) == 200:  # the clean run
-            return demo.dedupe.Result(tuple(demo.dedupe.Match(f"a{i}", "b", "spelling", "safe") for i in range(3)), 0, 0)
+            return dedupe.Result(tuple(dedupe.Match(f"a{i}", "b", "spelling", "safe") for i in range(3)), 0, 0)
         return result
 
-    monkeypatch.setattr(demo.dedupe, "find_duplicates", clean_finds_one)
+    monkeypatch.setattr(dedupe, "find_duplicates", clean_finds_one)
     code, lines = run(tmp_path, "--only", "audit")
     assert code == 1 and "audit: clean data passes every check: NO" in lines
     assert (tmp_path / "scorecard.md").read_text().startswith("Audit result (seed 20261129): FAILED: clean data fails a check")
@@ -250,7 +256,7 @@ def test_audit_seed_changes_the_data_and_still_finds_the_plants(tmp_path: Path) 
 
 def test_dedupe_step_fails_when_a_merge_reaches_the_crm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert run(tmp_path, "--only", "audit")[0] == 0
-    monkeypatch.setattr(demo.dedupe, "POLICY", demo.guard.Policy(reads={"crm": frozenset({"merge_accounts"})}))
+    monkeypatch.setattr(dedupe, "POLICY", guard.Policy(reads={"crm": frozenset({"merge_accounts"})}))
     code, lines = run(tmp_path, "--only", "dedupe")
     assert code == 1 and "dedupe: a merge reached the CRM or was not audited as refused: NO" in lines
 
@@ -269,11 +275,11 @@ def test_audit_runs_without_the_engine(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("seed", [1, 20261130, 20281231, 99999999])
 def test_the_audit_finds_exactly_the_plants_on_other_seeds(seed: int) -> None:
-    ds = demo.sample_data.generate(200, seed=seed)
-    dupes = demo.dedupe.find_duplicates(ds.tables["accounts"])
+    ds = sample_data.generate(200, seed=seed)
+    dupes = dedupe.find_duplicates(ds.tables["accounts"])
     assert demo.found_vs_planted(demo.dq_suite(ds.tables, dupes), ds.tables, ds.answer_key, dupes) == []
-    clean = demo.sample_data.generate(200, seed=seed, plants=False).tables
-    assert demo.dq_suite(clean, demo.dedupe.find_duplicates(clean["accounts"])).passed
+    clean = sample_data.generate(200, seed=seed, plants=False).tables
+    assert demo.dq_suite(clean, dedupe.find_duplicates(clean["accounts"])).passed
 
 
 def test_reliability_step_alone_rebuilds_the_warehouse_so_it_can_be_re_run(tmp_path: Path) -> None:
@@ -286,13 +292,13 @@ def test_reliability_step_alone_rebuilds_the_warehouse_so_it_can_be_re_run(tmp_p
 
 
 def test_reliability_step_fails_when_an_answer_is_wrong(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    real = demo.reliability.plan
+    real = reliability.plan
 
     def one_less(*a: Any, **kw: Any) -> Any:
         p = real(*a, **kw)
         return dataclasses.replace(p, answer_key={**p.answer_key, "duplicates": p.answer_key["duplicates"] - 1})
 
-    monkeypatch.setattr(demo.reliability, "plan", one_less)
+    monkeypatch.setattr(reliability, "plan", one_less)
     code, lines = run(tmp_path, "--only", "reliability")
     assert code == 1 and lines[-1] == "demo: FAILED: reliability"
     assert any(x.startswith("reliability: webhooks:") and x.endswith(": NO") for x in lines)

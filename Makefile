@@ -6,7 +6,7 @@ ENGINE_COMMIT := 70bbce4a77d581c7eab062dc0efa61f45f351677
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability
 
-.PHONY: setup test lint demo eval audit outbound reliability
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability
 
 setup:
 	python3 -m venv .venv
@@ -18,10 +18,16 @@ setup:
 # shortcut: Bandit 1.9.4 prints 9 harmless "nosec encountered" warnings on the f-string SQL lines (each nosec is still
 # needed: removing one fails the scan); re-check when Bandit is upgraded past 1.9.4.
 # shortcut: the scan list (packages scripts builds) is fixed; add any new top-level code folder to it when one is created.
+# pip-audit checks requirements.txt against PyPI's advisories (needs network); triaged false positives go in
+# security/pip-audit-allowlist.toml with a reason and an expiry. The daily audit runs it too, for new disclosures.
 lint:
 	$(PY) -m ruff check .
-	$(PY) -m mypy packages scripts builds
+	$(PY) -m mypy packages scripts builds tests
 	$(PY) -m bandit -q -r packages scripts builds
+	$(PY) scripts/dep_audit.py
+
+deps-audit:
+	$(PY) scripts/dep_audit.py
 
 test: lint
 	$(PY) -m pytest --cov --cov-report=term-missing --cov-fail-under=100

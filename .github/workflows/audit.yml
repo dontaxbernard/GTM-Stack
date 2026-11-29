@@ -1,6 +1,7 @@
 # Daily data-quality audit on sample data with today's date as the seed: the planted problems land on different
 # accounts each day (the counts stay the same), so each run checks the audit finds the right ones. It puts the
-# scorecard on the run's summary page. A red run means a check broke.
+# scorecard on the run's summary page, then audits the pinned dependencies for new advisories. A red run means a
+# check broke or a dependency has a known vulnerability.
 # shortcut: audits generated sample data, not a live warehouse, so it cannot see real data getting worse; point
 # it at the real warehouse once a live billing or CRM feed exists (Build 3's connectors are still mocks).
 name: audit
@@ -24,9 +25,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      # Standard library only: nothing to install, and no engine or token needed.
+      # The data audit is standard library only: no engine or token needed.
       - name: Audit fresh sample data (today's date is the seed)
         run: make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"
+      # PRs stop a vulnerable dependency coming in; this catches advisories published since for ones already pinned.
+      - name: Install pinned dependencies (hash-checked) for the dependency audit
+        if: always()
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - name: Audit dependencies for known vulnerabilities (pinned pip-audit, PyPI advisories)
+        if: always()
+        run: make deps-audit PY=python
       # Anyone with read access can open the summary page, so the card is name-checked first: one word that is not
       # the scorecard's own, or anything shaped like an email or domain, and the whole card is withheld (red step).
       - name: Put the name-checked scorecard on the run's summary page
