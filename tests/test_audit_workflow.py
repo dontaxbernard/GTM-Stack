@@ -1,5 +1,5 @@
 """The scheduled audit workflow: it parses as YAML (GitHub silently ignores a file that does not), and it is
-read-only, has no secrets and uses the same pinned Actions as CI."""
+read-only, has no secrets and uses the same pinned Actions as CI. Plus: CI runs each build's gate by name."""
 
 import re
 from pathlib import Path
@@ -58,3 +58,13 @@ def test_audits_a_date_seed_and_always_writes_the_summary() -> None:
 
 def test_makefile_audit_passes_the_extra_args() -> None:
     assert "--only audit $(AUDIT_ARGS)" in (ROOT / "Makefile").read_text(encoding="utf-8")
+
+
+def test_ci_runs_each_build_gate_by_name_before_the_full_demo() -> None:
+    steps = yaml.safe_load(CI)["jobs"]["test"]["steps"]
+    runs = [step["run"] for step in steps if "run" in step]
+    gates = [f"make {g} PY=python" for g in ("audit", "outbound", "reliability", "eval", "inbound")]
+    assert all(g in runs for g in gates) and runs[-1] == "make demo PY=python"
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    for target in ("outbound", "reliability", "eval", "inbound"):  # audit's target is checked above
+        assert f"\n{target}:\n\t$(PY) scripts/demo.py --out out --only {target}" in makefile
