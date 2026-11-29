@@ -15,6 +15,13 @@ from typing import Any
 
 import dq_checks as dq
 
+# What each kind means, written into the merge plan for the person reading it. The names follow the answer key.
+KINDS = {
+    "spelling": "same name after case and spacing, same domain: safe to merge once approved",
+    "domain_alias": "same name, domain differs only below the base domain: safe to merge once approved",
+    "subsidiary": "different name on the same base domain: may be a separate company, so it needs review",
+}
+
 
 @dataclass(frozen=True)
 class Match:
@@ -62,6 +69,8 @@ def _name(value: object) -> str:
 
 
 def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
+    # shortcut: the base domain is the only identity, so one company on two domains is never found and a shared or
+    # personal-email domain pulls unrelated accounts into one group; add name and source-id matching for real CRM data.
     groups: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
     merged = unusable = 0
     for row in accounts:
@@ -75,10 +84,13 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
         groups[key].append((sources, row))
     matches = []
     for members in groups.values():
-        # Most source systems first, then the lowest account_id, so the survivor is the same on every run.
+        # shortcut: "most source systems wins" stands in for "best record", and ties use plain string order
+        # (acc-10 before acc-2); use record completeness and recency once real feeds carry them.
         members.sort(key=lambda m: (-m[0], m[1]["account_id"]))
         survivor = members[0][1]
         for _, dup in members[1:]:
+            # shortcut: names only match through case and spacing, so a real typo is reported as `subsidiary`
+            # (needs review, never safe); add an edit-distance check if reviewers see too many.
             same_name = _name(dup.get("name")) == _name(survivor.get("name"))
             if not same_name:
                 kind = "subsidiary"
@@ -101,5 +113,5 @@ def score(result: Result, answer_key: Sequence[str]) -> dq.CheckResult:
 
 def merge_plan(result: Result) -> dict[str, Any]:
     """Only ids, kinds and actions: no names, domains or contact data. `applied` is always False here."""
-    return {"matches": [asdict(m) for m in result.matches], "already_merged": result.already_merged,
+    return {"matches": [asdict(m) for m in result.matches], "kinds": KINDS, "already_merged": result.already_merged,
             "unusable": result.unusable, "applied": False}  # fmt: skip

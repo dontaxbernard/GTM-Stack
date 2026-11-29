@@ -26,7 +26,7 @@ def test_finds_exactly_the_planted_duplicates() -> None:
 
 
 def test_clean_data_has_no_duplicates() -> None:
-    result = dedupe.find_duplicates(sample_data.generate(500, plants=False).tables["accounts"])
+    result = dedupe.find_duplicates(sample_data.generate(2000, plants=False).tables["accounts"])
     assert result.matches == () and dedupe.score(result, []).passed
 
 
@@ -34,8 +34,8 @@ def test_a_wrong_answer_key_fails() -> None:
     ds = sample_data.generate(200)
     result = dedupe.find_duplicates(ds.tables["accounts"])
     key = list(ds.answer_key["duplicate_accounts"])
-    key[0] = key[0].rsplit(":", 1)[0] + ":wrong"  # one changed: 1 missing and 1 extra
-    check = dedupe.score(result, [*key[1:], "acc-x>acc-y:spelling", *key[:1]])
+    key[0] = key[0].rsplit(":", 1)[0] + ":wrong"  # a changed kind: 1 missing (the wrong string), 1 extra (the real one)
+    check = dedupe.score(result, [*key, "acc-x>acc-y:spelling"])  # an unknown pair: 1 more missing
     assert not check.passed and check.observed == 3 and check.detail.endswith("2 missing, 1 extra")
 
 
@@ -62,7 +62,7 @@ def test_merged_and_unusable_rows_are_counted_not_matched() -> None:
         acc("acc-a", "alder.test"), acc("acc-m", "alder.test", merged="acc-a"),
         acc("acc-1", ""), acc("acc-2", None), acc("acc-3", 42), acc("acc-4", "localhost"),
         acc("acc-5", "alder.test", sources="not json"), acc("acc-6", "alder.test", sources="[1, 2]"),
-        acc("acc-7", "alder.test", sources=7),
+        acc("acc-7", "alder.test"),
     ]  # fmt: skip
     rows[-1]["source_ids"] = 7  # not text at all
     result = dedupe.find_duplicates(rows)
@@ -80,8 +80,9 @@ def test_merge_plan_applies_nothing_and_holds_no_names_or_domains() -> None:
     rows = [acc("acc-a", "alder.test"), acc("acc-b", "www.alder.test")]
     plan = dedupe.merge_plan(dedupe.find_duplicates(rows))
     assert plan == {"matches": [{"duplicate_id": "acc-b", "survivor_id": "acc-a", "kind": "domain_alias",
-                                 "action": "safe"}], "already_merged": 0, "unusable": 0, "applied": False}
-    assert "alder" not in json.dumps(plan).replace("acc-", "")
+                                 "action": "safe"}], "kinds": dedupe.KINDS, "already_merged": 0, "unusable": 0,
+                    "applied": False}  # fmt: skip
+    assert "alder" not in json.dumps(plan).lower()
 
 
 label = st.text("abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=12)

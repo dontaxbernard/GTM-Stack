@@ -142,7 +142,7 @@ def score(result: Result, answer_key: Sequence[str]) -> dq.CheckResult:
 
 def merge_plan(result: Result) -> dict[str, Any]:
     """{"matches": [{"duplicate_id", "survivor_id", "kind", "action"}, ...],
-        "already_merged": int, "unusable": int, "applied": False}"""
+        "kinds": {kind: one-line meaning}, "already_merged": int, "unusable": int, "applied": False}"""
 ```
 
 `applied` is always `False` in this build, so a reader of the file can never mistake it for merges done.
@@ -171,7 +171,7 @@ def merge_plan(result: Result) -> dict[str, Any]:
 
 - 2,000 planted accounts: `{m.key() for m in matches} == set(answer_key)`, and `score` passes.
 - Clean data: zero matches, `score(result, [])` passes.
-- A wrong answer key (one string removed, one changed) fails `score` with the right missing/extra counts.
+- A wrong answer key (one kind changed, one unknown pair added) fails `score` with 2 missing and 1 extra.
 - A group of three: both duplicates point at the survivor.
 - A tie on source count: the lowest `account_id` survives.
 - Two different names on one shared domain: `subsidiary` / `needs_review`.
