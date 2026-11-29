@@ -23,7 +23,7 @@ def test_parses_as_yaml_with_both_triggers_and_one_job() -> None:
     assert doc["permissions"] == {"contents": "read"} and list(doc["jobs"]) == ["audit"]
     runs = [step["run"] for step in doc["jobs"]["audit"]["steps"] if "run" in step]
     assert runs[0] == 'make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"'
-    assert runs[1].startswith('cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo "No scorecard:')
+    assert runs[1] == 'python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"'
     assert isinstance(yaml.safe_load(CI)[True], dict)  # the same check on the workflow that already works
 
 
@@ -49,7 +49,8 @@ def test_audits_a_date_seed_and_always_writes_the_summary() -> None:
     assert 'make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"' in AUDIT
     summary = AUDIT.split("summary page", 1)[1]
     assert "if: always()" in summary
-    assert 'cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo' in summary
+    assert 'python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"' in summary
+    assert "cat out/scorecard.md" not in AUDIT  # never straight onto the page
 
 
 def test_makefile_audit_passes_the_extra_args() -> None:

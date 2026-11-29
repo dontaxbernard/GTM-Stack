@@ -2,7 +2,7 @@
 # accounts each day (the counts stay the same), so each run checks the audit finds the right ones. It puts the
 # scorecard on the run's summary page. A red run means a check broke.
 # shortcut: audits generated sample data, not a live warehouse, so it cannot see real data getting worse; point
-# it at the real warehouse once Build 3 connects one.
+# it at the real warehouse once a live billing or CRM feed exists (Build 3's connectors are still mocks).
 name: audit
 
 on:
@@ -27,7 +27,8 @@ jobs:
       # Standard library only: nothing to install, and no engine or token needed.
       - name: Audit fresh sample data (today's date is the seed)
         run: make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"
-      - name: Put the scorecard on the run's summary page
+      # Anyone with read access can open the summary page, so the card is name-checked first: one word that is not
+      # the scorecard's own, or anything shaped like an email or domain, and the whole card is withheld (red step).
+      - name: Put the name-checked scorecard on the run's summary page
         if: always()
-        run: |
-          cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo "No scorecard: the audit stopped before writing it." >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"

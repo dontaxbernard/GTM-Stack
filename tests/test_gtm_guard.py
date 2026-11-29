@@ -208,3 +208,65 @@ def test_dead_letter_queue_survives_and_keeps_items_on_failed_replay(tmp_path: P
     with pytest.raises(KeyError):
         again.replay(item_id, seen.append)
     assert not list(path.parent.glob(".dlq-*"))
+
+
+TARGETED = g.Policy(reads={"crm": frozenset({"get_account", "list"})}, writes={"crm": frozenset({"merge_accounts"})},
+                    targets={"crm.get_account": "https://crm.test/v1/accounts/",
+                             "crm.merge_accounts": "https://crm.test/v1/merge"})  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("target", "decision", "rule"),
+    [
+        ("https://crm.test/v1/accounts", g.Decision.ALLOW, "GG5"),
+        ("https://crm.test/v1/accounts/acc-1?x=1", g.Decision.ALLOW, "GG5"),
+        ("https://evil.test/v1/accounts/acc-1", g.Decision.DENY, "GG7"),  # another host
+        ("http://crm.test/v1/accounts/acc-1", g.Decision.DENY, "GG7"),  # another scheme
+        ("https://crm.test/v1/accountsx", g.Decision.DENY, "GG7"),  # shares only a prefix
+        ("https://crm.test/v1/accounts/../admin", g.Decision.DENY, "GG7"),
+        ("https://crm.test/v2/accounts/acc-1", g.Decision.DENY, "GG7"),
+    ],
+)
+def test_targets_bind_each_operation_to_its_host_and_path(target: str, decision: g.Decision, rule: str) -> None:
+    got = g.decide(g.Action("crm", "get_account", "GET", target), TARGETED)
+    assert (got.decision, got.rule_id) == (decision, rule)
+
+
+def test_targets_cover_writes_and_undeclared_targets_and_leave_old_policies_alone() -> None:
+    assert g.decide(g.Action("crm", "merge_accounts", "POST", "https://crm.test/v1/merge"), TARGETED).rule_id == "GG6"
+    assert g.decide(g.Action("crm", "merge_accounts", "POST", "https://x.test/v1/merge"), TARGETED).rule_id == "GG7"
+    assert g.decide(g.Action("crm", "list", "GET", "https://crm.test/v1/list"), TARGETED).rule_id == "GG7"
+    assert g.decide(g.Action("crm", "nope", "GET", "https://crm.test/v1/accounts"), TARGETED).rule_id == "GG3"
+    assert g.decide(g.Action("crm", "get_account", "GET", "https://anywhere.test/x"), POLICY).rule_id == "GG5"
+
+
+class Throttled(Exception):
+    def __init__(self, wait: float | None) -> None:
+        self.retry_after = wait
+
+
+def test_retry_waits_out_retry_after_and_raises_when_it_is_beyond_the_cap() -> None:
+    slept: list[float] = []
+    script = iter([Throttled(4), Throttled(None), "done"])
+
+    def flaky() -> str:
+        item = next(script)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    back = g.Backoff(base=1, factor=2, max_delay=5)
+    assert g.with_retry(flaky, attempts=3, backoff=back, retry_on=(Throttled,), sleep=slept.append) == "done"
+    assert slept == [4.0, 2.0]
+    with pytest.raises(Throttled):
+        g.with_retry(lambda: (_ for _ in ()).throw(Throttled(6)), attempts=3, backoff=back, retry_on=(Throttled,),
+                     sleep=slept.append)  # fmt: skip
+    assert slept == [4.0, 2.0]
+
+
+def test_dead_letter_queue_keeps_one_copy_of_an_item_and_items_a_replay_adds(tmp_path: Path) -> None:
+    q = g.DeadLetterQueue(tmp_path / "dlq.json")
+    first = q.put({"page": 6}, "HTTP 503")
+    assert q.put({"page": 6}, "HTTP 504") == first and q.list() == {first: {"item": {"page": 6}, "reason": "HTTP 504"}}
+    q.replay(first, lambda item: q.put({"row": 1}, "bad row shape"))
+    assert [v["item"] for v in q.list().values()] == [{"row": 1}]

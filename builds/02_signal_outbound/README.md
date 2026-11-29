@@ -61,7 +61,9 @@ n8n's execution list. Current n8n excludes the Execute Command node by default (
 setting), so importing this file needs that node allowed. The schedule runs the demo step, which also checks
 the planted answers; a pipeline-only entry point comes with real signal feeds. **Do not import or activate
 it yet:** enrollments are not saved back as touches, so once CRM writes are approved, each morning's run would
-pick the same contacts again. Build 3 closes that gap; the file is saved inactive until then.
+pick the same contacts again. Build 3 saves the email platform's "sent" webhooks as touches, which closes that
+gap in code (its demo proves a contact just emailed is not picked again). The file stays inactive until a live
+webhook handler and approved CRM writes exist.
 
 ## What this proves, and what it doesn't
 

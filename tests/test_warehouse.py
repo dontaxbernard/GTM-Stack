@@ -25,12 +25,12 @@ def test_migrate_is_ordered_idempotent_and_refuses_edits(tmp_path: Path) -> None
         warehouse.migrate(conn, tmp_path)
 
 
-def test_real_migrations_create_the_nine_tables() -> None:
+def test_real_migrations_create_the_tables() -> None:
     conn = warehouse.connect(":memory:")
-    assert warehouse.migrate(conn) == ["001_core.sql"]
+    assert warehouse.migrate(conn) == ["001_core.sql", "002_webhook_events.sql"]
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert names >= {"segments", "accounts", "contacts", "signals", "touches", "opportunities", "usage_daily",
-                     "billing", "engine_link"}
+                     "billing", "engine_link", "webhook_events"}
 
 
 def test_load_is_all_or_nothing_and_checks_names() -> None:
@@ -138,3 +138,11 @@ def test_segment_key() -> None:
     assert engine_link.segment_key({}) is None
     assert engine_link.segment_key({"vertical": "fintech"}) == "vertical=fintech"
     assert engine_link.segment_key({"vertical": ["b", "a"], "geo": "na"}) == "geo=na;vertical=a,b"
+
+
+def test_load_can_skip_rows_already_there_and_counts_only_new_ones() -> None:
+    conn = warehouse.connect(":memory:")
+    conn.execute("CREATE TABLE t (id TEXT PRIMARY KEY, v INTEGER)")
+    assert warehouse.load(conn, "t", [{"id": "a", "v": 1}]) == 1
+    assert warehouse.load(conn, "t", [{"id": "a", "v": 2}, {"id": "b", "v": 3}], skip_existing=True) == 1
+    assert warehouse.rows(conn, "t") == [{"id": "a", "v": 1}, {"id": "b", "v": 3}]

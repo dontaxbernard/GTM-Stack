@@ -10,6 +10,9 @@
    the CRM through the guard (refused without a person's yes), and write a merge plan that applies nothing.
 6. outbound (Build 2): turn fresh signals into owned leads with checked sequences, drop exactly the planted stale
    signals, and refuse every CRM write that has no person's yes.
+7. reliability (Build 3): pull the missing billing month and hear the email platform's webhooks through one guarded
+   client with retries, so every record lands once or waits in the dead-letter queue, and the alerts fire exactly
+   for the planted problems. A clean run fires none.
 Exits 1 if any step does not give the expected answer.
 """
 
@@ -28,8 +31,10 @@ import dq_checks as dq
 import eval_harness as ev
 import gtm_guard as guard
 import outbound
+import reliability
 import sample_data
 import warehouse
+from gtm_guard.client import Monitor
 
 ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT_SCHEMA: dq.Schema = {
@@ -269,10 +274,96 @@ def step_outbound(out: Path, n_accounts: int, say: Callable[[str], None]) -> boo
     return all(ok.values())
 
 
+def _picked(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[str]:
+    """The contacts Build 2 would email today."""
+    enrich = guard.guarded(outbound.POLICY, audit=guard.ListAudit())(outbound.MockEnrichment().company)
+    return [lead.contact_id for lead in outbound.build_leads(tables, enrich, now=sample_data.AS_OF).leads]
+
+
+def _tables(conn: Any) -> dict[str, list[dict[str, Any]]]:
+    names = ("accounts", "contacts", "signals", "opportunities", "touches", "billing")
+    return {t: warehouse.rows(conn, t) for t in names}
+
+
+def _flow(conn: Any, dlq_path: Path, *, plants: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Plan, run, re-run. Returns what the warehouse and queue hold, and the first run's report."""
+    tables = _tables(conn)
+    sent_to = _picked(tables)[:5]
+    plan = reliability.plan(tables, plants=plants, sent_to=sent_to)
+    dlq_path.unlink(missing_ok=True)
+    waits: list[float] = []
+    dlq, audit, monitor = guard.DeadLetterQueue(dlq_path), guard.ListAudit(), Monitor()
+    billing, email = reliability.MockBilling(plan), reliability.MockEmail(plan)
+    first = reliability.run(conn, plan, billing=billing, email=email, dlq=dlq, monitor=monitor, audit=audit,
+                            sleep=waits.append)  # fmt: skip
+    report = monitor.report(len(dlq.list()))
+    again = reliability.run(conn, plan, billing=billing, email=email, dlq=dlq, monitor=Monitor(), audit=audit,
+                            sleep=waits.append)  # fmt: skip
+    after = _tables(conn)
+    held = {
+        "rows": sum(b["month"] == reliability.MONTH for b in after["billing"]),
+        "touches": sum(str(t["touch_id"]).startswith("wh-") for t in after["touches"]),
+        "reasons": sorted(v["reason"] for v in dlq.list().values()),
+        "first": first, "again": again, "plan": plan, "waited": sum(waits), "sent_to": sent_to,
+        "repicked": sorted(set(sent_to) & set(_picked(after))),
+        "fresh": dq.freshness(after["billing"], "month", max_age=timedelta(days=45), now=sample_data.AS_OF).passed,
+    }  # fmt: skip
+    return held, report
+
+
+def step_reliability(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
+    conn = warehouse.connect(out / "warehouse.db")
+    warehouse.migrate(conn)
+    got, report = _flow(conn, out / "dlq.json", plants=True)
+    conn.close()
+    (out / "reliability_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    clean_conn = warehouse.connect(":memory:")
+    warehouse.migrate(clean_conn)
+    for name, rows in sample_data.generate(n_accounts, plants=False).tables.items():
+        warehouse.load(clean_conn, name, rows)
+    clean, clean_report = _flow(clean_conn, out / "dlq-clean.json", plants=False)
+    clean_conn.close()
+    key, first, again = got["plan"].answer_key, got["first"], got["again"]
+    want_reasons = sorted(["bad row shape", "unknown account", "malformed json", "bad event shape",
+                           "unknown campaign", "unknown contact"])  # fmt: skip
+    want_alerts = ["R1 dlq_not_empty", "R2 calls_failed", "R3 retry_rate", "R4 seam_failed", "R5 webhooks_forged"]
+    ok = {
+        "billing": got["rows"] == key["billing_rows"] and got["fresh"],
+        "webhooks": got["touches"] == key["touches"] and all(
+            first[k] == key[v] for k, v in (("touch", "touches"), ("duplicate", "duplicates"),
+                                            ("recorded", "recorded"), ("forged", "forged"),
+                                            ("refused", "webhooks_dlq"))),
+        "dlq": got["reasons"] == want_reasons,
+        "alerts": report["alerts"] == want_alerts,
+        "rerun": again["inserted"] == 0 and again["touch"] == 0 and len(got["reasons"]) == key["dlq"],
+        "loop": len(got["sent_to"]) == 5 and not got["repicked"],
+        "clean": not clean["reasons"] and not clean_report["alerts"] and clean["rows"] == key["billing_rows"]
+        and clean["touches"] == clean["plan"].answer_key["touches"],
+    }  # fmt: skip
+    yes = {k: "yes" if v else "NO" for k, v in ok.items()}
+    calls = report["calls"]["billing.list_invoices"]
+    say(f"reliability: billing {reliability.MONTH}: {got['rows']} rows held, {calls['attempts']} attempts over "
+        f"{calls['calls']} calls ({got['waited']:g} s of simulated backoff); freshness now passes: {yes['billing']}")
+    say(f"reliability: webhooks: {first['touch']} touches, {first['duplicate']} duplicates ignored, "
+        f"{first['recorded']} recorded, {first['forged']} forged refused (not stored), {first['refused']} refused "
+        f"to the DLQ: {yes['webhooks']}")
+    say(f"reliability: DLQ holds {len(got['reasons'])}, exactly the planted ({', '.join(got['reasons'])}): "
+        f"{yes['dlq']}")
+    say(f"reliability: alerts {', '.join(report['alerts']) or 'none'}, exactly the planted: {yes['alerts']}")
+    say(f"reliability: re-run inserted {again['inserted']} rows and {again['touch']} touches, DLQ still "
+        f"{len(got['reasons'])}: {yes['rerun']}")
+    say(f"reliability: lost / doubled / forged accepted: before {key['before_lost']} / {key['before_doubled']} / "
+        f"{key['before_forged']} (single try, no dedupe, no signature check), after 0 / 0 / 0")
+    say(f"reliability: Build 2 picks none of the {len(got['sent_to'])} contacts just emailed: {yes['loop']}")
+    say(f"reliability: clean data leaves the DLQ empty and fires no alert: {yes['clean']}")
+    say("reliability: report written to reliability_report.json")
+    return all(ok.values())
+
+
 def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=ROOT / "out")
-    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound"))
+    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound", "reliability"))
     ap.add_argument("--accounts", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=sample_data.SEED, help="seed for the audit step's sample data")
     args = ap.parse_args(argv)
@@ -284,11 +375,13 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
         "eval": lambda: step_eval(say),
         "dedupe": lambda: step_dedupe(args.out, args.accounts, say),
         "outbound": lambda: step_outbound(args.out, args.accounts, say),
+        "reliability": lambda: step_reliability(args.out, args.accounts, say),
     }
     chosen = [args.only] if args.only else list(steps)
-    needs_db = {"engine", "dedupe", "outbound"} & set(chosen)
+    needs_db = {"engine", "dedupe", "outbound", "reliability"} & set(chosen)
     built = (args.out / "warehouse.db").exists() and (args.out / "csv" / "answer_key.json").exists()
-    if needs_db and "audit" not in chosen and not built:
+    # reliability changes the warehouse, so it always starts from a fresh one and can be re-run.
+    if needs_db and "audit" not in chosen and (not built or "reliability" in chosen):
         chosen.insert(0, "audit")
     failed = [name for name in chosen if not steps[name]()]
     say("demo: all steps gave the expected answer" if not failed else f"demo: FAILED: {', '.join(failed)}")

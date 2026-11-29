@@ -4,9 +4,9 @@ PY ?= .venv/bin/python
 ENGINE_COMMIT := 70bbce4a77d581c7eab062dc0efa61f45f351677
 # shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
-export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound
+export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability
 
-.PHONY: setup test lint demo eval audit outbound
+.PHONY: setup test lint demo eval audit outbound reliability
 
 setup:
 	python3 -m venv .venv
@@ -37,3 +37,6 @@ audit:
 
 outbound:
 	$(PY) scripts/demo.py --out out --only outbound
+
+reliability:
+	$(PY) scripts/demo.py --out out --only reliability
