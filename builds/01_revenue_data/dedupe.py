@@ -53,11 +53,31 @@ def _host(domain: object) -> str | None:
     return host if "." in host else None
 
 
+# shortcut: the common two-label public suffixes only, not the full Public Suffix List (not in the standard
+# library); add a suffix here when a real CRM shows one, or vendor the list if many appear.
+TWO_LABEL_SUFFIXES = frozenset([
+    "ac.uk", "co.uk", "gov.uk", "org.uk", "ltd.uk", "plc.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp",
+    "co.kr", "co.in", "co.il", "co.za", "com.br", "com.mx", "com.ar", "com.sg", "com.hk", "com.cn", "com.tr",
+    "com.tw",
+])  # fmt: skip
+# Domains many unrelated accounts share (webmail): grouping on them would merge strangers, so they never group.
+SHARED_DOMAINS = frozenset([
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
+    "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "yandex.ru",
+    "mail.ru", "qq.com", "163.com",
+])  # fmt: skip
+
+
 def base_domain(domain: object) -> str | None:
-    """The cleaned last two labels, or None for an empty, non-text or dotless domain."""
+    """The registrable domain (`eu.acme.co.uk` -> `acme.co.uk`), or None for an empty, non-text or dotless domain
+    or a shared webmail domain."""
     host = _host(domain)
-    # shortcut: the last two labels are wrong for suffixes like .co.uk; use the Public Suffix List for real domains.
-    return None if host is None else ".".join(host.split(".")[-2:])
+    if host is None:
+        return None
+    labels = host.split(".")
+    n = 3 if ".".join(labels[-2:]) in TWO_LABEL_SUFFIXES and len(labels) > 2 else 2
+    base = ".".join(labels[-n:])
+    return None if base in SHARED_DOMAINS else base
 
 
 def _sources(value: object) -> int | None:
@@ -73,8 +93,8 @@ def _name(value: object) -> str:
 
 
 def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
-    # shortcut: the base domain is the only identity, so one company on two domains is never found and a shared or
-    # personal-email domain pulls unrelated accounts into one group; add name and source-id matching for real CRM data.
+    # shortcut: the base domain is the only identity, so one company on two domains is never found, and parent and
+    # child accounts on one domain are matched (as `subsidiary`, needs review); add name and source-id matching next.
     groups: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
     merged = unusable = 0
     for row in accounts:

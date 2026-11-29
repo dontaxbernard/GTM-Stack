@@ -1,17 +1,37 @@
 # gtm-stack
 
-The stack around the GTM Engine. The engine decides what to test and whether it won. This repo holds the
-systems around it: who to test on, where the data lives, how integrations stay reliable, how AI output is
-evaluated, and how inbound closes the loop. Everything runs on generated sample data with no API keys.
+GTM Stack reads a company's CRM (HubSpot or Salesforce), changes nothing in it, and grades its data: how
+complete the accounts are, how many look duplicated, and how many contacts and deals point at no account.
+Around that it runs the rest of a go-to-market stack: signal-based outbound, reliable integrations, an AI
+copilot with an eval gate, and inbound routing, alongside the GTM Engine, which decides what to test in
+outreach and whether it won. Today the CRM import and its scorecard run on real data; the other builds run on
+sample data until the sync release connects them.
 
-All five builds are merged (see `builds/`). For the overview, each build's metric and a 10-minute review
-guide, see [PORTFOLIO.md](PORTFOLIO.md).
+Results, architecture and each build's metric: [OVERVIEW.md](OVERVIEW.md). Operating it day to day:
+[docs/runbook.md](docs/runbook.md).
 
-## Run it
+## Connect your CRM
+
+Read-only: the connector declares reads only, so it cannot change anything in your CRM, and it never stores a
+contact's email (only its SHA-256). Give it a token that can only read, too:
+
+| CRM | Settings (environment variables) | Token needs |
+| --- | --- | --- |
+| HubSpot | `HUBSPOT_TOKEN` | A private app with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
+| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
+
+```
+make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ only, no `make setup` needed
+```
+
+It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).
+`out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
+
+## Run on sample data
 
 ```
 make setup ENGINE_SRC=../gtm-platform   # venv, hash-checked pins, the engine at its pinned commit
-make demo                               # end to end on sample data; exits 1 if any step is wrong
+make demo                               # every build end to end on sample data; exits 1 if any step is wrong
 make test                               # ruff, mypy strict, Bandit, pip-audit (needs network), pytest, 100% coverage
 make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
 make eval                               # Build 4's CI gate: golden set, prompt versions, lesson rules, drift
@@ -27,7 +47,7 @@ is onboarded, so every run is mock, and `GTM_SENDING_MODE=live` refuses to start
 Live mode is only that claim for now: no code sends anything yet. pip-audit checks `requirements.txt` only, not
 the engine, which is installed from git.
 
-The demo writes everything to `out/` (not committed), including `out/scorecard.html`, the data-quality scorecard
+`make demo` writes everything to `out/` (not committed), including `out/scorecard.html`, the data-quality scorecard
 (also as `.json` and `.md`). See [Build 1's README](builds/01_revenue_data/README.md) for the metric and the
 daily audit.
 
@@ -35,12 +55,14 @@ daily audit.
 
 | Path | What it does |
 | --- | --- |
+| `packages/crm_connectors` | Read-only HubSpot and Salesforce connectors: page through each CRM's API with retries, map companies, contacts and deals into the warehouse, and count every record as loaded or skipped with a reason |
+| `scripts/crm_import.py` | `make crm-import`: a fresh warehouse from your CRM, then the data-quality scorecard |
 | `packages/sample_data` | One seeded generator for the 9 tables. Fictional `.test` companies, contact emails stored only as hashes. Plants known problems (4% duplicate accounts, 3% missing owners, orphan contacts, stale signals, a late billing feed) with an answer key |
-| `packages/warehouse` | Ordered SQL migrations (SQLite for the demo, Postgres-compatible SQL), a loader, and the engine link |
+| `packages/warehouse` | Ordered SQL migrations (SQLite, Postgres-compatible SQL), a loader, and the engine link |
 | `packages/dq_checks` | Row counts, null rates, referential integrity, freshness, schema-valid rate, and a suite report (JSON + HTML) |
 | `packages/gtm_guard` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
 | `packages/eval_harness` | Versioned golden sets, deterministic checks (schema, refusal, expected citations, precision, mentions), a pluggable judge (`MockJudge` by default, no keys), a CI regression gate against a committed baseline, and drift detection (rates in points, length in percent) |
-| `scripts/demo.py` | The demo: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, Build 4's eval gate, lesson checks and drift detection give the expected answers, and Build 5 routes inbound inside its latency budget |
+| `scripts/demo.py` | `make demo`: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, Build 4's eval gate, lesson checks and drift detection give the expected answers, and Build 5 routes inbound inside its latency budget |
 
 The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportunities`, `usage_daily`,
 `billing`, `engine_link`. Builds add their own: `webhook_events` (Build 3) and `inbound_leads` (Build 5). Everything joins on `account_id`; engine campaigns join through `segment_id`.
@@ -53,9 +75,9 @@ check. It never copies or writes engine files: a plan edited after it was sealed
 partial is loaded. `gtm_guard` uses the same decision pattern as the engine's guard (deny beats ask beats
 allow, fail closed, audit every decision) rebuilt for API calls; no engine code is copied.
 
-The engine's own numbers (tests, coverage, guard rules, stress trials) are in [PORTFOLIO.md](PORTFOLIO.md).
+The engine's own numbers (tests, coverage, guard rules, stress trials) are in [OVERVIEW.md](OVERVIEW.md).
 
 ## Rules this repo keeps
 
-Vendor-neutral names (campaign, arm, sequence, company). No real company data, ever. Standard library only
+Vendor-neutral names for outreach (campaign, arm, sequence, company). No real company data in the repo, ever. Standard library only
 in `packages/` unless a dependency is approved. 100% line + branch coverage with tests for every refusal path.

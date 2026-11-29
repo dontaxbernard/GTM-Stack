@@ -1,0 +1,44 @@
+# By hand only: read one CRM live (read-only) and put its name-checked scorecard on the run's summary page.
+# Point it at a test CRM with made-up records (a HubSpot developer test account or a Salesforce Developer
+# Edition org). This repo is public, so its run logs and summaries are too: a company's real CRM is read with
+# `make crm-import` on its own machine or from a private copy of this repo. The tokens live in the `crm-live`
+# environment, which runs from main only. Nothing is uploaded: out/ stays on the runner and is thrown away.
+name: crm-live-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      crm:
+        description: Which CRM to read
+        type: choice
+        options: [hubspot, salesforce]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crm-live
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Standard library only: nothing to install. Secrets reach the script through env only.
+      - name: Read the CRM (read-only) and score its data quality
+        env:
+          CRM: ${{ inputs.crm }}
+          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
+          SALESFORCE_INSTANCE_URL: ${{ secrets.SALESFORCE_INSTANCE_URL }}
+          SALESFORCE_ACCESS_TOKEN: ${{ secrets.SALESFORCE_ACCESS_TOKEN }}
+        run: make crm-import PY=python CRM="$CRM"
+      - name: Put the name-checked scorecard on the run's summary page
+        if: always()
+        env:
+          CRM: ${{ inputs.crm }}
+        run: python scripts/summary_gate.py "out/crm/$CRM/scorecard.md" >> "$GITHUB_STEP_SUMMARY"

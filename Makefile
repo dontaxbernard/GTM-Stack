@@ -6,7 +6,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability:builds/04_copilot_evals:builds/05_inbound_routing
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import
 
 setup:
 	python3 -m venv .venv
@@ -61,3 +61,7 @@ reliability:
 
 inbound:
 	$(PY) scripts/demo.py --out out --only inbound
+
+# Read a real CRM (read-only) into out/crm/$(CRM)/ and score it. Tokens come from the environment: see scripts/crm_import.py.
+crm-import:
+	$(PY) scripts/crm_import.py --crm $(CRM)

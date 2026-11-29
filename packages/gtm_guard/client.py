@@ -55,9 +55,11 @@ class TransientError(Exception):
 
 
 class CallFailed(RuntimeError):
-    def __init__(self, system: str, operation: str, status: int, reason: str) -> None:
+    """`body` is the error reply, for a caller to read a vendor's error code from; it is never in the message."""
+
+    def __init__(self, system: str, operation: str, status: int, reason: str, body: bytes = b"") -> None:
         super().__init__(f"{system}.{operation} failed: {reason}")
-        self.system, self.operation, self.status, self.reason = system, operation, status, reason
+        self.system, self.operation, self.status, self.reason, self.body = system, operation, status, reason, body
 
 
 def retry_after(headers: Mapping[str, str]) -> float | None:
@@ -214,6 +216,6 @@ class Client:
             raise
         if not 200 <= resp.status < 300:
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
-            raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}")
+            raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}", resp.body)
         self.monitor.record(self.system, operation, attempts=tries, outcome="ok")
         return resp
