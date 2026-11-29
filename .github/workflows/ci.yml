@@ -45,9 +45,17 @@ jobs:
         env:
           GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
         run: python -m pytest --cov --cov-report=term-missing --cov-fail-under=100
-      # Build 4's regression gate on its own line, so a red eval is visible by name (the demo below runs it too).
+      # Each build's gate on its own line, so a red one is visible by name (the demo below runs them all again).
+      - name: Data-quality audit (finds exactly the planted problems, clean data passes)
+        run: make audit PY=python
+      - name: Signal-based outbound (planted stale signals and missing owners handled, copy checks pass)
+        run: make outbound PY=python
+      - name: Integrations and reliability (0 records lost, doubled or forged under planted failures)
+        run: make reliability PY=python
       - name: Eval regression gate (golden set, accepted prompt, lesson rules, drift)
         run: make eval PY=python
+      - name: Inbound routing inside its latency budget (planted outages, nothing written without a yes)
+        run: make inbound PY=python
       - name: Warn when a pull request moves the gate's baseline
         if: github.event_name == 'pull_request'
         env:

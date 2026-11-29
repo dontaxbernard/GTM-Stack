@@ -4,8 +4,8 @@ The stack around the GTM Engine. The engine decides what to test and whether it 
 systems around it: who to test on, where the data lives, how integrations stay reliable, how AI output is
 evaluated, and how inbound closes the loop. Everything runs on generated sample data with no API keys.
 
-> Status: Builds 1 to 4 merged; Build 5 (inbound qualification and routing) in review. Builds land one
-> pull request at a time (see `builds/`).
+All five builds are merged (see `builds/`). For the overview, each build's metric and a 10-minute review
+guide, see [PORTFOLIO.md](PORTFOLIO.md).
 
 ## Run it
 
@@ -53,18 +53,7 @@ check. It never copies or writes engine files: a plan edited after it was sealed
 partial is loaded. `gtm_guard` uses the same decision pattern as the engine's guard (deny beats ask beats
 allow, fail closed, audit every decision) rebuilt for API calls; no engine code is copied.
 
-Engine facts, as checked against the engine repo:
-
-- Sealed, pre-registered tests with minimums of 300/500/1,000 delivered per arm for low/medium/high
-  confidence (80/90/95% chance to beat; Beta(1,1) prior, 40,000 seeded draws).
-- Lessons promote at 2+ companies for a segment lesson, 3+ for a universal one.
-- A fail-closed guard with 14 rules (G1-G14).
-- 1,170 tests; 100% line + branch coverage on the engine package.
-- ~230 scenarios across two stress trials.
-- A live read-only run against a real sending tool (0 files saved, 0 key hits), retested and passed with the
-  assistant's auto mode off.
-- Every change reviewed by an independent AI panel before merge.
-- The engine makes no AI model calls: promotion and the weekly loop are deterministic.
+The engine's own numbers (tests, coverage, guard rules, stress trials) are in [PORTFOLIO.md](PORTFOLIO.md).
 
 ## Rules this repo keeps
 
