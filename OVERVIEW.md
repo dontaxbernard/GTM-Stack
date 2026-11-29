@@ -56,7 +56,7 @@ live system: every merge, CRM sync and CRM assignment is refused until a person 
 
 | Connector | Reads | Writes |
 | --- | --- | --- |
-| HubSpot (CRM v3 API, private-app token) | companies, contacts, deals | none |
+| HubSpot (CRM v3 API, service key) | companies, contacts, deals | none |
 | Salesforce (REST query API) | Account, Contact, Opportunity | none |
 
 ## Quality gates

@@ -17,7 +17,7 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 
 | CRM | Settings (environment variables) | Token needs |
 | --- | --- | --- |
-| HubSpot | `HUBSPOT_TOKEN` | A private app with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
+| HubSpot | `HUBSPOT_TOKEN` | A service key with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
 | Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
 ```
