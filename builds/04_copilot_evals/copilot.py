@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import dq_checks as dq
 import eval_harness as ev
@@ -261,7 +261,8 @@ class MockModel:
 
     prompt: Prompt
 
-    def answer(self, task: str, account: Mapping[str, Any], docs: Sequence[Doc]) -> dict[str, Any]:
+    def answer(self, task: str, account: Mapping[str, Any], docs: Sequence[Doc], *,
+               objection: str = "") -> dict[str, Any]:  # fmt: skip
         out: dict[str, Any] = {"task": task, "account_id": str(account["account_id"])}
         if not docs:
             return out | {"answer": f"I can't answer this from the sources I have for {account['name']}.",
@@ -273,13 +274,26 @@ class MockModel:
                       "refused": False}  # fmt: skip
 
 
-def ask(corpus: Corpus, model: MockModel, request: Mapping[str, Any]) -> dict[str, Any]:
+Account = Mapping[str, Any]
+
+
+class Model(Protocol):
+    """MockModel, or the business's own model (`integrations.llm.LiveModel`)."""
+
+    @property
+    def prompt(self) -> Prompt: ...
+
+    def answer(self, task: str, account: Account, docs: Sequence[Doc], *, objection: str = "") -> dict[str, Any]: ...
+
+
+def ask(corpus: Corpus, model: Model, request: Mapping[str, Any]) -> dict[str, Any]:
     """Answer one request. Unknown accounts and a corpus that failed its checks are refused, never guessed."""
     acc_id = str(request.get("account_id", ""))
     if not corpus.report.passed or acc_id not in corpus.accounts:
         return {"task": str(request.get("task", "")), "account_id": acc_id, "citations": [], "refused": True,
                 "answer": "I can't answer this: the account is not in the warehouse or its data failed checks."}
-    return model.answer(str(request["task"]), corpus.accounts[acc_id], retrieve(corpus, request, model.prompt.settings))
+    return model.answer(str(request["task"]), corpus.accounts[acc_id], retrieve(corpus, request, model.prompt.settings),
+                        objection=str(request.get("objection", "")))
 
 
 def grounded_check(corpus: Corpus) -> ev.Check:

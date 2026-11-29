@@ -81,11 +81,14 @@ make eval EVAL_ARGS="--lessons-dir <engine lessons folder>"        # check real 
 make eval EVAL_ARGS="--company-ai-outputs <answers.jsonl>"         # gate the company-supplied AI's answers
 ```
 
-**Real mode (not built).** `make eval` writes `out/company_ai_requests.jsonl`: for each golden case, the
+**The business's own model.** `make integrations ARGS="... evaluate PROVIDER"` runs this golden set and gate
+live against the business's own Claude, OpenAI, Gemini, Azure OpenAI or self-hosted model, and the model can be
+turned on only after it passes: see [docs/llm.md](../../docs/llm.md).
+
+**Exported answers.** `make eval` writes `out/company_ai_requests.jsonl`: for each golden case, the
 accepted prompt and the exact sources the copilot retrieved, with their ids. Once the seat exists, those go to
 the company-supplied AI, and its answers come back as JSON lines `{"input": <case input>, "output": <answer
-in the five-field shape>}`. A missing answer is a failed case; an unreadable file fails the run. No SDK is
-installed and nothing is called until the owner approves it.
+in the five-field shape>}`. A missing answer is a failed case; an unreadable file fails the run.
 
 ## Why this and not X
 

@@ -66,7 +66,7 @@ inbound:
 crm-import:
 	$(PY) scripts/crm_import.py --crm $(CRM)
 
-# Connect, test, turn on or off, and disconnect the business's own enrichment accounts (Clay, Apollo, People Data
-# Labs, ZoomInfo). Keys stay in the environment; see scripts/connect.py. Example: make integrations ARGS=list
+# Connect, test, turn on or off, and disconnect the business's own accounts: enrichment, calendars and AI models.
+# Keys stay in the environment; see scripts/connect.py. Example: make integrations ARGS=list
 integrations:
 	$(PY) scripts/connect.py $(ARGS)
