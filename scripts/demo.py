@@ -1,12 +1,13 @@
 """`make demo`: the whole skeleton end to end on generated sample data, no keys, same numbers every run.
 
-1. audit: generate sample data with planted problems, load the warehouse, run the data-quality suite and
-   prove it finds exactly the planted problems; then prove a clean run finds nothing.
+1. audit: generate sample data with planted problems, load the warehouse, run the data-quality suite (led by
+   Build 1's metric: CRM completeness and duplicate rate) and prove it finds exactly the planted problems; then
+   prove a clean run finds nothing. Writes the scorecard as HTML, JSON and Markdown. `--seed` changes its data.
 2. engine: read the engine's sealed plans and lessons into `engine_link` (read-only, fail closed).
 3. guard: show the fail-closed decisions for a pretend CRM.
 4. eval: run the tiny golden set through a stub system with the mock judge, then the CI gate and drift check.
-5. dedupe (Build 1): find the planted duplicate accounts exactly, none in clean data, and write a merge plan
-   that applies nothing.
+5. dedupe (Build 1): find the planted duplicate accounts exactly, none in clean data, send each safe merge to
+   the CRM through the guard (refused without a person's yes), and write a merge plan that applies nothing.
 6. outbound (Build 2): turn fresh signals into owned leads with checked sequences, drop exactly the planted stale
    signals, and refuse every CRM write that has no person's yes.
 Exits 1 if any step does not give the expected answer.
@@ -29,7 +30,6 @@ import gtm_guard as guard
 import outbound
 import sample_data
 import warehouse
-from warehouse import engine_link
 
 ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT_SCHEMA: dq.Schema = {
@@ -38,9 +38,18 @@ ACCOUNT_SCHEMA: dq.Schema = {
 }  # fmt: skip
 
 
-def dq_suite(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dq.SuiteReport:
+# Build 1's targets: chosen so the planted data misses them and clean data meets them.
+MIN_COMPLETE = 0.98
+MAX_DUPLICATE_RATE = 0.01
+CRM_FIELDS = ("domain", "name", "segment_id", "region", "employees", "owner_id")
+
+
+def dq_suite(tables: Mapping[str, Sequence[Mapping[str, Any]]], dupes: dedupe.Result) -> dq.SuiteReport:
     now = sample_data.AS_OF
+    live = [a for a in tables["accounts"] if not a.get("merged_into")]
     return dq.run_suite("Revenue data quality", [
+        dq.completeness(live, CRM_FIELDS, min_rate=MIN_COMPLETE),
+        *dedupe.duplicate_rates(dupes, len(live), max_rate=MAX_DUPLICATE_RATE),
         dq.row_count(tables["accounts"], min=1),
         dq.schema_valid_rate(tables["accounts"], ACCOUNT_SCHEMA, min_rate=1.0),
         dq.null_rate(tables["accounts"], "owner_id", max_rate=0.0),
@@ -51,11 +60,17 @@ def dq_suite(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dq.SuiteRepor
 
 
 def found_vs_planted(
-    report: dq.SuiteReport, tables: Mapping[str, Sequence[Any]], key: Mapping[str, list[str]]
+    report: dq.SuiteReport, tables: Mapping[str, Sequence[Any]], key: Mapping[str, list[str]], dupes: dedupe.Result
 ) -> list[str]:
     """Each planted problem must be found, in exactly the planted amount. Returns the mismatches."""
     by = {r.name: r for r in report.results}
+    live = sum(1 for a in tables["accounts"] if not a.get("merged_into"))
+    exact = dedupe.score(dupes, key["duplicate_accounts"])
+    misses = [] if exact.passed else [f"duplicates: {exact.detail}"]
     expected = {
+        "completeness": (live - round(by["completeness"].observed * live), len(key["missing_owner"])),
+        "duplicate_rate:after_safe_merges": (sum(m.action == "needs_review" for m in dupes.matches),
+                                             sum(k.endswith(":subsidiary") for k in key["duplicate_accounts"])),
         "null_rate:owner_id": (round(by["null_rate:owner_id"].observed * len(tables["accounts"])),
                                len(key["missing_owner"])),
         "referential:account_id->account_id": (by["referential:account_id->account_id"].observed,
@@ -63,11 +78,13 @@ def found_vs_planted(
         "freshness:seen_at": (by["freshness:seen_at"].observed, len(key["stale_signals"])),
         "freshness:month": (int(not by["freshness:month"].passed), len(key["late_billing"])),
     }  # fmt: skip
-    return [f"{name}: found {got:g}, planted {want}" for name, (got, want) in expected.items() if got != want]
+    return misses + [f"{name}: found {got:g}, planted {want}" for name, (got, want) in expected.items() if got != want]
 
 
-def step_audit(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
-    planted = sample_data.generate(n_accounts)
+def step_audit(out: Path, n_accounts: int, say: Callable[[str], None], seed: int = sample_data.SEED) -> bool:
+    # shortcut: audits generated sample data, not a live warehouse, so a failure means a check broke, not that
+    # real data got worse; read the real warehouse once Build 3 connects one.
+    planted = sample_data.generate(n_accounts, seed=seed)
     sample_data.write_csv(planted, out / "csv")
     sample_data.write_sql(planted, out / "sample.sql")
     db = out / "warehouse.db"
@@ -78,20 +95,29 @@ def step_audit(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
         warehouse.load(conn, name, planted.tables[name])
     tables = {name: warehouse.rows(conn, name) for name in sample_data.TABLES}
     conn.close()
-    report = dq_suite(tables)
+    dupes = dedupe.find_duplicates(tables["accounts"])
+    report = dq_suite(tables, dupes)
+    misses = found_vs_planted(report, tables, planted.answer_key, dupes)
+    clean_tables = sample_data.generate(n_accounts, seed=seed, plants=False).tables
+    clean = dq_suite(clean_tables, dedupe.find_duplicates(clean_tables["accounts"]))
+    if not misses and clean.passed:
+        verdict = "found exactly the planted problems, and clean data passes every check."
+    else:
+        verdict = "FAILED: " + "; ".join(misses + ([] if clean.passed else ["clean data fails a check"]))
     (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
     (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
-    misses = found_vs_planted(report, tables, planted.answer_key)
+    (out / "scorecard.md").write_text(f"Audit result: {verdict}\n\n{report.to_markdown()}", encoding="utf-8")
     say(f"audit: {len(tables['accounts'])} accounts, {len(tables['contacts'])} contacts loaded into {db.name}")
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL (planted, expected)'}  {r.name}: {r.detail}")
-    clean = dq_suite(sample_data.generate(n_accounts, plants=False).tables)
     say(f"audit: planted problems found exactly: {'yes' if not misses else 'NO ' + '; '.join(misses)}")
     say(f"audit: clean data passes every check: {'yes' if clean.passed else 'NO'}")
     return not misses and not report.passed and clean.passed
 
 
 def step_engine(out: Path, say: Callable[[str], None]) -> bool:
+    from warehouse import engine_link  # here, not at the top: it imports the engine, which the audit must not need
+
     try:
         links = engine_link.read_engine(ROOT / "fixtures/engine/decisions", ROOT / "fixtures/engine/lessons")
     except engine_link.EngineLinkError as exc:
@@ -165,7 +191,10 @@ def step_dedupe(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
     planted = json.loads((out / "csv" / "answer_key.json").read_text(encoding="utf-8"))["duplicate_accounts"]
     result = dedupe.find_duplicates(accounts)
     check = dedupe.score(result, planted)
-    (out / "merge_plan.json").write_text(json.dumps(dedupe.merge_plan(result), indent=2) + "\n", encoding="utf-8")
+    audit, crm = guard.ListAudit(), dedupe.MockCRM()
+    outcome = dedupe.sync(result, guard.guarded(dedupe.POLICY, audit=audit)(crm.merge_accounts))
+    merge_plan = dedupe.merge_plan(result, outcome)
+    (out / "merge_plan.json").write_text(json.dumps(merge_plan, indent=2) + "\n", encoding="utf-8")
     clean = dedupe.find_duplicates(sample_data.generate(n_accounts, plants=False).tables["accounts"])
     kinds = {k: sum(m.kind == k for m in result.matches) for k in ("spelling", "domain_alias", "subsidiary")}
     safe = sum(m.action == "safe" for m in result.matches)
@@ -173,9 +202,16 @@ def step_dedupe(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
         f"({', '.join(f'{n} {k}' for k, n in kinds.items())})")
     say(f"dedupe: {safe} safe, {len(result.matches) - safe} need review; plan written to merge_plan.json "
         "(nothing applied)")
+    sent = merge_plan["crm_sync"]
+    say(f"dedupe: {len(outcome)} safe merges sent to the CRM: {sent['written']} written, {sent['refused']} refused "
+        "without a person's yes")
+    guarded_ok = (sent["refused"] == safe and not crm.records and len(audit.records) == safe
+                  and all(r["decision"] == "deny" and r["rule_id"] == "GG6" for r in audit.records))  # fmt: skip
     say(f"dedupe: found exactly the planted duplicates: {'yes' if check.passed else 'NO ' + check.detail}")
     say(f"dedupe: clean data has no duplicates: {'yes' if not clean.matches else 'NO'}")
-    return check.passed and not clean.matches
+    if not guarded_ok:
+        say("dedupe: a merge reached the CRM or was not audited as refused: NO")
+    return check.passed and not clean.matches and guarded_ok
 
 
 def step_outbound(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
@@ -237,10 +273,11 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound"))
     ap.add_argument("--accounts", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=sample_data.SEED, help="seed for the audit step's sample data")
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     steps: dict[str, Callable[[], bool]] = {
-        "audit": lambda: step_audit(args.out, args.accounts, say),
+        "audit": lambda: step_audit(args.out, args.accounts, say, args.seed),
         "engine": lambda: step_engine(args.out, say),
         "guard": lambda: step_guard(say),
         "eval": lambda: step_eval(say),

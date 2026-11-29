@@ -40,6 +40,19 @@ class SuiteReport:
         return json.dumps({"suite": self.name, "passed": self.passed, "results": [asdict(r) for r in self.results]},
                           indent=2)  # fmt: skip
 
+    def to_markdown(self) -> str:
+        def cell(value: object) -> str:
+            return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+        rows = "".join(
+            f"| {cell(r.name)} | {'pass' if r.passed else 'FAIL'} | {r.observed:g} | {r.threshold:g} "
+            f"| {cell(r.detail)} |\n"
+            for r in self.results
+        )
+        verdict = "All checks passed" if self.passed else "Checks failed"
+        return (f"## {cell(self.name)}\n\n{verdict}\n\n| Check | Result | Observed | Threshold | Detail |\n"
+                f"| --- | --- | --- | --- | --- |\n{rows}")  # fmt: skip
+
     def to_html(self) -> str:
         body = "".join(
             f"<tr class={'ok' if r.passed else 'bad'}><td>{html.escape(r.name)}</td>"
@@ -71,6 +84,16 @@ def null_rate(rows: Sequence[Row], column: str, *, max_rate: float) -> CheckResu
     nulls = sum(1 for r in rows if r.get(column) in (None, ""))
     rate = nulls / len(rows)
     return CheckResult(f"null_rate:{column}", rate <= max_rate, rate, max_rate, f"{nulls} of {len(rows)} empty")
+
+
+def completeness(rows: Sequence[Row], columns: Sequence[str], *, min_rate: float) -> CheckResult:
+    """Share of rows with every column filled. Empty means None or "", as in `null_rate`, so 0 is filled."""
+    if not rows or not columns:
+        return CheckResult("completeness", False, 0.0, min_rate, f"no {'rows' if not rows else 'columns'} to check")
+    full = sum(1 for r in rows if all(r.get(c) not in (None, "") for c in columns))
+    rate = full / len(rows)
+    return CheckResult("completeness", rate >= min_rate, rate, min_rate,
+                       f"{full} of {len(rows)} rows have all {len(columns)} fields")  # fmt: skip
 
 
 def referential(child: Sequence[Row], parent: Sequence[Row], *, fk: str, pk: str) -> CheckResult:

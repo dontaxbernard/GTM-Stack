@@ -77,3 +77,30 @@ def test_suite_report_outputs_and_empty_suite_fails() -> None:
     assert "Checks failed" in page and "&lt;s&gt;" in page and "FAIL" in page
     assert "All checks passed" in good.to_html()
     assert not dq.run_suite("empty", []).passed
+
+
+def test_completeness_counts_rows_with_every_field_filled() -> None:
+    rows = [{"a": 1, "b": "x"}, {"a": 0, "b": "y"}, {"a": None, "b": "z"}, {"a": 2, "b": ""}]
+    r = dq.completeness(rows, ("a", "b"), min_rate=0.5)
+    assert (r.name, r.passed, r.observed, r.threshold) == ("completeness", True, 0.5, 0.5)  # 0 is filled
+    assert r.detail == "2 of 4 rows have all 2 fields"
+    assert not dq.completeness(rows, ("a", "b"), min_rate=0.51).passed
+    assert dq.completeness([{"a": " "}], ("a",), min_rate=1.0).passed  # same empty rule as null_rate
+    assert dq.completeness([{"a": 1}], ("a", "missing"), min_rate=0.1).observed == 0.0
+    none = dq.completeness([], ("a",), min_rate=0.0)
+    assert (none.passed, none.observed, none.detail) == (False, 0.0, "no rows to check")
+    cols = dq.completeness([{"a": 1}], (), min_rate=0.0)
+    assert (cols.passed, cols.observed, cols.detail) == (False, 0.0, "no columns to check")
+
+
+def test_suite_markdown_escapes_cells_and_keeps_the_verdict() -> None:
+    bad = dq.CheckResult("odd|name", False, 0.5, 1, "a|b\\c\nd\re")
+    md = dq.run_suite("Suite | x", [bad, dq.row_count([{}], min=1)]).to_markdown()
+    lines = md.splitlines()
+    assert lines[:3] == ["## Suite \\| x", "", "Checks failed"]
+    assert lines[4:6] == ["| Check | Result | Observed | Threshold | Detail |", "| --- | --- | --- | --- | --- |"]
+    assert lines[6] == "| odd\\|name | FAIL | 0.5 | 1 | a\\|b\\\\c d e |"
+    assert lines[7] == "| row_count | pass | 1 | 1 | 1 rows, expected 1 to any |" and len(lines) == 8
+    assert "All checks passed" in dq.run_suite("s", [dq.row_count([{}], min=1)]).to_markdown()
+    empty = dq.run_suite("e", []).to_markdown().splitlines()
+    assert empty[2] == "Checks failed" and empty[-1] == "| --- | --- | --- | --- | --- |"

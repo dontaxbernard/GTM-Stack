@@ -28,7 +28,7 @@ eval:
 	$(PY) scripts/demo.py --out out --only eval
 
 audit:
-	$(PY) scripts/demo.py --out out --only audit
+	$(PY) scripts/demo.py --out out --only audit $(AUDIT_ARGS)
 
 outbound:
 	$(PY) scripts/demo.py --out out --only outbound

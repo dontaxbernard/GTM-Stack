@@ -1,10 +1,14 @@
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import demo
 import pytest
+from warehouse import engine_link
 
 
 def run(tmp_path: Path, *args: str) -> tuple[int, list[str]]:
@@ -23,7 +27,16 @@ def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     assert "dedupe: found 8 duplicate accounts, planted 8 (3 spelling, 3 domain_alias, 2 subsidiary)" in lines
     assert "dedupe: found exactly the planted duplicates: yes" in lines
     assert "dedupe: clean data has no duplicates: yes" in lines
-    assert json.loads((tmp_path / "merge_plan.json").read_text())["applied"] is False
+    assert "dedupe: 6 safe merges sent to the CRM: 0 written, 6 refused without a person's yes" in lines
+    plan = json.loads((tmp_path / "merge_plan.json").read_text())
+    assert plan["applied"] is False and plan["crm_sync"] == {"written": 0, "refused": 6, "failed": 0, "not_sent": 2}
+    assert "  FAIL (planted, expected)  completeness: 202 of 208 rows have all 6 fields" in lines
+    assert "  FAIL (planted, expected)  duplicate_rate: 8 duplicates in 208 live accounts" in lines
+    assert ("  pass  duplicate_rate:after_safe_merges: 2 duplicates in 202 live accounts after 6 safe merges"
+            in lines)  # 0.99% is under the 1% target at this size
+    card = (tmp_path / "scorecard.md").read_text().splitlines()
+    assert card[0] == "Audit result: found exactly the planted problems, and clean data passes every check."
+    assert card[2] == "## Revenue data quality" and card[8].startswith("| completeness | FAIL |")
     assert "outbound: 200 signals, 10 stale dropped, exactly the planted ones: yes" in lines
     assert "outbound: 75 suppressed, 8 of 115 lookups found nothing (7.0%, max 10%): yes" in lines
     assert ("outbound: 87 scored under 60, 20 leads, 0 routed by round robin (no CRM owner), every lead has an "
@@ -45,8 +58,8 @@ def test_engine_step_alone_builds_the_warehouse_first(tmp_path: Path) -> None:
 def test_demo_fails_when_planted_problems_are_missed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real = demo.sample_data.generate
 
-    def wrong_key(n: int, plants: bool = True) -> Any:
-        ds = real(n, plants=plants)
+    def wrong_key(n: int, plants: bool = True, seed: int = demo.sample_data.SEED) -> Any:
+        ds = real(n, plants=plants, seed=seed)
         if plants:
             ds.answer_key["stale_signals"] = []  # the checks now find stale signals nobody planted
         return ds
@@ -58,9 +71,9 @@ def test_demo_fails_when_planted_problems_are_missed(tmp_path: Path, monkeypatch
 
 def test_demo_fails_when_the_engine_files_are_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*a: Any) -> Any:
-        raise demo.engine_link.EngineLinkError("seal mismatch")
+        raise engine_link.EngineLinkError("seal mismatch")
 
-    monkeypatch.setattr(demo.engine_link, "read_engine", refuse)
+    monkeypatch.setattr(engine_link, "read_engine", refuse)
     (tmp_path / "warehouse.db").touch()
     code, lines = run(tmp_path, "--only", "engine")
     assert code == 1 and "engine: refused: seal mismatch" in lines
@@ -75,9 +88,10 @@ def test_guard_and_eval_steps_report_unexpected_answers(tmp_path: Path, monkeypa
 
 def test_found_vs_planted_reports_mismatches() -> None:
     ds = demo.sample_data.generate(100)
-    report = demo.dq_suite(ds.tables)
+    dupes = demo.dedupe.find_duplicates(ds.tables["accounts"])
+    report = demo.dq_suite(ds.tables, dupes)
     key = dict(ds.answer_key, orphan_contacts=[])
-    assert demo.found_vs_planted(report, ds.tables, key) == ["referential:account_id->account_id: found 3, planted 0"]
+    assert demo.found_vs_planted(report, ds.tables, key, dupes) == ["referential:account_id->account_id: found 3, planted 0"]
 
 
 def test_stub_brief_refuses_without_sources() -> None:
@@ -167,3 +181,70 @@ def test_outbound_step_reports_each_broken_proof(tmp_path: Path, monkeypatch: py
         m.setattr(ob, "build_leads", clean_run_has_round_robin)
         code, lines = run(tmp_path, "--only", "outbound")
         assert code == 1 and lines[-2].endswith("its copy passes: NO")
+
+
+def key_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Any) -> list[str]:
+    real = demo.sample_data.generate
+
+    def wrong(n: int, plants: bool = True, seed: int = demo.sample_data.SEED) -> Any:
+        ds = real(n, plants=plants, seed=seed)
+        if plants:
+            change(ds.answer_key)
+        return ds
+
+    monkeypatch.setattr(demo.sample_data, "generate", wrong)
+    code, lines = run(tmp_path, "--only", "audit")
+    assert code == 1
+    return (tmp_path / "scorecard.md").read_text().splitlines()[0:1] + lines
+
+
+def test_audit_fails_on_each_wrong_metric_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = key_with(tmp_path, monkeypatch, lambda k: k["missing_owner"].pop())
+    assert out[0] == "Audit result: FAILED: completeness: found 6, planted 5; null_rate:owner_id: found 6, planted 5"
+    out = key_with(tmp_path, monkeypatch, lambda k: k["duplicate_accounts"].pop(0))
+    assert out[0].startswith("Audit result: FAILED: duplicates: found 8, planted 7, 0 missing, 1 extra")
+    sub = "acc-x>acc-y:subsidiary"
+    out = key_with(tmp_path, monkeypatch, lambda k: k["duplicate_accounts"].append(sub))
+    assert "duplicate_rate:after_safe_merges: found 2, planted 3" in out[0]
+
+
+def test_audit_says_when_clean_data_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = demo.dedupe.find_duplicates
+
+    def clean_finds_one(rows: Any) -> Any:
+        result = real(rows)
+        if len(rows) == 200:  # the clean run
+            return demo.dedupe.Result(tuple(demo.dedupe.Match(f"a{i}", "b", "spelling", "safe") for i in range(3)), 0, 0)
+        return result
+
+    monkeypatch.setattr(demo.dedupe, "find_duplicates", clean_finds_one)
+    code, lines = run(tmp_path, "--only", "audit")
+    assert code == 1 and "audit: clean data passes every check: NO" in lines
+    assert (tmp_path / "scorecard.md").read_text().startswith("Audit result: FAILED: clean data fails a check")
+
+
+def test_audit_seed_changes_the_data_and_still_finds_the_plants(tmp_path: Path) -> None:
+    code, lines = run(tmp_path, "--only", "audit", "--seed", "20261130")
+    assert code == 0 and "audit: planted problems found exactly: yes" in lines
+    seeded = (tmp_path / "csv" / "answer_key.json").read_text()
+    assert run(tmp_path, "--only", "audit")[0] == 0
+    assert (tmp_path / "csv" / "answer_key.json").read_text() != seeded
+
+
+def test_dedupe_step_fails_when_a_merge_reaches_the_crm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert run(tmp_path, "--only", "audit")[0] == 0
+    monkeypatch.setattr(demo.dedupe, "POLICY", demo.guard.Policy(reads={"crm": frozenset({"merge_accounts"})}))
+    code, lines = run(tmp_path, "--only", "dedupe")
+    assert code == 1 and "dedupe: a merge reached the CRM or was not audited as refused: NO" in lines
+
+
+def test_audit_runs_without_the_engine(tmp_path: Path) -> None:
+    root = Path(demo.__file__).resolve().parents[1]
+    code = ("import runpy, sys; sys.modules['gtm'] = None; "
+            f"sys.argv = ['demo', '--out', {str(tmp_path)!r}, '--accounts', '200', '--only', 'audit']; "
+            "runpy.run_path('scripts/demo.py', run_name='__main__')")  # fmt: skip
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(root / p) for p in ("packages", "scripts",
+           "builds/01_revenue_data", "builds/02_signal_outbound"))}  # fmt: skip
+    done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "demo: all steps gave the expected answer" in done.stdout

@@ -13,13 +13,14 @@ evaluated, and how inbound closes the loop. Everything runs on generated sample 
 make setup ENGINE_SRC=../gtm-platform   # venv, hash-checked pins, the engine at its pinned commit
 make demo                               # end to end on sample data; exits 1 if any step is wrong
 make test                               # ruff, mypy strict, pytest with 100% line + branch coverage
-make audit                              # data-quality suite only
+make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
 make eval                               # eval gate + drift on the golden set only
 ```
 
 Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `70bbce4`, which needs read
 access to the engine repo. The demo writes everything to `out/` (not committed), including
-`out/scorecard.html`, the data-quality scorecard.
+`out/scorecard.html`, the data-quality scorecard (also as `.json` and `.md`). See
+[Build 1's README](builds/01_revenue_data/README.md) for the metric and the daily audit.
 
 ## What's here
 
