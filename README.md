@@ -4,8 +4,8 @@ The stack around the GTM Engine. The engine decides what to test and whether it 
 systems around it: who to test on, where the data lives, how integrations stay reliable, how AI output is
 evaluated, and how inbound closes the loop. Everything runs on generated sample data with no API keys.
 
-> Status: Day 1-2 skeleton. Shared data model, sample data, the three shared packages and the read-only
-> engine link. The five builds land one pull request at a time (see `builds/`).
+> Status: Builds 1 to 3 merged; Build 4 (account copilot with evals and drift) in review. Builds land one
+> pull request at a time (see `builds/`).
 
 ## Run it
 
@@ -14,7 +14,8 @@ make setup ENGINE_SRC=../gtm-platform   # venv, hash-checked pins, the engine at
 make demo                               # end to end on sample data; exits 1 if any step is wrong
 make test                               # ruff, mypy strict, Bandit, pip-audit (needs network), pytest, 100% coverage
 make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
-make eval                               # eval gate + drift on the golden set only
+make eval                               # Build 4's CI gate: golden set, prompt versions, lesson rules, drift
+make copilot                            # Build 4's copilot answering three AE requests, with citations
 ```
 
 Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `70bbce4`, which needs read
@@ -37,8 +38,8 @@ daily audit.
 | `packages/warehouse` | Ordered SQL migrations (SQLite for the demo, Postgres-compatible SQL), a loader, and the engine link |
 | `packages/dq_checks` | Row counts, null rates, referential integrity, freshness, schema-valid rate, and a suite report (JSON + HTML) |
 | `packages/gtm_guard` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
-| `packages/eval_harness` | Versioned golden sets, deterministic checks, a pluggable judge (`MockJudge` by default, no keys), a CI regression gate and drift detection |
-| `scripts/demo.py` | The demo: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, and a worse prompt is blocked by the gate |
+| `packages/eval_harness` | Versioned golden sets, deterministic checks (schema, refusal, expected citations, precision, mentions), a pluggable judge (`MockJudge` by default, no keys), a CI regression gate against a committed baseline, and drift detection (rates in points, length in percent) |
+| `scripts/demo.py` | The demo: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, and Build 4's eval gate, lesson checks and drift detection give the expected answers |
 
 The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportunities`, `usage_daily`,
 `billing`, `engine_link`. Everything joins on `account_id`; engine campaigns join through `segment_id`.

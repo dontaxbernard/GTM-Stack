@@ -5,7 +5,10 @@
    prove a clean run finds nothing. Writes the scorecard as HTML, JSON and Markdown. `--seed` changes its data.
 2. engine: read the engine's sealed plans and lessons into `engine_link` (read-only, fail closed).
 3. guard: show the fail-closed decisions for a pretend CRM.
-4. eval: run the tiny golden set through a stub system with the mock judge, then the CI gate and drift check.
+4. eval (Build 4): run the copilot's golden set on every prompt version, check each committed result is current,
+   gate the accepted version against the accepted run, check the lesson write-ups against the engine's rules (and
+   the checks against their labels), gate the company-supplied AI's exported answers when given, then detect
+   drift in a month of simulated logged traffic, week by week.
 5. dedupe (Build 1): find the planted duplicate accounts exactly, none in clean data, send each safe merge to
    the CRM through the guard (refused without a person's yes), and write a merge plan that applies nothing.
 6. outbound (Build 2): turn fresh signals into owned leads with checked sequences, drop exactly the planted stale
@@ -13,6 +16,8 @@
 7. reliability (Build 3): pull the missing billing month and hear the email platform's webhooks through one guarded
    client with retries, so every record lands once or waits in the dead-letter queue, and the alerts fire exactly
    for the planted problems. A clean run fires none.
+8. copilot (Build 4): answer an AE's research, call prep and objection requests over the warehouse, with every
+   source read through the guard, checked, and cited.
 Exits 1 if any step does not give the expected answer.
 """
 
@@ -26,10 +31,12 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import copilot
 import dedupe
 import dq_checks as dq
 import eval_harness as ev
 import gtm_guard as guard
+import lessons
 import outbound
 import reliability
 import sample_data
@@ -160,35 +167,147 @@ def step_guard(say: Callable[[str], None]) -> bool:
     return ok
 
 
-def stub_brief(inp: Mapping[str, Any]) -> dict[str, Any]:
-    """Stand-in for the Build 4 copilot: answers only from the sources it was given."""
-    sources = list(inp.get("sources") or [])
-    if not sources:
-        return {"summary": "Not enough sourced information to brief this account.", "citations": [], "refused": True}
-    return {"summary": f"{inp['account']}: see {sources[0]}.", "citations": sources[:1], "refused": False}
+def step_copilot(out: Path, say: Callable[[str], None]) -> bool:
+    """Build 4: answer three AE requests over the demo warehouse, reading every source through the guard."""
+    audit = guard.ListAudit()
+    conn = warehouse.connect(out / "warehouse.db")
+    try:
+        tables, lessons = copilot.read_sources(conn, copilot.LESSONS, audit=audit)
+    finally:
+        conn.close()
+    corpus = copilot.build_corpus(tables, lessons, now=sample_data.AS_OF)
+    key = json.loads((out / "csv" / "answer_key.json").read_text(encoding="utf-8"))
+    model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+    fintech = next(a["account_id"] for a in tables["accounts"] if a["segment_id"] == "vertical=fintech")
+    priced = next(o["account_id"] for o in tables["opportunities"] if o["loss_reason"] == "price")
+    asks = [{"task": "research", "account_id": "acc-00000"}, {"task": "call_prep", "account_id": fintech},
+            {"task": "objection", "account_id": priced, "objection": "This is too expensive for our budget"}]
+    answers = [copilot.ask(corpus, model, a) for a in asks]
+    (out / "copilot_answers.json").write_text(json.dumps(answers, indent=2) + "\n", encoding="utf-8")
+    grounded = copilot.grounded_check(corpus)
+    ok = {
+        "corpus": corpus.report.passed,
+        "dropped": list(corpus.dropped["stale_signals"]) == key["stale_signals"]
+        and list(corpus.dropped["orphan_contacts"]) == key["orphan_contacts"] and not corpus.dropped["orphan_rows"],
+        "answers": all(not a["refused"] and grounded(a, ev.Case("demo", {}, {})).passed for a in answers),
+        "reads": len(audit.records) == len(copilot.TABLES) + 1
+        and all(r["decision"] == "allow" and r["rule_id"] == "GG5" for r in audit.records),
+    }  # fmt: skip
+    yes = {k: "yes" if v else "NO" for k, v in ok.items()}
+    say(f"copilot: {len(corpus.docs)} sources, corpus checks pass: {yes['corpus']}; left out "
+        f"{len(corpus.dropped['stale_signals'])} stale signals and {len(corpus.dropped['orphan_contacts'])} orphan "
+        f"contacts, exactly the planted ones: {yes['dropped']}")
+    say(f"copilot: {len(audit.records)} reads, every one a declared read (GG5): {yes['reads']}")
+    for a in answers:
+        say(f"copilot: {a['task']} for {a['account_id']}: {len(a['citations'])} citations "
+            f"({', '.join(a['citations'])})")
+    say(f"copilot: every answer cites only real sources: {yes['answers']}; answers written to copilot_answers.json")
+    return all(ok.values())
 
 
-def step_eval(say: Callable[[str], None]) -> bool:
-    cases = ev.load_golden(ROOT / "fixtures/eval/golden-v1.json", version="v1")
-    checks = [ev.schema_check({"summary": str, "citations": list, "refused": bool}), ev.citations_check()]
-    rubric = ev.Rubric("account brief", ("grounded in sources", "names the account"), pass_score=0.7)
+def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None = None, lessons_dir: Path | None = None,
+              write_results: bool = False, accept: bool = False) -> bool:  # fmt: skip
+    """Build 4: the golden set, the CI gate against the accepted run, the lesson write-ups, weekly drift."""
+    from warehouse import engine_link  # here, not at the top: it imports the engine
 
-    def run(version: str, judge: ev.JudgeProvider) -> ev.EvalReport:
-        return ev.run_eval(cases, stub_brief, prompt_version=version, golden_version="v1", judge_provider=judge,
-                           checks=checks, rubric=rubric)  # fmt: skip
+    corpus, _, lesson_rows = copilot.eval_corpus()
+    cases = ev.load_golden(copilot.GOLDEN, version=copilot.GOLDEN_VERSION)
+    versions = sorted((p.stem for p in copilot.PROMPTS.glob("copilot-v*.md")), key=lambda v: int(v.rsplit("v", 1)[1]))
+    reports = {v: copilot.run_version(corpus, v, cases) for v in versions}
+    stale = []
+    for v, report in reports.items():
+        text = copilot.results_json(report, copilot.load_prompt(v))
+        path = copilot.RESULTS / f"{v}.json"
+        if write_results:
+            path.write_text(text, encoding="utf-8")
+        elif not path.exists() or path.read_text(encoding="utf-8") != text:
+            stale.append(v)
+    current = reports[copilot.ACCEPTED]
+    if accept:
+        copilot.ACCEPTED_RESULT.write_text(copilot.results_json(current, copilot.load_prompt(copilot.ACCEPTED)),
+                                           encoding="utf-8")  # fmt: skip
+    try:
+        baseline = ev.Baseline.from_json(copilot.ACCEPTED_RESULT.read_text(encoding="utf-8"))
+        problems = copilot.baseline_problems(json.loads(copilot.ACCEPTED_RESULT.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:  # missing or unreadable baseline: fail closed
+        say(f"eval: accepted.json refused ({type(exc).__name__}): FAIL")
+        return False
+    gate = ev.gate(current, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
+    if problems:
+        gate = ev.GateResult(False, (*gate.reasons, *problems))
 
-    expected_refusals = {c.id: 0.0 for c in cases if c.expected.get("refuse")}
-    baseline = run("brief-v1", ev.MockJudge(expected_refusals or {}, default=0.9))
-    gate = ev.gate(baseline, baseline, min_pass_rate=0.5, max_drop=0.05)
-    logged = [r.metrics for r in baseline.results]
-    drift = ev.drift(logged, baseline, metrics=ev.METRICS, max_shift=0.2)
-    say(f"eval: {len(cases)} golden cases, pass rate {baseline.pass_rate:.0%} (floor 50%), "
-        f"gate {'pass' if gate.passed else 'FAIL'}, drift {'none' if drift.passed else 'FOUND'}")  # fmt: skip
-    # The gate must block a run that scores under the floor (here, a judge that scores everything low).
-    worse = run("brief-v2-bad", ev.MockJudge(default=0.2))
-    caught = not ev.gate(worse, baseline, min_pass_rate=0.5, max_drop=0.05).passed
-    say(f"eval: a run scoring under the floor is blocked by the gate: {'yes' if caught else 'NO'}")
-    return gate.passed and drift.passed and caught
+    def verdict(r: ev.EvalReport) -> str:
+        g = ev.gate(r, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
+        return "would pass the gate" if g.passed else "blocked by the gate (" + "; ".join(g.reasons) + ")"
+
+    say(f"eval: {len(cases)} golden cases (golden {copilot.GOLDEN_VERSION}), {len(versions)} prompt versions; "
+        f"committed results match a fresh run: {'yes' if not stale else 'NO (' + ', '.join(stale) + ')'}")
+    for v, r in reports.items():
+        say(f"eval: {v}: pass rate {r.pass_rate:.1%} ({sum(x.passed for x in r.results)} of {len(r.results)})"
+            + (" [accepted]" if v == copilot.ACCEPTED else f", {verdict(r)}"))
+    say(f"eval: gate on {copilot.ACCEPTED} against the accepted run ({baseline.pass_rate:.1%}; floor "
+        f"{copilot.MIN_PASS_RATE:.0%}, max drop {copilot.MAX_DROP:.0%}): "
+        + ("pass" if gate.passed else "FAIL: " + "; ".join(gate.reasons)))
+    say(f"eval: known misses: {', '.join(r.case_id for r in current.results if not r.passed) or 'none'}")
+
+    lesson_cases = ev.load_golden(lessons.GOLDEN, version=lessons.GOLDEN_VERSION)
+    lesson_report = lessons.run(lesson_cases)
+    agree = lessons.agreement(lesson_report, lesson_cases)
+    if lessons_dir:
+        try:
+            lesson_rows = engine_link.read_lessons(lessons_dir)
+        except engine_link.EngineLinkError as exc:
+            say(f"eval: lessons in {lessons_dir} refused: {exc}: FAIL")
+            return False
+    shipped = lessons.run([ev.Case(str(x["id"]), {"lesson": x}, {}) for x in lesson_rows])
+    say(f"eval: lesson write-ups meeting the engine's rules (as the brief states them): "
+        f"{sum(r.passed for r in lesson_report.results)} of {len(lesson_cases)} golden; {agree.detail}")
+    say(f"eval: lessons in {lessons_dir or 'the engine fixtures'} meeting the rules: "
+        f"{sum(r.passed for r in shipped.results)} of {len(shipped.results)}"
+        + "".join(f"; {r.case_id} fails {', '.join(c.name for c in r.checks if not c.passed)}"
+                  for r in shipped.results if not r.passed))  # fmt: skip
+    company, company_ok = None, True
+    requests = copilot.company_ai_requests(corpus, cases)
+    (out / "company_ai_requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in requests), encoding="utf-8")
+    if company_ai is None:
+        say("eval: the company-supplied AI: not yet configured (no seat yet); nothing evaluated, not counted as a pass")
+    else:
+        try:
+            system = copilot.exported_system(company_ai)
+        except (OSError, ValueError, KeyError, TypeError) as exc:  # outside input: refuse the file, never crash
+            say(f"eval: the company-supplied AI: answers file refused ({type(exc).__name__}): FAIL")
+            return False
+        company = ev.run_eval(cases, system, prompt_version="company-ai", golden_version=copilot.GOLDEN_VERSION,
+                              judge_provider=copilot.JUDGE, checks=copilot.checks(corpus), rubric=copilot.RUBRIC)
+        cgate = ev.gate(company, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
+        company_ok = cgate.passed
+        say(f"eval: the company-supplied AI: pass rate {company.pass_rate:.1%} on the same golden set, gate "
+            + ("pass" if cgate.passed else "FAIL: " + "; ".join(cgate.reasons)))
+
+    model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+    logged = copilot.log_traffic(corpus, model, copilot.traffic(corpus))
+    with (out / "copilot_traffic.jsonl").open("w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(row) + "\n" for row in logged)
+    weekly = copilot.weekly_drift(logged)
+    clean = copilot.weekly_drift(copilot.log_traffic(corpus, model, copilot.traffic(corpus, plant=False)))
+    alerts = [f"{w} {reason}" for w, d in weekly for reason in d.reasons]
+    (out / "drift_report.json").write_text(json.dumps(
+        {"reference_week": copilot.WEEKS[0], "max_shift": copilot.MAX_SHIFT, "alerts": alerts,
+         "weeks": {w: dict(d.shifts) for w, d in weekly}}, indent=2) + "\n", encoding="utf-8")  # fmt: skip
+    planted = [w for w, d in weekly if not d.passed] == [copilot.WEEKS[-1]] and all(
+        r.startswith("refusal_rate") for _, d in weekly for r in d.reasons)
+    say(f"drift: {len(logged)} logged requests over {len(copilot.WEEKS)} weeks against the reference week "
+        f"{copilot.WEEKS[0]}: {len(alerts)} alert(s): {'; '.join(alerts) or 'none'}")
+    say(f"drift: alerts fire only for the planted week (new territory not yet in the warehouse): "
+        f"{'yes' if planted else 'NO'}")
+    say(f"drift: clean traffic fires no alert: {'yes' if all(d.passed for _, d in clean) else 'NO'}")
+    (out / "eval_report.json").write_text(json.dumps(
+        {"accepted": json.loads(current.to_json()), "gate": {"passed": gate.passed, "reasons": list(gate.reasons)},
+         "lessons": json.loads(lesson_report.to_json()) | {"label_agreement": agree.observed},
+         "company_ai": json.loads(company.to_json()) if company else "not yet configured"}, indent=2) + "\n",
+        encoding="utf-8")  # fmt: skip
+    return (not stale and gate.passed and company_ok and agree.passed and all(r.passed for r in shipped.results)
+            and planted and all(d.passed for _, d in clean))
 
 
 def step_dedupe(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
@@ -364,7 +483,12 @@ def step_reliability(out: Path, n_accounts: int, say: Callable[[str], None]) -> 
 def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=ROOT / "out")
-    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound", "reliability"))
+    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound", "reliability",
+                                       "copilot"))
+    ap.add_argument("--company-ai-outputs", type=Path, help="JSON lines of the company-supplied AI's golden answers")
+    ap.add_argument("--lessons-dir", type=Path, help="check the lesson write-ups in this engine lessons folder")
+    ap.add_argument("--write-results", action="store_true", help="rewrite each prompt version's committed results")
+    ap.add_argument("--accept", action="store_true", help="make the accepted version's fresh run the gate's baseline")
     ap.add_argument("--accounts", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=sample_data.SEED, help="seed for the audit step's sample data")
     args = ap.parse_args(argv)
@@ -378,13 +502,15 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
         "audit": lambda: step_audit(args.out, args.accounts, say, args.seed),
         "engine": lambda: step_engine(args.out, say),
         "guard": lambda: step_guard(say),
-        "eval": lambda: step_eval(say),
+        "eval": lambda: step_eval(args.out, say, company_ai=args.company_ai_outputs, lessons_dir=args.lessons_dir,
+                                  write_results=args.write_results, accept=args.accept),
         "dedupe": lambda: step_dedupe(args.out, args.accounts, say),
         "outbound": lambda: step_outbound(args.out, args.accounts, say),
         "reliability": lambda: step_reliability(args.out, args.accounts, say),
+        "copilot": lambda: step_copilot(args.out, say),
     }
     chosen = [args.only] if args.only else list(steps)
-    needs_db = {"engine", "dedupe", "outbound", "reliability"} & set(chosen)
+    needs_db = {"engine", "dedupe", "outbound", "reliability", "copilot"} & set(chosen)
     built = (args.out / "warehouse.db").exists() and (args.out / "csv" / "answer_key.json").exists()
     # reliability changes the warehouse, so it always starts from a fresh one and can be re-run.
     if needs_db and "audit" not in chosen and (not built or "reliability" in chosen):

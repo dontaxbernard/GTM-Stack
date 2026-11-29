@@ -45,5 +45,17 @@ jobs:
         env:
           GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
         run: python -m pytest --cov --cov-report=term-missing --cov-fail-under=100
+      # Build 4's regression gate on its own line, so a red eval is visible by name (the demo below runs it too).
+      - name: Eval regression gate (golden set, accepted prompt, lesson rules, drift)
+        run: make eval PY=python
+      - name: Warn when a pull request moves the gate's baseline
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          if ! git diff --quiet FETCH_HEAD -- builds/04_copilot_evals/results/accepted.json; then
+            echo "::warning file=builds/04_copilot_evals/results/accepted.json::This PR moves the eval gate's baseline. Merge only if it accepts a new prompt version on purpose."
+          fi
       - name: Demo runs cold and gives the expected answers
         run: make demo PY=python

@@ -1,0 +1,127 @@
+# Build 4: account copilot with evals and drift
+
+A demo on generated data (no real companies, no keys, **no AI model called**). An account copilot for account
+executives (AEs) answers three kinds of request from the warehouse and the engine's lessons, citing a source
+for every fact or refusing. Around it sits the part that matters: an eval harness that blocks a worse prompt
+in CI, checks the engine's AI-written lesson write-ups against the engine's own rules, and flags drift week by
+week. The "model" is a deterministic stand-in, so the numbers below measure retrieval and prompt settings and
+prove the harness works; they say nothing yet about how a real model writes.
+
+**Primary metric: eval pass rate on the golden set, and drift alerts per week** (`make eval` prints both).
+
+All copilot numbers are from the stand-in model. It never reads the prompt text, only its settings, so v1 to v3
+compare retrieval settings, and the pass rate is retrieval on golden wording written by the same author.
+MockJudge gives every answer 0.9 against a 0.7 bar: it is part of every pass but never decides one.
+
+| | Result |
+| --- | --- |
+| Accepted prompt `copilot-v3` on 36 golden cases (stand-in model) | **94.4% (34 of 36)**; floor 85%, at most 5 points under the accepted run (one case is 2.8 points, so one regressed case passes and two do not) |
+| Earlier prompt settings, gated against the accepted run | `copilot-v2` 88.9% (32 of 36), blocked (5.6 points down); `copilot-v1` 55.6% (20 of 36), blocked |
+| Lesson write-ups vs the engine's rules (as the brief states them) | 8 of 14 golden write-ups pass; the checks match their labels on 12 of 12 (labels written by the same author); 2 seller-side write-ups built to game the word lists get through (known misses) |
+| Drift on 4 weeks of simulated traffic (400 requests) | 1 alert, in the planted week only: `2026-W48 refusal_rate moved 31 points`; clean traffic: 0. Judge score and schema-valid rate can't move under the stand-ins, so drift watches refusals and length today |
+| The company-supplied AI | not yet configured (no seat yet); nothing counted as a pass |
+
+## The problem
+
+AEs prepare for calls by reading CRM history by hand: past deals, why they were lost, who was emailed, what
+the engine learned about this kind of buyer. A copilot can do it in seconds, but an answer with no source is a
+liability: an invented loss reason ends up in a customer call. And an AI system can quietly get worse after a
+prompt edit or a model update, with nobody noticing. The engine has the same exposure: its `/gtm` sessions
+write lesson write-ups with an AI assistant, and nothing checked them against the engine's rules for a lesson.
+
+**Internal customer:** AEs and sales leadership.
+
+## How it works
+
+```text
+warehouse (5 tables) --gtm_guard: declared reads--> corpus, one source per row --dq_checks--> retrieval
+engine lessons ------gtm_guard: declared read----/   (stale signals and orphan rows left out, counted)
+request {task, account_id, objection?} --> unknown account or failed corpus? --> refuse
+                                       --> retrieve --> MockModel (follows the prompt version's settings)
+                                       --> {"task", "account_id", "answer", "citations", "refused"}
+
+golden set (36) --> 6 checks + MockJudge --> pass rate --> gate vs results/accepted.json --> CI red or green
+exported answers of the company-supplied AI --> the same 6 checks and gate
+lesson write-ups --> 3 engine-rule checks --> pass rate + agreement with the labels
+simulated traffic log (week + 4 numbers) --> each week vs the reference week --> alerts (out/drift_report.json)
+```
+
+- **Three tasks.** Research: the account's deals, then its fresh signals. Call prep: its open deals, touches
+  and contacts, led by the engine lesson for its segment. Objection: deals lost for the reason the buyer gave,
+  in the same segment, ranked by BM25 (a standard word-matching score), with the segment's lesson.
+- **Prompt versions** ([prompts/](prompts/)): one file per version with its settings and the text real mode
+  would send, a [changelog](prompts/CHANGELOG.md), and a committed result per version in
+  [results/](results/) that records the prompt's and the golden set's SHA-256 hashes. An edit to either
+  without new results fails `make eval`, and so does an `accepted.json` whose hashes don't match today's files.
+- **The gate's baseline** is [results/accepted.json](results/accepted.json), the run recorded when the
+  current version was accepted. `make eval-results` never rewrites it, so a regression can't lower its own bar;
+  only `make eval-accept` does, in a reviewed PR that accepts a new version. A missing or unreadable
+  `accepted.json` fails the run. A PR can still edit `accepted.json` by hand: the diff and the person who
+  merges are the control (CI warns on any PR that changes it; no CODEOWNERS file yet).
+- **Six checks per case:** exact output shape; every citation is a real source and every `[id]` in the answer is
+  cited; refused exactly when the label says so; cites what the label expects; cites nothing the label does not
+  allow (so citing everything fails); mentions the expected words. Then `MockJudge` (a fixed score).
+- **Golden labels** come from the tables by fixed rules in
+  [scripts/make_copilot_golden.py](../../scripts/make_copilot_golden.py), not from the copilot's retrieval,
+  plus two hand-picked hard objections ("Feels pricey to me", "Leadership has other priorities") that word
+  matching misses. They are the two known misses.
+- **Drift** compares each week of the log with the first week: rates in points, length in percent, 20 allowed.
+  The planted week has 40 of 100 requests about a new territory not yet in the warehouse, so refusals jump.
+
+Full design and its review: [docs/designs/04-copilot-evals.md](../../docs/designs/04-copilot-evals.md).
+
+## Run it
+
+```
+make eval              # the CI gate: every prompt version, the accepted run, lesson rules, drift
+make copilot           # three AE requests over the demo warehouse, answers in out/copilot_answers.json
+make eval-results      # after a reviewed prompt or golden change: rewrite the per-version results
+make eval-accept       # only when accepting a new version: also rewrite results/accepted.json
+make eval EVAL_ARGS="--lessons-dir <engine lessons folder>"        # check real /gtm lesson write-ups
+make eval EVAL_ARGS="--company-ai-outputs <answers.jsonl>"         # gate the company-supplied AI's answers
+```
+
+**Real mode (not built).** `make eval` writes `out/company_ai_requests.jsonl`: for each golden case, the
+accepted prompt and the exact sources the copilot retrieved, with their ids. Once the seat exists, those go to
+the company-supplied AI, and its answers come back as JSON lines `{"input": <case input>, "output": <answer
+in the five-field shape>}`. A missing answer is a failed case; an unreadable file fails the run. No SDK is
+installed and nothing is called until the owner approves it.
+
+## Why this and not X
+
+| Step | Choice | Why |
+| --- | --- | --- |
+| Retrieval | Code: filters plus BM25 in plain Python | Embeddings would catch the two hard objections, but need a new library and a model to make them, neither approved. |
+| Writing the answer | A deterministic stand-in model | A real model needs an approved provider and keys, and its output changes run to run; the stand-in makes the harness provable. |
+| Judging | Deterministic checks first, `MockJudge` second | Checks are free, exact and explainable. A fixed-score judge keeps the seam for a real one without pretending to grade. |
+| Golden labels | Rules over the tables, plus hand-picked hard cases | Reproducible and reviewable; the hard cases catch what the rules share with the copilot. |
+| Gate baseline | A frozen accepted run | Comparing a run with its own fresh result can never fail; a frozen run makes "at most 5 points down" real. |
+| Drift baseline | A reference week of traffic | The golden set is curated (planned refusals), so its numbers differ from real traffic before anything drifts. |
+| Native or no-code tools | Not used | A hosted eval or CRM AI tool would send account data outside the repo and add a service for a few hundred lines. |
+
+## What this proves, and what it doesn't
+
+- Proves: the gate blocks a worse prompt; a regression can't re-baseline itself; invented or extra citations fail;
+  drift flags the planted week and nothing else; the lesson checks reach their labels.
+- Doesn't prove: how a real model writes or reasons. Judge score and schema-valid rate never move under the
+  stand-in, so drift today really watches refusals and length. The lesson rules are the brief's wording, not
+  read from the engine (named in code as a shortcut). The lesson labels and checks share one author, and the
+  buyer-side check is a word list. Objection wording in the golden set shares vocabulary with the corpus.
+- Engine pin: `70bbce4`. It stays there until engine PR 25 merges, so this PR changes one thing at a time; the
+  committed results depend on the engine's lesson parser, so the pin bump regenerates them in its own PR.
+
+## What I learned
+
+- The first gate compared the accepted version with its own fresh result, which can never fail. Fresh
+  reviewers found it; the fix is a baseline that only a deliberate, reviewed step can move.
+- A precision check (nothing cited beyond what the label allows) found a real miss in the version that looked
+  best: `copilot-v2` cited a deal lost for another reason. `copilot-v3` fixed it, and the changelog says why.
+- On a small rate, relative change exaggerates: 10% to 15% refusals reads as "50%". Rates drift in points.
+
+## How this connects to the GTM Engine
+
+The copilot reads the engine's lessons read-only, through the engine's own schema check
+(`engine_link.read_lessons`), and cites them in call prep. The lesson eval is the start of "I eval my own AI":
+the engine makes no AI calls, but its `/gtm` sessions write lessons with an AI assistant, and this harness
+checks those write-ups against the engine's rules. So far it is proven on synthetic write-ups; 1 real lesson
+(the engine's committed fixture) has been checked. No AI model was added to the engine.

@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["packages", "scripts", "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability", "tests"]
+pythonpath = ["packages", "scripts", "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability", "builds/04_copilot_evals", "tests"]
 addopts = "-q --strict-markers"
 
 [tool.coverage.run]
@@ -33,7 +33,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-mypy_path = "packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability"
+mypy_path = "packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability:builds/04_copilot_evals"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
