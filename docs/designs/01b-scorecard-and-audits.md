@@ -1,6 +1,6 @@
 # Build 1, part 2: data-quality scorecard, scheduled audits and guarded merges
 
-Status: draft 2, revised after the EGM review (summary at the end). Governed by Ponytail
+Status: draft 3, revised after the EGM review and its re-checks (summary at the end). Governed by Ponytail
 (DietrichGebert/ponytail at `ebd8654`, full mode, the default level): build the smallest change that fully
 solves the problem. Every known limit is named in a code comment of the form
 `shortcut: <the limit>, <when to upgrade>`.
@@ -15,7 +15,8 @@ plans into the `engine_link` table.
 Two earlier pull requests (PRs) shipped part of that. PR 1 shipped the warehouse, the 9 tables and the
 `engine_link` load (a tampered plan is refused: `tests/test_warehouse.py`). PR 2 shipped dedupe
 ([01-duplicate-detection.md](01-duplicate-detection.md)). This spec covers the rest. The owner approved
-folding it in after Build 2 (project chat, Nov 29, 2026), and that approval covers the new workflow file.
+folding it in after Build 2 (project chat, Nov 29, 2026: "Yes fold in after"), and the plan itself names
+"scheduled audits via GitHub Actions". The new workflow uses only the two Actions `ci.yml` already pins.
 
 ## Words used here
 
@@ -57,8 +58,8 @@ What exists today:
 1. `out/scorecard.html` is a raw table of six checks (row count, schema, owner nulls, orphan contacts,
    signal freshness, billing freshness). It does not show Build 1's metric, so a reader cannot tell how
    complete the CRM is or how many duplicates it holds.
-2. CI runs the audit on every push, always on the same seed. Nothing tests the audit on data it has not
-   seen, so a check that only works for the default seed goes unnoticed.
+2. CI runs the audit on every push, always on the same seed, so always on the same accounts. Nothing runs
+   it on a schedule, and nothing tests it on accounts it has not seen.
 3. `dedupe` writes a merge plan but never sends a merge to the CRM, so the plan's merge guardrail (CRM
    writes go through `gtm_guard`) is not shown.
 4. `builds/01_revenue_data/` has no README. The plan's README contract says each build's README covers: the
@@ -92,10 +93,13 @@ measure here.
    already compares them one by one). The duplicates left after the safe merges must number the planted
    `subsidiary` entries. On clean data every check passes.
 3. The audit step takes a `--seed`. A scheduled GitHub Actions workflow runs it every day with that day's
-   date as the seed, so each run tests the audit on new planted data. It can also be started by hand.
+   date as the seed. It can also be started by hand. A new seed changes which accounts carry each planted
+   problem and every generated name, domain and id; the planted shares stay fixed, so the counts stay the
+   same. Each run therefore checks that the audit finds the right accounts, not only the right counts.
 4. The workflow puts the scorecard on the run's summary page, with a first line that says whether the
-   audit found exactly what was planted. A failed run is red in the Actions tab, and GitHub emails the
-   person who last edited the schedule line (if their notification settings allow it).
+   audit found exactly what was planted, and with which seed. A failed run is red in the Actions tab.
+   GitHub also emails the person who last edited the schedule line, if their notification settings allow
+   it; the README says where to look either way.
 5. The workflow has read-only repo access, no secrets and no new Actions.
 6. Each safe merge is sent to a mock CRM through `gtm_guard` as a declared write. With no person's yes,
    every one is refused and audited, and nothing is written. The merge plan records what happened to each
@@ -182,8 +186,10 @@ Each cell is escaped: `\` becomes `\\`, `|` becomes `\|`, and a newline becomes 
 can carry data. An empty suite gives the heading, `Checks failed`, and the header row only.
 
 The audit step writes `out/scorecard.md` as one line and then `report.to_markdown()`. The line reads
-`Audit result: found exactly the planted problems, and clean data passes every check.` or
-`Audit result: FAILED: <the mismatches>`. That way a good run does not look broken just because the planted
+`Audit result (seed <n>): found exactly the planted problems, and clean data passes every check.` or
+`Audit result (seed <n>): FAILED: <the mismatches>`, where the mismatches are `found_vs_planted`'s list,
+followed by `clean data fails a check` when the clean run fails. (The planted suite always has failing
+checks, so a planted suite that passes shows up as mismatches.) That way a good run does not look broken just because the planted
 checks say `FAIL`.
 
 ### 4. A seed for the audit
@@ -191,7 +197,7 @@ checks say `FAIL`.
 `scripts/demo.py` gains `--seed` (an int, default `sample_data.SEED`). Only the audit step uses it, for both
 the planted and the clean data. The Makefile's `audit` target passes `$(AUDIT_ARGS)` through, so the
 workflow can run `make audit AUDIT_ARGS="--seed 20261130"`. Tried by hand on 30 seeds (20261101 to
-20261130): the answer-key comparisons and the clean run held on every one.
+20261130): the answer-key comparisons, the exact duplicate match and the clean run held on every one.
 
 ### 5. Scheduled audit (`.github/workflows/audit.yml`)
 
@@ -244,21 +250,24 @@ def sync(result: Result, merge: Callable[[guard.Action, Mapping[str, Any]], bool
 def merge_plan(result: Result, crm: Mapping[str, str]) -> dict[str, Any]
 ```
 
-- `sync` sends one write per `safe` match and returns `{duplicate_id: "written" | "refused"}`.
-- Each write is a `guard.Action` for system `crm`, operation `merge_accounts`, method `POST`, on the
-  survivor's merges path. Its body is the duplicate id, the survivor id and the kind: ids only.
-- A `GuardRefused` is recorded as `refused`, and the run goes on. Any other error stops the run, so a broken
-  CRM is never reported as a clean refusal.
-- `merge_plan` adds `"crm"` to each match: `written`, `refused`, or `not_sent` (every `needs_review` match).
-  It adds `"crm_sync": {"written": n, "refused": n, "not_sent": n}`. It keeps `applied: false`, because no
+- `sync` sends one write per `safe` match and returns `{duplicate_id: outcome}`.
+- Each write is `guard.Action("crm", "merge_accounts", "POST",
+  "https://crm.test/v1/accounts/<survivor_id, URL-quoted>/merges", ("duplicate_id", "survivor_id", "kind"))`
+  with body `{"duplicate_id", "survivor_id", "kind"}`: ids only.
+- Outcomes: `written` (the call returned true), `failed` (the CRM returned false), `refused` (a
+  `GuardRefused`). The run goes on after each. Any other error stops the run with no merge plan written, so
+  a broken CRM is never reported as a clean refusal.
+- `merge_plan` adds `"crm"` to each match: one of the outcomes, or `not_sent` (every `needs_review` match).
+  It adds `"crm_sync": {"written": n, "refused": n, "failed": n, "not_sent": n}`. It keeps `applied: false`, because no
   step here changes the warehouse.
 - `MockCRM` and the sync loop copy Build 2's shape. A `shortcut:` comment says to share one CRM client once
   Build 3 adds typed clients.
 
 The demo's dedupe step wraps `MockCRM().merge_accounts` with
 `guard.guarded(dedupe.POLICY, audit=audit)` and no `approve` function. It proves: nothing written, every
-safe match refused, the mock CRM empty, and every CRM audit record a deny under GG6. It prints one new line:
-`dedupe: 54 safe merges sent to the CRM: 0 written, 54 refused without a person's yes`.
+safe match refused, the mock CRM empty, and exactly one audit record per safe match, each a deny under GG6.
+It prints one new line, `dedupe: 54 safe merges sent to the CRM: 0 written, 54 refused without a person's
+yes`, and, when a proof breaks, `dedupe: a merge reached the CRM or was not audited as refused: NO`.
 
 ### 7. README
 
@@ -291,6 +300,7 @@ schedule; a rule, not a model, because the checks have exact answers. The connec
 | `detail` text breaks the Markdown table | Cells are escaped. A test puts `\|`, `\` and a newline in a detail. |
 | The import move breaks the engine step or its test | `tests/test_demo.py` patches `warehouse.engine_link.read_engine` instead of `demo.engine_link`. CI still runs the engine step with the real engine. |
 | The audit quietly starts to need the engine again | A test runs `--only audit` in a fresh Python with `gtm` blocked. |
+| The failure email reaches nobody (it goes to whoever last edited the schedule line, which may be a bot account) | The run is still red in the Actions tab with the scorecard on its page. The README links the Actions tab and says to check there rather than wait for an email. |
 | The Action commits drift between the two workflows | A test checks `audit.yml` uses the same commits as `ci.yml`. |
 | `merge_plan(result)` callers break when it needs `crm` | The demo and `tests/test_dedupe.py` are updated in the same change. |
 | A CRM error is counted as a refusal | Only `GuardRefused` is caught. A test shows any other error stops the run. |
@@ -300,7 +310,8 @@ schedule; a rule, not a model, because the checks have exact answers. The connec
 ### Phases
 
 1. Shared check and report: `dq_checks.completeness`, `SuiteReport.to_markdown`, their tests.
-2. Dedupe: `duplicate_rates`, `POLICY`, `MockCRM`, `sync`, `merge_plan(result, crm)`, their tests.
+2. Dedupe: `duplicate_rates`, `POLICY`, `MockCRM`, `sync`, `merge_plan(result, crm)`, their tests, and the
+   one `merge_plan` call in `scripts/demo.py`, so the suite stays green.
 3. Demo: lazy `engine_link` import (and the test fix), `--seed`, `dq_suite` and `found_vs_planted`,
    `scorecard.md`, guarded merges in the dedupe step, demo tests, the Makefile.
 4. Workflow and its test.
@@ -338,16 +349,19 @@ schedule; a rule, not a model, because the checks have exact answers. The connec
 - Demo: the full run at 200 accounts prints the new rows and the merge line; each new answer-key comparison
   fails with its own message when the key is wrong; the dedupe step fails if a merge is written or not
   audited; `--seed` changes the audit's data and still passes; `scorecard.md` starts with the audit result
-  line; the engine refusal test patches `warehouse.engine_link.read_engine`.
+  line with its seed; the engine refusal test patches `warehouse.engine_link.read_engine`; every stand-in for
+  `sample_data.generate` in the tests takes the new `seed` argument. Expected at 200 accounts: completeness
+  202 of 208, duplicates 8 of 208, after safe merges 2 of 202 (0.99%, which passes at this size), 6 safe
+  merges refused.
 - Audit without the engine: a subprocess runs `scripts/demo.py --only audit` with `gtm` blocked through
-  `sys.modules` and exits 0.
+  `sys.modules` and `PYTHONPATH` set to the repo's source folders (CI runs pytest directly), and exits 0.
 - Workflow: has `schedule` and `workflow_dispatch`; `contents: read` and no other permission; no `secrets.`;
   the same Action commits as `ci.yml`; `persist-credentials: false`; runs `make audit` with a date seed;
   writes `out/scorecard.md` to the summary with a fallback.
 
 ## EGM review summary
 
-Draft 1 went through stages 5 to 9 with fresh reviewers using the pinned EGM reviewer files (`4693375`).
+Draft 1 went through stages 5 to 9 with fresh reviewers, and draft 2 through stage 8 and a stage 9 re-check, using the pinned EGM reviewer files (`4693375`).
 Reports: [reviews/01b-scorecard-and-audits/](reviews/01b-scorecard-and-audits/). Changes in draft 2:
 
 - The daily job re-ran what CI already runs (zoom out, design critic). It now uses the date as the seed, so
@@ -362,3 +376,12 @@ Reports: [reviews/01b-scorecard-and-audits/](reviews/01b-scorecard-and-audits/).
   only to public repos, so it was dropped. The cost line no longer says "free".
 - Completeness uses `null_rate`'s rule for empty. "After" completeness was dropped. Formats, phases, a
   Create/Modify file list, the README contract and the missing terms were added.
+
+Draft 3 closes the re-checks (`intermediate_zoom_out_report.md`, `readiness_recheck.md`):
+
+- The seed does not change the counts, only which accounts carry the problems. The spec now says so, and the
+  audit result line names the seed.
+- The approval cites the plan's own words, and a risk row covers a failure email that reaches nobody.
+- The code's choices are now in the spec: the `failed` outcome, the full CRM action, the result line when
+  only clean data fails, the dedupe failure line, the 200-account values, and the test fixes. Phase 2 updates
+  the demo's `merge_plan` call so the suite never goes red between phases.

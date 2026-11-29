@@ -1,6 +1,6 @@
-# Daily data-quality audit. It audits fresh sample data (today's date is the seed), so each run checks that the
-# audit still finds exactly the planted problems on data it has not seen, and puts the scorecard on the run's
-# summary page. A red run means a check broke.
+# Daily data-quality audit on sample data with today's date as the seed: the planted problems land on different
+# accounts each day (the counts stay the same), so each run checks the audit finds the right ones. It puts the
+# scorecard on the run's summary page. A red run means a check broke.
 # shortcut: audits generated sample data, not a live warehouse, so it cannot see real data getting worse; point
 # it at the real warehouse once Build 3 connects one.
 name: audit

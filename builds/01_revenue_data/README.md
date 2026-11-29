@@ -42,9 +42,13 @@ The specs: [duplicate detection](../../docs/designs/01-duplicate-detection.md) a
   so every merge is refused and audited, and nothing reaches the CRM.
 - **The scheduled audit.** [`.github/workflows/audit.yml`](../../.github/workflows/audit.yml) runs every day
   at 14:17 UTC (06:17 Pacific in winter) and can be started by hand from the Actions tab. It uses the date
-  as the seed, so each run tests the audit on new planted data. It needs no secrets and installs nothing.
-  The scorecard appears on the run's summary page. A failed run is red in the Actions tab, and GitHub
-  emails the person who last edited its schedule line. It runs only from `main`.
+  as the seed. A new seed puts the planted problems on different accounts (the counts stay the same), so
+  each run checks the audit finds the right accounts. It needs no secrets and installs nothing, and it runs
+  only from `main`. The scorecard appears on the run's summary page.
+- **Seeing a failure.** A failed run is red on the repo's
+  [Actions tab](https://github.com/dontaxbernard/GTM-Stack/actions/workflows/audit.yml). GitHub may also
+  email the GitHub user whose commit last changed the schedule line, but that commit may not belong to a
+  GitHub user, so check the Actions tab rather than waiting for an email.
 
 ## Run it
 
@@ -70,14 +74,15 @@ warehouse comes with Build 3's integrations.
 
 ## What this proves, and what it doesn't
 
-It proves the audit finds exactly the planted problems, on the default seed and on a new seed each day, and
+It proves the audit finds exactly the planted problems, on the default seed and on new accounts each day, and
 finds nothing in clean data. It proves no merge is written without a person. It does not prove anything about
 real CRM data: the data is generated, and the targets (98% and 1%) are this build's choice.
 
 ## What I learned
 
 A daily run on the same seed would only repeat what CI already checks on every push. Changing the seed each
-day is the one-line change that makes the schedule test something new.
+day is the one-line change that makes the schedule test something new: the same number of problems, on
+different accounts.
 
 ## How this connects to the GTM Engine
 

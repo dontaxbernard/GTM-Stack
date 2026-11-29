@@ -35,7 +35,7 @@ def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     assert ("  pass  duplicate_rate:after_safe_merges: 2 duplicates in 202 live accounts after 6 safe merges"
             in lines)  # 0.99% is under the 1% target at this size
     card = (tmp_path / "scorecard.md").read_text().splitlines()
-    assert card[0] == "Audit result: found exactly the planted problems, and clean data passes every check."
+    assert card[0] == "Audit result (seed 20261129): found exactly the planted problems, and clean data passes every check."
     assert card[2] == "## Revenue data quality" and card[8].startswith("| completeness | FAIL |")
     assert "outbound: 200 signals, 10 stale dropped, exactly the planted ones: yes" in lines
     assert "outbound: 75 suppressed, 8 of 115 lookups found nothing (7.0%, max 10%): yes" in lines
@@ -200,9 +200,9 @@ def key_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Any) -> li
 
 def test_audit_fails_on_each_wrong_metric_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out = key_with(tmp_path, monkeypatch, lambda k: k["missing_owner"].pop())
-    assert out[0] == "Audit result: FAILED: completeness: found 6, planted 5; null_rate:owner_id: found 6, planted 5"
+    assert out[0] == "Audit result (seed 20261129): FAILED: completeness: found 6, planted 5; null_rate:owner_id: found 6, planted 5"
     out = key_with(tmp_path, monkeypatch, lambda k: k["duplicate_accounts"].pop(0))
-    assert out[0].startswith("Audit result: FAILED: duplicates: found 8, planted 7, 0 missing, 1 extra")
+    assert out[0].startswith("Audit result (seed 20261129): FAILED: duplicates: found 8, planted 7, 0 missing, 1 extra")
     sub = "acc-x>acc-y:subsidiary"
     out = key_with(tmp_path, monkeypatch, lambda k: k["duplicate_accounts"].append(sub))
     assert "duplicate_rate:after_safe_merges: found 2, planted 3" in out[0]
@@ -220,13 +220,14 @@ def test_audit_says_when_clean_data_fails(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(demo.dedupe, "find_duplicates", clean_finds_one)
     code, lines = run(tmp_path, "--only", "audit")
     assert code == 1 and "audit: clean data passes every check: NO" in lines
-    assert (tmp_path / "scorecard.md").read_text().startswith("Audit result: FAILED: clean data fails a check")
+    assert (tmp_path / "scorecard.md").read_text().startswith("Audit result (seed 20261129): FAILED: clean data fails a check")
 
 
 def test_audit_seed_changes_the_data_and_still_finds_the_plants(tmp_path: Path) -> None:
     code, lines = run(tmp_path, "--only", "audit", "--seed", "20261130")
     assert code == 0 and "audit: planted problems found exactly: yes" in lines
     seeded = (tmp_path / "csv" / "answer_key.json").read_text()
+    assert (tmp_path / "scorecard.md").read_text().startswith("Audit result (seed 20261130): found exactly")
     assert run(tmp_path, "--only", "audit")[0] == 0
     assert (tmp_path / "csv" / "answer_key.json").read_text() != seeded
 
