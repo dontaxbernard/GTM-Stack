@@ -99,8 +99,9 @@ class MockCRM:
         self.records: list[dict[str, Any]] = []
 
     def enroll_sequence(self, action: guard.Action, body: Mapping[str, Any]) -> bool:
-        # shortcut: no idempotency key, so an approved retry would enroll twice; Build 3 adds
-        # gtm_guard.idempotency_key over (account, contact, signal), not over the copy or owner, which can change.
+        # shortcut: an in-process mock with no idempotency key, so an approved retry would enroll twice; when the CRM
+        # is a real HTTP API, call it through gtm_guard.client.Client, which sends an Idempotency-Key, keyed on
+        # (account, contact, signal), not on the copy or owner, which can change.
         self.records.append(dict(body))
         return True
 
@@ -255,8 +256,8 @@ def build_leads(
             domain = str(acc.get("domain", ""))
             action = guard.Action("enrichment", "company_lookup", "GET",
                                   "https://enrich.test/v1/companies?domain=" + quote(domain, safe=""))  # fmt: skip
-            # shortcut: no retry, dead-letter queue or monitoring, and an exception stops the run; Build 3 wires in
-            # gtm_guard.with_retry and DeadLetterQueue.
+            # shortcut: an in-process mock with no retry, dead-letter queue or monitoring; when enrichment is a real
+            # HTTP API, call it through gtm_guard.client.Client (Build 3), which adds all three.
             company = enrich(action, domain)
             good = company is not None and _valid_company(company)
             lookups.append({"headcount": company["headcount"] if good and company is not None else None})

@@ -7,6 +7,7 @@ Rules, checked in order:
   GG1  the call is malformed (empty field, unknown method)                -> deny
   GG2  the system is not in the policy                                    -> deny
   GG3  the operation is neither a declared read nor a declared write      -> deny
+  GG7  the policy declares targets, and the URL is not this operation's   -> deny
   GG4  a declared read sent with a method that can change data            -> deny
   GG5  a declared read                                                    -> allow
   GG6  a declared write                                                   -> ask a person
@@ -21,7 +22,6 @@ import json
 import os
 import tempfile
 import time
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -57,6 +57,8 @@ class Policy:
 
     reads: Mapping[str, frozenset[str]]
     writes: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # "system.operation" -> URL prefix. When any is declared, every call must match its operation's own.
+    targets: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,14 @@ class ListAudit:
         self.records.append(dict(record))
 
 
+def _on_target(url: str, prefix: str) -> bool:
+    got, want = urlsplit(url), urlsplit(prefix)
+    if ".." in got.path.split("/") or (got.scheme, got.netloc) != (want.scheme, want.netloc):
+        return False
+    base = want.path.rstrip("/")
+    return got.path == base or got.path.startswith(base + "/")
+
+
 def _decide(action: Action, policy: Policy) -> GuardDecision:
     if not all((action.system, action.operation, action.target)) or action.method.upper() not in METHODS:
         return GuardDecision(Decision.DENY, "GG1", "malformed call")
@@ -91,13 +101,17 @@ def _decide(action: Action, policy: Policy) -> GuardDecision:
         return GuardDecision(Decision.DENY, "GG2", f"unknown system {action.system}")
     reads = policy.reads.get(action.system, frozenset())
     writes = policy.writes.get(action.system, frozenset())
+    if action.operation not in reads and action.operation not in writes:
+        return GuardDecision(Decision.DENY, "GG3", f"undeclared operation {action.operation}")
+    if policy.targets:
+        prefix = policy.targets.get(f"{action.system}.{action.operation}")
+        if prefix is None or not _on_target(action.target, prefix):
+            return GuardDecision(Decision.DENY, "GG7", f"target not declared for {action.operation}")
     if action.operation in reads:
         if action.method.upper() not in SAFE_METHODS:
             return GuardDecision(Decision.DENY, "GG4", f"read {action.operation} sent as {action.method.upper()}")
         return GuardDecision(Decision.ALLOW, "GG5", "declared read")
-    if action.operation in writes:
-        return GuardDecision(Decision.ASK, "GG6", f"write {action.operation} needs a person's yes")
-    return GuardDecision(Decision.DENY, "GG3", f"undeclared operation {action.operation}")
+    return GuardDecision(Decision.ASK, "GG6", f"write {action.operation} needs a person's yes")
 
 
 def decide(action: Action, policy: Policy) -> GuardDecision:
@@ -123,8 +137,7 @@ def guarded(
 ) -> Callable[[Callable[P, T]], Callable[P, T]]:
     """Wrap a client call whose first argument is its `Action`. A write runs only if `approve` says yes;
     with no approver, writes are refused. Every decision, refusals included, is audited."""
-    # shortcut: the guard trusts the declared Action; binding it to the real HTTP request lands with the
-    # first real client (Build 3).
+    # The guard trusts the declared Action; `gtm_guard.client.Client` builds it from the real request.
 
     def wrap(fn: Callable[P, T]) -> Callable[P, T]:
         def inner(*args: P.args, **kwargs: P.kwargs) -> T:
@@ -170,7 +183,8 @@ def with_retry(
     sleep: Callable[[float], None] = time.sleep,
 ) -> T:
     """Call `fn`, retrying only the listed errors. The last error is raised, never swallowed.
-    A guard refusal is never retried."""
+    A guard refusal is never retried. An error's `retry_after` (seconds) is waited out; one longer than
+    `backoff.max_delay` is raised at once, since retrying before the server's wait is over burns attempts."""
     if attempts < 1:
         raise ValueError("attempts must be at least 1")
     for attempt in range(attempts - 1):
@@ -178,8 +192,11 @@ def with_retry(
             return fn()
         except GuardRefused:
             raise
-        except retry_on:
-            sleep(backoff.delay(attempt))
+        except retry_on as err:
+            wait = getattr(err, "retry_after", None) or 0.0
+            if wait > backoff.max_delay:
+                raise
+            sleep(max(backoff.delay(attempt), wait))
     return fn()
 
 
@@ -191,7 +208,11 @@ def idempotency_key(action: Action, body: Mapping[str, Any]) -> str:
 
 
 class DeadLetterQueue:
-    """Failed items wait here, on disk, until replayed. Writes are atomic, so a crash never loses the queue."""
+    """Failed items wait here, on disk, until replayed. Writes are atomic, so a crash never loses the queue.
+    An item's id is the hash of its content, so putting the same item twice keeps one copy."""
+
+    # shortcut: one JSON file rewritten on each put, with no lock, so only one writer may run at a time; move it
+    # to a warehouse table when a second writer (a live webhook handler) exists.
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -211,7 +232,7 @@ class DeadLetterQueue:
 
     def put(self, item: Mapping[str, Any], reason: str) -> str:
         items = self._read()
-        item_id = uuid.uuid4().hex
+        item_id = hashlib.sha256(json.dumps(item, sort_keys=True, default=str).encode()).hexdigest()[:32]
         items[item_id] = {"item": dict(item), "reason": reason}
         self._write(items)
         return item_id
@@ -225,5 +246,6 @@ class DeadLetterQueue:
         if item_id not in items:
             raise KeyError(item_id)
         handler(items[item_id]["item"])
-        del items[item_id]
+        items = self._read()  # the handler may have queued items of its own
+        items.pop(item_id, None)
         self._write(items)

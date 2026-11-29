@@ -43,8 +43,11 @@ def migrate(conn: sqlite3.Connection, folder: Path = MIGRATIONS) -> list[str]:
     return done
 
 
-def load(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]]) -> int:
-    """Insert rows into one table, all or nothing."""
+def load(
+    conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]], *, skip_existing: bool = False
+) -> int:
+    """Insert rows into one table, all or nothing. With `skip_existing`, rows whose key is already there are left
+    alone (`ON CONFLICT DO NOTHING`, on SQLite and Postgres), and the count is of rows actually inserted."""
     rows = list(rows)
     if not rows:
         return 0
@@ -53,9 +56,12 @@ def load(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]]
         raise ValueError(f"bad table or column name in {table}")
     # Names are checked as identifiers just above; values are bound with ?.
     sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"  # nosec B608
+    if skip_existing:
+        sql += " ON CONFLICT DO NOTHING"
+    before = conn.total_changes
     with conn:
         conn.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
-    return len(rows)
+    return conn.total_changes - before if skip_existing else len(rows)
 
 
 def rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:

@@ -17,6 +17,21 @@ def run(tmp_path: Path, *args: str) -> tuple[int, list[str]]:
     return code, lines
 
 
+RELIABILITY_LINES = {
+    "reliability: billing 2026-11-01: 40 rows held, 18 attempts over 10 calls (9.5 s of simulated backoff); "
+    "freshness now passes: yes",
+    "reliability: webhooks: 65 touches, 6 duplicates ignored, 1 recorded, 3 forged refused (not stored), 4 refused "
+    "to the DLQ: yes",
+    "reliability: alerts R1 dlq_not_empty, R2 calls_failed, R3 retry_rate, R4 seam_failed, R5 webhooks_forged, "
+    "exactly the planted: yes",
+    "reliability: re-run inserted 0 rows and 0 touches, DLQ still 6: yes",
+    "reliability: lost / doubled / forged accepted: before 20 / 6 / 3 (single try, no dedupe, no signature check), "
+    "after 0 / 0 / 0",
+    "reliability: Build 2 picks none of the 5 contacts just emailed: yes",
+    "reliability: clean data leaves the DLQ empty and fires no alert: yes",
+}
+
+
 def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     code, lines = run(tmp_path)
     assert code == 0, lines
@@ -46,6 +61,7 @@ def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     assert "outbound: clean data has no stale signals or round-robin leads, and its copy passes: yes" in lines
     assert json.loads((tmp_path / "outbound_plan.json").read_text())["applied"] is False
     assert (tmp_path / "scorecard.html").exists() and (tmp_path / "sample.sql").exists()
+    assert set(lines) >= RELIABILITY_LINES
 
 
 def test_engine_step_alone_builds_the_warehouse_first(tmp_path: Path) -> None:
@@ -245,7 +261,7 @@ def test_audit_runs_without_the_engine(tmp_path: Path) -> None:
             f"sys.argv = ['demo', '--out', {str(tmp_path)!r}, '--accounts', '200', '--only', 'audit']; "
             "runpy.run_path('scripts/demo.py', run_name='__main__')")  # fmt: skip
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(root / p) for p in ("packages", "scripts",
-           "builds/01_revenue_data", "builds/02_signal_outbound"))}  # fmt: skip
+           "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability"))}  # fmt: skip
     done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert "demo: all steps gave the expected answer" in done.stdout
@@ -258,3 +274,25 @@ def test_the_audit_finds_exactly_the_plants_on_other_seeds(seed: int) -> None:
     assert demo.found_vs_planted(demo.dq_suite(ds.tables, dupes), ds.tables, ds.answer_key, dupes) == []
     clean = demo.sample_data.generate(200, seed=seed, plants=False).tables
     assert demo.dq_suite(clean, demo.dedupe.find_duplicates(clean["accounts"])).passed
+
+
+def test_reliability_step_alone_rebuilds_the_warehouse_so_it_can_be_re_run(tmp_path: Path) -> None:
+    for _ in range(2):
+        code, lines = run(tmp_path, "--only", "reliability")
+        assert code == 0 and lines[0].startswith("audit:") and set(lines) >= RELIABILITY_LINES, lines
+    report = json.loads((tmp_path / "reliability_report.json").read_text())
+    assert report["dlq_depth"] == 6 and report["counters"] == {"webhooks_forged": 3}
+    assert "sk-" not in json.dumps(report) and "email_hash" not in (tmp_path / "dlq.json").read_text()
+
+
+def test_reliability_step_fails_when_an_answer_is_wrong(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = demo.reliability.plan
+
+    def one_less(*a: Any, **kw: Any) -> Any:
+        p = real(*a, **kw)
+        return dataclasses.replace(p, answer_key={**p.answer_key, "duplicates": p.answer_key["duplicates"] - 1})
+
+    monkeypatch.setattr(demo.reliability, "plan", one_less)
+    code, lines = run(tmp_path, "--only", "reliability")
+    assert code == 1 and lines[-1] == "demo: FAILED: reliability"
+    assert any(x.startswith("reliability: webhooks:") and x.endswith(": NO") for x in lines)
