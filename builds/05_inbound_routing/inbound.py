@@ -3,12 +3,13 @@
 Each submission passes the stages below in order, and one that stops is counted under that stage's name, so the
 counts add up. Enrichment (a Clay-shaped mock), the calendar and the CRM (mocks) are called through Build 3's
 `gtm_guard.client.Client`: guard, retry, idempotency key and monitor. Reads are allowed; the CRM assignment and
-the calendar hold are writes that need a person's yes. Every outside call has a worst-case time, and a call that
-could overrun the latency budget is skipped for a fallback instead of making the rep wait.
+the calendar hold are writes that need a person's yes. Every outside call has a worst-case time and is cut to fit
+the time left in the latency budget, or skipped for a fallback, instead of making the rep wait.
 """
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -49,9 +50,10 @@ TOPICS = {  # first match wins; anything else is "general"
 INTENT = {"demo": 45, "pricing": 35, "general": 15}
 QUALIFY_AT = 50
 DUPLICATE_WINDOW = timedelta(hours=24)
-BUDGET_S = 6.0  # received -> context packet ready, in simulated seconds of outside calls
+BUDGET_S = 6.0  # received -> rep and slot final, in simulated seconds of outside calls
+MIN_CALL_S = 0.5  # with less time left than this, a call is skipped for its fallback
 MIN_LEAD = timedelta(minutes=15)  # the earliest slot offered is 15 minutes after the submission
-SLOT_WINDOW = timedelta(days=2)
+SLOT_WINDOW = timedelta(days=5)  # spans a weekend
 COUNTS = ("bad_shape", "redelivered", "spam", "invalid_email", "duplicate", "support", "nurture", "routed")
 UNAVAILABLE: Mapping[str, Any] = {}  # enrichment could not answer in time (not the same as "not found")
 
@@ -135,9 +137,10 @@ class Lead:
     route: str  # "owner" (the account's rep) | "sdr"
     owner_id: str
     slot: str | None
-    route_s: float
-    context_s: float
-    fallbacks: tuple[str, ...]  # an outside system failed or would have overrun the budget
+    context_s: float  # received -> packet ready
+    route_s: float  # received -> rep and slot final
+    crm_status: str  # "pending_approval" | "assigned" | "failed"
+    fallbacks: tuple[str, ...]  # an outside system failed, or the budget left no time for it
     partial: tuple[str, ...]  # the packet is missing a part (a new account, or the copilot refused)
     packet: Mapping[str, Any] = field(repr=False)
 
@@ -154,8 +157,25 @@ def worst_case(client: Client) -> float:
     return client.attempts * client.timeout + (client.attempts - 1) * client.backoff.max_delay
 
 
+def within(client: Client, remaining: float | None) -> Client | None:
+    """The client with as many tries as fit in the time left; one shorter try if a full one does not fit; None if
+    under `MIN_CALL_S` is left. With no budget, the client as it is."""
+    if remaining is None:
+        return client
+    short = copy.copy(client)
+    for tries in range(client.attempts, 0, -1):
+        short.attempts = tries
+        if worst_case(short) <= remaining:
+            return short
+    if remaining < MIN_CALL_S:
+        return None
+    short.timeout = remaining
+    return short
+
+
 class MockCRM:
-    """A Transport: POST /v1/leads. Keeps what reached it, so a test can prove a refused write never did."""
+    """A Transport (unlike Build 2's MockCRM): POST /v1/leads. Keeps what reached it, so a test can prove a refused
+    write never did."""
 
     def __init__(self) -> None:
         self.received: list[Request] = []
@@ -170,7 +190,7 @@ def inbound_clients(
     approve: Callable[[guard.Action], bool] | None = None, attempts: int = 2, timeout: float = 2.0,
     backoff: guard.Backoff = guard.Backoff(0.25, 2.0, 1.0),  # noqa: B008 (frozen, so sharing the default is safe)
 ) -> dict[str, Client]:  # fmt: skip
-    """One client per system. The defaults are the inbound budget: 2 tries, 2 s timeout, waits of at most 1 s.
+    """One client per system. The defaults are the inbound settings: 2 tries, 2 s timeout, waits of at most 1 s.
     With no `approve`, the CRM assignment and the calendar hold are refused and audited."""
 
     def client(system: str, base: str, transport: Any) -> Client:
@@ -188,12 +208,10 @@ def topic(message: str) -> str:
 
 
 def score(kind: str, company: Mapping[str, Any] | None, employees: int | None) -> int:
-    """Build 2's fit and timing points on top of the inbound intent. Warehouse headcount stands in when
-    enrichment is unavailable, so a known account keeps its fit points."""
+    """Inbound intent plus Build 2's fit and timing points. Warehouse headcount stands in when enrichment has
+    no answer (not found or unavailable), so a known account keeps its fit points."""
     headcount = company.get("headcount") if company else employees
-    fit = 25 if isinstance(headcount, int) and 50 <= headcount <= 1000 else 0
-    timing = 15 if company and company.get("funding_stage") in ("series_a", "series_b") else 0
-    return INTENT.get(kind, 0) + fit + timing
+    return INTENT[kind] + outbound.fit_timing(headcount, company.get("funding_stage") if company else None)
 
 
 def sdr_for(email_hash: str, skip: Sequence[str] = ()) -> str | None:
@@ -221,11 +239,11 @@ def _enrich(client: Client, domain: str) -> Mapping[str, Any] | None:
         data = client.call("company_lookup", "GET", "/v1/companies", params={"domain": domain}).json()
     except (CallFailed, ValueError):
         return UNAVAILABLE
-    return data if data is None or outbound._valid_company(data) else UNAVAILABLE
+    return data if data is None or outbound.valid_company(data) else UNAVAILABLE
 
 
-def _first_slot(client: Client, rep: str, received: datetime) -> str | None:
-    """The first free slot at least 15 minutes out, within two days. None if the calendar can't say."""
+def _first_slot(client: Client, rep: str, received: datetime, taken: set[tuple[str, str]]) -> str | None:
+    """The first free slot at least 15 minutes out, within five days, not already offered. None if none."""
     start = received + MIN_LEAD
     params = {"from": start.isoformat(), "to": (start + SLOT_WINDOW).isoformat()}
     try:
@@ -233,7 +251,26 @@ def _first_slot(client: Client, rep: str, received: datetime) -> str | None:
     except (CallFailed, ValueError):
         return None
     ok = isinstance(free, list) and all(isinstance(s, str) for s in free)
-    return min(free) if ok and free else None
+    return min((s for s in free if (rep, s) not in taken), default=None) if ok else None
+
+
+def _book(calendar: Client, clock: SimClock, budget: float | None, rep: str, route: str, email_hash: str,
+          received: datetime, taken: set[tuple[str, str]]) -> tuple[str, str | None, list[str]]:  # fmt: skip
+    """The rep and slot: the rep's calendar, then (for an SDR lead) the next SDR in order. With no slot, the lead
+    stays with its first rep, who books by hand."""
+    first, tried, fallbacks = rep, [rep], list[str]()
+    while True:
+        client = within(calendar, None if budget is None else budget - clock.t)
+        if client is None:
+            return first, None, [*fallbacks, "calendar skipped: no time left in the budget"]
+        if (slot := _first_slot(client, rep, received, taken)) is not None:
+            return rep, slot, fallbacks
+        nxt = sdr_for(email_hash, tried) if route == "sdr" else None
+        if nxt is None:
+            return first, None, [*fallbacks, "no slot found: the rep books by hand"]
+        fallbacks.append(f"no slot from {rep}: moved to {nxt}")
+        rep = nxt
+        tried.append(nxt)
 
 
 def _packet(corpus: copilot.Corpus, model: copilot.MockModel, account_id: str | None, company: Mapping[str, Any] | None,
@@ -243,10 +280,9 @@ def _packet(corpus: copilot.Corpus, model: copilot.MockModel, account_id: str | 
     head = {"topic": kind, "company": dict(company) if company else None}
     acc = corpus.accounts.get(account_id or "")
     if acc is None:
-        reason = likely.get("*")
-        return head | {"brief": None, "touchpoints": None, "objection": {"likely": reason, "answer": None}}, [
+        return head | {"brief": None, "touchpoints": None, "objection": {"likely": likely.get("*"), "answer": None}}, [
             "new account: no warehouse history"
-        ]
+        ]  # fmt: skip
     reason = likely.get(str(acc["segment_id"]), likely.get("*"))
     asks = {"brief": {"task": "research", "account_id": account_id},
             "touchpoints": {"task": "call_prep", "account_id": account_id},
@@ -268,17 +304,13 @@ def likely_objections(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict
     return {k: min(c, key=lambda r: (-c[r], r)) for k, c in by.items() if c}
 
 
-def _seen(conn: sqlite3.Connection, submission_id: str) -> bool:
-    row = conn.execute("SELECT 1 FROM inbound_leads WHERE submission_id = ?", (submission_id,)).fetchone()
-    return row is not None
-
-
-def _recent_from(conn: sqlite3.Connection, email_hash: str, received: str) -> str | None:
-    """An earlier submission from the same person within the duplicate window, if any."""
-    since = _ts(datetime.fromisoformat(received) - DUPLICATE_WINDOW)
-    row = conn.execute("SELECT submission_id FROM inbound_leads WHERE email_hash = ? AND received_at >= ? AND "
-                       "received_at <= ? AND duplicate_of IS NULL ORDER BY received_at, submission_id LIMIT 1",
-                       (email_hash, since, received)).fetchone()  # fmt: skip
+def _routed_near(conn: sqlite3.Connection, email_hash: str, received: str) -> str | None:
+    """A lead already routed for the same person within 24 hours either side (deliveries can arrive out of order).
+    Only a routed lead makes a repeat: one that was nurtured or sent to support is looked at again."""
+    at = datetime.fromisoformat(received)
+    row = conn.execute("SELECT submission_id FROM inbound_leads WHERE email_hash = ? AND outcome = 'routed' AND "
+                       "received_at >= ? AND received_at <= ? ORDER BY received_at, submission_id LIMIT 1",
+                       (email_hash, _ts(at - DUPLICATE_WINDOW), _ts(at + DUPLICATE_WINDOW))).fetchone()  # fmt: skip
     return None if row is None else str(row[0])
 
 
@@ -288,9 +320,72 @@ def _save(conn: sqlite3.Connection, row: Mapping[str, Any], touch: Mapping[str, 
         warehouse.load(conn, "touches", [touch], skip_existing=True)
 
 
+def _intake(submissions: Sequence[Any], dlq: guard.DeadLetterQueue, monitor: Monitor) -> list[dict[str, Any]]:
+    """The well-formed submissions, oldest first, with the received time in one UTC form. The rest go to the DLQ
+    (by id only). An empty batch fails the seam too: a form feed that delivers nothing is usually broken."""
+    valid: list[dict[str, Any]] = []
+    for s in submissions:
+        ok = dq.matches_schema(s, SUBMISSION_SCHEMA) and s["channel"] in CHANNELS
+        when = _when(s["received_at"]) if ok else None
+        if when is None:
+            sid = s.get("submission_id") if isinstance(s, Mapping) else None
+            dlq.put({"kind": "inbound", "submission_id": sid if isinstance(sid, str) else None}, "bad submission shape")
+        else:
+            valid.append(dict(s, received_at=_ts(when)))
+    ok = bool(submissions) and len(valid) == len(submissions)
+    monitor.seam(dq.run_suite("inbound intake", [dq.CheckResult(
+        "submission_valid_rate", ok, len(valid) / max(1, len(submissions)), 1.0,
+        f"{len(valid)} of {len(submissions)} submissions well formed")]))  # fmt: skip
+    return sorted(valid, key=lambda s: (s["received_at"], s["submission_id"]))
+
+
+def _write(client: Client, op: str, path: str, body: Mapping[str, Any], writes: dict[str, int],
+           dlq: guard.DeadLetterQueue) -> str:  # fmt: skip
+    """One guarded write: `written`, `refused` (no person's yes) or `failed` (queued with its body to replay)."""
+    try:
+        client.call(op, "POST", path, body=body)
+    except guard.GuardRefused:
+        outcome = "refused"
+    except CallFailed:
+        dlq.put({"kind": op, **body}, f"{op} failed")
+        outcome = "failed"
+    else:
+        outcome = "written"
+    writes[outcome] += 1
+    return outcome
+
+
+def _assign(clients: Mapping[str, Client], row: Mapping[str, Any], writes: dict[str, int],
+            dlq: guard.DeadLetterQueue) -> str:  # fmt: skip
+    """The CRM assignment, then the calendar hold only once the CRM has the lead (no hold for a lead it lacks).
+    The bodies come from the saved row, so a retry sends the same idempotency key."""
+    sid, rep = row["submission_id"], row["owner_id"]
+    body = {"submission_id": sid, "owner_id": rep, "route": row["route"]}
+    status = {"written": "assigned", "refused": "pending_approval", "failed": "failed"}[
+        _write(clients["crm"], "assign_lead", "/v1/leads", body, writes, dlq)]  # fmt: skip
+    if status == "assigned" and row["slot"]:
+        _write(clients["calendar"], "hold_slot", f"/v1/calendars/{rep}/holds", {"submission_id": sid,
+               "slot": row["slot"]}, writes, dlq)  # fmt: skip
+    return status
+
+
+def retry_writes(conn: sqlite3.Connection, clients: Mapping[str, Client], dlq: guard.DeadLetterQueue) -> dict[str, int]:
+    """Send again every routed lead's writes that have not gone through: after a person's yes, or once the CRM is
+    back. Same bodies, same idempotency keys, so a write the CRM already applied is applied once."""
+    writes = {"written": 0, "refused": 0, "failed": 0}
+    rows = conn.execute("SELECT * FROM inbound_leads WHERE outcome = 'routed' AND crm_status != 'assigned' "
+                        "ORDER BY received_at, submission_id").fetchall()  # fmt: skip
+    for row in rows:
+        status = _assign(clients, dict(row), writes, dlq)
+        with conn:
+            conn.execute("UPDATE inbound_leads SET crm_status = ? WHERE submission_id = ?",
+                         (status, row["submission_id"]))  # fmt: skip
+    return writes
+
+
 def process(
     conn: sqlite3.Connection,
-    submissions: Sequence[Mapping[str, Any]],
+    submissions: Sequence[Any],
     *,
     clients: Mapping[str, Client],
     clock: SimClock,
@@ -303,42 +398,31 @@ def process(
     """Handle each submission once, oldest first. Every outcome is saved in `inbound_leads`, so a redelivery is
     recognised and a re-run changes nothing. A known contact's submission is saved as a touch, which keeps
     Build 2 from cold-emailing someone who just wrote in."""
-    tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities")}
+    # shortcut: one writer at a time (check, then call, then save, with no claim row); claim each submission
+    # first with an insert once a live webhook handler runs more than one worker.
+    tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities", "inbound_leads")}
     accounts = {a["account_id"]: a for a in tables["accounts"]}
     by_domain: dict[str, str] = {}
     for a in sorted(tables["accounts"], key=lambda a: a["account_id"]):  # duplicates are Build 1's job: oldest id wins
-        by_domain.setdefault(str(a["domain"]), str(a.get("merged_into") or a["account_id"]))
+        by_domain.setdefault(str(a["domain"]), str(a.get("merged_into") or a["account_id"]))  # one hop
     contacts = {c["email_hash"]: c for c in tables["contacts"] if c["account_id"] in accounts}
     won_or_open = {o["account_id"] for o in tables["opportunities"] if o.get("outcome") == "won"
                    or o.get("stage") != "closed"}  # fmt: skip
+    taken = {(r["owner_id"], r["slot"]) for r in tables["inbound_leads"] if r["slot"]}
     likely = likely_objections(tables)
     counts = dict.fromkeys(("submissions", *COUNTS), 0)
     counts["submissions"] = len(submissions)
     writes = {"written": 0, "refused": 0, "failed": 0}
     leads: list[Lead] = []
-
-    def fits(elapsed: float, client: Client) -> bool:
-        return budget is None or elapsed + worst_case(client) <= budget
-
-    valid = []
-    for s in submissions:
-        if not dq.matches_schema(s, SUBMISSION_SCHEMA) or s["channel"] not in CHANNELS or not _when(s["received_at"]):
-            sid = s.get("submission_id") if isinstance(s, Mapping) else None
-            dlq.put({"kind": "inbound", "submission_id": sid if isinstance(sid, str) else None}, "bad submission shape")
-            counts["bad_shape"] += 1
-        else:
-            valid.append(dict(s, received_at=_ts(_when(s["received_at"]) or sample_data.AS_OF)))
-    # An empty batch fails this seam too: a form feed that delivers nothing is usually broken.
-    ok = bool(submissions) and len(valid) == len(submissions)
-    monitor.seam(dq.run_suite("inbound intake", [dq.CheckResult(
-        "submission_valid_rate", ok, len(valid) / max(1, len(submissions)), 1.0,
-        f"{len(valid)} of {len(submissions)} submissions well formed")]))  # fmt: skip
-    for s in sorted(valid, key=lambda s: (s["received_at"], s["submission_id"])):
+    valid = _intake(submissions, dlq, monitor)
+    counts["bad_shape"] = len(submissions) - len(valid)
+    for s in valid:
         sid, received = s["submission_id"], s["received_at"]
         row: dict[str, Any] = {"submission_id": sid, "channel": s["channel"], "received_at": received,
-                               "email_hash": None, "domain": None, "account_id": None, "topic": None,
-                               "score": None, "outcome": "", "owner_id": None, "duplicate_of": None}  # fmt: skip
-        if _seen(conn, sid):
+                               "email_hash": None, "domain": None, "account_id": None, "topic": None, "score": None,
+                               "outcome": "", "owner_id": None, "route": None, "slot": None, "crm_status": None,
+                               "duplicate_of": None}  # fmt: skip
+        if conn.execute("SELECT 1 FROM inbound_leads WHERE submission_id = ?", (sid,)).fetchone():
             counts["redelivered"] += 1
             continue
         if s["website"]:  # the hidden form field only bots fill in
@@ -346,6 +430,7 @@ def process(
             _save(conn, row | {"outcome": "spam"}, None)
             continue
         try:
+            # shortcut: test_environment accepts the sample's reserved .test domains; drop it for real intake.
             address = validate_email(s["email"], check_deliverability=False, test_environment=True).normalized.lower()
         except EmailNotValidError:
             counts["invalid_email"] += 1
@@ -359,7 +444,7 @@ def process(
             "touch_id": f"inb-{sid}", "account_id": contact["account_id"], "contact_id": contact["contact_id"],
             "channel": f"inbound_{s['channel']}", "campaign_id": None, "arm_id": None, "sequence_step": None,
             "at": received}  # fmt: skip
-        if (first := _recent_from(conn, email_hash, received)) is not None:
+        if (first := _routed_near(conn, email_hash, received)) is not None:
             counts["duplicate"] += 1
             _save(conn, row | {"outcome": "duplicate", "duplicate_of": first}, touch)
             continue
@@ -369,57 +454,38 @@ def process(
             continue
 
         clock.t, fallbacks = 0.0, []
-        company = _enrich(clients["enrichment"], domain) if fits(0.0, clients["enrichment"]) else UNAVAILABLE
+        client = within(clients["enrichment"], budget)
+        company = _enrich(client, domain) if client is not None else UNAVAILABLE
         if company is UNAVAILABLE:
             fallbacks.append("enrichment unavailable")
             dlq.put({"kind": "enrichment", "submission_id": sid}, "enrichment unavailable")
         acc = accounts.get(account_id or "")
-        points = score(kind, company, acc.get("employees") if acc else None)
-        row["score"] = points
+        row["score"] = points = score(kind, company, acc.get("employees") if acc else None)
         existing = acc is not None and (account_id in won_or_open or acc.get("owner_id"))
-        if not existing and points < QUALIFY_AT and not (company is UNAVAILABLE and kind != "general"):
-            counts["nurture"] += 1  # an unavailable lookup never nurtures a demo or pricing request: a rep sees it
+        unknown = company is None or company is UNAVAILABLE
+        # A demo or pricing request is never nurtured just because enrichment had no answer: a rep sees it.
+        if not existing and points < QUALIFY_AT and not (unknown and kind != "general"):
+            counts["nurture"] += 1
             _save(conn, row | {"outcome": "nurture"}, touch)
             continue
 
         owner = acc.get("owner_id") if acc else None
         route = "owner" if owner else "sdr"
-        rep = str(owner or sdr_for(email_hash))
-        route_s, when, slot, tried = clock.t, datetime.fromisoformat(received), None, [rep]
-        while True:
-            if not fits(clock.t, clients["calendar"]):
-                fallbacks.append("calendar skipped: over the latency budget")
-                break
-            if (slot := _first_slot(clients["calendar"], rep, when)) is not None:
-                break
-            nxt = sdr_for(email_hash, tried) if route == "sdr" else None
-            if nxt is None:
-                fallbacks.append("no slot found: the rep books by hand")
-                break
-            fallbacks.append(f"no slot from {rep}: moved to {nxt}")
-            rep = nxt
-            tried.append(nxt)
-        packet, partial = _packet(corpus, model, account_id, company if company is not UNAVAILABLE else None, kind,
+        packet, partial = _packet(corpus, model, account_id, None if company is UNAVAILABLE else company, kind,
                                   likely)  # fmt: skip
         context_s = clock.t
-        for client, op, path, body in (
-            (clients["crm"], "assign_lead", "/v1/leads", {"submission_id": sid, "owner_id": rep, "route": route}),
-            (clients["calendar"], "hold_slot", f"/v1/calendars/{rep}/holds", {"submission_id": sid, "slot": slot}),
-        ):
-            if op == "hold_slot" and slot is None:
-                continue
-            try:
-                client.call(op, "POST", path, body=body)
-                writes["written"] += 1
-            except guard.GuardRefused:
-                writes["refused"] += 1
-            except CallFailed:  # an approved write that failed waits in the queue; the lead is still routed
-                writes["failed"] += 1
-                dlq.put({"kind": op, "submission_id": sid}, f"{op} failed")
+        rep, slot, booked = _book(clients["calendar"], clock, budget, str(owner or sdr_for(email_hash)), route,
+                                  email_hash, datetime.fromisoformat(received), taken)  # fmt: skip
+        route_s = clock.t
+        if slot is not None:
+            taken.add((rep, slot))
+        row |= {"outcome": "routed", "owner_id": rep, "route": route, "slot": slot}
+        row["crm_status"] = _assign(clients, row, writes, dlq)
         counts["routed"] += 1
-        _save(conn, row | {"outcome": "routed", "owner_id": rep}, touch)
-        leads.append(Lead(sid, s["channel"], account_id, kind, points, route, rep, slot, round(route_s, 2),
-                          round(context_s, 2), tuple(fallbacks), tuple(partial), packet))  # fmt: skip
+        _save(conn, row, touch)
+        leads.append(Lead(sid, s["channel"], account_id, kind, points, route, rep, slot, round(context_s, 2),
+                          round(route_s, 2), row["crm_status"], tuple(fallbacks + booked), tuple(partial),
+                          packet))  # fmt: skip
     return Result(tuple(leads), counts, writes)
 
 
@@ -435,10 +501,10 @@ def report(result: Result, monitor: Monitor, dlq_depth: int) -> dict[str, Any]:
     ctx = [lead.context_s for lead in result.leads]
     route = [lead.route_s for lead in result.leads]
     return {"counts": dict(result.counts), "writes": dict(result.writes), "applied": False,
-            "latency_s": {"route_p50": percentile(route, 0.5), "route_p95": percentile(route, 0.95),
-                          "context_p50": percentile(ctx, 0.5), "context_p95": percentile(ctx, 0.95),
-                          "context_max": max(ctx, default=0.0), "budget": BUDGET_S,
-                          "over_budget": sum(c > BUDGET_S for c in ctx)},
+            "latency_s": {"context_p50": percentile(ctx, 0.5), "context_p95": percentile(ctx, 0.95),
+                          "context_max": max(ctx, default=0.0), "route_p50": percentile(route, 0.5),
+                          "route_p95": percentile(route, 0.95), "route_max": max(route, default=0.0),
+                          "budget": BUDGET_S, "over_budget": sum(r > BUDGET_S for r in route)},
             "fallbacks": dict(Counter(f.split(":")[0] for lead in result.leads for f in lead.fallbacks)),
             "partial": dict(Counter(p.split(":")[0] for lead in result.leads for p in lead.partial)),
             "monitor": monitor.report(dlq_depth),
@@ -513,7 +579,8 @@ def sample(tables: Mapping[str, Sequence[Mapping[str, Any]]], *, plants: bool = 
         for sub in first[:3]:
             subs.append(dict(sub))  # the form vendor delivered it again: same submission id
         key["redelivered"] = 3
-        for sub in [s for s in first if not s["email"].startswith("buyer.")][:3]:
+        owned = {a["domain"] for a in tables["accounts"] if a.get("owner_id")}
+        for sub in [s for s in first if s["email"].rsplit("@", 1)[1] in owned and topic(s["message"]) == "demo"][:3]:
             again = datetime.fromisoformat(sub["received_at"]) + timedelta(minutes=30)
             add(sub["email"], "demo", 1, "email" if sub["channel"] == "form" else "form", again)
         key["duplicate"] = 3
@@ -532,11 +599,15 @@ def sample(tables: Mapping[str, Sequence[Mapping[str, Any]]], *, plants: bool = 
                       and topic(s["message"]) in ("demo", "pricing")})  # fmt: skip
         # The calendar that goes down is the SDR of the first new company that qualifies, so the outage is always hit.
         lookup = outbound.MockEnrichment()
-        hit = [s for s in first if s["email"].startswith("buyer.") and topic(s["message"]) in ("demo", "pricing")
-               and s["email"].rsplit("@", 1)[1] not in new[:2] and score(topic(s["message"]), lookup.company(
-                   guard.Action("enrichment", "company_lookup", "GET", ENRICH_BASE), s["email"].rsplit("@", 1)[1]),
-                   None) >= QUALIFY_AT]  # fmt: skip
-        down = sdr_for(sample_data.email_hash(hit[0]["email"])) if hit else SDRS[0]
+
+        def qualifies(sub: Mapping[str, Any]) -> bool:
+            domain, kind = sub["email"].rsplit("@", 1)[1], topic(sub["message"])
+            company = lookup.company(guard.Action("enrichment", "company_lookup", "GET", ENRICH_BASE), domain)
+            return sub["email"].startswith("buyer.") and domain not in new[:2] and kind != "support" and score(
+                kind, company, None) >= QUALIFY_AT  # fmt: skip
+
+        hit = next((sub for sub in first if qualifies(sub)), None)
+        down = str(sdr_for(sample_data.email_hash(hit["email"]))) if hit else SDRS[0]
         key["enrichment_timeouts"], key["calendars_down"] = new[:2], [down]
-        outages = Outages(frozenset(new[:2]), frozenset({str(down)}))
+        outages = Outages(frozenset(new[:2]), frozenset({down}))
     return Sample(tuple(subs), outages, key)

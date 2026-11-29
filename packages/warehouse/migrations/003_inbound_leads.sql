@@ -1,5 +1,5 @@
 -- Every inbound form or email submission, once, with what happened to it. The primary key makes a redelivery a
--- no-op. The address itself is never stored: only its hash and domain.
+-- no-op. The address and the message text are never stored: only the address's hash and domain, and a topic.
 CREATE TABLE inbound_leads (
     submission_id TEXT PRIMARY KEY,
     channel TEXT NOT NULL,
@@ -11,6 +11,10 @@ CREATE TABLE inbound_leads (
     score INTEGER,
     outcome TEXT NOT NULL,
     owner_id TEXT,
+    route TEXT,
+    slot TEXT,
+    -- For a routed lead: pending_approval (no person's yes yet), assigned, or failed. Not assigned is retried.
+    crm_status TEXT,
     duplicate_of TEXT REFERENCES inbound_leads (submission_id)
 );
 

@@ -40,15 +40,14 @@ RELIABILITY_LINES = {
 }
 
 INBOUND_LINES = {
-    "inbound: 37 submissions: 19 routed (15 to the account's rep, 4 to an SDR), 2 nurture, 4 support, 3 repeats, "
-    "3 redeliveries, 2 bots, 2 bad addresses, 2 malformed; counts add up and match the planted: yes",
-    "inbound: time to first context p50 0.5 s, p95 4.25 s, max 4.25 s; routing p50 0.35 s, p95 4.25 s (simulated)",
-    "inbound: every lead inside the 6 s budget: yes (with batch retry defaults and no budget: max 43.65 s, 2 over)",
-    "inbound: every lead has a rep, the account's own when it has one: yes",
-    "inbound: fallbacks 2 calendar skipped, 2 enrichment unavailable, 1 no slot from sdr-04; DLQ 4; exactly the "
-    "planted outages: yes",
-    "inbound: CRM and calendar writes without a person's yes: 0 written, 36 refused and audited: yes",
-    "inbound: re-run: 0 new rows, 0 new touches, no lead routed twice: yes",
+    "inbound: 37 submissions: 19 routed (15 to the account's rep, 4 to an SDR), 2 nurture, 4 support, 3 repeats, 3 redeliveries, 2 bots, 2 bad addresses, 2 malformed; counts add up and match the planted: yes",
+    "inbound: slowest lead 4.4 s to a rep and slot under the planted outages (budget 6 s), 43.65 s with Build 3's batch retry settings and no budget (2 over); every lead inside the budget: yes",
+    "inbound: time to first context p50 0.35 s, p95 4.25 s, max 4.25 s; to a rep and slot p50 0.5 s, p95 4.4 s (simulated: fixed mock latencies, timeouts and backoff)",
+    "inbound: every lead has a rep, the account's own when it has one: yes; no slot offered twice: yes",
+    "inbound: fallbacks 2 enrichment unavailable, 1 no slot from sdr-04; DLQ 4; exactly the planted outages: yes",
+    "inbound: 48 copilot answers (0 refused: no deal or fresh signal to cite) for 16 known accounts; 3 new accounts get a partial packet; every citation is a real source: yes",
+    "inbound: CRM assignments without a person's yes: 0 written, 19 refused and audited, no calendar hold before one: yes",
+    "inbound: re-run: 0 new rows, 0 new touches, no lead routed twice; the retry still waits for a person: yes",
     "inbound: Build 2 picks none of the 5 known contacts who wrote in: yes",
     "inbound: alerts R1 dlq_not_empty, R2 calls_failed, R4 seam_failed, exactly the planted: yes",
     "inbound: clean data uses no fallback, leaves the DLQ empty and fires no alert: yes",
@@ -494,4 +493,4 @@ def test_inbound_step_fails_when_a_write_goes_through(tmp_path: Path, monkeypatc
     real = inbound.inbound_clients
     monkeypatch.setattr(inbound, "inbound_clients", lambda *a, **kw: real(*a, **kw, approve=lambda _: True))
     code, lines = run(tmp_path, "--only", "inbound")
-    assert code == 1 and any(x.startswith("inbound: CRM and calendar writes") and x.endswith(": NO") for x in lines)
+    assert code == 1 and any(x.startswith("inbound: CRM assignments") and x.endswith(": NO") for x in lines)
