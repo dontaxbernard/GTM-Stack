@@ -7,6 +7,8 @@
 4. eval: run the tiny golden set through a stub system with the mock judge, then the CI gate and drift check.
 5. dedupe (Build 1): find the planted duplicate accounts exactly, none in clean data, and write a merge plan
    that applies nothing.
+6. outbound (Build 2): turn fresh signals into owned leads with checked sequences, drop exactly the planted stale
+   signals, and refuse every CRM write that has no person's yes.
 Exits 1 if any step does not give the expected answer.
 """
 
@@ -24,6 +26,7 @@ import dedupe
 import dq_checks as dq
 import eval_harness as ev
 import gtm_guard as guard
+import outbound
 import sample_data
 import warehouse
 from warehouse import engine_link
@@ -175,10 +178,64 @@ def step_dedupe(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
     return check.passed and not clean.matches
 
 
+def step_outbound(out: Path, n_accounts: int, say: Callable[[str], None]) -> bool:
+    conn = warehouse.connect(out / "warehouse.db")
+    tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "signals", "opportunities", "touches")}
+    conn.close()
+    key = json.loads((out / "csv" / "answer_key.json").read_text(encoding="utf-8"))
+    audit = guard.ListAudit()
+    enrich = guard.guarded(outbound.POLICY, audit=audit)(outbound.MockEnrichment().company)
+    crm = outbound.MockCRM()
+
+    def run(tabs: Mapping[str, Sequence[Mapping[str, Any]]]) -> tuple[outbound.Result, bool]:
+        result = outbound.build_leads(tabs, enrich, now=sample_data.AS_OF)
+        names = {a["account_id"]: str(a.get("name", "")) for a in tabs["accounts"]}
+        copy_ok = all(c.passed for lead in result.leads for c in outbound.check_copy(lead, names[lead.account_id]))
+        return result, copy_ok
+
+    result, copy_ok = run(tables)
+    synced = outbound.sync(result.leads, guard.guarded(outbound.POLICY, audit=audit)(crm.enroll_sequence))
+    (out / "outbound_plan.json").write_text(json.dumps(outbound.plan(result, synced), indent=2) + "\n",
+                                            encoding="utf-8")  # fmt: skip
+    clean, clean_copy = run(sample_data.generate(n_accounts, plants=False).tables)
+    c, null_rate = result.counts, result.checks[1]
+    unowned = set(key["missing_owner"])
+    crm_audit = [r for r in audit.records if r["system"] == "crm"]
+    ok = {
+        "stale_exact": set(result.stale) == set(key["stale_signals"]),
+        "owned": all(lead.owner_id for lead in result.leads)
+        and all((lead.owner_source == "round_robin") == (lead.account_id in unowned) for lead in result.leads),
+        "copy": copy_ok,
+        "enrichment": null_rate.passed,
+        "crm": synced.written == 0 and synced.refused == len(result.leads) and not crm.records
+        and len(crm_audit) == len(result.leads) and all(r["decision"] == "deny" and r["rule_id"] == "GG6"
+                                                        for r in crm_audit),
+        "some_leads": bool(result.leads),
+        "clean": not clean.stale and clean_copy
+        and not any(lead.owner_source != "crm" for lead in clean.leads),
+    }  # fmt: skip
+    yes = {k: "yes" if v else "NO" for k, v in ok.items()}
+    rr = sum(lead.owner_source == "round_robin" for lead in result.leads)
+    misses = c["not_enriched"] + c["bad_enrichment"]
+    say(f"outbound: {c['signals']} signals, {c['stale']} stale dropped, exactly the planted ones: {yes['stale_exact']}")
+    say(f"outbound: {c['suppressed']} suppressed, {misses} of {result.lookups} "
+        f"lookups found nothing ({null_rate.observed:.1%}, max 10%): {yes['enrichment']}")
+    say(f"outbound: {c['below_threshold']} scored under 60, {len(result.leads)} leads, {rr} routed by round robin "
+        f"(no CRM owner), every lead has an owner: {yes['owned']}")
+    say(f"outbound: every sequence passes the copy checks: {yes['copy']}")
+    say(f"outbound: CRM sync without a person's yes: {synced.written} written, {synced.refused} refused and "
+        f"audited: {yes['crm']}")
+    say("outbound: plan written to outbound_plan.json (nothing applied)")
+    say(f"outbound: clean data has no stale signals or round-robin leads, and its copy passes: {yes['clean']}")
+    if not ok["some_leads"]:
+        say("outbound: no leads at all: NO")
+    return all(ok.values())
+
+
 def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", type=Path, default=ROOT / "out")
-    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe"))
+    ap.add_argument("--only", choices=("audit", "engine", "guard", "eval", "dedupe", "outbound"))
     ap.add_argument("--accounts", type=int, default=2000)
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -188,9 +245,10 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
         "guard": lambda: step_guard(say),
         "eval": lambda: step_eval(say),
         "dedupe": lambda: step_dedupe(args.out, args.accounts, say),
+        "outbound": lambda: step_outbound(args.out, args.accounts, say),
     }
     chosen = [args.only] if args.only else list(steps)
-    needs_db = {"engine", "dedupe"} & set(chosen)
+    needs_db = {"engine", "dedupe", "outbound"} & set(chosen)
     built = (args.out / "warehouse.db").exists() and (args.out / "csv" / "answer_key.json").exists()
     if needs_db and "audit" not in chosen and not built:
         chosen.insert(0, "audit")

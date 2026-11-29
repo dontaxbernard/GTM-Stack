@@ -1,0 +1,27 @@
+{
+  "name": "Signal outbound (daily)",
+  "nodes": [
+    {
+      "parameters": {"rule": {"interval": [{"field": "days", "triggerAtHour": 6}]}},
+      "id": "6f1c2d3e-0000-4000-8000-000000000001",
+      "name": "Every morning at 06:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {"command": "cd \"$GTM_STACK_DIR\" && make outbound"},
+      "id": "6f1c2d3e-0000-4000-8000-000000000002",
+      "name": "Run the outbound step",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [240, 0]
+    }
+  ],
+  "connections": {
+    "Every morning at 06:00": {"main": [[{"node": "Run the outbound step", "type": "main", "index": 0}]]}
+  },
+  "active": false,
+  "settings": {"executionOrder": "v1"},
+  "pinData": {}
+}
