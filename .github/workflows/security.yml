@@ -1,9 +1,5 @@
-# Secret scan and supply-chain score.
-# gitleaks reads the full git history on every PR, every push to main and weekly; any finding fails the job.
-# OpenSSF Scorecard scores the repo's supply-chain practices on the same triggers and puts the scores on the run's
-# summary page; it reports, it does not gate.
-# Both run as pinned release binaries checked against a SHA-256: the Scorecard Action needs GitHub Advanced Security
-# on a private repo, the CLI does not.
+# Secret scan: gitleaks reads the full git history on every PR, every push to main and weekly; any finding fails
+# the job. It runs as a pinned release binary checked against a SHA-256.
 name: security
 
 on:
@@ -43,39 +39,3 @@ jobs:
       - name: Scan every commit for secrets
         run: ./gitleaks git . --log-opts="--all" --redact --no-banner --exit-code 1
 
-  scorecard:
-    name: supply-chain score (OpenSSF Scorecard)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-      issues: read
-      pull-requests: read
-      security-events: read
-      statuses: read
-    env:
-      SCORECARD_VERSION: 5.6.0
-      SCORECARD_SHA256: 19bde07129450cb65a95c6e3b9f34e034341579e6f0e241546ec3ae6efb2dd9a
-    steps:
-      - name: Install Scorecard (pinned, checksum-checked)
-        run: |
-          curl -sSfL -o scorecard.tgz \
-            "https://github.com/ossf/scorecard/releases/download/v${SCORECARD_VERSION}/scorecard_${SCORECARD_VERSION}_linux_amd64.tar.gz"
-          echo "${SCORECARD_SHA256}  scorecard.tgz" | sha256sum -c -
-          tar xzf scorecard.tgz scorecard
-      - name: Score the repo and put the checks on the summary page
-        env:
-          GITHUB_AUTH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          ./scorecard --repo="github.com/${REPO}" --format=json > scorecard.json
-          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          d = json.load(open("scorecard.json"))
-          print(f"## OpenSSF Scorecard: {d['score']} / 10\n\n| Check | Score | Reason |\n| --- | --- | --- |")
-          for c in sorted(d["checks"], key=lambda c: c["score"]):
-              score = "n/a" if c["score"] < 0 else c["score"]
-              print(f"| {c['name']} | {score} | {c['reason'].replace('|', '/')} |")
-          EOF
