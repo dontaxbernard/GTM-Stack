@@ -2,7 +2,8 @@
 
 Each build lands as its own pull request and reuses the shared packages.
 
-1. `01_revenue_data`: warehouse, identity resolution, dedupe with merge guardrails, DQ scorecard, scheduled audits
+1. `01_revenue_data`: warehouse, identity resolution, dedupe with merge guardrails, DQ scorecard, scheduled audits.
+   See [its README](01_revenue_data/README.md)
 2. `02_signal_outbound`: signals, enrichment (mock), scoring, routing, sequences, CRM sync (mock). See
    [its README](02_signal_outbound/README.md)
 3. `03_reliability`: typed clients, webhooks, retry, idempotency, dead-letter queue, monitoring

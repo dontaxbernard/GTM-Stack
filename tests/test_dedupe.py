@@ -2,6 +2,8 @@ import json
 from typing import Any
 
 import dedupe
+import gtm_guard as guard
+import pytest
 import sample_data
 from hypothesis import given
 from hypothesis import strategies as st
@@ -77,12 +79,14 @@ def test_base_domain_cleanup() -> None:
 
 
 def test_merge_plan_applies_nothing_and_holds_no_names_or_domains() -> None:
-    rows = [acc("acc-a", "alder.test"), acc("acc-b", "www.alder.test")]
-    plan = dedupe.merge_plan(dedupe.find_duplicates(rows))
-    assert plan == {"matches": [{"duplicate_id": "acc-b", "survivor_id": "acc-a", "kind": "domain_alias",
-                                 "action": "safe"}], "kinds": dedupe.KINDS, "already_merged": 0, "unusable": 0,
-                    "applied": False}  # fmt: skip
-    assert "alder" not in json.dumps(plan).lower()
+    rows = [acc("acc-a", "alder.test"), acc("acc-b", "www.alder.test"), acc("acc-c", "alder.test", name="Other")]
+    plan = dedupe.merge_plan(dedupe.find_duplicates(rows), {"acc-b": "refused"})
+    assert plan == {"matches": [
+        {"duplicate_id": "acc-b", "survivor_id": "acc-a", "kind": "domain_alias", "action": "safe", "crm": "refused"},
+        {"duplicate_id": "acc-c", "survivor_id": "acc-a", "kind": "subsidiary", "action": "needs_review",
+         "crm": "not_sent"}], "kinds": dedupe.KINDS, "already_merged": 0, "unusable": 0,
+        "crm_sync": {"written": 0, "refused": 1, "failed": 0, "not_sent": 1}, "applied": False}  # fmt: skip
+    assert "alder" not in json.dumps(plan).lower() and "other" not in json.dumps(plan).lower()
 
 
 label = st.text("abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=12)
@@ -99,3 +103,59 @@ def test_recased_name_and_www_prefix_always_match_as_safe_alias(a: str, b: str, 
             acc("acc-b", f"www.{a}.{b}", name=variant)]  # fmt: skip
     (m,) = dedupe.find_duplicates(rows).matches
     assert (m.survivor_id, m.kind, m.action) == ("acc-a", "domain_alias", "safe")
+
+
+def test_duplicate_rates_now_and_after_the_safe_merges() -> None:
+    ds = sample_data.generate(2000)
+    now, after = dedupe.duplicate_rates(dedupe.find_duplicates(ds.tables["accounts"]), 2080, max_rate=0.01)
+    assert (now.name, now.passed, now.observed, now.detail) == (
+        "duplicate_rate", False, 80 / 2080, "80 duplicates in 2080 live accounts")
+    assert (after.name, after.passed, after.observed, after.detail) == (
+        "duplicate_rate:if_safe_merges_applied", False, 26 / 2026,
+        "26 duplicates in 2026 live accounts if the 54 safe merges are approved (projected)")
+    clean = dedupe.find_duplicates(sample_data.generate(2000, plants=False).tables["accounts"])
+    assert all(r.passed and r.observed == 0 for r in dedupe.duplicate_rates(clean, 2000, max_rate=0.0))
+    for r in dedupe.duplicate_rates(clean, 0, max_rate=1.0):
+        assert (r.passed, r.observed, r.detail) == (False, 1.0, "no live accounts")
+
+
+def three_matches() -> dedupe.Result:
+    return dedupe.find_duplicates([acc("acc/a", "alder.test", sources={"crm": "1", "erp": "2"}), acc("acc-b", "www.alder.test"),
+                                   acc("acc-c", "alder.test", name="Alder  labs"), acc("acc-d", "alder.test", "X")])
+
+
+def test_sync_is_refused_and_audited_without_a_persons_yes() -> None:
+    audit, crm = guard.ListAudit(), dedupe.MockCRM()
+    outcome = dedupe.sync(three_matches(), guard.guarded(dedupe.POLICY, audit=audit)(crm.merge_accounts))
+    assert outcome == {"acc-b": "refused", "acc-c": "refused"}  # acc-d needs review, so it is never sent
+    assert crm.records == []
+    assert [(r["operation"], r["decision"], r["rule_id"]) for r in audit.records] == [("merge_accounts", "deny",
+                                                                                        "GG6")] * 2  # fmt: skip
+    assert audit.records[0]["target"] == "https://crm.test/v1/accounts/acc%2Fa/merges"
+
+
+def test_an_approved_merge_lands_once_and_a_broken_approver_is_a_no() -> None:
+    audit, crm = guard.ListAudit(), dedupe.MockCRM()
+    outcome = dedupe.sync(three_matches(), guard.guarded(dedupe.POLICY, audit=audit, approve=lambda a: True)(
+        crm.merge_accounts))  # fmt: skip
+    assert outcome == {"acc-b": "written", "acc-c": "written"}
+    assert crm.records == [{"duplicate_id": "acc-b", "survivor_id": "acc/a", "kind": "domain_alias"},
+                           {"duplicate_id": "acc-c", "survivor_id": "acc/a", "kind": "spelling"}]  # fmt: skip
+
+    def broken(a: guard.Action) -> bool:
+        raise RuntimeError("approval service down")
+
+    crm2 = dedupe.MockCRM()
+    outcome = dedupe.sync(three_matches(), guard.guarded(dedupe.POLICY, audit=audit, approve=broken)(
+        crm2.merge_accounts))  # fmt: skip
+    assert set(outcome.values()) == {"refused"} and crm2.records == []
+
+
+def test_a_crm_that_says_no_is_failed_and_any_other_error_stops_the_run() -> None:
+    assert set(dedupe.sync(three_matches(), lambda a, b: False).values()) == {"failed"}
+
+    def down(a: guard.Action, b: Any) -> bool:
+        raise ConnectionError("crm down")
+
+    with pytest.raises(ConnectionError):
+        dedupe.sync(three_matches(), down)

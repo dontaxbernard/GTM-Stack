@@ -1,0 +1,32 @@
+# Daily data-quality audit on sample data with today's date as the seed: the planted problems land on different
+# accounts each day (the counts stay the same), so each run checks the audit finds the right ones. It puts the
+# scorecard on the run's summary page. A red run means a check broke.
+# shortcut: audits generated sample data, not a live warehouse, so it cannot see real data getting worse; point
+# it at the real warehouse once Build 3 connects one.
+name: audit
+
+on:
+  schedule:
+    - cron: "17 14 * * *"  # 06:17 Pacific in winter, 07:17 in summer
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Standard library only: nothing to install, and no engine or token needed.
+      - name: Audit fresh sample data (today's date is the seed)
+        run: make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"
+      - name: Put the scorecard on the run's summary page
+        if: always()
+        run: cat out/scorecard.md >> "$GITHUB_STEP_SUMMARY" || echo "No scorecard: the audit stopped before writing it." >> "$GITHUB_STEP_SUMMARY"
