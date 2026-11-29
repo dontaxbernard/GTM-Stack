@@ -32,7 +32,7 @@ def test_is_read_only_and_never_holds_a_secret() -> None:
 
 
 def test_uses_only_actions_ci_already_pins() -> None:
-    used = re.findall(r"uses: (\S+)", TEXT)
+    used = re.findall(r"\buses: (\S+)", TEXT)  # \b: not the `statuses:` permission
     pinned = set(re.findall(r"uses: (\S+@[0-9a-f]{40})", CI))
     assert used and set(used) <= pinned
 
