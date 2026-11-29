@@ -1,5 +1,8 @@
 # Build 2: signal-based outbound
 
+A demo on generated data (no real companies, no keys). A **lead** is an account with a fresh buying signal, a
+good enough score, a rep who owns it, a contact we may email, and a ready three-email sequence.
+
 **Primary metric: leads, meaning qualified accounts routed to a rep with a ready sequence, from fresh signals.**
 Before this build: none. On the 2,000-account sample: 223 (`make outbound` prints it).
 
@@ -56,7 +59,9 @@ and an Execute Command node running `cd "$GTM_STACK_DIR" && make outbound`, wher
 repo's folder on the n8n host. The Execute Command node fails on a non-zero exit, so a failed run shows in
 n8n's execution list. Current n8n excludes the Execute Command node by default (the `NODES_EXCLUDE`
 setting), so importing this file needs that node allowed. The schedule runs the demo step, which also checks
-the planted answers; a pipeline-only entry point comes with real signal feeds.
+the planted answers; a pipeline-only entry point comes with real signal feeds. **Do not import or activate
+it yet:** enrollments are not saved back as touches, so once CRM writes are approved, each morning's run would
+pick the same contacts again. Build 3 closes that gap; the file is saved inactive until then.
 
 ## What this proves, and what it doesn't
 
