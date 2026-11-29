@@ -106,7 +106,8 @@ def step_audit(out: Path, n_accounts: int, say: Callable[[str], None], seed: int
         verdict = "FAILED: " + "; ".join(misses + ([] if clean.passed else ["clean data fails a check"]))
     (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
     (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
-    (out / "scorecard.md").write_text(f"Audit result (seed {seed}): {verdict}\n\n{report.to_markdown()}", encoding="utf-8")
+    card = f"Audit result (seed {seed}): {verdict}\n\n{report.to_markdown()}"
+    (out / "scorecard.md").write_text(card, encoding="utf-8")
     say(f"audit: {len(tables['accounts'])} accounts, {len(tables['contacts'])} contacts loaded into {db.name}")
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL (planted, expected)'}  {r.name}: {r.detail}")
