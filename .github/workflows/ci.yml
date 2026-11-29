@@ -39,14 +39,6 @@ jobs:
         run: |
           python -m pip install --require-hashes --no-deps -r requirements.txt
           python -m pip install --no-deps ./.engine
-      # TEMP (removed before merge): counts only, for PORTFOLIO's engine facts at the new pin.
-      - name: TEMP engine facts
-        if: matrix.python == '3.13'
-        continue-on-error: true
-        run: |
-          cd .engine
-          python -m pytest --collect-only -q --continue-on-collection-errors 2>/dev/null | grep -E '^(ERROR|E +(ModuleNotFound|Import)Error)|collected|tests? collected' | cut -c1-160 || true
-          grep -rhoE '\bG[0-9]{1,2}\b' --include=*.py . | sort -u -V | tr '\n' ' '; echo
       - name: Lint and type-check
         run: make lint PY=python
       - name: Tests with 100% coverage
