@@ -3,8 +3,9 @@
 The three rules, as the owner's brief states them: the mechanism is at least 80 characters, it names a
 buyer-side cause, and the lesson cites evidence. A write-up passes only if all three hold.
 
-The checks are themselves checked: every golden write-up carries a person's label of which rules it breaks, and
-`agreement` fails unless the checks reach exactly that answer on every write-up.
+The checks are themselves checked: every golden write-up carries a label of which rules it breaks (written by the
+same author as the checks, so this tests the code against its intent, not independent judgment), and `agreement`
+fails unless the checks reach exactly that answer on every write-up not tagged as a known miss.
 """
 
 from __future__ import annotations
@@ -71,10 +72,17 @@ def run(cases: Sequence[ev.Case]) -> ev.EvalReport:
 
 
 def agreement(report: ev.EvalReport, cases: Sequence[ev.Case]) -> dq.CheckResult:
-    """Do the checks break exactly the rules a person labelled on each write-up?"""
+    """Do the checks break exactly the rules a person labelled on each write-up? Cases tagged `known-miss` are
+    write-ups built to game the word lists (seller-side text with "they" and "when"): the checks are expected to
+    miss them, and they are reported, not hidden, and not counted as agreement."""
     labels = {c.id: sorted(c.expected.get("fails") or ()) for c in cases}
+    known = {c.id for c in cases if "known-miss" in c.tags}
     wrong = [r.case_id for r in report.results if sorted(x.name for x in r.checks if not x.passed) != labels[r.case_id]]
-    n = len(report.results)
-    return dq.CheckResult("label_agreement", bool(n) and not wrong, (n - len(wrong)) / n if n else 0.0, 1.0,
-                          f"checks match the labels on {n - len(wrong)} of {n}"
-                          + (f" (not on {', '.join(wrong)})" if wrong else ""))  # fmt: skip
+    scored = [r for r in report.results if r.case_id not in known]
+    bad = [w for w in wrong if w not in known]
+    missed = sorted(set(wrong) & known)
+    n = len(scored)
+    detail = f"checks match the labels on {n - len(bad)} of {n}" + (f" (not on {', '.join(bad)})" if bad else "")
+    if known:
+        detail += f"; known misses the word lists cannot catch: {len(missed)} of {len(known)}"
+    return dq.CheckResult("label_agreement", bool(n) and not bad, (n - len(bad)) / n if n else 0.0, 1.0, detail)

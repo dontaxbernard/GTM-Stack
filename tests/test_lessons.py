@@ -15,15 +15,25 @@ def failed(lesson: dict[str, Any]) -> list[str]:
 
 def test_the_golden_write_ups_and_the_checks_agree_with_the_labels() -> None:
     report = L.run(CASES)
-    assert report.pass_rate == 0.5 and len(CASES) == 12
+    assert sum(r.passed for r in report.results) == 8 and len(CASES) == 14
     agree = L.agreement(report, CASES)
-    assert agree.passed and agree.detail == "checks match the labels on 12 of 12"
+    assert agree.passed and agree.detail == (
+        "checks match the labels on 12 of 12; known misses the word lists cannot catch: 2 of 2")
+
+
+def test_the_known_misses_are_seller_side_text_the_word_lists_let_through() -> None:
+    known = [c for c in CASES if "known-miss" in c.tags]
+    assert [c.id for c in known] == ["gamed-they-when", "gamed-buyers-because"]
+    for c in known:
+        assert c.expected["fails"] == ["buyer_side_cause"] and failed(dict(c.input["lesson"])) == []
+    plain = [c for c in CASES if "known-miss" not in c.tags]
+    assert L.agreement(L.run(plain), plain).detail == "checks match the labels on 12 of 12"  # no known misses: no note
 
 
 def test_agreement_fails_when_the_checks_and_a_label_disagree() -> None:
     relabelled = [ev.Case(CASE.id, CASE.input, {"fails": ["mechanism_length"]}), *CASES[1:]]
     agree = L.agreement(L.run(relabelled), relabelled)
-    assert not agree.passed and agree.detail.endswith(f"(not on {CASE.id})")
+    assert not agree.passed and f"(not on {CASE.id});" in agree.detail
     assert not L.agreement(ev.EvalReport("p", "v1", ()), []).passed
 
 

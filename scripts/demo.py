@@ -226,11 +226,15 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
     if accept:
         copilot.ACCEPTED_RESULT.write_text(copilot.results_json(current, copilot.load_prompt(copilot.ACCEPTED)),
                                            encoding="utf-8")  # fmt: skip
-    baseline = ev.Baseline.from_json(copilot.ACCEPTED_RESULT.read_text(encoding="utf-8"))
+    try:
+        baseline = ev.Baseline.from_json(copilot.ACCEPTED_RESULT.read_text(encoding="utf-8"))
+        problems = copilot.baseline_problems(json.loads(copilot.ACCEPTED_RESULT.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:  # missing or unreadable baseline: fail closed
+        say(f"eval: accepted.json refused ({type(exc).__name__}): FAIL")
+        return False
     gate = ev.gate(current, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
-    if baseline.prompt_version != copilot.ACCEPTED:
-        gate = ev.GateResult(False, (*gate.reasons, f"accepted.json is {baseline.prompt_version}, not "
-                                     f"{copilot.ACCEPTED}: run make eval-accept in a reviewed PR"))  # fmt: skip
+    if problems:
+        gate = ev.GateResult(False, (*gate.reasons, *problems))
 
     def verdict(r: ev.EvalReport) -> str:
         g = ev.gate(r, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
@@ -249,7 +253,12 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
     lesson_cases = ev.load_golden(lessons.GOLDEN, version=lessons.GOLDEN_VERSION)
     lesson_report = lessons.run(lesson_cases)
     agree = lessons.agreement(lesson_report, lesson_cases)
-    lesson_rows = engine_link.read_lessons(lessons_dir) if lessons_dir else lesson_rows
+    if lessons_dir:
+        try:
+            lesson_rows = engine_link.read_lessons(lessons_dir)
+        except engine_link.EngineLinkError as exc:
+            say(f"eval: lessons in {lessons_dir} refused: {exc}: FAIL")
+            return False
     shipped = lessons.run([ev.Case(str(x["id"]), {"lesson": x}, {}) for x in lesson_rows])
     say(f"eval: lesson write-ups meeting the engine's rules (as the brief states them): "
         f"{sum(r.passed for r in lesson_report.results)} of {len(lesson_cases)} golden; {agree.detail}")

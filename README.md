@@ -4,8 +4,8 @@ The stack around the GTM Engine. The engine decides what to test and whether it 
 systems around it: who to test on, where the data lives, how integrations stay reliable, how AI output is
 evaluated, and how inbound closes the loop. Everything runs on generated sample data with no API keys.
 
-> Status: Day 1-2 skeleton. Shared data model, sample data, the three shared packages and the read-only
-> engine link. The five builds land one pull request at a time (see `builds/`).
+> Status: Builds 1 to 3 merged; Build 4 (account copilot with evals and drift) in review. Builds land one
+> pull request at a time (see `builds/`).
 
 ## Run it
 

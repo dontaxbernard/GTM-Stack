@@ -47,8 +47,8 @@ EVAL_LINES = {
     "eval: copilot-v3: pass rate 94.4% (34 of 36) [accepted]",
     "eval: gate on copilot-v3 against the accepted run (94.4%; floor 85%, max drop 5%): pass",
     "eval: known misses: objection-035, objection-036",
-    "eval: lesson write-ups meeting the engine's rules (as the brief states them): 6 of 12 golden; checks match the "
-    "labels on 12 of 12",
+    "eval: lesson write-ups meeting the engine's rules (as the brief states them): 8 of 14 golden; checks match the "
+    "labels on 12 of 12; known misses the word lists cannot catch: 2 of 2",
     "eval: lessons in the engine fixtures meeting the rules: 1 of 1",
     "eval: the company-supplied AI: not yet configured (no seat yet); nothing evaluated, not counted as a pass",
     "drift: 400 logged requests over 4 weeks against the reference week 2026-W45: 1 alert(s): 2026-W48 refusal_rate "
@@ -175,9 +175,37 @@ def test_a_regression_cannot_re_baseline_itself(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(copilot, "ACCEPTED", "copilot-v2")  # accepting the worse version without re-accepting
     assert run(tmp_path, "--only", "eval", "--write-results")[0] == 1  # results rewritten, the bar stays
     code, lines = run(tmp_path, "--only", "eval")
-    assert code == 1 and any("pass rate fell 5.6 points" in x and "accepted.json is copilot-v3" in x for x in lines)
+    assert code == 1 and any("pass rate fell 5.6 points" in x and "accepted.json prompt_version does not match" in x for x in lines)
     assert run(tmp_path, "--only", "eval", "--accept")[0] == 0  # the deliberate, reviewed step
     assert ev.Baseline.from_json((results / "accepted.json").read_text()).prompt_version == "copilot-v2"
+
+
+@pytest.mark.parametrize("key", ["prompt_sha256", "golden_sha256"])
+def test_a_baseline_from_another_prompt_or_golden_set_fails_the_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                      key: str) -> None:
+    results = results_copy(tmp_path, monkeypatch)
+    accepted = json.loads((results / "accepted.json").read_text())
+    (results / "accepted.json").write_text(json.dumps(accepted | {key: "0" * 64}))  # a prompt or label edited in place
+    code, lines = run(tmp_path, "--only", "eval")
+    assert code == 1 and any(f"accepted.json {key} does not match" in x for x in lines), lines
+
+
+@pytest.mark.parametrize(("content", "error"), [(None, "FileNotFoundError"), ("{not json", "GoldenSetError"),
+                                                ("[]", "GoldenSetError"), ('{"pass_rate": "high"}', "GoldenSetError")])
+def test_a_missing_or_malformed_baseline_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      content: str | None, error: str) -> None:
+    results = results_copy(tmp_path, monkeypatch)
+    (results / "accepted.json").unlink()
+    if content is not None:
+        (results / "accepted.json").write_text(content)
+    code, lines = run(tmp_path, "--only", "eval")
+    assert code == 1 and f"eval: accepted.json refused ({error}): FAIL" in lines, lines
+
+
+def test_a_lessons_folder_the_engine_refuses_is_a_clean_failure(tmp_path: Path) -> None:
+    code, lines = run(tmp_path, "--only", "eval", "--lessons-dir", str(tmp_path / "missing"))
+    assert code == 1 and any(x.startswith(f"eval: lessons in {tmp_path / 'missing'} refused: ") and x.endswith(": FAIL")
+                             for x in lines), lines
 
 
 def test_eval_step_checks_a_lessons_folder_and_names_what_fails(tmp_path: Path) -> None:

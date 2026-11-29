@@ -14,7 +14,7 @@ from warehouse import engine_link
 LESSONS = engine_link.read_lessons(cp.LESSONS)
 CORPUS, DATA, _ = cp.eval_corpus()
 CASES = ev.load_golden(cp.GOLDEN, version=cp.GOLDEN_VERSION)
-V2 = cp.MockModel(cp.load_prompt(cp.ACCEPTED))
+MODEL = cp.MockModel(cp.load_prompt(cp.ACCEPTED))
 
 
 def doc(id_: str, kind: str = "lost", text: str = "x", account: str | None = "acc-1") -> cp.Doc:
@@ -48,27 +48,27 @@ def test_corpus_checks_fail_on_repeated_ids_and_then_every_request_is_refused() 
     bad = cp.build_corpus(tables, LESSONS, now=sample_data.AS_OF)
     assert not bad.report.passed
     assert [r.name for r in bad.report.results if not r.passed] == ["unique_ids"]
-    assert cp.ask(bad, V2, {"task": "research", "account_id": "acc-00000"})["refused"] is True
+    assert cp.ask(bad, MODEL, {"task": "research", "account_id": "acc-00000"})["refused"] is True
 
 
 def test_unknown_account_is_refused_before_retrieval() -> None:
-    out = cp.ask(CORPUS, V2, {"task": "research", "account_id": "acc-99999"})
+    out = cp.ask(CORPUS, MODEL, {"task": "research", "account_id": "acc-99999"})
     assert out["refused"] is True and out["citations"] == [] and out["account_id"] == "acc-99999"
-    assert cp.ask(CORPUS, V2, {})["task"] == ""
+    assert cp.ask(CORPUS, MODEL, {})["task"] == ""
 
 
 def test_nothing_retrieved_is_a_refusal_not_a_guess() -> None:
     dup = next(a["account_id"] for a in DATA.tables["accounts"] if a["account_id"].startswith("acc-d"))
     for task in ("research", "call_prep"):
-        assert cp.ask(CORPUS, V2, {"task": task, "account_id": dup})["refused"] is True
-    nothing = cp.ask(CORPUS, V2, {"task": "objection", "account_id": "acc-00000", "objection": "pricey"})
+        assert cp.ask(CORPUS, MODEL, {"task": task, "account_id": dup})["refused"] is True
+    nothing = cp.ask(CORPUS, MODEL, {"task": "objection", "account_id": "acc-00000", "objection": "pricey"})
     assert nothing["refused"] is True and "can't answer" in nothing["answer"]
 
 
 def test_answers_cite_only_retrieved_sources_and_follow_the_prompt_settings() -> None:
     v1 = cp.MockModel(cp.load_prompt("copilot-v1"))
     req = {"task": "call_prep", "account_id": "acc-00003"}  # a fintech account: the engine lesson applies
-    a1, a2 = cp.ask(CORPUS, v1, req), cp.ask(CORPUS, V2, req)
+    a1, a2 = cp.ask(CORPUS, v1, req), cp.ask(CORPUS, MODEL, req)
     assert len(a1["citations"]) == 1 and len(a2["citations"]) == 3
     assert a2["citations"][0].startswith("les-") and not a1["citations"][0].startswith("les-")
     check = cp.grounded_check(CORPUS)
@@ -78,7 +78,7 @@ def test_answers_cite_only_retrieved_sources_and_follow_the_prompt_settings() ->
 def test_objection_scope_segment_keeps_to_the_accounts_own_segment() -> None:
     req = {"task": "objection", "account_id": "acc-00010", "objection": "The cost is too high"}
     seg = CORPUS.accounts["acc-00010"]["segment_id"]
-    docs = cp.retrieve(CORPUS, req, V2.prompt.settings)
+    docs = cp.retrieve(CORPUS, req, MODEL.prompt.settings)
     lost = [d for d in docs if d.kind == "lost"]
     assert lost and all(seg in d.segments for d in lost) and "price" in lost[0].text
     anywhere = cp.retrieve(CORPUS, req, {"objection_scope": "all"})
@@ -92,6 +92,9 @@ def test_grounded_check_catches_invented_and_unshown_citations() -> None:
     assert not check({"answer": "x [opp-00000]", "citations": []}, case).passed  # shown but not cited
     assert not check({"answer": "x [opp-00000]", "citations": "opp-00000"}, case).passed
     assert check({"answer": "x [opp-00000]", "citations": ["opp-00000"]}, case).passed
+    # Any bracketed mark counts, so an outside model's own id style can't slip past as uncited.
+    assert not check({"answer": "x [ACC-1] [opp-00000]", "citations": ["opp-00000"]}, case).passed
+    assert not check({"answer": "x [ opp-00000 ]", "citations": ["opp-00000"]}, case).passed
 
 
 def test_bm25_ranks_by_shared_words_and_returns_nothing_without_one() -> None:
@@ -161,13 +164,30 @@ def test_the_golden_script_still_writes_the_committed_golden_set(tmp_path: Path)
 
 
 def test_exported_answers_from_the_company_supplied_ai_run_through_the_same_checks(tmp_path: Path) -> None:
-    lines = [json.dumps({"input": dict(c.input), "output": cp.ask(CORPUS, V2, c.input)}) for c in CASES[:-1]]
+    lines = [json.dumps({"input": dict(c.input), "output": cp.ask(CORPUS, MODEL, c.input)}) for c in CASES[:-1]]
     path = tmp_path / "company.jsonl"
     path.write_text("\n".join(lines) + "\n\n")
     report = ev.run_eval(CASES, cp.exported_system(path), prompt_version="company-ai", golden_version="v1",
                          judge_provider=cp.JUDGE, checks=cp.checks(CORPUS), rubric=cp.RUBRIC)
     assert [r.case_id for r in report.results if not r.passed] == ["objection-035", "objection-036"]
     assert report.results[-1].case_id == "objection-036" and report.results[-1].metrics["schema_valid_rate"] == 0.0  # no exported answer: a failed case
+
+
+@pytest.mark.parametrize("line", ['[1, 2]', '"text"', '{"input": {}, "output": "an answer"}', '{"input": {}}'])
+def test_an_exported_row_that_is_not_an_object_with_an_object_output_is_refused(tmp_path: Path, line: str) -> None:
+    path = tmp_path / "company.jsonl"
+    path.write_text(line + "\n")
+    with pytest.raises(ValueError, match="object output"):
+        cp.exported_system(path)
+
+
+def test_the_accepted_baseline_must_match_todays_prompt_and_golden_set() -> None:
+    accepted = json.loads(cp.ACCEPTED_RESULT.read_text())
+    assert cp.baseline_problems(accepted) == []
+    for key in ("prompt_version", "prompt_sha256", "golden_sha256"):
+        problems = cp.baseline_problems(accepted | {key: "0" * 64})
+        assert len(problems) == 1 and problems[0].startswith(f"accepted.json {key} does not match"), problems
+    assert len(cp.baseline_problems({})) == 3  # nothing recorded: every check fails, none is skipped
 
 
 def test_read_sources_goes_through_declared_reads_only(tmp_path: Path) -> None:
@@ -196,21 +216,21 @@ def test_traffic_is_seeded_and_the_plant_is_only_in_the_last_week() -> None:
 
 
 def test_weekly_drift_alerts_only_in_the_planted_week() -> None:
-    logged = cp.log_traffic(CORPUS, V2, cp.traffic(CORPUS))
+    logged = cp.log_traffic(CORPUS, MODEL, cp.traffic(CORPUS))
     assert set(logged[0]) == {"week", *ev.METRICS} and all(isinstance(r["length"], float) for r in logged)
     weekly = dict(cp.weekly_drift(logged))
     assert [w for w, d in weekly.items() if not d.passed] == [cp.WEEKS[-1]]
     assert weekly[cp.WEEKS[-1]].reasons == ("refusal_rate moved 31 points (allowed 20 points)",)
-    clean = cp.weekly_drift(cp.log_traffic(CORPUS, V2, cp.traffic(CORPUS, plant=False)))
+    clean = cp.weekly_drift(cp.log_traffic(CORPUS, MODEL, cp.traffic(CORPUS, plant=False)))
     assert all(d.passed for _, d in clean) and len(clean) == 3
     assert cp.weekly_drift([]) == []
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
 def test_the_planted_week_alerts_and_clean_weeks_do_not_on_other_seeds(seed: int) -> None:
-    planted = cp.weekly_drift(cp.log_traffic(CORPUS, V2, cp.traffic(CORPUS, seed=seed)))
+    planted = cp.weekly_drift(cp.log_traffic(CORPUS, MODEL, cp.traffic(CORPUS, seed=seed)))
     assert [w for w, d in planted if not d.passed] == [cp.WEEKS[-1]]
-    clean = cp.weekly_drift(cp.log_traffic(CORPUS, V2, cp.traffic(CORPUS, seed=seed, plant=False)))
+    clean = cp.weekly_drift(cp.log_traffic(CORPUS, MODEL, cp.traffic(CORPUS, seed=seed, plant=False)))
     assert all(d.passed for _, d in clean)
 
 

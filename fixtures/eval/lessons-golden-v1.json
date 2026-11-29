@@ -300,6 +300,60 @@
     "lesson",
     "fail"
    ]
+  },
+  {
+   "id": "gamed-they-when",
+   "input": {
+    "lesson": {
+     "id": "les-golden-gamed-they-when",
+     "mechanism": "When we moved the send time to nine, they saw our new template first, and the bolder subject line did the work.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261114-send-time-e5f6",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "buyer_side_cause"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail",
+    "known-miss"
+   ]
+  },
+  {
+   "id": "gamed-buyers-because",
+   "input": {
+    "lesson": {
+     "id": "les-golden-gamed-buyers-because",
+     "mechanism": "Because our sequence engine now sends a third follow-up, buyers get more chances to see the offer we already make.",
+     "evidence": [
+      {
+       "client_ref": "c-0a1b2c3d",
+       "decision_id": "dec-20261115-third-follow-up-f6a7",
+       "relative_lift": 0.3,
+       "delivered_per_arm": 900
+      }
+     ]
+    }
+   },
+   "expected": {
+    "fails": [
+     "buyer_side_cause"
+    ]
+   },
+   "tags": [
+    "lesson",
+    "fail",
+    "known-miss"
+   ]
   }
  ]
 }

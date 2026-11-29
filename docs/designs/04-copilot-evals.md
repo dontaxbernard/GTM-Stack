@@ -66,12 +66,19 @@ evidence gets applied to the next campaign as if it were proven.
 
 **Eval pass rate on the golden set**, with **drift alerts per week** beside it. Measured by `make eval`:
 
+All numbers come from a deterministic stand-in model (MockModel never reads the prompt text, only its
+settings), so v1 to v3 compare retrieval settings, not wording, and the pass rate is retrieval on golden
+wording the same author wrote. They prove the harness, not a real model.
+
 - Accepted prompt `copilot-v3`: **94.4% (34 of 36)** on golden v1. Floor 85%, at most 5 points under the
   accepted run (`results/accepted.json`).
 - Earlier prompts, gated the same way: `copilot-v2` 88.9% (blocked: 5.6 points down), `copilot-v1` 55.6%
-  (blocked: under the floor). Putting either back makes `make eval` fail.
-- Lesson write-ups: 6 of 12 golden write-ups meet the rules as the brief states them, and the checks match
-  their labels on 12 of 12 (labels written by the same author as the checks). The engine's one committed
+  (blocked: under the floor). Putting either back makes `make eval` fail. The 5-point allowance is less than
+  two cases on 36 (one case is 2.8 points), so one regressed case passes the gate and two do not.
+- Lesson write-ups: 8 of 14 golden write-ups meet the rules as the brief states them, and the checks match
+  their labels on 12 of 12 (labels written by the same author as the checks, so this shows the checks do what
+  their author meant, not that they are right). 2 more are known misses: seller-side text built to game the
+  word lists, which the checks let through. The engine's one committed
   lesson meets all three.
 - Drift, on simulated traffic: 4 weeks, 400 requests, **1 alert**, in the planted week only
   (`2026-W48 refusal_rate moved 31 points`). Clean traffic: 0 alerts.
@@ -181,7 +188,7 @@ hard cases are picked by hand). A test checks the script still writes the commit
 - 14 objection: 6 phrasings, each asked for 2 accounts (cite a deal lost for that reason in the account's
   segment, `cite_any`; the segment's lessons are also allowed, `allow`; mention the reason; refuse when the
   segment has no such loss, 3 cases), and 2 hard ones for accounts that do have such a loss, worded with no
-  word in common with any source ("Feels pricey to me", "Leadership has other priorities"). They are labelled
+  word in common with any lost-deal source ("Feels pricey to me", "Leadership has other priorities"). They are labelled
   answerable because a rep expects an answer; word matching misses both. They are the two known misses.
 
 ### 6. Checks and the judge
@@ -208,14 +215,18 @@ prep embeds lesson text read by the engine's parser, so results are produced wit
 
 `make eval` reruns every version (in numeric order) and fails if any committed result differs from a fresh
 run. It then gates the accepted version against **`results/accepted.json`**, the run recorded when that
-version was accepted, and fails if `accepted.json` names another version. Other versions are gated the same
+version was accepted, and fails if `accepted.json` names another version, records another prompt hash or
+another golden hash (so a prompt or label edited in place can't ride on the old baseline), or is missing or
+unreadable (fail closed). Other versions are gated the same
 way and printed ("blocked by the gate (...)" or "would pass the gate"), which does not fail the run; a test
 asserts v1 and v2 are blocked.
 
 `make eval-results` rewrites the per-version results after a reviewed change, never `accepted.json`. So a
 change that makes the accepted version worse shows as a smaller fresh result that the gate compares with the
 unchanged accepted run: more than 5 points down fails. `make eval-accept` rewrites `accepted.json` too, and is
-run only in a reviewed PR that accepts a new version. CI runs `make eval` as its own named step after the tests
+run only in a reviewed PR that accepts a new version. A PR can still rewrite `accepted.json` itself; what
+stops that is the diff and the one person who merges (no CODEOWNERS file yet; adding one is a follow-up to ask
+about), and CI prints a warning on any PR that changes it. CI runs `make eval` as its own named step after the tests
 (the demo step runs it again; it takes about a second).
 
 ### 8. Weekly drift (`copilot.traffic`, `copilot.log_traffic`, `copilot.weekly_drift`)
@@ -228,9 +239,9 @@ the warehouse (`acc-new-0000` ...), so the copilot refuses them, as designed.
 Each later week is compared with the first, the reference week (in real use, the week the version shipped).
 Rates and scores (refusal rate, schema-valid rate, judge score) are measured in points and length in percent,
 because a relative change makes a small rate's move look large (10% to 15% refusals reads as "50%"). Allowed
-shift: 20 points or 20%. Weeks 46 and 47 pass; week 48 alerts on refusal rate (31 points; length moved 16.6%).
+shift: 20 points or 20%. Weeks 46 and 47 pass; week 48 alerts on refusal rate (31 points; length moved 11.2%).
 Clean traffic passes every week. `test_the_planted_week_alerts_and_clean_weeks_do_not_on_other_seeds` repeats
-this on 4 more seeds. Schema-valid rate and judge score never move under the stand-in, so drift today watches
+this on 4 more seeds, with the accepted version `copilot-v3`. Schema-valid rate and judge score never move under the stand-in, so drift today watches
 refusals and length.
 
 ### 9. The lesson write-ups
@@ -245,9 +256,12 @@ per engine test (a **decision**, id `dec-...`) with how many messages each varia
   "after", "while", "once", "if"). A word list, not understanding: a named shortcut.
 - `cites_evidence`: at least one evidence row, each with a `dec-` decision id and a positive delivered count.
 
-The golden set ([fixtures/eval/lessons-golden-v1.json](../../fixtures/eval/lessons-golden-v1.json)) holds 12
-fictional write-ups in the engine's lesson shape: 6 good and 6 that break one or more rules, each labelled with
-exactly the rules it breaks. `agreement` passes only if the checks break exactly those rules on every one.
+The golden set ([fixtures/eval/lessons-golden-v1.json](../../fixtures/eval/lessons-golden-v1.json)) holds 14
+fictional write-ups in the engine's lesson shape: 6 good, 6 that break one or more rules, each labelled with
+exactly the rules it breaks, and 2 tagged `known-miss`: seller-side text that games the word lists ("they ...
+when", "buyers ... because"), labelled as failing `buyer_side_cause`, which the checks let through. `agreement`
+passes only if the checks break exactly the labelled rules on the 12; the known misses are reported beside it,
+not counted.
 
 Real write-ups come in with `make eval EVAL_ARGS="--lessons-dir <engine lessons folder>"`: every lesson there
 is read with the engine's schema check and must meet all three rules, or the run fails and names the rule.
@@ -289,7 +303,8 @@ run. A case with no exported answer is a failed case. A missing or unreadable fi
 
 - *An invented citation reaches an AE.* `grounded_check` and `precision_check` on every golden case; `ask`
   cites only retrieved ids.
-- *A prompt or golden edit ships without new results.* Both hashes are in each result; a mismatch fails CI.
+- *A prompt or golden edit ships without new results.* Both hashes are in each result and in `accepted.json`;
+  a mismatch with today's files fails CI, and a missing or malformed `accepted.json` fails closed.
 - *A regression lowers its own bar.* `accepted.json` moves only with `make eval-accept` in a reviewed PR.
 - *The golden set flatters the copilot.* Shared wording with `REASONS` is a named shortcut; hard cases stay in
   as known misses; any change is a new golden version.
@@ -354,7 +369,7 @@ catch invented, unshown and extra citations; bad prompt files are refused; every
 and a matching result; an edited prompt no longer matches; v3 passes and v1, v2 are blocked; a regression
 cannot re-baseline itself and `--accept` can; the golden script reproduces the file; the company AI's answers
 gate both ways and a bad file is refused; its request file carries the retrieved sources; guarded reads only;
-drift alerts only W48 (31 points), on 5 seeds, and fails closed on missing metrics; each lesson rule fails on
+drift (on `copilot-v3`) alerts only W48 (31 points) on the default seed and 4 more, and fails closed on missing metrics; each lesson rule fails on
 its own, seller-side text fails, and agreement fails on a wrong label; a lessons folder is checked by name.
 
 ## EGM review summary

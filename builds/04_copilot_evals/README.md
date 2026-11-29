@@ -9,12 +9,16 @@ prove the harness works; they say nothing yet about how a real model writes.
 
 **Primary metric: eval pass rate on the golden set, and drift alerts per week** (`make eval` prints both).
 
+All copilot numbers are from the stand-in model. It never reads the prompt text, only its settings, so v1 to v3
+compare retrieval settings, and the pass rate is retrieval on golden wording written by the same author.
+MockJudge gives every answer 0.9 against a 0.7 bar: it is part of every pass but never decides one.
+
 | | Result |
 | --- | --- |
-| Accepted prompt `copilot-v3` on 36 golden cases | **94.4% (34 of 36)**; floor 85%, at most 5 points under the accepted run |
-| Earlier prompts, gated against the accepted run | `copilot-v2` 88.9%, blocked (5.6 points down); `copilot-v1` 55.6%, blocked |
-| Lesson write-ups vs the engine's rules (as the brief states them) | 6 of 12 golden write-ups pass; the checks match their labels on 12 of 12 (labels written by the same author) |
-| Drift on 4 weeks of simulated traffic (400 requests) | 1 alert, in the planted week only: `2026-W48 refusal_rate moved 31 points`; clean traffic: 0 |
+| Accepted prompt `copilot-v3` on 36 golden cases (stand-in model) | **94.4% (34 of 36)**; floor 85%, at most 5 points under the accepted run (one case is 2.8 points, so one regressed case passes and two do not) |
+| Earlier prompt settings, gated against the accepted run | `copilot-v2` 88.9% (32 of 36), blocked (5.6 points down); `copilot-v1` 55.6% (20 of 36), blocked |
+| Lesson write-ups vs the engine's rules (as the brief states them) | 8 of 14 golden write-ups pass; the checks match their labels on 12 of 12 (labels written by the same author); 2 seller-side write-ups built to game the word lists get through (known misses) |
+| Drift on 4 weeks of simulated traffic (400 requests) | 1 alert, in the planted week only: `2026-W48 refusal_rate moved 31 points`; clean traffic: 0. Judge score and schema-valid rate can't move under the stand-ins, so drift watches refusals and length today |
 | The company-supplied AI | not yet configured (no seat yet); nothing counted as a pass |
 
 ## The problem
@@ -48,10 +52,12 @@ simulated traffic log (week + 4 numbers) --> each week vs the reference week -->
 - **Prompt versions** ([prompts/](prompts/)): one file per version with its settings and the text real mode
   would send, a [changelog](prompts/CHANGELOG.md), and a committed result per version in
   [results/](results/) that records the prompt's and the golden set's SHA-256 hashes. An edit to either
-  without a new result fails `make eval`.
+  without new results fails `make eval`, and so does an `accepted.json` whose hashes don't match today's files.
 - **The gate's baseline** is [results/accepted.json](results/accepted.json), the run recorded when the
   current version was accepted. `make eval-results` never rewrites it, so a regression can't lower its own bar;
-  only `make eval-accept` does, in a reviewed PR that accepts a new version.
+  only `make eval-accept` does, in a reviewed PR that accepts a new version. A missing or unreadable
+  `accepted.json` fails the run. A PR can still edit `accepted.json` by hand: the diff and the person who
+  merges are the control (CI warns on any PR that changes it; no CODEOWNERS file yet).
 - **Six checks per case:** exact output shape; every citation is a real source and every `[id]` in the answer is
   cited; refused exactly when the label says so; cites what the label expects; cites nothing the label does not
   allow (so citing everything fails); mentions the expected words. Then `MockJudge` (a fixed score).
@@ -101,8 +107,8 @@ installed and nothing is called until the owner approves it.
   stand-in, so drift today really watches refusals and length. The lesson rules are the brief's wording, not
   read from the engine (named in code as a shortcut). The lesson labels and checks share one author, and the
   buyer-side check is a word list. Objection wording in the golden set shares vocabulary with the corpus.
-- Engine pin: `70bbce4`, before engine PR 25. The committed results depend on the engine's lesson parser, so a
-  pin bump regenerates them in the same PR.
+- Engine pin: `70bbce4`. It stays there until engine PR 25 merges, so this PR changes one thing at a time; the
+  committed results depend on the engine's lesson parser, so the pin bump regenerates them in its own PR.
 
 ## What I learned
 
@@ -115,6 +121,7 @@ installed and nothing is called until the owner approves it.
 ## How this connects to the GTM Engine
 
 The copilot reads the engine's lessons read-only, through the engine's own schema check
-(`engine_link.read_lessons`), and cites them in call prep. The lesson eval is the honest "I eval my own AI":
+(`engine_link.read_lessons`), and cites them in call prep. The lesson eval is the start of "I eval my own AI":
 the engine makes no AI calls, but its `/gtm` sessions write lessons with an AI assistant, and this harness
-checks those write-ups against the engine's rules. No AI model was added to the engine.
+checks those write-ups against the engine's rules. So far it is proven on synthetic write-ups; 1 real lesson
+(the engine's committed fixture) has been checked. No AI model was added to the engine.

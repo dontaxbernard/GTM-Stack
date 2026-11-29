@@ -18,7 +18,7 @@ rewrites it.
 - Found by the precision check added with golden v1: copilot-v2 cited a deal lost for another reason on 2
   cases (objection-024, objection-029).
 - Golden v1: 94.4% (34 of 36). Misses: objection-035 and objection-036, the two "hard" objections worded with
-  no word in common with any source ("pricey", "priorities"); plain word matching cannot find them.
+  no word in common with any lost-deal source ("pricey", "priorities"); plain word matching cannot find them.
 
 ## copilot-v2
 

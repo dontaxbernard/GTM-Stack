@@ -38,6 +38,8 @@ GOLDEN_VERSION = "v1"
 LESSONS = ROOT / "fixtures/engine/lessons"
 ACCEPTED = "copilot-v3"
 # The run the gate compares against: written only by `make eval-accept`, so a regression can't re-baseline itself.
+# shortcut: nothing but review stops a PR from running make eval-accept or editing accepted.json; add a CODEOWNERS
+# rule on builds/04_copilot_evals/results/accepted.json (with the owner's yes) once more than one person commits.
 ACCEPTED_RESULT = HERE / "results" / "accepted.json"
 # The golden set is labelled on this fixed slice of the sample data, so its labels never move.
 EVAL_ACCOUNTS = 200
@@ -269,12 +271,15 @@ def ask(corpus: Corpus, model: MockModel, request: Mapping[str, Any]) -> dict[st
 
 def grounded_check(corpus: Corpus) -> ev.Check:
     """Every citation is a real document, and every [id] in the answer is one of the citations (and back)."""
+    # shortcut: MockModel only ever cites what it retrieved, so this check cannot fail on the copilot itself; it
+    # guards the company-supplied AI's answers, and any real model once one is approved.
     known = {d.id for d in corpus.docs}
 
     def check(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
         cited = output.get("citations")
         cited = cited if isinstance(cited, list) else []
-        marks = re.findall(r"\[([a-z0-9-]+)\]", str(output.get("answer", "")))
+        # Any bracketed text counts as a mark, so an outside model's [ACC-1] or [ id ] can't slip past as uncited.
+        marks = re.findall(r"\[([^\]]+)\]", str(output.get("answer", "")))
         bad = [c for c in cited if c not in known] + sorted(set(marks) ^ set(cited))
         return dq.CheckResult("grounded", not bad, len(bad), 0,
                               f"{len(bad)} citations invented or not shown" if bad else "every citation is real")
@@ -319,9 +324,21 @@ def results_json(report: ev.EvalReport, prompt: Prompt) -> str:
                       indent=2) + "\n"  # fmt: skip
 
 
+def baseline_problems(accepted: Mapping[str, Any]) -> list[str]:
+    """`accepted.json` must be a run of today's accepted prompt on today's golden set: a prompt edited in place, or
+    a golden label loosened, cannot ride on the old baseline."""
+    golden = hashlib.sha256(GOLDEN.read_bytes()).hexdigest()
+    checks = (("prompt_version", ACCEPTED), ("prompt_sha256", load_prompt(ACCEPTED).sha256), ("golden_sha256", golden))
+    return [f"accepted.json {key} does not match the current {'golden set' if 'golden' in key else 'prompt'}: "
+            "make a new version, or run make eval-accept in a reviewed PR" for key, want in checks
+            if accepted.get(key) != want]  # fmt: skip
+
+
 def company_ai_requests(corpus: Corpus, cases: Sequence[ev.Case]) -> list[dict[str, Any]]:
     """What to send the company-supplied AI for each golden case: the accepted prompt and the very sources the
     copilot retrieves, with their ids, so its answers can be checked for grounding against the same corpus."""
+    # shortcut: this file is where account text would leave the repo once the seat exists (today: role, seniority and
+    # deal facts of fictional accounts, no emails); send it through a guarded write before any real call.
     prompt = load_prompt(ACCEPTED)
     out = []
     for c in cases:
@@ -339,7 +356,9 @@ def exported_system(path: Path) -> Callable[[Mapping[str, Any]], Mapping[str, An
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = json.loads(line)
-            answers[json.dumps(row["input"], sort_keys=True)] = dict(row["output"])
+            if not isinstance(row, dict) or not isinstance(row.get("output"), dict):
+                raise ValueError("each line must be an object with an object output")
+            answers[json.dumps(row["input"], sort_keys=True)] = row["output"]
     return lambda inp: answers[json.dumps(dict(inp), sort_keys=True)]
 
 
