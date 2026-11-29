@@ -185,7 +185,7 @@ class Client:
         data = None
         if body is not None:
             data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-            headers["Content-Type"] = "application/json"
+            headers.setdefault("Content-Type", "application/json")  # a provider may need its own JSON type
         if method not in guard.SAFE_METHODS:
             headers["Idempotency-Key"] = guard.idempotency_key(action, body or {})
         request = Request(method, url, headers, data)
