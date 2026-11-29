@@ -30,7 +30,7 @@ sample data (planted problems + answer key)
   -> warehouse (SQLite, 9 tables)
   -> audit: completeness, duplicate rates, 6 more checks -> scorecard (HTML, JSON, Markdown)
             and a check that it found exactly the planted problems, and nothing in clean data
-  -> dedupe: group by base domain -> safe merges (same name) and needs-review (different name)
+  -> dedupe: group by base domain -> safe merges (same name, ignoring case, punctuation and a missing legal form) and needs-review (different name or legal form)
            -> each safe merge sent to the CRM through gtm_guard (refused without a person's yes)
            -> out/merge_plan.json (applied: false)
 ```

@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import copilot
+import dedupe
 import dq_checks as dq
 import gtm_guard as guard
 import outbound
@@ -44,11 +45,24 @@ SUBMISSION_SCHEMA: dq.Schema = {"submission_id": str, "channel": str, "received_
 CHANNELS = ("form", "email")
 SUBMISSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # an id, never free text (it is stored and sent to the CRM)
 SDRS = ("sdr-01", "sdr-02", "sdr-03", "sdr-04")
-TOPICS = {  # first match wins; anything else is "general"
-    "support": ("log in", "login", "bug", "error", "support", "broken"),
-    "demo": ("demo", "trial", "walkthrough"),
-    "pricing": ("pricing", "price", "quote", "cost"),
+# Whole words or phrases, first match wins; anything else is "general". Sales intent is checked before support: a
+# message with both goes to a rep, because a sales request sent to support is lost and a misrouted ticket is not.
+# shortcut: English keywords only, 57% right on held-out messages (fixtures/inbound/topics-heldout.json, never tuned
+# on); many sales requests still read as "general". Replace with a model classifier once one is approved.
+TOPICS = {
+    "demo": ("demo", "demos", "trial", "walkthrough", "walk through", "show us", "show me", "see it", "see how",
+             "in action", "evaluate", "evaluating", "book time", "book a call", "talk to sales", "speak to sales",
+             "speak with sales", "talk to someone", "switch from", "switching from",
+             "proof of concept", "poc", "security review", "before we buy"),
+    "pricing": ("pricing", "price", "prices", "quote", "cost", "costs", "budget", "discount", "discounts", "proposal",
+                "order form", "procurement", "per seat", "per user", "how much"),
+    "support": ("log in", "login", "sign in", "password", "bug", "error", "errors", "support ticket", "broken",
+                "not working", "stopped working", "keeps failing", "failing", "crash", "crashes", "cancel",
+                "refund", "charged twice", "how do i", "reset"),
 }  # fmt: skip
+NEGATED = re.compile(r"\b(?:not interested in|not looking for|no need for|(?:do not|don't) (?:need|want))"
+                     r"(?: (?:an?|the|any))? \w+(?: (?:or|and|nor)(?: (?:an?|the|any))? \w+)*")
+_TOPIC_RE = {t: re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b") for t, words in TOPICS.items()}
 INTENT = {"demo": 45, "pricing": 35, "general": 15}
 QUALIFY_AT = 50
 DUPLICATE_WINDOW = timedelta(hours=24)
@@ -205,8 +219,9 @@ def inbound_clients(
 
 
 def topic(message: str) -> str:
-    text = message.lower()
-    return next((t for t, words in TOPICS.items() if any(w in text for w in words)), "general")
+    """demo, pricing, support or general. A negated word ("not interested in a demo") does not count."""
+    text = NEGATED.sub(" ", " ".join(message.lower().replace("\u2019", "'").split()))
+    return next((t for t, pattern in _TOPIC_RE.items() if pattern.search(text)), "general")
 
 
 def score(kind: str, company: Mapping[str, Any] | None, employees: int | None) -> int:
@@ -420,9 +435,18 @@ def process(
     # first with an insert once a live webhook handler runs more than one worker.
     tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities", "inbound_leads")}
     accounts = {a["account_id"]: a for a in tables["accounts"]}
+    # An address matches its account by exact domain first, then by base domain (jo@eu.acme.com -> acme.com), both
+    # lower-cased. Exact duplicates are Build 1's job: the oldest id wins, and a merged account points one hop on.
+    # A base domain shared by two live accounts may be two companies (Build 1 sends that pair to review), so it
+    # matches nothing here.
     by_domain: dict[str, str] = {}
-    for a in sorted(tables["accounts"], key=lambda a: a["account_id"]):  # duplicates are Build 1's job: oldest id wins
-        by_domain.setdefault(str(a["domain"]), str(a.get("merged_into") or a["account_id"]))  # one hop
+    on_base: dict[str, set[str]] = {}
+    for a in sorted(tables["accounts"], key=lambda a: a["account_id"]):
+        target = str(a.get("merged_into") or a["account_id"])
+        by_domain.setdefault(str(a["domain"]).strip().lower().rstrip("."), target)
+        if (base := dedupe.base_domain(a["domain"])) is not None:
+            on_base.setdefault(base, set()).add(target)
+    by_base = {base: next(iter(ids)) for base, ids in on_base.items() if len(ids) == 1}
     contacts = {c["email_hash"]: c for c in tables["contacts"] if c["account_id"] in accounts}
     won_or_open = {o["account_id"] for o in tables["opportunities"] if o.get("outcome") == "won"
                    or o.get("stage") != "closed"}  # fmt: skip
@@ -455,7 +479,8 @@ def process(
             _save(conn, row | {"outcome": "invalid_email"}, None)
             continue
         email_hash, domain = sample_data.email_hash(address), address.rsplit("@", 1)[1]
-        kind, account_id = topic(s["message"]), by_domain.get(domain)
+        kind = topic(s["message"])
+        account_id = by_domain.get(domain) or by_base.get(dedupe.base_domain(domain) or "")
         row |= {"email_hash": email_hash, "domain": domain, "account_id": account_id, "topic": kind}
         contact = contacts.get(email_hash)
         touch = None if contact is None else {

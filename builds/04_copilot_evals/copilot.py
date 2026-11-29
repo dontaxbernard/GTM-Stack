@@ -16,9 +16,9 @@ import json
 import math
 import random
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -81,6 +81,19 @@ class Corpus:
     accounts: Mapping[str, Mapping[str, Any]]
     dropped: Mapping[str, tuple[str, ...]]
     report: dq.SuiteReport
+    # Built once, so a request reads one account's docs instead of scanning the whole corpus.
+    by_account: Mapping[str, tuple[Doc, ...]] = field(init=False, repr=False, compare=False)
+    by_kind: Mapping[str, tuple[Doc, ...]] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        own: dict[str, list[Doc]] = defaultdict(list)
+        kind: dict[str, list[Doc]] = defaultdict(list)
+        for d in self.docs:
+            if d.account_id is not None:
+                own[d.account_id].append(d)
+            kind[d.kind].append(d)
+        object.__setattr__(self, "by_account", {k: tuple(v) for k, v in own.items()})
+        object.__setattr__(self, "by_kind", {k: tuple(v) for k, v in kind.items()})
 
 
 @dataclass(frozen=True)
@@ -211,16 +224,16 @@ def _newest_first(docs: Sequence[Doc], kinds: Sequence[str]) -> list[Doc]:
 def retrieve(corpus: Corpus, request: Mapping[str, Any], settings: Mapping[str, str]) -> list[Doc]:
     acc = corpus.accounts[str(request["account_id"])]
     segment = str(acc["segment_id"])
-    own = [d for d in corpus.docs if d.account_id == acc["account_id"]]
-    lessons = [d for d in corpus.docs if d.kind == "lesson" and segment in d.segments]
+    own = list(corpus.by_account.get(str(acc["account_id"]), ()))
+    lessons = [d for d in corpus.by_kind.get("lesson", ()) if segment in d.segments]
     lessons = lessons if settings.get("use_lessons") == "true" else []
     if request["task"] == "research":
         return _newest_first(own, ("open", "won", "lost", "signal"))
     if request["task"] == "call_prep":
         found = _newest_first(own, ("open", "touch", "contact"))
         return lessons + found if found else []
-    in_scope = [d for d in corpus.docs if d.kind == "lost"
-                and (settings.get("objection_scope") != "segment" or segment in d.segments)]  # fmt: skip
+    in_scope = [d for d in corpus.by_kind.get("lost", ())
+                if (settings.get("objection_scope") != "segment" or segment in d.segments)]  # fmt: skip
     ranked = bm25(str(request.get("objection", "")), in_scope)
     # With `close_matches_only`, a deal scoring well under the best match (another loss reason, usually) is dropped.
     floor = ranked[0][0] * 0.75 if ranked and settings.get("close_matches_only") == "true" else 0.0

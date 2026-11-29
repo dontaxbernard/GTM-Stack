@@ -1,0 +1,122 @@
+{
+ "note": "Labeled inbound messages (fictional). The classifier must keep the floor in tests/test_inbound.py; add a message here when a real one is misrouted.",
+ "version": 1,
+ "messages": [
+  {
+   "message": "Can we get a demo next week? Our current tool is broken for our use case.",
+   "topic": "demo"
+  },
+  {
+   "message": "Our CRM data is an error-prone mess. Looking for a walkthrough.",
+   "topic": "demo"
+  },
+  {
+   "message": "We're evaluating vendors. Can someone show us the product?",
+   "topic": "demo"
+  },
+  {
+   "message": "Interested in seeing how this works for a 40-person sales team.",
+   "topic": "demo"
+  },
+  {
+   "message": "Please book time with sales.",
+   "topic": "demo"
+  },
+  {
+   "message": "Would love to see it in action before our Q1 planning.",
+   "topic": "demo"
+  },
+  {
+   "message": "I'd like to start a trial for our RevOps team.",
+   "topic": "demo"
+  },
+  {
+   "message": "Looking to replace our current vendor, can we talk?",
+   "topic": "demo"
+  },
+  {
+   "message": "We need a quote for 150 users, annual billing.",
+   "topic": "pricing"
+  },
+  {
+   "message": "How much does the enterprise plan cost?",
+   "topic": "pricing"
+  },
+  {
+   "message": "What's your price per seat for teams over 100?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Do you offer discounts for startups? Budget is tight.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Need a proposal and order form for procurement.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can you send me a sales contact? Our budget is approved for next quarter.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can't log in since the update.",
+   "topic": "support"
+  },
+  {
+   "message": "Getting a 500 error when exporting.",
+   "topic": "support"
+  },
+  {
+   "message": "Password reset email never arrives.",
+   "topic": "support"
+  },
+  {
+   "message": "How do I add a new user to my workspace?",
+   "topic": "support"
+  },
+  {
+   "message": "The sync stopped working yesterday, please help.",
+   "topic": "support"
+  },
+  {
+   "message": "Our integration with Salesforce keeps failing.",
+   "topic": "support"
+  },
+  {
+   "message": "I want to cancel my subscription.",
+   "topic": "support"
+  },
+  {
+   "message": "Invoice #4411 charged twice, please refund.",
+   "topic": "support"
+  },
+  {
+   "message": "Just browsing, send me your newsletter.",
+   "topic": "general"
+  },
+  {
+   "message": "Tell me more about your company.",
+   "topic": "general"
+  },
+  {
+   "message": "Are you hiring engineers?",
+   "topic": "general"
+  },
+  {
+   "message": "I'm a student researching GTM tools.",
+   "topic": "general"
+  },
+  {
+   "message": "Partnership inquiry: we run an agency.",
+   "topic": "general"
+  },
+  {
+   "message": "Not interested in a demo, just want docs.",
+   "topic": "general"
+  },
+  {
+   "message": "Do you support SSO and SOC 2? Need this for security review before we buy.",
+   "topic": "demo"
+  }
+ ]
+}

@@ -169,3 +169,37 @@ def test_a_crm_that_says_no_is_failed_and_any_other_error_stops_the_run() -> Non
 
     with pytest.raises(ConnectionError):
         dedupe.sync(three_matches(), down)
+
+
+def test_hosts_come_out_of_urls_addresses_and_ports() -> None:
+    for raw in ("https://www.Acme.com/about?x=1", "info@acme.com", "acme.com:443", "HTTP://acme.com#top"):
+        assert dedupe.base_domain(raw) == "acme.com", raw
+
+
+def test_tenants_of_a_hosting_platform_are_separate_companies() -> None:
+    assert dedupe.base_domain("shop.blue.myshopify.com") == "blue.myshopify.com"
+    assert dedupe.base_domain("myshopify.com") == "myshopify.com"
+    assert dedupe.base_domain("shop.acme.com.pl") == "acme.com.pl" and dedupe.base_domain("x.foo.co.ke") == "foo.co.ke"
+    assert dedupe.base_domain("acme.pl") == "acme.pl" and dedupe.base_domain("my.co") == "my.co"
+    rows = [acc("acc-a", "blue.myshopify.com"), acc("acc-b", "red.myshopify.com", name="Red Kettle"),
+            acc("acc-c", "alpha.github.io"), acc("acc-d", "beta.github.io", name="Beta Labs")]  # fmt: skip
+    assert not dedupe.find_duplicates(rows).matches
+
+
+@pytest.mark.parametrize(("a", "b"), [("Acme, Inc.", "ACME Inc"), ("Globex Corporation", "Globex Corp."),
+                                      ("Initech LLC", "Initech"), ("Smith & Wesson Data", "Smith and Wesson Data"),
+                                      ("Müller Ltd.", "MÜLLER"), ("Hooli Incorporated", "Hooli, Inc.")])  # fmt: skip
+def test_punctuation_ampersand_and_legal_form_do_not_count(a: str, b: str) -> None:
+    rows = [acc("acc-a", "alder.test", name=a, sources={"crm": 1, "billing": 2}), acc("acc-b", "alder.test", name=b)]
+    (m,) = dedupe.find_duplicates(rows).matches
+    assert (m.kind, m.action) == ("spelling", "safe")
+
+
+@pytest.mark.parametrize(("a", "b"), [("Alder Labs", "Alder Labs Holdings"), ("Alder Labs", "Alder Lab"),
+                                      ("Co", "Inc"), ("Alder AG", "Alder SA"), ("Alder GmbH", "Alder"),
+                                      ("Alder Group", "Alder Inc"), ("Alder Inc", "Alder Ltd"),
+                                      ("Alder Corporation", "Alder LLC")])  # fmt: skip
+def test_a_name_that_may_be_another_company_still_needs_review(a: str, b: str) -> None:
+    rows = [acc("acc-a", "alder.test", name=a, sources={"crm": 1, "billing": 2}), acc("acc-b", "alder.test", name=b)]
+    (m,) = dedupe.find_duplicates(rows).matches
+    assert (m.kind, m.action) == ("subsidiary", "needs_review")
