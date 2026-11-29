@@ -111,8 +111,8 @@ def test_duplicate_rates_now_and_after_the_safe_merges() -> None:
     assert (now.name, now.passed, now.observed, now.detail) == (
         "duplicate_rate", False, 80 / 2080, "80 duplicates in 2080 live accounts")
     assert (after.name, after.passed, after.observed, after.detail) == (
-        "duplicate_rate:after_safe_merges", False, 26 / 2026,
-        "26 duplicates in 2026 live accounts after 54 safe merges")
+        "duplicate_rate:if_safe_merges_applied", False, 26 / 2026,
+        "26 duplicates in 2026 live accounts if the 54 safe merges are approved (projected)")
     clean = dedupe.find_duplicates(sample_data.generate(2000, plants=False).tables["accounts"])
     assert all(r.passed and r.observed == 0 for r in dedupe.duplicate_rates(clean, 2000, max_rate=0.0))
     for r in dedupe.duplicate_rates(clean, 0, max_rate=1.0):

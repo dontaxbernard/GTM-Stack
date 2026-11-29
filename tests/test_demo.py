@@ -32,8 +32,8 @@ def test_full_demo_gives_the_expected_answers(tmp_path: Path) -> None:
     assert plan["applied"] is False and plan["crm_sync"] == {"written": 0, "refused": 6, "failed": 0, "not_sent": 2}
     assert "  FAIL (planted, expected)  completeness: 202 of 208 rows have all 6 fields" in lines
     assert "  FAIL (planted, expected)  duplicate_rate: 8 duplicates in 208 live accounts" in lines
-    assert ("  pass  duplicate_rate:after_safe_merges: 2 duplicates in 202 live accounts after 6 safe merges"
-            in lines)  # 0.99% is under the 1% target at this size
+    assert ("  pass  duplicate_rate:if_safe_merges_applied: 2 duplicates in 202 live accounts if the 6 safe merges "
+            "are approved (projected)") in lines  # 0.99% is under the 1% target at this size
     card = (tmp_path / "scorecard.md").read_text().splitlines()
     assert card[0] == "Audit result (seed 20261129): found exactly the planted problems, and clean data passes every check."
     assert card[2] == "## Revenue data quality" and card[8].startswith("| completeness | FAIL |")
@@ -205,7 +205,7 @@ def test_audit_fails_on_each_wrong_metric_answer(tmp_path: Path, monkeypatch: py
     assert out[0].startswith("Audit result (seed 20261129): FAILED: duplicates: found 8, planted 7, 0 missing, 1 extra")
     sub = "acc-x>acc-y:subsidiary"
     out = key_with(tmp_path, monkeypatch, lambda k: k["duplicate_accounts"].append(sub))
-    assert "duplicate_rate:after_safe_merges: found 2, planted 3" in out[0]
+    assert "duplicate_rate:if_safe_merges_applied: found 2, planted 3" in out[0]
 
 
 def test_audit_says_when_clean_data_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,3 +249,12 @@ def test_audit_runs_without_the_engine(tmp_path: Path) -> None:
     done = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert "demo: all steps gave the expected answer" in done.stdout
+
+
+@pytest.mark.parametrize("seed", [1, 20261130, 20281231, 99999999])
+def test_the_audit_finds_exactly_the_plants_on_other_seeds(seed: int) -> None:
+    ds = demo.sample_data.generate(200, seed=seed)
+    dupes = demo.dedupe.find_duplicates(ds.tables["accounts"])
+    assert demo.found_vs_planted(demo.dq_suite(ds.tables, dupes), ds.tables, ds.answer_key, dupes) == []
+    clean = demo.sample_data.generate(200, seed=seed, plants=False).tables
+    assert demo.dq_suite(clean, demo.dedupe.find_duplicates(clean["accounts"])).passed

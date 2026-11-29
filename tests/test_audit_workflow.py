@@ -22,6 +22,7 @@ def test_is_read_only_with_no_secrets() -> None:
     assert block.strip() == "contents: read" and AUDIT.count("permissions:") == 1
     assert "secrets." not in AUDIT and "token:" not in AUDIT
     assert "persist-credentials: false" in AUDIT
+    assert "pull_request" not in AUDIT and "inputs:" not in AUDIT  # nothing outside can steer it
 
 
 def test_uses_only_the_actions_ci_already_pins() -> None:

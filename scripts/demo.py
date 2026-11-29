@@ -69,7 +69,7 @@ def found_vs_planted(
     misses = [] if exact.passed else [f"duplicates: {exact.detail}"]
     expected = {
         "completeness": (live - round(by["completeness"].observed * live), len(key["missing_owner"])),
-        "duplicate_rate:after_safe_merges": (sum(m.action == "needs_review" for m in dupes.matches),
+        "duplicate_rate:if_safe_merges_applied": (sum(m.action == "needs_review" for m in dupes.matches),
                                              sum(k.endswith(":subsidiary") for k in key["duplicate_accounts"])),
         "null_rate:owner_id": (round(by["null_rate:owner_id"].observed * len(tables["accounts"])),
                                len(key["missing_owner"])),

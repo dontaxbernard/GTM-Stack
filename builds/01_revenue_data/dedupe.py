@@ -116,12 +116,13 @@ def score(result: Result, answer_key: Sequence[str]) -> dq.CheckResult:
 
 
 def duplicate_rates(result: Result, live: int, *, max_rate: float) -> tuple[dq.CheckResult, dq.CheckResult]:
-    """The duplicate rate now, and after the safe merges: each safe merge removes one live account."""
+    """The duplicate rate now, and projected for when the safe merges are approved: each removes one live account."""
     safe = sum(m.action == "safe" for m in result.matches)
     out = []
     for name, dupes, accounts, tail in (
         ("duplicate_rate", len(result.matches), live, ""),
-        ("duplicate_rate:after_safe_merges", len(result.matches) - safe, live - safe, f" after {safe} safe merges"),
+        ("duplicate_rate:if_safe_merges_applied", len(result.matches) - safe, live - safe,
+         f" if the {safe} safe merges are approved (projected)"),
     ):
         if accounts <= 0:
             out.append(dq.CheckResult(name, False, 1.0, max_rate, "no live accounts"))

@@ -73,7 +73,7 @@ What exists today:
 
 On the 2,000-account sample (2,080 rows, because the 80 planted duplicates are added on top):
 
-| Measure | Now | After the 54 safe merges | Target |
+| Measure | Now | Projected, if the 54 safe merges are approved | Target |
 | --- | --- | --- | --- |
 | Completeness | 97.1% (2,020 of 2,080) | not measured | at least 98% |
 | Duplicate rate | 3.8% (80 of 2,080) | 1.3% (26 of 2,026) | at most 1% |
@@ -86,8 +86,8 @@ measure here.
 
 ## Goals
 
-1. The scorecard leads with the metric: completeness, duplicate rate, and duplicate rate after the safe
-   merges, each with its target, before the six existing checks.
+1. The scorecard leads with the metric: completeness, duplicate rate, and the duplicate rate projected for
+   when the safe merges are approved (named `duplicate_rate:if_safe_merges_applied`, marked "projected"), each with its target, before the six existing checks.
 2. The audit step checks each new number against the answer key. The incomplete accounts must number
    `len(missing_owner)`. The duplicates must be exactly `duplicate_accounts` (using `dedupe.score`, which
    already compares them one by one). The duplicates left after the safe merges must number the planted
@@ -148,9 +148,9 @@ def duplicate_rates(result: Result, live: int, *, max_rate: float) -> tuple[dq.C
 - `live` is the number of live accounts the result came from.
 - First result: name `duplicate_rate`, rate = all matches / `live`, detail
   `"80 duplicates in 2080 live accounts"`.
-- Second result: name `duplicate_rate:after_safe_merges`. Rate = `needs_review` matches / (`live` minus safe
+- Second result: name `duplicate_rate:if_safe_merges_applied`. Rate = `needs_review` matches / (`live` minus safe
   matches), because each safe merge removes one live account and the `needs_review` ones stay. Detail
-  `"26 duplicates in 2026 live accounts after 54 safe merges"`.
+  `"26 duplicates in 2026 live accounts if the 54 safe merges are approved (projected)"`.
 - Both pass when `rate <= max_rate`. A zero denominator fails, observed 1.0, detail `"no live accounts"`.
 
 ### 3. The audit step and the scorecard
@@ -166,7 +166,7 @@ In `scripts/demo.py`:
   - `completeness`: incomplete = live - round(observed × live), must equal `len(key["missing_owner"])`.
   - `duplicates`: `dedupe.score(dupes, key["duplicate_accounts"])` must pass (it prints what is missing or
     extra).
-  - `duplicate_rate:after_safe_merges`: the `needs_review` match count must equal the number of
+  - `duplicate_rate:if_safe_merges_applied`: the `needs_review` match count must equal the number of
     `key["duplicate_accounts"]` entries ending in `:subsidiary`.
 - The step prints the same lines as today, with the three new rows in the check list.
 
@@ -197,7 +197,9 @@ checks say `FAIL`.
 `scripts/demo.py` gains `--seed` (an int, default `sample_data.SEED`). Only the audit step uses it, for both
 the planted and the clean data. The Makefile's `audit` target passes `$(AUDIT_ARGS)` through, so the
 workflow can run `make audit AUDIT_ARGS="--seed 20261130"`. Tried by hand on 30 seeds (20261101 to
-20261130): the answer-key comparisons, the exact duplicate match and the clean run held on every one.
+20261130) and, after the council, on every dated seed from 20261129 to 20281127 (730 seeds, 2,000
+accounts): the answer-key comparisons, the exact duplicate match and the clean run held on every one. The
+suite keeps a 4-seed test.
 
 ### 5. Scheduled audit (`.github/workflows/audit.yml`)
 
@@ -385,3 +387,9 @@ Draft 3 closes the re-checks (`intermediate_zoom_out_report.md`, `readiness_rech
 - The code's choices are now in the spec: the `failed` outcome, the full CRM action, the result line when
   only clean data fails, the dedupe failure line, the 200-account values, and the test fixes. Phase 2 updates
   the demo's `merge_plan` call so the suite never goes red between phases.
+
+The council (5 advisors, 5 reviewers, chairman) then renamed the "after" row to
+`duplicate_rate:if_safe_merges_applied` with "(projected)" in its detail, since no merge is written; added the
+4-seed test and the 730-seed hand sweep; and called the job a daily self-check, not a live-data monitor.
+Before Build 3 points the audit at real data, the summary page needs a redaction or banned-name check, because
+anyone with repo read access can read it.

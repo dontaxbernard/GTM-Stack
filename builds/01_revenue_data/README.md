@@ -6,12 +6,13 @@ warehouse, finds missing fields and duplicate accounts, and proposes merges that
 **Primary metric: CRM completeness % and duplicate rate, on live accounts** (accounts not already merged).
 On the 2,000-account sample (`make audit` prints both):
 
-| Measure | Now | After the 54 safe merges | Target |
+| Measure | Now | Projected, if the 54 safe merges are approved | Target |
 | --- | --- | --- | --- |
 | Completeness (all 6 CRM fields filled) | 97.1% (2,020 of 2,080) | not measured | at least 98% |
 | Duplicate rate | 3.8% (80 of 2,080) | 1.3% (26 of 2,026) | at most 1% |
 
-Both miss their targets on purpose: the sample plants 60 accounts with no owner and 80 duplicates, and 26 of
+The projected row is worked out from the merge plan; no merge has been written. Both miss their targets on
+purpose: the sample plants 60 accounts with no owner and 80 duplicates, and 26 of
 those duplicates need a person to decide. On clean sample data both meet their targets.
 
 ## The problem
@@ -40,7 +41,7 @@ The specs: [duplicate detection](../../docs/designs/01-duplicate-detection.md) a
 - **Merges never delete.** A merged account keeps a `merged_into` pointer to its survivor.
 - **Merges need a person.** A merge is a declared write in `gtm_guard`. The demo never says yes for a person,
   so every merge is refused and audited, and nothing reaches the CRM.
-- **The scheduled audit.** [`.github/workflows/audit.yml`](../../.github/workflows/audit.yml) runs every day
+- **The scheduled audit is a daily self-check, not a live-data monitor.** [`.github/workflows/audit.yml`](../../.github/workflows/audit.yml) runs every day
   at 14:17 UTC (06:17 Pacific in winter) and can be started by hand from the Actions tab. It uses the date
   as the seed. A new seed puts the planted problems on different accounts (the counts stay the same), so
   each run checks the audit finds the right accounts. It needs no secrets and installs nothing, and it runs
@@ -74,7 +75,8 @@ warehouse comes with Build 3's integrations.
 
 ## What this proves, and what it doesn't
 
-It proves the audit finds exactly the planted problems, on the default seed and on new accounts each day, and
+It proves the audit finds exactly the planted problems, on the default seed and on new accounts each day (all
+730 dates through November 2028 were checked once by hand), and
 finds nothing in clean data. It proves no merge is written without a person. It does not prove anything about
 real CRM data: the data is generated, and the targets (98% and 1%) are this build's choice.
 
