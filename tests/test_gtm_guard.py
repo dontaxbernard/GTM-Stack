@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import gtm_guard as g
@@ -133,7 +134,7 @@ def test_audit_target_handles_paths_and_unparsable_urls() -> None:
 
 def test_retry_retries_listed_errors_then_raises_last() -> None:
     slept: list[float] = []
-    attempts = iter([ConnectionError("1"), ConnectionError("2"), "done"])
+    attempts: Iterator[Exception | str] = iter([ConnectionError("1"), ConnectionError("2"), "done"])
 
     def flaky() -> str:
         item = next(attempts)
@@ -247,7 +248,7 @@ class Throttled(Exception):
 
 def test_retry_waits_out_retry_after_and_raises_when_it_is_beyond_the_cap() -> None:
     slept: list[float] = []
-    script = iter([Throttled(4), Throttled(None), "done"])
+    script: Iterator[Exception | str] = iter([Throttled(4), Throttled(None), "done"])
 
     def flaky() -> str:
         item = next(script)

@@ -23,7 +23,10 @@ def test_parses_as_yaml_with_both_triggers_and_one_job() -> None:
     assert doc["permissions"] == {"contents": "read"} and list(doc["jobs"]) == ["audit"]
     runs = [step["run"] for step in doc["jobs"]["audit"]["steps"] if "run" in step]
     assert runs[0] == 'make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"'
-    assert runs[1] == 'python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"'
+    assert runs[1:3] == ["python -m pip install --require-hashes --no-deps -r requirements.txt",
+                         "make deps-audit PY=python"]  # fmt: skip
+    assert runs[3] == 'python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"'
+    assert all(s.get("if") == "always()" for s in doc["jobs"]["audit"]["steps"][3:])  # a red step hides no other
     assert isinstance(yaml.safe_load(CI)[True], dict)  # the same check on the workflow that already works
 
 
