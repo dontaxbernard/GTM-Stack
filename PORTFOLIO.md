@@ -8,7 +8,7 @@ evaluation and inbound routing. Short on time? Start with [Review this in 10 min
 
 [gtm-platform](https://github.com/dontaxbernard/gtm-platform) (private; access on request) decides what to
 test in outbound email and whether it won, then turns results into lessons that carry across companies.
-This repo installs it at one pinned commit, `70bbce4`.
+This repo installs it at one pinned commit, `8fc6f40`.
 
 - Sealed, pre-registered tests: a plan edited after it was sealed is refused. Minimums of 300/500/1,000
   emails delivered per variant for low/medium/high confidence (80/90/95% chance to beat the control).

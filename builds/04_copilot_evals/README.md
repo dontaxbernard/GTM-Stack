@@ -107,8 +107,8 @@ installed and nothing is called until the owner approves it.
   stand-in, so drift today really watches refusals and length. The lesson rules are the brief's wording, not
   read from the engine (named in code as a shortcut). The lesson labels and checks share one author, and the
   buyer-side check is a word list. Objection wording in the golden set shares vocabulary with the corpus.
-- Engine pin: `70bbce4`. It stays there until engine PR 25 merges, so this PR changes one thing at a time; the
-  committed results depend on the engine's lesson parser, so the pin bump regenerates them in its own PR.
+- Engine pin: built on `70bbce4`, now `8fc6f40` (engine main after PRs 25-32). The committed results depend on the
+  engine's lesson parser; CI's eval gate re-checks them against the new pin.
 
 ## What I learned
 

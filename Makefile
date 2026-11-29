@@ -1,7 +1,7 @@
 # Everything runs on generated sample data with no API keys.
 PY ?= .venv/bin/python
 # The engine is installed as a pinned dependency at one exact commit, the way a real customer would use it.
-ENGINE_COMMIT := 70bbce4a77d581c7eab062dc0efa61f45f351677
+ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 # shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability:builds/04_copilot_evals:builds/05_inbound_routing

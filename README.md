@@ -19,7 +19,7 @@ make copilot                            # Build 4's copilot answering three AE r
 make inbound                            # Build 5: a day of inbound forms and emails routed with context packets
 ```
 
-Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `70bbce4`, which needs read
+Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `8fc6f40`, which needs read
 access to the engine repo.
 
 Vendor-name gate: not yet configured. The `GTM_BANNED_DIGESTS` secret holds a placeholder until an email vendor
@@ -47,7 +47,7 @@ The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportu
 
 ## How this connects to the GTM Engine
 
-The engine is a pinned dependency at commit `70bbce4`, used the way a customer would use it. This repo reads
+The engine is a pinned dependency at commit `8fc6f40`, used the way a customer would use it. This repo reads
 only the engine's own files (sealed plans and lessons) and checks them with the engine's own schema and seal
 check. It never copies or writes engine files: a plan edited after it was sealed is refused, and nothing
 partial is loaded. `gtm_guard` uses the same decision pattern as the engine's guard (deny beats ask beats
