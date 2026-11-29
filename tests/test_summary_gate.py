@@ -25,9 +25,15 @@ def test_a_failed_audit_card_passes_too() -> None:
     ("text", "found"),
     [
         ("| row_count | pass | 1 | 1 | Granite Labs 0001 |", ["2 words not on the allow-list"]),
-        ("| row_count | pass | 1 | 1 | rows |  maple-cloud.test", ["3 words not on the allow-list",
-                                                                   "1 email, domain or URL shapes"]),
+        (
+            "| row_count | pass | 1 | 1 | rows |  maple-cloud.test",
+            ["3 words not on the allow-list", "1 email, domain or URL shapes"],
+        ),
         ("| row_count | pass | 1 | 1 | a@b |", ["1 words not on the allow-list", "1 email, domain or URL shapes"]),
+        ("| row_count | pass | 1 | 1 | \u0413\u0430\u0437 |", ["3 characters outside printable ASCII"]),  # Cyrillic
+        ("| row_count | pass | 1 | 1 | \u4e1c\u4eac |", ["2 characters outside printable ASCII"]),  # CJK
+        ("| rows | \uff4a\uff20\uff42\uff0e\uff43 |", ["5 characters outside printable ASCII"]),  # full-width a@b.c
+        ("| rows | caf\u00e9 |", ["1 words not on the allow-list", "1 characters outside printable ASCII"]),
     ],
 )
 def test_anything_from_the_data_withholds_the_whole_card(tmp_path: Path, text: str, found: list[str],
@@ -36,7 +42,7 @@ def test_anything_from_the_data_withholds_the_whole_card(tmp_path: Path, text: s
     (tmp_path / "card.md").write_text(text)
     assert gate.main([str(tmp_path / "card.md")]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("Scorecard withheld:") and "Granite" not in out and "maple" not in out
+    assert out.startswith("Scorecard withheld:") and out.isascii() and "Granite" not in out and "maple" not in out
 
 
 def test_a_missing_card_says_so(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

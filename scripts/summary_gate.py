@@ -2,7 +2,9 @@
 
 Anyone with read access to the repo can open that page, so it may hold only the scorecard's own fixed words,
 numbers and column names: never a company, person, email or domain from the data. The gate is fail-closed: one
-word off the allow-list, or anything shaped like an email, domain or URL, and the whole card is withheld.
+word off the allow-list, one character outside printable ASCII (so a name in another script, or a full-width
+"@", cannot slip past the word check), or anything shaped like an email, domain or URL, and the whole card is
+withheld.
 
 Usage: python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"
 """
@@ -25,6 +27,7 @@ WORDS = """
 """
 ALLOWED = frozenset(WORDS.split())
 WORD = re.compile(r"[A-Za-z]+")
+OFF_RANGE = re.compile(r"[^\t\n\r\x20-\x7e]")  # the word check sees only A-Z, so every other letter is refused here
 SHAPED = re.compile(r"@|://|[A-Za-z][\w-]*\.[A-Za-z]")  # an email, a URL, or a domain such as acme.test
 WITHHELD = ("Scorecard withheld: it held text that is not on the allow-list in scripts/summary_gate.py, so it may "
             "name something from the data. Read out/scorecard.md where only the team can see it.\n")  # fmt: skip
@@ -34,6 +37,8 @@ def problems(text: str) -> list[str]:
     """What keeps this card off the summary page. Counts only: the offending text itself is never repeated."""
     unknown = {w for w in WORD.findall(text) if w.lower() not in ALLOWED}
     found = [f"{len(unknown)} words not on the allow-list"] if unknown else []
+    if odd := OFF_RANGE.findall(text):
+        found.append(f"{len(odd)} characters outside printable ASCII")
     return found + ([f"{len(SHAPED.findall(text))} email, domain or URL shapes"] if SHAPED.search(text) else [])
 
 
