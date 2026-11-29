@@ -45,7 +45,7 @@ jobs:
         continue-on-error: true
         run: |
           cd .engine
-          python -m pytest --collect-only -q 2>/dev/null | tail -1 || true
+          python -m pytest --collect-only -q --continue-on-collection-errors 2>/dev/null | grep -E '^(ERROR|E +(ModuleNotFound|Import)Error)|collected|tests? collected' | cut -c1-160 || true
           grep -rhoE '\bG[0-9]{1,2}\b' --include=*.py . | sort -u -V | tr '\n' ' '; echo
       - name: Lint and type-check
         run: make lint PY=python
