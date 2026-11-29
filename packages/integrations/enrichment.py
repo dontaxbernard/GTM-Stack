@@ -140,20 +140,28 @@ def _clay_url(url: str) -> str:
     return parts.path
 
 
+def _check_fill_gaps(settings: Mapping[str, str]) -> None:
+    if settings.get("fill_gaps", "off") not in ("on", "off"):
+        raise ig.IntegrationError("fill_gaps must be on or off")
+
+
 ig.register(ig.Provider(
     "apollo", "enrichment", "Apollo", "https://api.apollo.io", ("api_key",),
     reads={"organization_enrich": "/api/v1/organizations/enrich"}, test=_apollo_test,
-    headers=lambda s: {"X-Api-Key": s["api_key"]}, test_cost="1 company credit", paid=True))  # fmt: skip
+    headers=lambda s: {"X-Api-Key": s["api_key"]}, test_cost="1 company credit", paid=True,
+    settings=("fill_gaps",), check_settings=_check_fill_gaps))  # fmt: skip
 ig.register(ig.Provider(
     "pdl", "enrichment", "People Data Labs", "https://api.peopledatalabs.com", ("api_key",),
     reads={"company_enrich": "/v5/company/enrich"}, test=_pdl_test, headers=lambda s: {"X-Api-Key": s["api_key"]},
-    test_cost="1 company credit", paid=True))  # fmt: skip
+    test_cost="1 company credit", paid=True,
+    settings=("fill_gaps",), check_settings=_check_fill_gaps))  # fmt: skip
 ig.register(ig.Provider(
     "zoominfo", "enrichment", "ZoomInfo (experimental)", "https://api.zoominfo.com", ("access_token",),
     reads={"enrich_company": "/gtm/data/v1/companies/enrich"}, post_reads=frozenset({"enrich_company"}),
     test=_zoominfo_test, headers=lambda s: {"Authorization": f"Bearer {s['access_token']}",
                                             "Content-Type": "application/vnd.api+json"},
-    test_cost="1 company credit", paid=True))  # fmt: skip
+    test_cost="1 company credit", paid=True,
+    settings=("fill_gaps",), check_settings=_check_fill_gaps))  # fmt: skip
 ig.register(ig.Provider(
     "clay", "enrichment", "Clay", f"https://{CLAY_HOST}", ("webhook_url", "receive_secret"),
     reads={}, writes={"send_row": "/v3/sources/webhook"}, test=_clay_test, headers=lambda s: {}))  # fmt: skip
@@ -271,12 +279,17 @@ def daily_limit(c: ig.Connection) -> int:
     return int(c.settings.get("daily_limit", DAILY_LIMIT))
 
 
+def fills_gaps(c: ig.Connection) -> bool:
+    """`fill_gaps=on`: this provider is also paid to fill a funding stage the providers before it left empty."""
+    return c.settings.get("fill_gaps", "off") == "on"
+
+
 class Enricher:
     """The business's enabled enrichment providers as one lookup. `clients` builds each provider's Client once.
 
     Paid lookups stop as soon as a headcount is found (later providers can still fill the funding stage from
-    their cache or from Clay, at no cost), each provider is held to its daily limit, and a caller with a time
-    budget gets no new paid lookup once the budget is spent."""
+    their cache or from Clay, at no cost, or with a paid lookup when they have `fill_gaps=on`), each provider
+    is held to its daily limit, and a caller with a time budget gets no new paid lookup once it is spent."""
 
     def __init__(self, conn: sqlite3.Connection, tenant: str, clients: Callable[[ig.Connection], Client], *,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC), max_age: timedelta = CACHE_FOR,
@@ -312,7 +325,7 @@ class Enricher:
             # Clay's answers only ever come from rows it sent, so they never expire here.
             hit, answer = _cached(self.conn, self.tenant, name, domain, now, None if name == "clay" else self.max_age)
             if not hit:
-                if name not in LOOKUPS or "headcount" in got:
+                if name not in LOOKUPS or ("headcount" in got and not fills_gaps(c)):
                     continue  # nothing received from Clay yet, or no need to pay for a second opinion
                 if _paid_today(self.conn, self.tenant, name, now) >= daily_limit(c) or (
                         deadline is not None and self.clock() >= deadline):  # fmt: skip
