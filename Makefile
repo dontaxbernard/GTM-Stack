@@ -1,0 +1,31 @@
+# Everything runs on generated sample data with no API keys.
+PY ?= .venv/bin/python
+# The engine is installed as a pinned dependency at one exact commit, the way a real customer would use it.
+ENGINE_COMMIT := 70bbce4a77d581c7eab062dc0efa61f45f351677
+# shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
+ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
+export PYTHONPATH := packages:scripts
+
+.PHONY: setup test lint demo eval audit
+
+setup:
+	python3 -m venv .venv
+	$(PY) -m pip install --require-hashes --no-deps -r requirements.txt
+	$(PY) -m pip install --no-deps "$(ENGINE_SRC)"
+	$(PY) scripts/check_engine_pin.py $(ENGINE_COMMIT)
+
+lint:
+	$(PY) -m ruff check .
+	$(PY) -m mypy packages scripts
+
+test: lint
+	$(PY) -m pytest --cov --cov-report=term-missing --cov-fail-under=100
+
+demo:
+	$(PY) scripts/demo.py --out out
+
+eval:
+	$(PY) scripts/demo.py --out out --only eval
+
+audit:
+	$(PY) scripts/demo.py --out out --only audit

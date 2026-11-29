@@ -1,0 +1,12 @@
+# Top-level dependencies, same versions as the engine (constrained by its requirements.txt). Regenerate with:
+#   uv pip compile requirements.in --python-version 3.11 --generate-hashes -c <engine>/requirements.txt -o requirements.txt
+# The packages in this repo use the standard library only. These are the engine's runtime needs and the dev tools.
+jsonschema>=4.23
+pyyaml>=6.0
+email-validator>=2.4
+pytest>=8.3
+pytest-cov>=6.0
+ruff>=0.8
+mypy>=1.13
+types-pyyaml
+hypothesis>=6.150

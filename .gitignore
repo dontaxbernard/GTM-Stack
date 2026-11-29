@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# GTM local state and secrets (never commit)
+.gtm/
+.env
+.env.*
+!.env.example
+*.local.*
+exports/
+*.csv
+*.pem
+*.key
+
+# Demo output (generated, never committed)
+out/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+.hypothesis/
+.engine/

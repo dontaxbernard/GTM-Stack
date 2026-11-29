@@ -1,0 +1,63 @@
+"""The warehouse: ordered SQL migrations, a loader and the read-only engine link.
+
+SQLite (standard library) for the demo; the SQL itself stays Postgres-compatible.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+MIGRATIONS = Path(__file__).with_name("migrations")
+
+
+class MigrationError(RuntimeError):
+    pass
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def migrate(conn: sqlite3.Connection, folder: Path = MIGRATIONS) -> list[str]:
+    """Apply new `NNN_*.sql` files in order. Refuses to run if an applied file was edited afterwards."""
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
+    applied = {r["name"]: r["sha256"] for r in conn.execute("SELECT name, sha256 FROM schema_migrations")}
+    done = []
+    for path in sorted(folder.glob("[0-9][0-9][0-9]_*.sql")):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if path.name in applied:
+            if applied[path.name] != digest:
+                raise MigrationError(f"{path.name} changed after it was applied; add a new migration instead")
+            continue
+        with conn:
+            conn.executescript(path.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_migrations (name, sha256) VALUES (?, ?)", (path.name, digest))
+        done.append(path.name)
+    return done
+
+
+def load(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]]) -> int:
+    """Insert rows into one table, all or nothing."""
+    rows = list(rows)
+    if not rows:
+        return 0
+    cols = list(rows[0])
+    if not table.isidentifier() or not all(c.isidentifier() for c in cols):
+        raise ValueError(f"bad table or column name in {table}")
+    sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
+    with conn:
+        conn.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
+    return len(rows)
+
+
+def rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
+    if not table.isidentifier():
+        raise ValueError(f"bad table name {table}")
+    return [dict(r) for r in conn.execute(f"SELECT * FROM {table}")]
