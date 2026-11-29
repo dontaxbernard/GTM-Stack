@@ -54,6 +54,7 @@ jobs:
       issues: read
       pull-requests: read
       security-events: read
+      statuses: read
     env:
       SCORECARD_VERSION: 5.6.0
       SCORECARD_SHA256: 19bde07129450cb65a95c6e3b9f34e034341579e6f0e241546ec3ae6efb2dd9a
