@@ -177,17 +177,26 @@ class Client:
         *,
         params: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
+        form: Mapping[str, str] | None = None,
     ) -> Response:
+        """`body` is sent as JSON; `form` (for an OAuth token endpoint) as a URL-encoded form. Not both."""
+        if body is not None and form is not None:
+            raise ValueError("send a JSON body or a form, not both")
         method = method.upper()
         url = self.base_url + path + ("?" + urlencode(params) if params else "")
-        action = guard.Action(self.system, operation, method, url, tuple(sorted(body or {})))
+        action = guard.Action(self.system, operation, method, url, tuple(sorted(body or form or {})))
         headers = dict(self.headers)
         data = None
         if body is not None:
             data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
             headers.setdefault("Content-Type", "application/json")  # a provider may need its own JSON type
-        if method not in guard.SAFE_METHODS:
-            headers["Idempotency-Key"] = guard.idempotency_key(action, body or {})
+        elif form is not None:
+            data = urlencode(form).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        # A read sent as POST (a search, free/busy, a sign-in) changes nothing, so it needs no idempotency key, and
+        # a key made from a sign-in form would be a hash of its secrets.
+        if method not in guard.SAFE_METHODS and operation not in self.policy.post_reads.get(self.system, ()):
+            headers["Idempotency-Key"] = guard.idempotency_key(action, body or form or {})
         request = Request(method, url, headers, data)
         tries = 0
 

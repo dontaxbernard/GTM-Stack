@@ -79,8 +79,8 @@ each gate above is a named step. Locally: `make setup ENGINE_SRC=../gtm-platform
 
 - The CRM is real (read-only), and enrichment can be the business's own Apollo or People Data Labs account
   (ZoomInfo experimental; Clay waits on the hosted app's receive address; see
-  [docs/integrations.md](docs/integrations.md)). Billing, the email platform and the calendar are
-  still mocks, and the demo uses mock enrichment.
+  [docs/integrations.md](docs/integrations.md)). Inbound routing can hold time on the reps' own Google or
+  Outlook calendar ([docs/calendar.md](docs/calendar.md)). Billing and the email platform are still mocks, and the demo uses mock enrichment.
 - Builds 2 to 5 run on the sample warehouse; pointing them at the imported CRM warehouse comes with the
   sync release, along with incremental scheduled syncs and Salesforce token refresh.
 - Build 4's model is a deterministic stand-in: its pass rate measures retrieval and prompt settings, not how a

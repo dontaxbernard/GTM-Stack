@@ -180,7 +180,7 @@ def test_an_enable_gate_can_hold_a_kind_back(conn: sqlite3.Connection, monkeypat
 def test_a_provider_with_a_custom_endpoint_takes_the_businesss_own_address(conn: sqlite3.Connection,
                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
     own = ig.Provider("selfhosted", "enrichment", "Self-hosted", "https://default.test", ("api_key",),
-                      {"company": "/v1/company"}, test=lambda c, s: str(c.call("company", "GET", "/v1/company").json()),
+                      {"company": "/v1/company"}, test=lambda c, s, o: str(c.call("company", "GET", "/v1/company").json()),
                       headers=lambda s: {"X-Key": s["api_key"]}, custom_endpoint=True)  # fmt: skip
     monkeypatch.setitem(ig.REGISTRY, "selfhosted", own)
     refs = {"api_key": "env:GTM_ACME_APOLLO_KEY"}
@@ -196,8 +196,8 @@ def test_a_provider_with_a_custom_endpoint_takes_the_businesss_own_address(conn:
 
 def test_register_refuses_bad_or_duplicate_providers() -> None:
     p = ig.REGISTRY["apollo"]
-    for bad in (p, ig.Provider("x", "crm", "X", "https://x.test", (), {}, test=lambda c, s: "", headers=dict),
-                ig.Provider("Bad Name", "llm", "X", "https://x.test", (), {}, test=lambda c, s: "", headers=dict)):
+    for bad in (p, ig.Provider("x", "crm", "X", "https://x.test", (), {}, test=lambda c, s, o: "", headers=dict),
+                ig.Provider("Bad Name", "llm", "X", "https://x.test", (), {}, test=lambda c, s, o: "", headers=dict)):
         with pytest.raises(ValueError, match="bad or duplicate"):
             ig.register(bad)
 

@@ -205,16 +205,18 @@ def inbound_clients(
     clock: SimClock, outages: Outages, *, audit: guard.AuditSink, monitor: Monitor, crm: MockCRM,
     approve: Callable[[guard.Action], bool] | None = None, attempts: int = 2, timeout: float = 2.0,
     backoff: guard.Backoff = guard.Backoff(0.25, 2.0, 1.0),  # noqa: B008 (frozen, so sharing the default is safe)
+    calendar: Any = None,
 ) -> dict[str, Client]:  # fmt: skip
     """One client per system. The defaults are the inbound settings: 2 tries, 2 s timeout, waits of at most 1 s.
-    With no `approve`, the CRM assignment and the calendar hold are refused and audited."""
+    With no `approve`, the CRM assignment and the calendar hold are refused and audited. `calendar` is the
+    business's own calendar (`integrations.calendar.CalendarTransport`); without it, the sample calendar."""
 
     def client(system: str, base: str, transport: Any) -> Client:
         return Client(system, base, POLICY, transport=transport, audit=audit, monitor=monitor, approve=approve,
                       attempts=attempts, backoff=backoff, sleep=clock.sleep, timeout=timeout)  # fmt: skip
 
     return {"enrichment": client("enrichment", ENRICH_BASE, MockEnrichment(clock, outages)),
-            "calendar": client("calendar", CALENDAR_BASE, MockCalendar(clock, outages)),
+            "calendar": client("calendar", CALENDAR_BASE, calendar or MockCalendar(clock, outages)),
             "crm": client("crm", CRM_BASE, crm)}  # fmt: skip
 
 

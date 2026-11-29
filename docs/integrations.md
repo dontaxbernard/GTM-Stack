@@ -76,7 +76,11 @@ Clay has no lookup API, so data moves in two directions, and both need pieces th
 ## ZoomInfo (experimental)
 
 ZoomInfo access tokens expire, so a saved token works only until it does; the test then fails with HTTP 401.
-Automatic token refresh comes with the calendar integrations, which need the same sign-in flow.
+ZoomInfo's own sign-in (not the OAuth refresh used for calendars) is not built yet.
+
+## Calendars
+
+Real calendar booking for inbound uses the same connect, test and turn-on steps: see [calendar.md](calendar.md).
 
 ## Turn off or offboard
 
