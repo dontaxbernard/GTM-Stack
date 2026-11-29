@@ -36,7 +36,7 @@ and is not tested (or charged) again. Changing a secret or setting turns it off 
 
 | Provider | Secret names | Settings |
 | --- | --- | --- |
-| `apollo`, `pdl`, `zoominfo` | `api_key` (ZoomInfo: `access_token`) | `daily_limit` (default 200) |
+| `apollo`, `pdl`, `zoominfo` | `api_key` (ZoomInfo: `access_token`) | `daily_limit` (default 200), `fill_gaps` (`on` or `off`; default `off`) |
 | `clay` | `webhook_url`, `receive_secret` | none |
 
 `make integrations ARGS="--tenant acme list"` shows every provider and its state.
@@ -47,7 +47,11 @@ and is not tested (or charged) again. Changing a secret or setting turns it off 
   with `--setting daily_limit=500` when you connect.
 - A paid lookup is never retried, so a timeout can't be billed twice.
 - Once a provider returns a headcount, no other paid provider is asked about that company. A missing funding
-  stage is filled only from what is already cached or came from Clay.
+  stage is filled only from what is already cached or came from Clay, unless a later provider has
+  `fill_gaps=on`: that provider is then paid one lookup for the stage (its headcount is not used). It stays
+  within its daily limit and is not retried, and if it can't answer the company keeps its headcount with stage
+  "none". Turn it on with `--setting fill_gaps=on` when you connect; like any setting change, it needs a new
+  test before the provider is on again.
 
 ## How the providers are combined
 

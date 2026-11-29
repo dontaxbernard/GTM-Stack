@@ -368,6 +368,42 @@ def test_the_waterfall_pays_until_it_has_a_headcount_then_fills_the_stage_for_fr
     assert len(fake.sent) == 3
 
 
+def test_fill_gaps_pays_a_later_provider_for_a_missing_stage_only_when_switched_on(conn: sqlite3.Connection) -> None:
+    on(conn, "apollo", Fake(APOLLO_OK), priority=1)
+    ig.connect(conn, "acme", "pdl", REFS["pdl"], settings={"fill_gaps": "on", "daily_limit": "1"}, priority=2)
+    ig.test(conn, "acme", "pdl", transport=Fake({"/v5/company/enrich": (404, {})}), audit=guard.ListAudit(),
+            monitor=Monitor(), env=ENV)  # fmt: skip
+    ig.enable(conn, "acme", "pdl")
+    on(conn, "zoominfo", Fake({"/gtm/data/v1/companies/enrich": (200, {"data": []})}), priority=3)
+    fake = Fake({"/api/v1/organizations/enrich": (200, {"organization": {"estimated_num_employees": 40}}),
+                 "/v5/company/enrich": (200, {"employee_count": 99, "latest_funding_stage": "Series A"})})
+    e = en.Enricher(conn, "acme", make_client(fake), now=lambda: NOW)
+    # Apollo has the headcount but no stage: PDL (fill_gaps=on) is paid for the stage only; its headcount is not
+    # used. ZoomInfo (off) is never paid for.
+    assert e.company("acme.com") == {"headcount": 40, "funding_stage": "series_a",
+                                     "sources": {"headcount": "apollo", "funding_stage": "pdl"}}  # fmt: skip
+    assert [urlsplit(r.url).path for r in fake.sent] == ["/api/v1/organizations/enrich", "/v5/company/enrich"]
+    # Its daily limit still holds (the test's lookup counted too), and a skipped gap fill is not "unavailable".
+    assert e.company("beta.com") == {"headcount": 40, "funding_stage": "none", "sources": {"headcount": "apollo"}}
+    assert e.skipped == {"pdl": 1} and len(fake.sent) == 3
+    # A failed gap fill is not retried and the headcount still stands.
+    fake.routes["/v5/company/enrich"] = (503, {})
+    later = en.Enricher(conn, "acme", make_client(fake), now=lambda: NOW + timedelta(days=1))
+    assert later.company("gamma.com") == {"headcount": 40, "funding_stage": "none",
+                                          "sources": {"headcount": "apollo"}}  # fmt: skip
+    assert later.failures == {"pdl": 1} and len(fake.sent) == 5
+    assert en.fills_gaps(ig.get(conn, "acme", "pdl")) and not en.fills_gaps(ig.get(conn, "acme", "zoominfo"))
+
+
+@pytest.mark.parametrize("value", ["yes", "ON", "true", ""])
+def test_fill_gaps_must_be_on_or_off(conn: sqlite3.Connection, value: str) -> None:
+    with pytest.raises(ig.IntegrationError, match="apollo: fill_gaps must be on or off"):
+        ig.connect(conn, "acme", "apollo", REFS["apollo"], settings={"fill_gaps": value})
+    assert ig.connect(conn, "acme", "apollo", REFS["apollo"], settings={"fill_gaps": "off"})
+    with pytest.raises(ig.IntegrationError, match="settings must be text"):
+        ig.connect(conn, "acme", "clay", REFS["clay"], settings={"fill_gaps": "on"})  # Clay is never paid for
+
+
 def test_a_stage_without_a_headcount_is_not_found_not_a_bad_record(conn: sqlite3.Connection) -> None:
     on(conn, "apollo", Fake(APOLLO_OK))
     fake = Fake({"/api/v1/organizations/enrich": (200, {"organization": {"latest_funding_stage": "Series A"}})})
