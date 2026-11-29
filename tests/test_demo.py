@@ -216,9 +216,12 @@ def test_eval_step_checks_a_lessons_folder_and_names_what_fails(tmp_path: Path) 
     (les / src.name).write_text(text)
     code, lines = run(tmp_path, "--only", "eval", "--lessons-dir", str(les))
     assert code == 0 and any(x.startswith(f"eval: lessons in {les} meeting the rules: 1 of 1") for x in lines)
-    (les / src.name).write_text(text.replace("evidence:\n", "evidence: []\nx_evidence:\n", 1))
+    # A write-up the engine's schema accepts but the rules do not: a seller-side mechanism.
+    seller = "Our new template uses a bolder subject line and a cleaner layout, and our sequences send it at nine."
+    mechanism = next(line for line in text.splitlines() if line.startswith("mechanism: "))
+    (les / src.name).write_text(text.replace(mechanism, f"mechanism: {seller}", 1))
     code, lines = run(tmp_path, "--only", "eval", "--lessons-dir", str(les))
-    assert code == 1 and any("fails cites_evidence" in x for x in lines)
+    assert code == 1 and any("fails buyer_side_cause" in x for x in lines), lines
 
 
 def test_eval_step_gates_the_company_supplied_ai_on_the_same_golden_set(tmp_path: Path) -> None:
