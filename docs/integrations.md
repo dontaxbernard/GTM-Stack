@@ -82,6 +82,11 @@ ZoomInfo's own sign-in (not the OAuth refresh used for calendars) is not built y
 
 Real calendar booking for inbound uses the same connect, test and turn-on steps: see [calendar.md](calendar.md).
 
+## Email
+
+Outbound email can go through the business's own Gmail, Outlook, SendGrid or Mailgun. It only previews until a
+person turns on drafts or live sends: see [email.md](email.md).
+
 ## AI models
 
 The copilot can use the business's own model (Claude, OpenAI, Gemini, Azure OpenAI or self-hosted). It adds one

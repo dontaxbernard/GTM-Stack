@@ -35,7 +35,9 @@ reference such as `env:GTM_ACME_APOLLO_KEY` is saved. Connect, test, turn on and
 hold time on the reps' own Google or Outlook calendars, connected the same way: see
 [docs/calendar.md](docs/calendar.md). The account copilot can answer with your own AI model (Claude, OpenAI,
 Gemini, Azure OpenAI or self-hosted), turned on only after it passes the copilot's golden set: see
-[docs/llm.md](docs/llm.md). The demo uses sample enrichment, a sample calendar and the stand-in model.
+[docs/llm.md](docs/llm.md). Outbound email can go through your own Gmail, Outlook, SendGrid or Mailgun, previewing
+only until you turn on drafts or live sends: see [docs/email.md](docs/email.md). The demo uses sample
+enrichment, a sample calendar and the stand-in model, and sends no email.
 
 ## Run on sample data
 

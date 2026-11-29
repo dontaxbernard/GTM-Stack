@@ -1,0 +1,417 @@
+"""Bring-your-own email sending: outbound email goes through the business's own Gmail, Outlook, SendGrid or Mailgun.
+
+Nothing reaches a prospect by default. Each provider has a `mode`:
+
+    preview  (default) the message is checked and logged, and nothing leaves GTM Stack
+    draft    Gmail and Outlook only: the message lands in the sender's Drafts, and a person sends it from there
+    live     the message is sent, and each send still waits for a person's yes
+
+Every message, in every mode, must pass the same checks first: valid addresses, no line breaks in headers, the
+recipient not on the business's do-not-email list, the sender's daily limit (default 50) not spent, and a message
+id never used before (so a retry can never send twice). Live mode also needs the business's postal address and an
+unsubscribe address, which go into every message's footer and its List-Unsubscribe header.
+
+Recipient addresses are used only in memory, for the one call that sends: GTM Stack records a hash of each.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.message import EmailMessage
+from email.utils import formataddr
+from typing import Any
+
+import gtm_guard as guard
+from gtm_guard.client import CallFailed, Client
+
+import integrations as ig
+
+MODES = ("preview", "draft", "live")
+DAILY_LIMIT = 50  # messages per sender per day unless the business sets `daily_limit`: protects its domain's reputation
+ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
+MAX_SUBJECT, MAX_BODY = 200, 20_000
+GOOGLE_SIGNIN = "https://oauth2.googleapis.com/token"
+MICROSOFT_SIGNIN = "https://login.microsoftonline.com/{directory_id}/oauth2/v2.0/token"
+
+
+class MailError(ig.IntegrationError):
+    """A message was not sent: the reason names the check, never the address."""
+
+
+def email_hash(address: str) -> str:
+    return hashlib.sha256(address.strip().lower().encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Message:
+    """One email. `message_id` is the business's own id for it (such as lead + sequence step): each id is sent at
+    most once, ever."""
+
+    message_id: str
+    to: str
+    subject: str
+    body: str
+
+
+# --- settings -------------------------------------------------------------------------------------------------
+
+
+def _check(drafts: bool) -> Callable[[Mapping[str, str]], None]:
+    def check(s: Mapping[str, str]) -> None:
+        if not ADDRESS.fullmatch(s.get("from", "")):
+            raise ig.IntegrationError("from must be the sending address, such as sdr@acme.com")
+        mode = s.get("mode", "preview")
+        if mode not in MODES or (mode == "draft" and not drafts):
+            allowed = MODES if drafts else ("preview", "live")
+            raise ig.IntegrationError(f"mode must be one of {', '.join(allowed)}")
+        if mode != "preview":  # a draft is one click from a prospect, so it carries the same footer as a send
+            if not ADDRESS.fullmatch(s.get("unsubscribe", "")):
+                raise ig.IntegrationError(f"{mode} mode needs unsubscribe, an address that takes opt-out requests")
+            if not 10 <= len(s.get("postal_address", "").strip()) <= 200:
+                raise ig.IntegrationError(f"{mode} mode needs postal_address, the business's mailing address")
+        url = s.get("unsubscribe_url", "")
+        if url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?=&%-]*)?", url):
+            raise ig.IntegrationError("unsubscribe_url must be an https address with no spaces")
+        for key in ("from_name", "postal_address"):
+            if any(ch in s.get(key, "") for ch in "\r\n"):
+                raise ig.IntegrationError(f"{key} must be one line")
+
+    return check
+
+
+def _mailgun_check(s: Mapping[str, str]) -> None:
+    _check(False)(s)
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", s.get("domain", "")):
+        raise ig.IntegrationError("domain must be your Mailgun sending domain, such as mg.acme.com")
+    if s.get("region", "us") not in ("us", "eu"):
+        raise ig.IntegrationError("region must be us or eu")
+
+
+def mode(c: ig.Connection) -> str:
+    return c.settings.get("mode", "preview")
+
+
+# --- the message --------------------------------------------------------------------------------------------
+
+
+def _sends(s: Mapping[str, str]) -> bool:
+    return s.get("mode", "preview") != "preview"
+
+
+def _footer(s: Mapping[str, str]) -> str:
+    """Every draft and send ends with the business's postal address and a way to opt out (CAN-SPAM)."""
+    if not _sends(s):
+        return ""
+    where = s.get("unsubscribe_url") or s["unsubscribe"]
+    return f"\n\n--\n{s['postal_address'].strip()}\nTo stop these emails, unsubscribe at {where}."
+
+
+def _headers(s: Mapping[str, str]) -> dict[str, str]:
+    """List-Unsubscribe (RFC 2369), plus one-click (RFC 8058) when the business has an unsubscribe web address."""
+    if not _sends(s):
+        return {}
+    links = [f"<mailto:{s['unsubscribe']}?subject=unsubscribe>"]
+    if s.get("unsubscribe_url"):
+        links.insert(0, f"<{s['unsubscribe_url']}>")
+        return {"List-Unsubscribe": ", ".join(links), "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    return {"List-Unsubscribe": links[0]}
+
+
+def _sender(s: Mapping[str, str]) -> str:
+    return formataddr((s.get("from_name", ""), s["from"]))
+
+
+def rfc822(m: Message, s: Mapping[str, str]) -> bytes:
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = _sender(s), m.to, m.subject
+    for key, value in _headers(s).items():
+        msg[key] = value
+    msg.set_content(m.body + _footer(s))
+    return msg.as_bytes()
+
+
+def _gmail(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
+    raw = base64.urlsafe_b64encode(rfc822(m, s)).decode()
+    if draft:
+        reply = c.call("create_draft", "POST", "/gmail/v1/users/me/drafts", body={"message": {"raw": raw}}).json()
+    else:
+        reply = c.call("send", "POST", "/gmail/v1/users/me/messages/send", body={"raw": raw}).json()
+    return str(reply.get("id", "")) if isinstance(reply, Mapping) else ""
+
+
+def _outlook(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
+    # Graph only takes custom X- headers, so an Outlook message carries its opt-out in the footer alone.
+    message: dict[str, Any] = {"subject": m.subject, "body": {"contentType": "Text", "content": m.body + _footer(s)},
+                               "toRecipients": [{"emailAddress": {"address": m.to}}]}  # fmt: skip
+    if s.get("from_name"):
+        message["from"] = {"emailAddress": {"address": s["from"], "name": s["from_name"]}}
+    if draft:
+        reply = c.call("create_draft", "POST", "/v1.0/me/messages", body=message).json()
+        return str(reply.get("id", "")) if isinstance(reply, Mapping) else ""
+    c.call("send", "POST", "/v1.0/me/sendMail", body={"message": message, "saveToSentItems": True})
+    return ""  # Graph's sendMail answers 202 with no body
+
+
+def _sendgrid(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
+    sender = {"email": s["from"], **({"name": s["from_name"]} if s.get("from_name") else {})}
+    resp = c.call("send", "POST", "/v3/mail/send", body={
+        "personalizations": [{"to": [{"email": m.to}]}], "from": sender, "subject": m.subject,
+        "content": [{"type": "text/plain", "value": m.body + _footer(s)}], "headers": _headers(s),
+        "tracking_settings": {"click_tracking": {"enable": False}, "open_tracking": {"enable": False}}})  # fmt: skip
+    return resp.headers.get("X-Message-Id", "")
+
+
+def _mailgun(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
+    form = {"from": _sender(s), "to": m.to, "subject": m.subject, "text": m.body + _footer(s),
+            **{f"h:{k}": v for k, v in _headers(s).items()}}  # fmt: skip
+    reply = c.call("send", "POST", f"/v3/{s['domain']}/messages", form=form).json()
+    return str(reply.get("id", "")) if isinstance(reply, Mapping) else ""
+
+
+SEND: dict[str, Callable[[Client, Message, Mapping[str, str], bool], str]] = {
+    "gmail": _gmail, "outlook_mail": _outlook, "sendgrid": _sendgrid, "mailgun": _mailgun}  # fmt: skip
+
+
+# --- tests: one harmless read, and the sender must be the account's own -----------------------------------------
+
+
+def _gmail_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
+    me = c.call("profile", "GET", "/gmail/v1/users/me/profile").json()
+    if not isinstance(me, Mapping) or str(me.get("emailAddress", "")).lower() != settings["from"].lower():
+        raise MailError("gmail: the signed-in mailbox is not the from address")
+    return "gmail: signed in as the from address"
+
+
+def _outlook_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
+    me = c.call("me", "GET", "/v1.0/me", params={"$select": "mail,userPrincipalName"}).json()
+    names = {str(me.get(k, "")).lower() for k in ("mail", "userPrincipalName")} if isinstance(me, Mapping) else set()
+    if settings["from"].lower() not in names:
+        raise MailError("outlook_mail: the signed-in mailbox is not the from address")
+    return "outlook_mail: signed in as the from address"
+
+
+def _sendgrid_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
+    scopes = c.call("scopes", "GET", "/v3/scopes").json()
+    if not isinstance(scopes, Mapping) or "mail.send" not in (scopes.get("scopes") or []):
+        raise MailError("sendgrid: the key cannot send mail (it needs the Mail Send permission)")
+    return "sendgrid: key accepted, it can send mail"
+
+
+def _mailgun_test(c: Client, s: Mapping[str, str], settings: Mapping[str, str]) -> str:
+    reply = c.call("domain", "GET", f"/v3/domains/{settings['domain']}").json()
+    domain = reply.get("domain") if isinstance(reply, Mapping) else None
+    if not isinstance(domain, Mapping) or domain.get("state") != "active":
+        raise MailError("mailgun: the domain is not verified in Mailgun yet")
+    host = settings["from"].lower().rsplit("@", 1)[1]
+    labels = settings["domain"].split(".")
+    if host not in {settings["domain"], ".".join(labels[1:]) if len(labels) > 2 else settings["domain"]}:
+        raise MailError("mailgun: the from address is not on the sending domain")
+    return "mailgun: key accepted, the domain is verified"
+
+
+def _basic(s: Mapping[str, str]) -> Mapping[str, str]:
+    return {"Authorization": "Basic " + base64.b64encode(f"api:{s['api_key']}".encode()).decode()}
+
+
+def _mailgun_base(s: Mapping[str, str]) -> str:
+    return "https://api.eu.mailgun.net" if s.get("region") == "eu" else "https://api.mailgun.net"
+
+
+COMMON = ("from", "from_name", "mode", "unsubscribe", "unsubscribe_url", "postal_address", "daily_limit")
+for _p in (
+    ig.Provider("gmail", "email", "Gmail (Google Workspace)", "https://gmail.googleapis.com", ig.OAUTH_NEEDS,
+                reads={"profile": "/gmail/v1/users/me/profile"},
+                writes={"send": "/gmail/v1/users/me/messages/send", "create_draft": "/gmail/v1/users/me/drafts"},
+                test=_gmail_test, headers=lambda s: {"Authorization": f"Bearer {s['access_token']}"},
+                settings=COMMON, oauth=ig.OAuth(GOOGLE_SIGNIN), check_settings=_check(True)),
+    ig.Provider("outlook_mail", "email", "Outlook mail (Microsoft 365)", "https://graph.microsoft.com",
+                ig.OAUTH_NEEDS, reads={"me": "/v1.0/me"},
+                writes={"send": "/v1.0/me/sendMail", "create_draft": "/v1.0/me/messages"}, test=_outlook_test,
+                headers=lambda s: {"Authorization": f"Bearer {s['access_token']}"},
+                settings=(*COMMON, "directory_id"),
+                oauth=ig.OAuth(MICROSOFT_SIGNIN, "https://graph.microsoft.com/Mail.Send "
+                               "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/User.Read "
+                               "offline_access"), check_settings=_check(True)),
+    ig.Provider("sendgrid", "email", "SendGrid", "https://api.sendgrid.com", ("api_key",),
+                reads={"scopes": "/v3/scopes"}, writes={"send": "/v3/mail/send"}, test=_sendgrid_test,
+                headers=lambda s: {"Authorization": f"Bearer {s['api_key']}"}, settings=COMMON,
+                check_settings=_check(False)),
+    ig.Provider("mailgun", "email", "Mailgun", "https://api.mailgun.net", ("api_key",),
+                reads={"domain": "/v3/domains/"}, writes={"send": "/v3/"}, test=_mailgun_test,
+                headers=_basic,
+                settings=(*COMMON, "domain", "region"), check_settings=_mailgun_check, base_for=_mailgun_base),
+):
+    ig.register(_p)
+
+
+# --- sending ----------------------------------------------------------------------------------------------------
+
+
+def suppress(conn: sqlite3.Connection, tenant: str, address: str, reason: str = "unsubscribed") -> None:
+    """Put an address on the business's do-not-email list (kept as a hash). Nothing is ever sent to it again."""
+    if not ADDRESS.fullmatch(address.strip()):
+        raise MailError("not an email address")
+    digest = email_hash(address)
+    with conn:
+        conn.execute("DELETE FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?", (tenant, digest))
+        conn.execute("INSERT INTO email_suppressions (tenant, email_sha256, at, reason) VALUES (?, ?, ?, ?)",
+                     (tenant, digest, ig._now(), reason[:40]))  # fmt: skip
+
+
+def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | None:
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", m.message_id):
+        return "bad message id"
+    if not ADDRESS.fullmatch(m.to):
+        return "bad recipient address"
+    if not m.subject.strip() or len(m.subject) > MAX_SUBJECT or any(ch in m.subject for ch in "\r\n"):
+        return "the subject must be one line of 1 to 200 characters"
+    if not m.body.strip() or len(m.body) > MAX_BODY:
+        return "the body must be 1 to 20,000 characters"
+    if conn.execute("SELECT 1 FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?",
+                    (c.tenant, email_hash(m.to))).fetchone():  # fmt: skip
+        return "the recipient is on the do-not-email list"
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
+                        "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
+    if used["n"] >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
+        return "today's sending limit is spent"
+    return None
+
+
+# A message id is spent once it may have reached the provider. A preview, a "no" from the approver, or a call the
+# provider clearly turned down (a 4xx other than a timeout) frees it, so the same message can go out later.
+SPENT = ("sending", "unknown", "drafted", "sent")
+FREE = ("previewed", "refused", "failed")
+
+
+def _claim(conn: sqlite3.Connection, c: ig.Connection, m: Message, how: str, status: str) -> bool:
+    """Take the message id, or return False when it is already spent. The primary key makes this safe across
+    workers: two runs racing for one id cannot both insert it."""
+    try:
+        with conn:
+            conn.execute("DELETE FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN (?, ?, ?)",
+                         (c.tenant, m.message_id, *FREE))  # fmt: skip
+            row = (c.tenant, m.message_id, c.provider.name, ig._now(), how, email_hash(m.to), status)
+            conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status, "
+                         "detail) VALUES (?, ?, ?, ?, ?, ?, ?, '')", row)
+    except sqlite3.IntegrityError:
+        return False
+    return True
+
+
+def _update(conn: sqlite3.Connection, c: ig.Connection, m: Message, status: str, detail: str = "") -> None:
+    with conn:
+        conn.execute("UPDATE email_sends SET status = ?, detail = ? WHERE tenant = ? AND message_id = ?",
+                     (status, detail[:200], c.tenant, m.message_id))  # fmt: skip
+
+
+def _definite(err: Exception) -> bool:
+    """The provider certainly did not take the message: a clear 4xx answer, or a failure before any call."""
+    if isinstance(err, CallFailed):
+        return 400 <= err.status < 500 and err.status != 408
+    return isinstance(err, ig.IntegrationError)  # a failed sign-in: nothing was sent
+
+
+@dataclass(frozen=True)
+class Outcome:
+    message_id: str
+    status: str  # previewed | drafted | sent | refused | failed | unknown | skipped
+    detail: str
+
+
+class Mailer:
+    """Sends through the business's enabled email provider (the best priority one; one sender at a time).
+    `approve` is the person's yes for each draft or send; with no approver, nothing leaves in draft or live mode.
+    While it waits, `pending` holds the message exactly as the recipient will see it, for the approver to show."""
+
+    def __init__(self, conn: sqlite3.Connection, tenant: str, client: Callable[..., Client], *,
+                 approve: Callable[[guard.Action], bool] | None = None) -> None:  # fmt: skip
+        on = ig.connections(conn, tenant, "email", enabled_only=True)
+        if not on:
+            raise ig.IntegrationError("no email provider is on")
+        self.conn, self.connection, self._client_for, self.approve = conn, on[0], client, approve
+        self._client: Client | None = None
+        self.pending = ""
+
+    @property
+    def mode(self) -> str:
+        return mode(self.connection)
+
+    def send(self, m: Message) -> Outcome:
+        c = self.connection
+        if (why := _checks(self.conn, c, m)) is not None:
+            return Outcome(m.message_id, "skipped", why)
+        how = self.mode
+        rfc822(m, c.settings)  # the message must build cleanly, even when nothing is sent
+        if how == "preview":
+            if not _claim(self.conn, c, m, how, "previewed"):
+                return Outcome(m.message_id, "skipped", "this message id was already handled")
+            return Outcome(m.message_id, "previewed", f"{len(m.body)} characters, nothing sent")
+        # Claimed before the call: if the reply is lost, the id stays spent and the message is never sent twice.
+        if not _claim(self.conn, c, m, how, "sending"):
+            return Outcome(m.message_id, "skipped", "this message id was already handled")
+        self.pending = preview_text(m, c.settings)
+        try:
+            if self._client is None:
+                self._client = self._client_for(c, approve=self.approve, attempts=1)
+            provider_id = SEND[c.provider.name](self._client, m, c.settings, how == "draft")
+        except guard.GuardRefused:
+            _update(self.conn, c, m, "refused", "not approved")
+            return Outcome(m.message_id, "refused", "not approved by a person")
+        except (CallFailed, ig.IntegrationError, OSError) as err:
+            detail = f"HTTP {err.status}" if isinstance(err, CallFailed) else type(err).__name__
+            status = "failed" if _definite(err) else "unknown"
+            _update(self.conn, c, m, status, detail + ("" if status == "failed" else ": may have been sent"))
+            return Outcome(m.message_id, status, detail)
+        finally:
+            self.pending = ""
+        done = "drafted" if how == "draft" else "sent"
+        _update(self.conn, c, m, done, provider_id)
+        return Outcome(m.message_id, done, provider_id)
+
+    def enroll(self, address: Callable[[str], str | None]) -> Callable[[guard.Action, Mapping[str, Any]], bool]:
+        """Build 2's `enroll` callable: sends a lead's first step (day 0) to the contact's address, which
+        `address(contact_id)` reads from the CRM at send time. Later steps wait for the scheduler. A preview is
+        not an enrollment (nothing went out), and a "no" from the approver counts as refused."""
+
+        def enroll(action: guard.Action, body: Mapping[str, Any]) -> bool:
+            to = address(str(body["contact_id"]))
+            first = next((s for s in body.get("steps", ()) if s.get("day") == 0), None)
+            if not to or first is None:
+                return False
+            out = self.send(Message(f"{body['account_id']}.{body['contact_id']}.0", to, str(first["subject"]),
+                                    str(first["body"])))  # fmt: skip
+            if out.status == "refused":
+                raise guard.GuardRefused(guard.GuardDecision(guard.Decision.DENY, "approval", "not approved"))
+            return out.status in ("drafted", "sent")
+
+        return enroll
+
+
+def sends(conn: sqlite3.Connection, tenant: str) -> list[dict[str, Any]]:
+    """What was handled, in order, with recipients as hashes only."""
+    return [dict(r) for r in conn.execute("SELECT at, message_id, provider, mode, status, detail FROM email_sends "
+                                          "WHERE tenant = ? ORDER BY at, message_id", (tenant,))]  # fmt: skip
+
+
+def _live_gate(conn: sqlite3.Connection, c: ig.Connection) -> str | None:
+    others = [o.provider.name for o in ig.connections(conn, c.tenant, "email", enabled_only=True)
+              if o.provider.name != c.provider.name]  # fmt: skip
+    return f"turn off {others[0]} first: a business sends from one email provider at a time" if others else None
+
+
+ig.ENABLE_GATES["email"] = _live_gate
+
+
+def preview_text(m: Message, settings: Mapping[str, str]) -> str:
+    """The message as the recipient would see it, for a person to read before approving."""
+    return json.dumps({"from": _sender(settings), "subject": m.subject, "body": m.body + _footer(settings),
+                       "headers": _headers(settings)}, indent=2)  # fmt: skip
+
