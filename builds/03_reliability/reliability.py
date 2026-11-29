@@ -186,10 +186,10 @@ def _load_page(client: Client, conn: sqlite3.Connection, accounts: set[str], pag
         data = None
     rows = data.get("rows") if isinstance(data, dict) else None
     nxt = data.get("next_page") if isinstance(data, dict) else None
-    shape_ok = isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
-    if not shape_ok or not (nxt is None or (type(nxt) is int and nxt > page)):
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows) or not (
+        nxt is None or (type(nxt) is int and nxt > page)
+    ):
         raise CallFailed(client.system, "list_invoices", 0, "bad page shape")
-    assert isinstance(rows, list)  # for mypy: checked just above
     if rows:
         monitor.seam(dq.run_suite("billing seam", [
             dq.schema_valid_rate(rows, BILLING_SCHEMA, min_rate=1.0),
