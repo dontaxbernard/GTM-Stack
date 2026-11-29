@@ -113,7 +113,7 @@ def _valid_signal(s: Mapping[str, Any]) -> bool:
     return ids_ok and s.get("kind") in sample_data.SIGNAL_KINDS and in_range
 
 
-def _valid_company(c: object) -> bool:
+def valid_company(c: object) -> bool:
     if not isinstance(c, Mapping):
         return False
     h = c.get("headcount")
@@ -125,11 +125,15 @@ def _recent(row: Mapping[str, Any], column: str, max_age: timedelta, now: dateti
     return dq.freshness([row], column, max_age=max_age, now=now, every_row=True).passed
 
 
-def score(strength: float, company: Mapping[str, Any]) -> int:
+def fit_timing(headcount: int | None, funding_stage: str | None) -> int:
+    """Fit (headcount 50 to 1,000) and timing (Series A or B) points; Build 5 adds them to inbound intent."""
     # shortcut: weights and threshold chosen by hand; fit them to won/lost history once real outcomes exist.
-    fit = 25 if 50 <= company["headcount"] <= 1000 else 0
-    timing = 15 if company["funding_stage"] in ("series_a", "series_b") else 0
-    return int(60 * strength + 0.5) + fit + timing  # half rounds up
+    fit = 25 if headcount is not None and 50 <= headcount <= 1000 else 0
+    return fit + (15 if funding_stage in ("series_a", "series_b") else 0)
+
+
+def score(strength: float, company: Mapping[str, Any]) -> int:
+    return int(60 * strength + 0.5) + fit_timing(company["headcount"], company["funding_stage"])  # half rounds up
 
 
 def write_sequence(inp: Mapping[str, Any]) -> dict[str, Any]:
@@ -259,7 +263,7 @@ def build_leads(
             # shortcut: an in-process mock with no retry, dead-letter queue or monitoring; when enrichment is a real
             # HTTP API, call it through gtm_guard.client.Client (Build 3), which adds all three.
             company = enrich(action, domain)
-            good = company is not None and _valid_company(company)
+            good = company is not None and valid_company(company)
             lookups.append({"headcount": company["headcount"] if good and company is not None else None})
             if company is None:
                 counts["not_enriched"] += 1

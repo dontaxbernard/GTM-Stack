@@ -27,10 +27,10 @@ def test_migrate_is_ordered_idempotent_and_refuses_edits(tmp_path: Path) -> None
 
 def test_real_migrations_create_the_tables() -> None:
     conn = warehouse.connect(":memory:")
-    assert warehouse.migrate(conn) == ["001_core.sql", "002_webhook_events.sql"]
+    assert warehouse.migrate(conn) == ["001_core.sql", "002_webhook_events.sql", "003_inbound_leads.sql"]
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert names >= {"segments", "accounts", "contacts", "signals", "touches", "opportunities", "usage_daily",
-                     "billing", "engine_link", "webhook_events"}
+                     "billing", "engine_link", "webhook_events", "inbound_leads"}
 
 
 def test_load_is_all_or_nothing_and_checks_names() -> None:

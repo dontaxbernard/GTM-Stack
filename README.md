@@ -4,7 +4,7 @@ The stack around the GTM Engine. The engine decides what to test and whether it 
 systems around it: who to test on, where the data lives, how integrations stay reliable, how AI output is
 evaluated, and how inbound closes the loop. Everything runs on generated sample data with no API keys.
 
-> Status: Builds 1 to 3 merged; Build 4 (account copilot with evals and drift) in review. Builds land one
+> Status: Builds 1 to 4 merged; Build 5 (inbound qualification and routing) in review. Builds land one
 > pull request at a time (see `builds/`).
 
 ## Run it
@@ -16,6 +16,7 @@ make test                               # ruff, mypy strict, Bandit, pip-audit (
 make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
 make eval                               # Build 4's CI gate: golden set, prompt versions, lesson rules, drift
 make copilot                            # Build 4's copilot answering three AE requests, with citations
+make inbound                            # Build 5: a day of inbound forms and emails routed with context packets
 ```
 
 Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `70bbce4`, which needs read
@@ -39,10 +40,10 @@ daily audit.
 | `packages/dq_checks` | Row counts, null rates, referential integrity, freshness, schema-valid rate, and a suite report (JSON + HTML) |
 | `packages/gtm_guard` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
 | `packages/eval_harness` | Versioned golden sets, deterministic checks (schema, refusal, expected citations, precision, mentions), a pluggable judge (`MockJudge` by default, no keys), a CI regression gate against a committed baseline, and drift detection (rates in points, length in percent) |
-| `scripts/demo.py` | The demo: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, and Build 4's eval gate, lesson checks and drift detection give the expected answers |
+| `scripts/demo.py` | The demo: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, Build 4's eval gate, lesson checks and drift detection give the expected answers, and Build 5 routes inbound inside its latency budget |
 
 The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportunities`, `usage_daily`,
-`billing`, `engine_link`. Everything joins on `account_id`; engine campaigns join through `segment_id`.
+`billing`, `engine_link`. Builds add their own: `webhook_events` (Build 3) and `inbound_leads` (Build 5). Everything joins on `account_id`; engine campaigns join through `segment_id`.
 
 ## How this connects to the GTM Engine
 
