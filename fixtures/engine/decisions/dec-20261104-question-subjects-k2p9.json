@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "dec-20261104-question-subjects-k2p9",
+  "owner": "@operator",
+  "type": "ab_test",
+  "channel": "email",
+  "status": "running",
+  "prereg": {
+    "hypothesis": "Question subjects lift positive replies.",
+    "primary_metric": "positive_reply_rate",
+    "secondary_metrics": [],
+    "arms": [
+      {
+        "id": "A",
+        "role": "control"
+      },
+      {
+        "id": "B",
+        "role": "treatment"
+      }
+    ],
+    "min_delivered_per_arm": 500,
+    "min_days": 7,
+    "segment": {
+      "vertical": "fintech"
+    },
+    "pattern_keys": [
+      "subject_line.question"
+    ],
+    "lessons_applied": [],
+    "locked_at": "2026-11-04T17:00:00Z",
+    "prereg_hash": "v2:48c84b4b7f64adb537ba768f3b74aa3e7570c59923305829f051e005c92ce0df"
+  },
+  "started": "2026-11-04"
+}
