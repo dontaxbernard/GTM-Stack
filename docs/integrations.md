@@ -1,7 +1,7 @@
 # Bring your own enrichment
 
 GTM Stack enriches companies with the business's own enrichment accounts, never a shared key. Today this is a
-command-line tool (`make integrations ARGS="..."`, the script is `scripts/connect.py`); the hosted app will put
+command-line tool (`make integrations ARGS="..."`, the command is `src/gtm_stack/cli/connect.py`); the hosted app will put
 the same steps behind a toggle. Run `make setup` once first.
 
 | Provider | What you need | What the test costs | What GTM Stack reads |
@@ -60,8 +60,8 @@ each field. A company with no headcount from any provider counts as not found. I
 daily limit or out of time, the next one is asked; if none could answer, the company is reported as
 "unavailable", not "not found".
 
-The enricher has the shapes Builds 2 and 5 already take (Build 2's enrichment lookup and Build 5's enrichment
-client), and Build 5's time budget is respected: no new paid lookup starts once it is spent. The demo still
+The enricher has the shapes outbound and inbound already take (outbound's enrichment lookup and inbound's enrichment
+client), and inbound's time budget is respected: no new paid lookup starts once it is spent. The demo still
 uses sample enrichment; real runs use it once they are pointed at the business's warehouse.
 
 ## Clay (not live yet)

@@ -16,7 +16,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-# Every word the scorecard's templates can print (dq_checks, dedupe, the demo's audit step and crm_import), and
+# Every word the scorecard's templates can print (quality.checks, dedupe, the demo's audit step and crm_import), and
 # the column names its checks use. A new template word must be added here, in a reviewed PR.
 WORDS = """
     a account accounts all and any applied approved are at audit check checks clean columns completeness count data

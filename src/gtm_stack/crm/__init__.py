@@ -1,0 +1,254 @@
+"""Read a real CRM into the warehouse: one shape for every CRM, read-only by construction.
+
+Each adapter (`hubspot`, `salesforce`) pages through the CRM's list API with `core.client.Client`
+and returns an `Import`: rows for `segments`, `accounts`, `contacts` and `opportunities`, plus a count of every
+record's outcome. The policy declares reads only, so any write is denied (GG3). Contact emails are hashed here,
+before a row exists; the token never leaves the request headers.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from gtm_stack import core as guard
+from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
+from gtm_stack.data import warehouse
+from gtm_stack.data.sample_data import email_hash
+
+TABLES = ("segments", "accounts", "contacts", "opportunities")
+# A backstop only (10M records at HubSpot's 100 a page); a repeating cursor is the real loop guard.
+MAX_PAGES = 100_000
+# Vendor error codes worth a clear message. The reply body is read for its code only and never repeated.
+ERROR_CODES = {
+    "MISSING_SCOPES": "the token is missing a read scope",
+    "REQUEST_LIMIT_EXCEEDED": "the CRM's daily API limit is used up",
+    "INVALID_SESSION_ID": "token expired or invalid",
+    "INVALID_FIELD": "a field is hidden from this user (field-level security)",
+    "INVALID_TYPE": "an object is hidden from this user",
+}
+
+
+class ImportFailed(RuntimeError):
+    """The import stopped. The message names the CRM, object and page, never the token or a record's values."""
+
+
+@dataclass
+class Import:
+    crm: str
+    tables: dict[str, list[dict[str, Any]]] = field(default_factory=lambda: {t: [] for t in TABLES})
+    # "<object>:loaded" or "<object>:skipped:<reason>"; per object, the counts add up to what the CRM returned.
+    counts: Counter[str] = field(default_factory=Counter)
+    # Every loaded id per table, so a record sent twice is counted, not a crash.
+    ids: set[tuple[str, str]] = field(default_factory=set)
+
+    def returned(self, obj: str) -> int:
+        return sum(n for k, n in self.counts.items() if k.split(":", 1)[0] == obj)
+
+
+def read_only_client(
+    system: str, base_url: str, operations: Mapping[str, str], token: str, *, transport: Transport,
+    audit: guard.AuditSink, monitor: Monitor, sleep: Callable[[float], None] = time.sleep,
+) -> Client:
+    """A Client whose policy has reads only, each bound to its URL prefix. There is no approver, so even a write
+    someone declared later would be refused."""
+    if not token.strip():
+        raise ImportFailed(f"{system}: no token given")
+    policy = guard.Policy(reads={system: frozenset(operations)},
+                          targets={f"{system}.{op}": base_url.rstrip("/") + path for op, path in operations.items()})
+    # More patient than Client's default: HubSpot's limit is a rolling 10 s window, often with no Retry-After.
+    return Client(system, base_url, policy, transport=transport, audit=audit, monitor=monitor, sleep=sleep,
+                  attempts=6, backoff=guard.Backoff(base=2.0, max_delay=30.0),
+                  headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})  # fmt: skip
+
+
+def get_json(client: Client, operation: str, path: str, params: Mapping[str, str] | None, where: str) -> Any:
+    """One page. A refused token or a reply that isn't JSON ends the run with a message that names only `where`."""
+    try:
+        resp = client.call(operation, "GET", path, params=params)
+    except CallFailed as err:
+        fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
+        reason = ERROR_CODES.get(error_code(err.body) or "", fallback)
+        raise ImportFailed(f"{where}: {reason}") from None  # from None: the chained error could carry the URL
+    try:
+        return resp.json()
+    except ValueError:
+        raise ImportFailed(f"{where}: reply is not JSON") from None
+
+
+def error_code(body: bytes) -> str | None:
+    """HubSpot's `category` or Salesforce's first `errorCode`, or None."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(data, list) and data:
+        data = data[0]
+    return text(dig(data, "category")) or text(dig(data, "errorCode"))
+
+
+def pages(fetch: Callable[[str | None, int], tuple[list[Any], str | None]], where: str,
+          max_pages: int = MAX_PAGES) -> Iterator[Any]:  # fmt: skip
+    """Records from every page. `fetch(cursor, page)` returns one page's records and the next cursor (None at the
+    end). A cursor seen before, or more than `max_pages` pages, is an error, so a broken cursor can't loop."""
+    cursor: str | None = None
+    seen: set[str] = set()
+    for page in range(1, max_pages + 1):
+        records, cursor = fetch(cursor, page)
+        yield from records
+        if cursor is None:
+            return
+        if cursor in seen:
+            raise ImportFailed(f"{where} page {page}: the next-page cursor repeats")
+        seen.add(cursor)
+    raise ImportFailed(f"{where}: more than {max_pages} pages")
+
+
+def dig(value: Any, *keys: str) -> Any:
+    """`value[k1][k2]...`, or None as soon as a level is missing or not a mapping (CRM replies are untrusted)."""
+    for k in keys:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(k)
+    return value
+
+
+def obj(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def text(value: Any) -> str | None:
+    """A trimmed string, or None for missing or blank."""
+    if value is None or isinstance(value, dict | list):
+        return None
+    out = str(value).strip()
+    return out or None
+
+
+def whole(value: Any) -> int | None:
+    """An integer from a number or numeric string ("12", "12.0", 12.5 -> 12), else None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def domain(value: Any) -> str:
+    """Lower-case host from a domain or website ("https://www.Acme.com/about" -> "acme.com"); "" if none."""
+    raw = text(value)
+    if raw is None:
+        return ""
+    host = urlsplit(raw if "//" in raw else "//" + raw).hostname or ""
+    return host.removeprefix("www.")
+
+
+def timestamp(value: Any) -> str | None:
+    """ISO-8601 UTC text (`2026-11-29T12:00:00Z`) from an ISO timestamp or a bare date; None if unreadable.
+    A timestamp with no zone is taken as UTC, as both CRMs document their API times."""
+    raw = text(value)
+    if raw is None:
+        return None
+    try:
+        ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
+    return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def hashed_email(value: Any) -> str | None:
+    raw = text(value)
+    return email_hash(raw) if raw and "@" in raw else None
+
+
+def segment(imp: Import, industry: Any) -> str | None:
+    """`industry=<value>`, adding the segment row the first time it is seen (accounts.segment_id is a foreign key)."""
+    name = text(industry)
+    if name is None:
+        return None
+    sid = f"industry={name.lower()}"
+    if all(s["segment_id"] != sid for s in imp.tables["segments"]):
+        imp.tables["segments"].append({"segment_id": sid, "name": name, "rules": json.dumps({"industry": name}),
+                                       "version": 1})  # fmt: skip
+    return sid
+
+
+def outcome(closed: Any, won: Any) -> str | None:
+    """"won", "lost" or None (still open). Both CRMs send booleans, HubSpot as "true"/"false" strings."""
+    def yes(v: Any) -> bool:
+        return v is True or str(v).strip().lower() == "true"
+
+    return ("won" if yes(won) else "lost") if yes(closed) or yes(won) else None
+
+
+def _first(imp: Import, table: str, key: str) -> bool:
+    """True the first time a record id is seen; a repeat is counted as `skipped:duplicate_id`."""
+    if (table, key) in imp.ids:
+        imp.counts[f"{table}:skipped:duplicate_id"] += 1
+        return False
+    imp.ids.add((table, key))
+    return True
+
+
+def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any, employees: Any, region: Any,
+                owner: Any) -> None:  # fmt: skip
+    if (key := text(rid)) is None:
+        imp.counts["accounts:skipped:no_id"] += 1
+        return
+    owner_id = text(owner)
+    if not _first(imp, "accounts", key):
+        return
+    imp.tables["accounts"].append({
+        "account_id": f"{imp.crm}:{key}", "domain": domain(website), "name": text(name) or "",
+        "segment_id": segment(imp, industry), "employees": whole(employees), "region": text(region),
+        "owner_id": f"{imp.crm}:owner:{owner_id}" if owner_id else None,
+        "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None,
+    })  # fmt: skip
+    imp.counts["accounts:loaded"] += 1
+
+
+def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any) -> None:
+    """A contact with no usable email is skipped: the warehouse keeps contacts only as an email hash."""
+    key, digest, acc = text(rid), hashed_email(email), text(account)
+    if key is None or digest is None:
+        imp.counts[f"contacts:skipped:{'no_id' if key is None else 'no_email'}"] += 1
+        return
+    if not _first(imp, "contacts", key):
+        return
+    # An unlinked contact keeps an empty account_id, so the referential check counts it instead of it vanishing.
+    imp.tables["contacts"].append({"contact_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
+                                   "role": text(role), "seniority": None, "email_hash": digest})  # fmt: skip
+    imp.counts["contacts:loaded"] += 1
+
+
+def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, created: Any, closed: Any,
+             is_closed: Any, is_won: Any, loss_reason: Any) -> None:  # fmt: skip
+    key, created_at, acc = text(rid), timestamp(created), text(account)
+    if key is None or created_at is None:
+        imp.counts[f"opportunities:skipped:{'no_id' if key is None else 'no_created_at'}"] += 1
+        return
+    if not _first(imp, "opportunities", key):
+        return
+    result = outcome(is_closed, is_won)
+    # Closed deals take the warehouse's "closed" stage, which outbound reads; an open deal keeps the CRM's stage.
+    # closed_at only for closed deals: on an open one, both CRMs' close date is the forecast.
+    imp.tables["opportunities"].append({
+        "opp_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
+        "stage": "closed" if result else (text(stage) or ""),
+        "amount": whole(amount), "created_at": created_at, "closed_at": timestamp(closed) if result else None,
+        "outcome": result, "loss_reason": text(loss_reason) if result == "lost" else None, "first_touch_id": None,
+    })  # fmt: skip
+    imp.counts["opportunities:loaded"] += 1
+
+
+def load(conn: Any, imp: Import) -> dict[str, int]:
+    """Load an import into a migrated warehouse, segments first (accounts point at them), each table all or nothing."""
+    return {t: warehouse.load(conn, t, imp.tables[t]) for t in TABLES}
