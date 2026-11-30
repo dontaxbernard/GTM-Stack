@@ -101,6 +101,10 @@ read declared for POST to exact `/search` paths only, rather than loosening GG4 
 
 ## Known limits
 
+Updated by [07 CRM sync](07-crm-sync.md): incremental and scheduled sync, Salesforce client-credentials sign-in
+with renewal, streaming upserts, and the mapping file (stages, segments, custom and Clay-filled fields) have
+shipped, so the limits below that named them are closed. The rest stand.
+
 - Full pull every run; incremental sync comes next.
 - Salesforce takes a ready access token (`SALESFORCE_ACCESS_TOKEN` + `SALESFORCE_INSTANCE_URL`); the OAuth
   client-credentials flow with refresh comes with the sync PR.

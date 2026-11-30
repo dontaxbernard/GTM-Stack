@@ -3,7 +3,9 @@
 Read-only: the connector's policy has no writes, so nothing in the CRM can change. Settings come from the
 environment, never the command line (a token on the command line ends up in shell history):
   HUBSPOT_TOKEN                                         a HubSpot service key (read scopes only)
-  SALESFORCE_INSTANCE_URL, SALESFORCE_ACCESS_TOKEN      a Salesforce org URL and access token
+  SALESFORCE_INSTANCE_URL                               the Salesforce org URL, and either
+  SALESFORCE_CLIENT_ID, SALESFORCE_CLIENT_SECRET        a connected app's client-credentials pair, or
+  SALESFORCE_ACCESS_TOKEN                               a ready access token (expires within hours)
 Writes `out/crm/<crm>/warehouse.db` and the scorecard (`scorecard.md`, `.json`, `.html`). The out folder is
 gitignored: it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
 findings, shown on the scorecard, not a failed run.
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,7 +24,8 @@ from typing import Any
 from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
-from gtm_stack.crm import hubspot, salesforce
+from gtm_stack.crm import hubspot, salesforce, sync
+from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe
@@ -35,6 +39,7 @@ CRM_FIELDS = ("domain", "name", "segment_id", "region", "employees", "owner_id")
 ACCOUNT_SCHEMA: dq.Schema = {
     "account_id": str, "domain": str, "name": str, "segment_id": (str, type(None)), "employees": (int, type(None)),
     "region": (str, type(None)), "owner_id": (str, type(None)), "source_ids": str, "merged_into": (str, type(None)),
+    "deleted_in_crm_at": (str, type(None)),
 }  # fmt: skip
 OBJECTS = ("accounts", "contacts", "opportunities")
 
@@ -56,12 +61,25 @@ def suite(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dq.SuiteReport:
 
 
 def pull(
-    name: str, env: Mapping[str, str], transport: Transport, audit: guard.AuditSink, monitor: Monitor
+    name: str, env: Mapping[str, str], transport: Transport, audit: guard.AuditSink, monitor: Monitor, *,
+    mapping: fieldmap.Mapping_ | None = None, since: Mapping[str, str] | None = None,
+    sink: Callable[[crm.Import], None] | None = None, sleep: Callable[[float], None] = time.sleep,
 ) -> crm.Import:
+    """Read one CRM with the settings in `env`. Salesforce signs in with the client-credentials flow when a client
+    id and secret are set (and again if the token expires mid-run), else uses a ready access token."""
     if name == "hubspot":
-        return hubspot.pull(env.get("HUBSPOT_TOKEN", ""), transport=transport, audit=audit, monitor=monitor)
-    return salesforce.pull(env.get("SALESFORCE_INSTANCE_URL", ""), env.get("SALESFORCE_ACCESS_TOKEN", ""),
-                           transport=transport, audit=audit, monitor=monitor)  # fmt: skip
+        return hubspot.pull(env.get("HUBSPOT_TOKEN", ""), transport=transport, audit=audit, monitor=monitor,
+                            mapping=mapping, since=since, sink=sink, sleep=sleep)  # fmt: skip
+    url = env.get("SALESFORCE_INSTANCE_URL", "")
+
+    def sign_in() -> str:
+        return salesforce.sign_in(url, env.get("SALESFORCE_CLIENT_ID", ""), env.get("SALESFORCE_CLIENT_SECRET", ""),
+                                  transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
+
+    renew = sign_in if env.get("SALESFORCE_CLIENT_ID") or env.get("SALESFORCE_CLIENT_SECRET") else None
+    token = renew() if renew is not None else env.get("SALESFORCE_ACCESS_TOKEN", "")
+    return salesforce.pull(url, token, transport=transport, audit=audit, monitor=monitor, mapping=mapping,
+                           since=since, renew=renew, sink=sink, sleep=sleep)  # fmt: skip
 
 
 def counts_table(imp: crm.Import) -> str:
@@ -77,23 +95,28 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     args = ap.parse_args(argv)
     out = args.out / "crm" / args.crm
+    out.mkdir(parents=True, exist_ok=True)
+    db = out / "warehouse.db"
     audit, monitor = guard.ListAudit(), Monitor()
     try:
-        imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
-    except crm.ImportFailed as err:
+        with sync.lock(out / "sync.lock"):
+            if sync.has_history(db, args.crm):
+                say(f"crm-import: FAILED: {db.name} is kept by crm-sync (its run history and approved merges); "
+                    "use crm-sync --mode full, or another --out")  # fmt: skip
+                return 1
+            imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
+            db.unlink(missing_ok=True)
+            conn = warehouse.connect(db)
+            warehouse.migrate(conn)
+            crm.load(conn, imp)
+            tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
+            conn.close()
+    except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         return 1
     except Exception as err:
         say(f"crm-import: FAILED: unexpected {type(err).__name__} while reading {args.crm}")
         return 1
-    out.mkdir(parents=True, exist_ok=True)
-    db = out / "warehouse.db"
-    db.unlink(missing_ok=True)
-    conn = warehouse.connect(db)
-    warehouse.migrate(conn)
-    crm.load(conn, imp)
-    tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
-    conn.close()
     report = suite(tables)
     met = sum(r.passed for r in report.results)
     card = f"CRM import: {met} of {len(report.results)} checks meet target\n\n{counts_table(imp)}\n" \

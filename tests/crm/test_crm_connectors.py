@@ -105,7 +105,8 @@ def test_hubspot_pulls_every_page_and_maps_each_record_to_one_counted_outcome() 
     a1, a2, a3 = imp.tables["accounts"]
     assert a1 == {"account_id": "hubspot:1", "domain": "birch1.test", "name": "Birch Labs 1",
                   "segment_id": "industry=computer_software", "employees": 120, "region": "United States",
-                  "owner_id": "hubspot:owner:77", "source_ids": '{"crm": "hubspot:1"}', "merged_into": None}  # fmt: skip
+                  "owner_id": "hubspot:owner:77", "source_ids": '{"crm": "hubspot:1"}', "merged_into": None,
+                  "deleted_in_crm_at": None}  # fmt: skip
     assert a2["domain"] == "birch2.test"
     assert (a3["segment_id"], a3["employees"], a3["owner_id"]) == (None, None, None)
     assert imp.tables["segments"] == [{"segment_id": "industry=computer_software", "name": "COMPUTER_SOFTWARE",
@@ -149,7 +150,7 @@ def test_hubspot_rides_out_a_rate_limit_window() -> None:
     (reply(403, [{"errorCode": "REQUEST_LIMIT_EXCEEDED", "message": "TotalRequests Limit exceeded."}]),
      "hubspot companies page 1: the CRM's daily API limit is used up"),
     (reply(400, [{"errorCode": "INVALID_FIELD", "message": "No such column 'Secret__c'"}]),
-     "hubspot companies page 1: a field is hidden from this user (field-level security)"),
+     "hubspot companies page 1: a field is misspelled or hidden from this user (field-level security)"),
     (reply(400, b"[]"), "hubspot companies page 1: HTTP 400"),
     (reply(400, b"oops"), "hubspot companies page 1: HTTP 400"),
     (reply(404, {}), "hubspot companies page 1: HTTP 404"),
@@ -187,7 +188,7 @@ def test_odd_record_shapes_are_kept_or_skipped_never_crash() -> None:
     imp, _, _ = pull_hs(Fake(route))
     assert imp.tables["accounts"][0] | {"source_ids": ""} == {
         "account_id": "hubspot:5", "domain": "", "name": "", "segment_id": None, "employees": None, "region": None,
-        "owner_id": None, "source_ids": "", "merged_into": None}  # fmt: skip
+        "owner_id": None, "source_ids": "", "merged_into": None, "deleted_in_crm_at": None}  # fmt: skip
     assert [k["account_id"] for k in imp.tables["contacts"]] == ["", "", ""]
     assert imp.counts["opportunities:skipped:no_id"] == 1
 
@@ -374,7 +375,9 @@ def test_import_cli_fails_with_a_clear_message_and_writes_nothing(tmp_path: Path
     said: list[str] = []
     assert crm_import.main(["--crm", "hubspot", "--out", str(tmp_path)], env={}, transport=hubspot_crm(),
                            say=said.append) == 1  # fmt: skip
-    assert said == ["crm-import: FAILED: hubspot: no token given"] and not (tmp_path / "crm").exists()
+    out = tmp_path / "crm" / "hubspot"
+    assert said == ["crm-import: FAILED: hubspot: no token given"]
+    assert sorted(p.name for p in out.iterdir()) == ["sync.lock"]  # no warehouse, no scorecard
 
 
 def test_a_clean_crm_passes_every_check() -> None:
@@ -397,9 +400,11 @@ def test_a_record_sent_twice_is_counted_once_and_ids_are_per_object() -> None:
                                 for k in ("loaded", "skipped:duplicate_id")}  # fmt: skip
 
 
-def test_salesforce_works_on_force_com_and_sandbox_hosts() -> None:
-    for url in ("https://acme--uat.sandbox.my.salesforce.com", "https://acme.lightning.force.com"):
-        assert pull_sf(sf_crm(SF_PAGES), url).counts["accounts:loaded"] == 2
+def test_salesforce_works_on_sandbox_hosts_and_refuses_other_salesforce_hosts() -> None:
+    assert pull_sf(sf_crm(SF_PAGES), "https://acme--uat.sandbox.my.salesforce.com").counts["accounts:loaded"] == 2
+    for url in ("https://acme.lightning.force.com", "https://someone.my.site.com", "https://login.salesforce.com"):
+        with pytest.raises(crm.ImportFailed, match="instance URL must be"):
+            pull_sf(sf_crm(SF_PAGES), url)
 
 
 def test_import_cli_never_prints_record_text_on_an_unexpected_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

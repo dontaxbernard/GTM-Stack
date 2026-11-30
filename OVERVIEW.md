@@ -56,8 +56,8 @@ live system: every merge, CRM sync and CRM assignment is refused until a person 
 
 | Connector | Reads | Writes |
 | --- | --- | --- |
-| HubSpot (CRM v3 API, service key) | companies, contacts, deals | none |
-| Salesforce (REST query API) | Account, Contact, Opportunity | none |
+| HubSpot (CRM v3 objects and search, v4 associations; service key) | companies, contacts, deals, their company links | none |
+| Salesforce (REST query API; client-credentials sign-in) | Account, Contact, Opportunity | none |
 
 ## Quality gates
 
@@ -84,8 +84,8 @@ each gate above is a named step. Locally: `make setup ENGINE_SRC=../gtm-platform
   once it passes the golden set ([docs/llm.md](docs/llm.md)). Outbound email can go through the business's own
   Gmail, Outlook, SendGrid or Mailgun, preview-only by default ([docs/email.md](docs/email.md)). Billing is
   still a mock, and the demo uses mock enrichment and sends no email.
-- Builds 2 to 5 run on the sample warehouse; pointing them at the imported CRM warehouse comes with the
-  sync release, along with incremental scheduled syncs and Salesforce token refresh.
+- Builds 2 to 5 run on the sample warehouse; pointing them at the synced CRM warehouse is next. The scheduled
+  sync itself (incremental, daily full run with deletes, Salesforce sign-in renewal, field mapping) has shipped.
 - Build 4's demo model is a deterministic stand-in: its pass rate measures retrieval and prompt settings, not how a
   real model writes. A business's own model is measured by `evaluate` on the same golden set.
 - Build 5's latencies are simulated from fixed mock timings.
