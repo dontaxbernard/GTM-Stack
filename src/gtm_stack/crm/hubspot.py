@@ -1,4 +1,9 @@
-"""HubSpot, read-only: companies, contacts and deals from the CRM v3 objects API, 100 a page.
+"""HubSpot, read-only: companies, contacts and deals.
+
+A full pull pages through the CRM v3 list API, 100 a page. An incremental pull (`since`) asks the search API for
+records modified since then, oldest first, 200 a page; search returns no associations, so each page's companies
+are read from the v4 associations API. Search and the associations read are POSTs that change nothing: the policy
+declares exactly those paths as reads taken as POST, and nothing else.
 
 Auth is a service key (or a legacy private-app token) with the `crm.objects.companies.read`,
 `crm.objects.contacts.read` and `crm.objects.deals.read` scopes (sent as `Authorization: Bearer`).
@@ -7,71 +12,162 @@ Auth is a service key (or a legacy private-app token) with the `crm.objects.comp
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.core.client import Client, Monitor, Transport
+from gtm_stack.crm import mapping as fieldmap
 
 BASE_URL = "https://api.hubapi.com"
-OBJECTS = {  # operation -> (path, properties)
-    "list_companies": ("/crm/v3/objects/companies",
-                       "name,domain,industry,numberofemployees,country,hubspot_owner_id"),
-    "list_contacts": ("/crm/v3/objects/contacts", "email,jobtitle,associatedcompanyid"),
-    "list_deals": ("/crm/v3/objects/deals",
-                   "dealstage,amount,createdate,closedate,hs_is_closed,hs_is_closed_won,closed_lost_reason"),
-}  # fmt: skip
+OBJECTS = ("companies", "contacts", "deals")
+TABLE = {"companies": "accounts", "contacts": "contacts", "deals": "opportunities"}
+MODIFIED = {"companies": "hs_lastmodifieddate", "contacts": "lastmodifieddate", "deals": "hs_lastmodifieddate"}
+# Read whatever the mapping says; these too, because the row needs them whatever the mapping.
+FIXED = {"companies": ["hs_lastmodifieddate"], "contacts": ["associatedcompanyid", "lastmodifieddate"],
+         "deals": ["createdate", "closedate", "hs_is_closed", "hs_is_closed_won", "hs_lastmodifieddate"]}  # fmt: skip
+PRIMARY = {"contacts": 1, "deals": 5}  # HubSpot's association type id for a record's primary company
+SEARCH_LIMIT = 200
+SEARCH_CAP = 10_000  # search can't page past this many results; the window restarts from the last time read
+OPERATIONS = {
+    **{f"list_{o}": f"/crm/v3/objects/{o}" for o in OBJECTS},
+    **{f"search_{o}": f"/crm/v3/objects/{o}/search" for o in OBJECTS},
+    **{f"links_{o}": f"/crm/v4/associations/{o}/companies/batch/read" for o in ("contacts", "deals")},
+}
+POST_READS = frozenset(op for op in OPERATIONS if not op.startswith("list_"))
 
 
 def _company(record: Mapping[str, Any], primary: str) -> str | None:
-    """The primary associated company (association type `primary`), else the lowest company id, else None.
-    HubSpot can list one company twice (primary and unlabeled) in no documented order, so "first" is not used."""
+    """From a list reply: the primary associated company (association type `primary`), else the lowest company id,
+    else None. HubSpot can list one company twice (primary and unlabeled) in no documented order."""
     links = crm.dig(record, "associations", "companies", "results")
     links = [x for x in links if crm.text(crm.dig(x, "id"))] if isinstance(links, list) else []
     best = [x for x in links if crm.dig(x, "type") == primary] or links
-    ids = sorted({str(crm.dig(x, "id")).strip() for x in best}, key=lambda i: (len(i), i))  # numeric order
-    return ids[0] if ids else None
+    return _lowest(str(crm.dig(x, "id")) for x in best)
 
 
-def _list(client: Client, operation: str, max_pages: int) -> list[Mapping[str, Any]]:
-    path, properties = OBJECTS[operation]
-    obj = operation.removeprefix("list_")
-    params = {"limit": "100", "properties": properties, "archived": "false"}
+def _lowest(ids: Any) -> str | None:
+    found = sorted({i.strip() for i in ids if i and i.strip()}, key=lambda i: (len(i), i))  # numeric order
+    return found[0] if found else None
+
+
+def _ms(value: Any) -> int | None:
+    """Epoch milliseconds from an ISO-8601 time (search filters take milliseconds)."""
+    ts = crm.timestamp(value)
+    if ts is None:
+        return None
+    return int(datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()) * 1000
+
+
+def _list(client: Client, obj: str, properties: list[str], max_pages: int) -> Iterator[dict[str, Any]]:
+    params = {"limit": "100", "properties": ",".join(properties), "archived": "false"}
     if obj != "companies":
         params["associations"] = "companies"
 
     def fetch(cursor: str | None, page: int) -> tuple[list[Any], str | None]:
         where = f"hubspot {obj} page {page}"
-        body = crm.get_json(client, operation, path, params | ({"after": cursor} if cursor else {}), where)
-        results = body.get("results") if isinstance(body, dict) else None
-        if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
-            raise crm.ImportFailed(f"{where}: reply has no results list")
+        body = crm.get_json(client, f"list_{obj}", OPERATIONS[f"list_{obj}"],
+                            params | ({"after": cursor} if cursor else {}), where)  # fmt: skip
+        results = _results(body, where)
+        for r in results:
+            if obj != "companies":
+                r["_company"] = _company(r, "contact_to_company" if obj == "contacts" else "deal_to_company")
         return results, crm.text(crm.dig(body, "paging", "next", "after"))
 
-    return list(crm.pages(fetch, f"hubspot {obj}", max_pages))
+    return crm.pages(fetch, f"hubspot {obj}", max_pages)
+
+
+def _search(client: Client, obj: str, properties: list[str], since: str, max_pages: int) -> Iterator[dict[str, Any]]:
+    """Records modified at or after `since`, oldest first. Search stops at 10,000 results, so when a window is
+    full the next one starts from the last modified time read (GTE: records at that exact time are read twice and
+    the repeat is counted as `duplicate_id`)."""
+    prop = MODIFIED[obj]
+    start = _ms(since)
+    if start is None:
+        raise crm.ImportFailed(f"hubspot {obj}: the sync start time is unreadable")
+
+    def fetch(cursor: str | None, page: int) -> tuple[list[Any], str | None]:
+        where = f"hubspot {obj} page {page}"
+        window, _, after = (cursor or f"{start}:").partition(":")
+        body = {"filterGroups": [{"filters": [{"propertyName": prop, "operator": "GTE", "value": window}]}],
+                "sorts": [{"propertyName": prop, "direction": "ASCENDING"}], "properties": properties,
+                "limit": SEARCH_LIMIT} | ({"after": after} if after else {})  # fmt: skip
+        reply = crm.get_json(client, f"search_{obj}", OPERATIONS[f"search_{obj}"], None, where, body=body)
+        results = _results(reply, where)
+        if obj != "companies":
+            _link(client, obj, results, where)
+        nxt = crm.text(crm.dig(reply, "paging", "next", "after"))
+        if nxt is None:
+            return results, None
+        if (crm.whole(nxt) or 0) + SEARCH_LIMIT <= SEARCH_CAP:
+            return results, f"{window}:{nxt}"
+        last = _ms(crm.obj(results[-1].get("properties")).get(prop)) if results else None
+        if last is None or last <= int(window):
+            raise crm.ImportFailed(f"{where}: more than {SEARCH_CAP} {obj} changed at the same moment; "
+                                   "run a full sync")  # fmt: skip
+        return results, f"{last}:"
+
+    return crm.pages(fetch, f"hubspot {obj}", max_pages)
+
+
+def _link(client: Client, obj: str, results: list[dict[str, Any]], where: str) -> None:
+    """Set `_company` on each search result from the v4 associations API: the primary company, else the lowest id.
+    A contact whose own `associatedcompanyid` is set needs no lookup."""
+    own = "associatedcompanyid" if obj == "contacts" else ""
+    need = [str(r.get("id")) for r in results
+            if crm.text(r.get("id")) and not (own and crm.text(crm.dig(r, "properties", own)))]
+    links: dict[str, str | None] = {}
+    if need:
+        reply = crm.get_json(client, f"links_{obj}", OPERATIONS[f"links_{obj}"], None, f"{where} companies",
+                             body={"inputs": [{"id": i} for i in need]})  # fmt: skip
+        for item in reply.get("results", []) if isinstance(reply, dict) else []:
+            to = [t for t in crm.dig(item, "to") or [] if isinstance(t, dict)] if isinstance(item, dict) else []
+            primary = [t for t in to if any(isinstance(a, dict) and (a.get("typeId") == PRIMARY[obj]
+                                                                    or a.get("label") == "Primary")
+                                            for a in t.get("associationTypes") or [])]  # fmt: skip
+            links[str(crm.dig(item, "from", "id"))] = _lowest(str(t.get("toObjectId")) for t in primary or to)
+    for r in results:
+        r["_company"] = links.get(str(r.get("id")))
+
+
+def _results(body: Any, where: str) -> list[dict[str, Any]]:
+    results = body.get("results") if isinstance(body, dict) else None
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        raise crm.ImportFailed(f"{where}: reply has no results list")
+    return results
 
 
 def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: Monitor, base_url: str = BASE_URL,
-         sleep: Callable[[float], None] = time.sleep, max_pages: int = crm.MAX_PAGES) -> crm.Import:  # fmt: skip
-    ops = {op: path for op, (path, _) in OBJECTS.items()}
-    client = crm.read_only_client("hubspot", base_url, ops, token, transport=transport, audit=audit, monitor=monitor,
-                                  sleep=sleep)  # fmt: skip
-    imp = crm.Import("hubspot")
-    for r in _list(client, "list_companies", max_pages):
-        p = crm.obj(r.get("properties"))
-        crm.add_account(imp, r.get("id"), name=p.get("name"), website=p.get("domain"), industry=p.get("industry"),
-                        employees=p.get("numberofemployees"), region=p.get("country"),
-                        owner=p.get("hubspot_owner_id"))  # fmt: skip
-    for r in _list(client, "list_contacts", max_pages):
-        p = crm.obj(r.get("properties"))
-        # A contact's primary company is its own property; the association list is the fallback.
-        account = crm.text(p.get("associatedcompanyid")) or _company(r, "contact_to_company")
-        crm.add_contact(imp, r.get("id"), account=account, email=p.get("email"), role=p.get("jobtitle"))
-    for r in _list(client, "list_deals", max_pages):
-        p = crm.obj(r.get("properties"))
-        crm.add_deal(imp, r.get("id"), account=_company(r, "deal_to_company"), stage=p.get("dealstage"),
-                     amount=p.get("amount"), created=p.get("createdate"), closed=p.get("closedate"),
-                     is_closed=p.get("hs_is_closed"), is_won=p.get("hs_is_closed_won"),
-                     loss_reason=p.get("closed_lost_reason"))  # fmt: skip
+         sleep: Callable[[float], None] = time.sleep, max_pages: int = crm.MAX_PAGES,
+         mapping: fieldmap.Mapping_ | None = None, since: Mapping[str, str] | None = None,
+         sink: Callable[[crm.Import], None] | None = None, flush_every: int = 5_000) -> crm.Import:  # fmt: skip
+    """Every record (`since` None), or those modified since each table's time in `since` (an incremental sync;
+    a table missing from `since` is read whole)."""
+    client = crm.read_only_client("hubspot", base_url, OPERATIONS, token, transport=transport, audit=audit,
+                                  monitor=monitor, sleep=sleep, post_reads=POST_READS)  # fmt: skip
+    imp = crm.Import("hubspot", mapping, sink, flush_every)
+    m = imp.fields
+    for obj in OBJECTS:
+        props = m.properties(TABLE[obj]) + [p for p in FIXED[obj] if p not in m.properties(TABLE[obj])]
+        start = (since or {}).get(TABLE[obj])
+        records = _list(client, obj, props, max_pages) if start is None else _search(client, obj, props, start,
+                                                                                         max_pages)  # fmt: skip
+        for r in records:
+            p = crm.obj(r.get("properties"))
+            imp.saw(TABLE[obj], p.get(MODIFIED[obj]))
+            if obj == "companies":
+                crm.add_account(imp, r.get("id"), name=m.pick(p, "name"), website=m.pick(p, "domain"),
+                                industry=m.pick(p, "industry"), employees=m.pick(p, "employees"),
+                                region=m.pick(p, "region"), owner=m.pick(p, "owner"))  # fmt: skip
+            elif obj == "contacts":
+                # A contact's primary company is its own property; the association is the fallback.
+                crm.add_contact(imp, r.get("id"), account=crm.text(p.get("associatedcompanyid")) or r.get("_company"),
+                                email=m.pick(p, "email"), role=m.pick(p, "role"))  # fmt: skip
+            else:
+                crm.add_deal(imp, r.get("id"), account=r.get("_company"), stage=m.pick(p, "stage"),
+                             amount=m.pick(p, "amount"), created=p.get("createdate"), closed=p.get("closedate"),
+                             is_closed=p.get("hs_is_closed"), is_won=p.get("hs_is_closed_won"),
+                             loss_reason=m.pick(p, "loss_reason"))  # fmt: skip
     return imp

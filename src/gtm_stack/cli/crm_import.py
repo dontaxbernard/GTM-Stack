@@ -3,7 +3,9 @@
 Read-only: the connector's policy has no writes, so nothing in the CRM can change. Settings come from the
 environment, never the command line (a token on the command line ends up in shell history):
   HUBSPOT_TOKEN                                         a HubSpot service key (read scopes only)
-  SALESFORCE_INSTANCE_URL, SALESFORCE_ACCESS_TOKEN      a Salesforce org URL and access token
+  SALESFORCE_INSTANCE_URL                               the Salesforce org URL, and either
+  SALESFORCE_CLIENT_ID, SALESFORCE_CLIENT_SECRET        a connected app's client-credentials pair, or
+  SALESFORCE_ACCESS_TOKEN                               a ready access token (expires within hours)
 Writes `out/crm/<crm>/warehouse.db` and the scorecard (`scorecard.md`, `.json`, `.html`). The out folder is
 gitignored: it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
 findings, shown on the scorecard, not a failed run.
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -22,6 +25,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import hubspot, salesforce
+from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe
@@ -56,12 +60,25 @@ def suite(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dq.SuiteReport:
 
 
 def pull(
-    name: str, env: Mapping[str, str], transport: Transport, audit: guard.AuditSink, monitor: Monitor
+    name: str, env: Mapping[str, str], transport: Transport, audit: guard.AuditSink, monitor: Monitor, *,
+    mapping: fieldmap.Mapping_ | None = None, since: Mapping[str, str] | None = None,
+    sink: Callable[[crm.Import], None] | None = None, sleep: Callable[[float], None] = time.sleep,
 ) -> crm.Import:
+    """Read one CRM with the settings in `env`. Salesforce signs in with the client-credentials flow when a client
+    id and secret are set (and again if the token expires mid-run), else uses a ready access token."""
     if name == "hubspot":
-        return hubspot.pull(env.get("HUBSPOT_TOKEN", ""), transport=transport, audit=audit, monitor=monitor)
-    return salesforce.pull(env.get("SALESFORCE_INSTANCE_URL", ""), env.get("SALESFORCE_ACCESS_TOKEN", ""),
-                           transport=transport, audit=audit, monitor=monitor)  # fmt: skip
+        return hubspot.pull(env.get("HUBSPOT_TOKEN", ""), transport=transport, audit=audit, monitor=monitor,
+                            mapping=mapping, since=since, sink=sink, sleep=sleep)  # fmt: skip
+    url = env.get("SALESFORCE_INSTANCE_URL", "")
+
+    def sign_in() -> str:
+        return salesforce.sign_in(url, env.get("SALESFORCE_CLIENT_ID", ""), env.get("SALESFORCE_CLIENT_SECRET", ""),
+                                  transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
+
+    renew = sign_in if env.get("SALESFORCE_CLIENT_ID") or env.get("SALESFORCE_CLIENT_SECRET") else None
+    token = renew() if renew is not None else env.get("SALESFORCE_ACCESS_TOKEN", "")
+    return salesforce.pull(url, token, transport=transport, audit=audit, monitor=monitor, mapping=mapping,
+                           since=since, renew=renew, sink=sink, sleep=sleep)  # fmt: skip
 
 
 def counts_table(imp: crm.Import) -> str:

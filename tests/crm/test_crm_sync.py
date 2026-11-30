@@ -1,0 +1,572 @@
+"""Scheduled sync, incremental reads, Salesforce sign-in and the field mapping, against fake CRMs that answer in each
+API's real shape. No network, no keys. Every company, person and address here is made up."""
+
+import json
+import sqlite3
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from gtm_stack import core as g
+from gtm_stack import crm
+from gtm_stack.cli import crm_import, crm_sync
+from gtm_stack.core import client as c
+from gtm_stack.crm import hubspot, salesforce, sync
+from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.data import warehouse
+
+TOKEN = "test-access-value"  # made up, so tests can prove it never leaks
+SECRET = "test-client-secret"
+SF = "https://acme-dev.my.salesforce.com"
+T0 = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+
+def reply(status: int, body: Any) -> c.Response:
+    return c.Response(status, {}, body if isinstance(body, bytes) else json.dumps(body).encode())
+
+
+class Fake:
+    """A Transport: `route(method, path, query, body)` answers each request; every request is kept."""
+
+    def __init__(self, route: Callable[[str, str, dict[str, str], Any], c.Response]) -> None:
+        self.route = route
+        self.sent: list[c.Request] = []
+
+    def send(self, request: c.Request, timeout: float) -> c.Response:
+        self.sent.append(request)
+        parts = urlsplit(request.url)
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        body = json.loads(request.body) if request.body and request.body.startswith(b"{") else request.body
+        return self.route(request.method, parts.path, query, body)
+
+
+def page(results: list[Any], after: str | None = None) -> c.Response:
+    return reply(200, {"results": results} | ({"paging": {"next": {"after": after}}} if after else {}))
+
+
+def rec(i: str, **props: Any) -> dict[str, Any]:
+    return {"id": i, "properties": props}
+
+
+def links(*items: tuple[str, list[tuple[int, int]]]) -> c.Response:
+    """A v4 batch associations reply: (from id, [(company id, association type id), ...])."""
+    return reply(200, {"status": "COMPLETE", "results": [
+        {"from": {"id": f}, "to": [{"toObjectId": to, "associationTypes": [{"category": "HUBSPOT_DEFINED",
+                                                                            "typeId": t, "label": None}]}
+                                   for to, t in tos]} for f, tos in items]})  # fmt: skip
+
+
+def hubspot_full(companies: list[dict[str, Any]], contacts: list[dict[str, Any]] | None = None,
+                 deals: list[dict[str, Any]] | None = None) -> Fake:  # fmt: skip
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        assert method == "GET"
+        obj = path.rsplit("/", 1)[1]
+        return page({"companies": companies, "contacts": contacts or [], "deals": deals or []}[obj])
+
+    return Fake(route)
+
+
+def pull_hs(fake: Fake, **kw: Any) -> crm.Import:
+    return hubspot.pull(TOKEN, transport=fake, audit=g.ListAudit(), monitor=c.Monitor(), sleep=lambda _: None, **kw)
+
+
+# --- HubSpot incremental -----------------------------------------------------------------------------------------
+
+
+def test_hubspot_incremental_searches_changes_oldest_first_and_reads_companies_from_the_associations_api() -> None:
+    since = {"accounts": "2026-11-30T10:00:00Z", "contacts": "2026-11-30T10:00:00Z",
+             "opportunities": "2026-11-30T10:00:00Z"}  # fmt: skip
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        assert method == "POST"
+        if path == "/crm/v3/objects/companies/search":
+            return page([rec("1", name="Birch Labs", industry="", clay_industry="Software",
+                             hs_lastmodifieddate="2026-11-30T11:00:00.000Z")])
+        if path == "/crm/v3/objects/contacts/search":
+            return page([rec("11", email="ana@birch.test", associatedcompanyid="1", lastmodifieddate="2026-11-30T11:05:00Z"),
+                         rec("12", email="kit@birch.test", lastmodifieddate="2026-11-30T11:06:00Z")])  # fmt: skip
+        if path == "/crm/v4/associations/contacts/companies/batch/read":
+            assert body == {"inputs": [{"id": "12"}]}  # 11 names its own company: no lookup
+            return links(("12", [(3, 279), (2, 1)]))
+        if path == "/crm/v3/objects/deals/search":
+            return page([rec("21", dealstage="appointmentscheduled", createdate="2026-11-01T00:00:00Z",
+                             hs_lastmodifieddate="2026-11-30T11:30:00Z"),
+                         rec("22", dealstage="x", createdate="2026-11-01T00:00:00Z")])
+        assert path == "/crm/v4/associations/deals/companies/batch/read"
+        return links(("21", [(9, 341), (4, 5), (2, 341)]), ("22", [(9, 341), (3, 341)]))
+
+    m = fieldmap.parse({"hubspot": {"fields": {"industry": ["industry", "clay_industry"]},
+                                    "stages": {"appointmentscheduled": "Discovery"},
+                                    "segments": {"Software": "saas"}}}, "hubspot")  # fmt: skip
+    fake = Fake(route)
+    audit = g.ListAudit()
+    imp = hubspot.pull(TOKEN, transport=fake, audit=audit, monitor=c.Monitor(), mapping=m, since=since)
+    first = json.loads(fake.sent[0].body or b"")
+    assert first["filterGroups"] == [{"filters": [{"propertyName": "hs_lastmodifieddate", "operator": "GTE",
+                                                   "value": "1796032800000"}]}]  # fmt: skip
+    assert first["sorts"] == [{"propertyName": "hs_lastmodifieddate", "direction": "ASCENDING"}]
+    assert first["limit"] == 200 and "after" not in first and "clay_industry" in first["properties"]
+    assert imp.tables["accounts"][0]["segment_id"] == "vertical=saas"  # the Clay-filled field, mapped
+    assert imp.tables["segments"] == [{"segment_id": "vertical=saas", "name": "saas",
+                                       "rules": '{"vertical": "saas"}', "version": 1}]  # fmt: skip
+    assert [k["account_id"] for k in imp.tables["contacts"]] == ["hubspot:1", "hubspot:2"]  # 2 is primary (type 1)
+    d1, d2 = imp.tables["opportunities"]
+    assert (d1["account_id"], d1["stage"]) == ("hubspot:4", "Discovery")  # primary (type 5) beats lower ids
+    assert d2["account_id"] == "hubspot:3"  # no primary: the lowest id
+    assert imp.newest == {"accounts": "2026-11-30T11:00:00Z", "contacts": "2026-11-30T11:06:00Z",
+                          "opportunities": "2026-11-30T11:30:00Z"}  # fmt: skip
+    assert {r["rule_id"] for r in audit.records} == {"GG8"}  # declared searches taken as POST, nothing else
+
+
+def test_hubspot_search_restarts_its_window_before_the_10000_result_cap() -> None:
+    bodies: list[Any] = []
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        if not path.endswith("companies/search"):
+            return page([])
+        bodies.append(body)
+        if len(bodies) == 1:
+            return page([rec("1", hs_lastmodifieddate="2026-11-30T10:30:00Z")], after="9900")
+        return page([rec("2", hs_lastmodifieddate="2026-11-30T10:40:00Z")])
+
+    imp = pull_hs(Fake(route), since={"accounts": "2026-11-30T10:00:00Z"})
+    assert imp.counts["accounts:loaded"] == 2
+    assert bodies[1]["filterGroups"][0]["filters"][0]["value"] == "1796034600000" and "after" not in bodies[1]
+
+
+def test_hubspot_search_pages_with_the_cursor_inside_a_window() -> None:
+    afters: list[Any] = []
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        if not path.endswith("companies/search"):
+            return page([])
+        afters.append(body.get("after"))
+        return page([rec(str(len(afters)))], after="200") if len(afters) == 1 else page([rec("9")])
+
+    pull_hs(Fake(route), since={"accounts": "2026-11-30T10:00:00Z"})
+    assert afters == [None, "200"]
+
+
+@pytest.mark.parametrize("results", [[], [rec("1", hs_lastmodifieddate="2026-11-30T10:00:00Z")]])
+def test_hubspot_search_fails_when_a_full_window_never_moves_forward(results: list[Any]) -> None:
+    fake = Fake(lambda m, p, q, b: page(results, after="9900"))
+    with pytest.raises(crm.ImportFailed, match="more than 10000 companies changed at the same moment; run a full"):
+        pull_hs(fake, since={"accounts": "2026-11-30T10:00:00Z"})
+
+
+def test_hubspot_incremental_rejects_an_unreadable_start_and_tolerates_odd_association_replies() -> None:
+    with pytest.raises(crm.ImportFailed, match="the sync start time is unreadable"):
+        pull_hs(Fake(lambda m, p, q, b: page([])), since={"accounts": "last tuesday"})
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        if path.endswith("deals/search"):
+            return page([rec("21", createdate="2026-11-01"), rec("22", createdate="2026-11-01"), {"properties": {}}])
+        if "associations" in path:
+            return reply(200, {"results": ["junk", {"from": {"id": "21"}, "to": "junk"},
+                                           {"from": {"id": "22"}, "to": [{"toObjectId": 5}]}]})  # fmt: skip
+        return page([])
+
+    imp = pull_hs(Fake(route), since={"opportunities": "2026-11-30T10:00:00Z", "accounts": "2026-11-30T10:00:00Z",
+                                      "contacts": "2026-11-30T10:00:00Z"})  # fmt: skip
+    assert [d["account_id"] for d in imp.tables["opportunities"]] == ["", "hubspot:5"]
+    imp = pull_hs(Fake(lambda m, p, q, b: reply(200, ["x"]) if "associations" in p else route(m, p, q, b)),
+                  since={"opportunities": "2026-11-30T10:00:00Z"})  # fmt: skip
+    assert [d["account_id"] for d in imp.tables["opportunities"]] == ["", ""]
+
+
+def test_hubspot_searches_are_the_only_reads_allowed_as_post() -> None:
+    cl = crm.read_only_client("hubspot", hubspot.BASE_URL, hubspot.OPERATIONS, TOKEN,
+                              transport=Fake(lambda m, p, q, b: page([])), audit=g.ListAudit(), monitor=c.Monitor(),
+                              post_reads=hubspot.POST_READS)  # fmt: skip
+    with pytest.raises(g.GuardRefused) as err:
+        cl.call("list_companies", "POST", "/crm/v3/objects/companies", body={})
+    assert err.value.result.rule_id == "GG4"
+    with pytest.raises(g.GuardRefused) as err:  # a search op aimed at another path
+        cl.call("search_companies", "POST", "/crm/v3/objects/companies/batch/archive", body={})
+    assert err.value.result.rule_id == "GG7"
+
+
+def test_a_sink_streams_rows_out_page_by_page() -> None:
+    batches: list[int] = []
+
+    def sink(imp: crm.Import) -> None:
+        batches.append(sum(map(len, imp.take().values())))
+
+    imp = pull_hs(hubspot_full([rec(str(i), name=f"Co {i}", industry="A") for i in range(5)]), sink=sink, flush_every=3)
+    assert batches == [3, 3] and sum(map(len, imp.tables.values())) == 0  # 5 accounts + 1 segment, in two writes
+    assert imp.counts["accounts:loaded"] == 5
+
+
+# --- Salesforce ----------------------------------------------------------------------------------------------------
+
+
+def sf_route(records: Mapping[str, list[dict[str, Any]]], token_status: int = 200, expire_first: int = 0,
+             seen: list[str] | None = None, expire_at: frozenset[int] = frozenset()) -> Fake:  # fmt: skip
+    state = {"expire": expire_first, "n": 0, "q": 0}
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        if path == salesforce.TOKEN_PATH:
+            state["n"] += 1
+            if token_status != 200:
+                return reply(token_status, {"error": "invalid_client"})
+            return reply(200, {"access_token": f"fresh-{state['n']}", "instance_url": SF, "token_type": "Bearer"})
+        if seen is not None:
+            seen.append(q["q"])
+        state["q"] += 1
+        if state["q"] - 1 in expire_at:
+            return reply(401, [{"errorCode": "INVALID_SESSION_ID", "message": "Session expired"}])
+        if state["expire"]:
+            state["expire"] -= 1
+            return reply(401, [{"errorCode": "INVALID_SESSION_ID", "message": "Session expired"}])
+        obj = q["q"].split(" FROM ")[1].split()[0]
+        rows = records.get(obj, [])
+        return reply(200, {"totalSize": len(rows), "done": True, "records": rows})
+
+    return Fake(route)
+
+
+def test_soql_adds_only_a_checked_time_and_mapped_names() -> None:
+    assert salesforce.soql("accounts", ["Id", "Name"], None) == "SELECT Id, Name FROM Account"
+    assert salesforce.soql("contacts", ["Id"], "2026-11-30T10:00:00Z") == \
+        "SELECT Id FROM Contact WHERE SystemModstamp >= 2026-11-30T10:00:00Z"
+    with pytest.raises(crm.ImportFailed, match="sync start time is unreadable"):
+        salesforce.soql("contacts", ["Id"], "2026-11-30T10:00:00Z OR Name != null")
+
+
+def test_salesforce_signs_in_with_client_credentials_and_again_when_the_token_expires() -> None:
+    fake = sf_route({"Account": [{"Id": "001", "Name": "Birch", "SystemModstamp": "2026-11-30T10:00:00.000+0000"}],
+                     "Opportunity": [{"Id": "006", "AccountId": "001", "CreatedDate": "2026-11-01T00:00:00Z",
+                                      "Loss_Reason__c": "budget", "IsClosed": True, "IsWon": False}]},
+                    expire_first=1)  # fmt: skip
+    env = {"SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_CLIENT_ID": "test-client-id", "SALESFORCE_CLIENT_SECRET": SECRET}
+    m = fieldmap.parse({"salesforce": {"fields": {"loss_reason": ["Loss_Reason__c"]}}}, "salesforce")
+    audit = g.ListAudit()
+    imp = crm_import.pull("salesforce", env, fake, audit, c.Monitor(), mapping=m, sleep=lambda _: None)
+    token_calls = [r for r in fake.sent if r.url.endswith(salesforce.TOKEN_PATH)]
+    assert len(token_calls) == 2 and token_calls[0].method == "POST"
+    assert b"grant_type=client_credentials" in (token_calls[0].body or b"")
+    queries = [r for r in fake.sent if "/query" in r.url]
+    assert queries[0].headers["Authorization"] == "Bearer fresh-1" and queries[1].headers["Authorization"] == "Bearer fresh-2"
+    assert imp.tables["opportunities"][0]["loss_reason"] == "budget"
+    assert imp.newest["accounts"] == "2026-11-30T10:00:00Z"
+    assert SECRET not in json.dumps(audit.records) and all(SECRET not in r.url for r in fake.sent)
+    assert {r["rule_id"] for r in audit.records if r["system"] == "salesforce-signin"} == {"GG8"}
+
+
+def test_salesforce_stops_signing_in_after_the_run_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = {"SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_CLIENT_ID": "id", "SALESFORCE_CLIENT_SECRET": SECRET}
+    fake = sf_route({}, expire_first=10)  # a new token that is refused at once: one retry, then stop
+    with pytest.raises(crm.ImportFailed, match="salesforce accounts page 1: token expired or invalid"):
+        crm_import.pull("salesforce", env, fake, g.ListAudit(), c.Monitor(), sleep=lambda _: None)
+    assert sum(r.url.endswith(salesforce.TOKEN_PATH) for r in fake.sent) == 2
+    monkeypatch.setattr(salesforce, "MAX_SIGN_INS", 2)
+    fake = sf_route({}, expire_at=frozenset({0, 2, 4}))  # every object's first page expires once
+    with pytest.raises(crm.ImportFailed, match="salesforce opportunities page 1: token expired or invalid"):
+        crm_import.pull("salesforce", env, fake, g.ListAudit(), c.Monitor(), sleep=lambda _: None)
+    assert sum(r.url.endswith(salesforce.TOKEN_PATH) for r in fake.sent) == 1 + 2
+
+
+def test_a_ready_salesforce_token_is_not_renewed() -> None:
+    fake = sf_route({}, expire_first=1)
+    env = {"SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_ACCESS_TOKEN": TOKEN}
+    with pytest.raises(crm.ImportFailed, match="token expired or invalid"):
+        crm_import.pull("salesforce", env, fake, g.ListAudit(), c.Monitor())
+    assert not any(r.url.endswith(salesforce.TOKEN_PATH) for r in fake.sent)
+
+
+@pytest.mark.parametrize(("answer", "message"), [
+    (reply(400, {"error": "invalid_client"}), "the client id or secret was refused, or the client-credentials flow is off"),
+    (reply(503, {}), "HTTP 503"),
+    (reply(200, b"<html>"), "reply is not JSON"),
+    (reply(200, {"token_type": "Bearer"}), "no access token in the reply"),
+    (reply(200, ["x"]), "no access token in the reply"),
+])  # fmt: skip
+def test_salesforce_sign_in_failures_are_named_without_the_secret(answer: c.Response, message: str) -> None:
+    with pytest.raises(crm.ImportFailed) as err:
+        salesforce.sign_in(SF, "id", SECRET, transport=Fake(lambda m, p, q, b: answer), audit=g.ListAudit(),
+                           monitor=c.Monitor(), sleep=lambda _: None)  # fmt: skip
+    assert str(err.value) == f"salesforce sign-in: {message}" and SECRET not in str(err.value)
+
+
+def test_salesforce_sign_in_needs_both_halves_and_a_salesforce_host() -> None:
+    kw: dict[str, Any] = {"transport": Fake(lambda m, p, q, b: reply(200, {})), "audit": g.ListAudit(),
+                          "monitor": c.Monitor()}  # fmt: skip
+    with pytest.raises(crm.ImportFailed, match="no client id or secret given"):
+        salesforce.sign_in(SF, "id", " ", **kw)
+    with pytest.raises(crm.ImportFailed, match="instance URL must be"):
+        salesforce.sign_in("https://evil.example", "id", SECRET, **kw)
+
+
+def test_a_lost_salesforce_page_still_fails_when_streaming() -> None:
+    fake = Fake(lambda m, p, q, b: reply(200, {"totalSize": 3, "done": True, "records": [{"Id": "1"}]}))
+    with pytest.raises(crm.ImportFailed, match="got 1 records, the query matched 3"):
+        salesforce.pull(SF, TOKEN, transport=fake, audit=g.ListAudit(), monitor=c.Monitor())
+
+
+# --- Mapping -----------------------------------------------------------------------------------------------------
+
+
+def test_the_mapping_file_replaces_a_fields_list_and_keeps_the_rest(tmp_path: Path) -> None:
+    path = tmp_path / "crm-mapping.toml"
+    path.write_text('[hubspot.fields]\nemployees = ["numberofemployees", "clay_employee_count"]\n'
+                    '[salesforce.fields]\nrole = ["Title"]\n', encoding="utf-8")  # fmt: skip
+    m = fieldmap.load(path, "hubspot")
+    assert m.fields["employees"] == ("numberofemployees", "clay_employee_count") and m.fields["name"] == ("name",)
+    assert m.properties("accounts") == ["name", "domain", "industry", "numberofemployees", "clay_employee_count",
+                                        "country", "hubspot_owner_id"]  # fmt: skip
+    assert m.pick({"numberofemployees": " ", "clay_employee_count": 40}, "employees") == 40
+    assert m.pick({}, "employees") is None
+    assert fieldmap.load(None, "salesforce") == fieldmap.default("salesforce")
+    assert fieldmap.default("other").fields == {}
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    ("[hubspot]\nextra = 1", r"\[hubspot\] may hold only fields, stages and segments"),
+    ("hubspot = 3", r"\[hubspot\] may hold only"),
+    ("[hubspot]\nfields = 3", r"\[hubspot.fields\] must be a table"),
+    ('[hubspot.fields]\nsecret = ["x"]', "secret is not a field that can be mapped"),
+    ('[hubspot.fields]\nname = "name"', "name must list 1 to 5 hubspot property names"),
+    ('[hubspot.fields]\nname = []', "name must list 1 to 5"),
+    ('[hubspot.fields]\nname = ["a","b","c","d","e","f"]', "name must list 1 to 5"),
+    ('[hubspot.fields]\nname = ["Name"]', "name must list 1 to 5"),
+    ('[hubspot.fields]\nname = ["name, email"]', "name must list 1 to 5"),
+    ('[hubspot.fields]\nname = [3]', "name must list 1 to 5"),
+    ('[hubspot.stages]\na = ""', r"\[hubspot.stages\] each stage needs a name"),
+    ('[hubspot.stages]\na = 3', r"\[hubspot.stages\] each stage needs a name"),
+    ('[hubspot.segments]\nA = "SaaS Co"', r"\[hubspot.segments\] each segment must be lower case"),
+    ("[hubspot.fields\n", "is not valid TOML"),
+])  # fmt: skip
+def test_a_bad_mapping_file_is_refused_with_the_key_named(tmp_path: Path, text: str, message: str) -> None:
+    path = tmp_path / "m.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(fieldmap.MappingError, match=message):
+        fieldmap.load(path, "hubspot")
+
+
+def test_salesforce_names_must_be_api_names_and_a_missing_file_is_named(tmp_path: Path) -> None:
+    with pytest.raises(fieldmap.MappingError, match="salesforce property names"):
+        fieldmap.parse({"salesforce": {"fields": {"loss_reason": ["Reason__c FROM User"]}}}, "salesforce")
+    assert fieldmap.parse({"salesforce": {"fields": {"loss_reason": ["Reason__c"]}}}, "salesforce").fields[
+        "loss_reason"] == ("Reason__c",)
+    with pytest.raises(fieldmap.MappingError, match=r"mapping file nope\.toml can.t be read"):
+        fieldmap.load(tmp_path / "nope.toml", "hubspot")
+
+
+# --- Sync engine ---------------------------------------------------------------------------------------------------
+
+
+def db(tmp_path: Path) -> sqlite3.Connection:
+    conn = warehouse.connect(tmp_path / "w.db")
+    warehouse.migrate(conn)
+    return conn
+
+
+class Script:
+    """A pull whose records change between runs; it keeps the `since` each run was given."""
+
+    def __init__(self, companies: list[dict[str, Any]], deals: list[dict[str, Any]] | None = None) -> None:
+        self.companies, self.deals = companies, deals or []
+        self.since: list[Mapping[str, str] | None] = []
+        self.fail: Exception | None = None
+
+    def __call__(self, since: Mapping[str, str] | None, sink: Callable[[crm.Import], None]) -> crm.Import:
+        self.since.append(since)
+        if self.fail is not None:
+            raise self.fail
+        return pull_hs(hubspot_full(self.companies, deals=self.deals), sink=sink, flush_every=2)
+
+
+def co(i: str, name: str = "Birch", modified: str = "2026-11-30T11:00:00Z") -> dict[str, Any]:
+    return rec(i, name=name, domain=f"b{i}.test", industry="A", hubspot_owner_id="7", hs_lastmodifieddate=modified)
+
+
+def test_the_first_run_is_full_the_next_incremental_and_a_day_later_full_again(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co("1"), co("2"), co("3")])
+    first = sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    assert first.mode == "full" and script.since == [None]
+    assert len(warehouse.rows(conn, "accounts")) == 3
+    second = sync.run(conn, "hubspot", script, now=T0 + timedelta(hours=1), clock=lambda: T0)
+    assert second.mode == "incremental"
+    assert script.since[1] == {"accounts": "2026-11-30T10:50:00Z", "contacts": "2026-11-30T11:50:00Z",
+                               "opportunities": "2026-11-30T11:50:00Z"}  # newest minus 10 minutes; empty: run start
+    assert sync.run(conn, "hubspot", script, now=T0 + timedelta(hours=25), clock=lambda: T0).mode == "full"
+    assert [r["status"] for r in sync.runs(conn, "hubspot")] == ["ok", "ok", "ok"]
+    assert sync.runs(conn, "hubspot")[0]["loaded"] == 3
+
+
+def test_an_incremental_run_updates_rows_and_never_moves_the_mark_backwards(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co("1", modified="2026-11-30T11:00:00Z")])
+    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    conn.execute("UPDATE accounts SET merged_into = account_id")  # a merge a person approved
+    script.companies = [co("1", name="Birch Renamed", modified="2026-11-30T10:00:00Z")]
+    sync.run(conn, "hubspot", script, mode="incremental", now=T0, clock=lambda: T0)
+    row = warehouse.rows(conn, "accounts")[0]
+    assert (row["name"], row["merged_into"]) == ("Birch Renamed", "hubspot:1")  # updated; the merge kept
+    assert conn.execute("SELECT since FROM crm_sync_state WHERE object = 'accounts'").fetchone()[0] == \
+        "2026-11-30T11:00:00Z"
+
+
+def test_a_full_run_removes_what_the_crm_no_longer_has(tmp_path: Path) -> None:
+    deal = rec("21", createdate="2026-11-01T00:00:00Z")
+    conn, script = db(tmp_path), Script([co("1"), co("2"), co("3")], deals=[deal])
+    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    conn.execute("UPDATE accounts SET merged_into = 'hubspot:3' WHERE account_id = 'hubspot:1'")
+    warehouse.load(conn, "accounts", [{"account_id": "salesforce:9", "domain": "", "name": "", "segment_id": None,
+                                       "employees": None, "region": None, "owner_id": None, "source_ids": "{}",
+                                       "merged_into": None}])  # fmt: skip
+    script.companies, script.deals = [co("1"), co("2")], []
+    result = sync.run(conn, "hubspot", script, mode="full", now=T0, clock=lambda: T0)
+    assert result.deleted == {"opportunities": 1, "contacts": 0, "accounts": 1}
+    ids = {r["account_id"]: r["merged_into"] for r in warehouse.rows(conn, "accounts")}
+    assert ids == {"hubspot:1": None, "hubspot:2": None, "salesforce:9": None}  # another CRM's rows untouched
+    assert sync.runs(conn, "hubspot")[-1]["deleted"] == 2
+
+
+def test_a_full_run_that_would_empty_a_table_stops_unless_allowed(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co(str(i)) for i in range(1, 11)])
+    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    script.companies = [co("1"), co("2"), co("3"), co("4")]
+    with pytest.raises(sync.SyncRefused, match="would remove 6 of 10 rows; check the token's access"):
+        sync.run(conn, "hubspot", script, mode="full", now=T0, clock=lambda: T0)
+    assert len(warehouse.rows(conn, "accounts")) == 10
+    script.companies = [co("1")]
+    assert sync.runs(conn, "hubspot")[-1]["status"] == "failed"
+    sync.run(conn, "hubspot", script, mode="full", allow_large_delete=True, now=T0, clock=lambda: T0)
+    assert len(warehouse.rows(conn, "accounts")) == 1
+    script.companies = []  # one row left: removing it is ordinary churn
+    assert sync.run(conn, "hubspot", script, mode="full", now=T0, clock=lambda: T0).deleted["accounts"] == 1
+
+
+@pytest.mark.parametrize(("error", "detail"), [(crm.ImportFailed("hubspot companies page 2: HTTP 500"),
+                                                "hubspot companies page 2: HTTP 500"),
+                                               (KeyError("x"), "unexpected KeyError")])  # fmt: skip
+def test_a_failed_run_is_recorded_and_leaves_the_mark_where_it_was(tmp_path: Path, error: Exception,
+                                                                   detail: str) -> None:  # fmt: skip
+    conn, script = db(tmp_path), Script([co("1")])
+    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    before = conn.execute("SELECT * FROM crm_sync_state ORDER BY object").fetchall()
+    script.fail = error
+    with pytest.raises(type(error)):
+        sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    last = sync.runs(conn, "hubspot")[-1]
+    assert (last["status"], last["detail"]) == ("failed", detail)
+    assert conn.execute("SELECT * FROM crm_sync_state ORDER BY object").fetchall() == before
+
+
+def test_an_incremental_run_with_no_state_reads_every_table_whole(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co("1")])
+    assert sync.run(conn, "hubspot", script, mode="incremental", now=T0, clock=lambda: T0).mode == "incremental"
+    assert script.since == [{}]
+    assert sync.choose_mode(conn, "hubspot", "auto", now=T0, full_every=timedelta(hours=24)) == "full"  # no full yet
+
+
+def test_one_sync_at_a_time_and_a_dead_runs_lock_is_taken_over(tmp_path: Path) -> None:
+    path = tmp_path / "sync.lock"
+    with sync.lock(path):
+        assert path.exists()
+        with pytest.raises(sync.SyncRefused, match="another sync is running"), sync.lock(path):
+            pass  # pragma: no cover
+    assert not path.exists()
+    path.write_text("123 old\n", encoding="utf-8")
+    with sync.lock(path, now=lambda: datetime.now(UTC) + timedelta(hours=7)):
+        assert path.read_text(encoding="utf-8").split()[0] != "123"
+
+
+def test_a_lock_that_cannot_be_taken_twice_over_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "sync.lock"
+    path.write_text("x", encoding="utf-8")
+
+    def busy(*a: Any, **k: Any) -> int:
+        raise FileExistsError
+
+    monkeypatch.setattr("gtm_stack.crm.sync.os.open", busy)
+    with pytest.raises(sync.SyncRefused, match="could not take the lock"), \
+            sync.lock(path, now=lambda: datetime.now(UTC) + timedelta(hours=7)):
+        pass  # pragma: no cover
+
+
+def test_upsert_updates_keeps_and_checks_names() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE t (id TEXT PRIMARY KEY, v TEXT, m TEXT)")
+    assert warehouse.upsert(conn, "t", [], key="id") == 0
+    warehouse.upsert(conn, "t", [{"id": "1", "v": "a", "m": "x"}], key="id", keep=("m",))
+    warehouse.upsert(conn, "t", [{"id": "1", "v": "b", "m": None}, {"id": "2", "v": "c", "m": None}], key="id",
+                     keep=("m",))  # fmt: skip
+    assert conn.execute("SELECT * FROM t ORDER BY id").fetchall() == [("1", "b", "x"), ("2", "c", None)]
+    warehouse.upsert(conn, "t", [{"id": "1"}], key="id")  # nothing else to update: left alone
+    assert conn.execute("SELECT v FROM t WHERE id = '1'").fetchone() == ("b",)
+    for bad in ({"table": "t; --", "key": "id"}, {"table": "t", "key": "v"}, {"table": "t", "key": "id) --"}):
+        with pytest.raises(ValueError, match="bad table, column or key"):
+            warehouse.upsert(conn, bad["table"], [{"id": "3"}], key=bad["key"])
+
+
+# --- The command ---------------------------------------------------------------------------------------------------
+
+
+def run_cli(tmp_path: Path, fake: Fake, *args: str, env: dict[str, str] | None = None,
+            at: datetime = T0) -> tuple[int, list[str]]:  # fmt: skip
+    lines: list[str] = []
+    code = crm_sync.main(["--crm", "hubspot", "--out", str(tmp_path), *args], env={"HUBSPOT_TOKEN": TOKEN} if env is None else env,
+                         transport=fake, say=lines.append, clock=lambda: at, sleep=lambda _: None)  # fmt: skip
+    return code, lines
+
+
+def test_the_command_syncs_scores_and_writes_a_status_file(tmp_path: Path) -> None:
+    fake = hubspot_full([co("1"), co("2", name="Birch Two")])
+    code, lines = run_cli(tmp_path, fake)
+    out = tmp_path / "crm" / "hubspot"
+    assert code == 0 and lines[0] == "crm-sync: hubspot full: 3 read calls, 0 refused"
+    assert lines[1] == "  accounts: 2 loaded of 2 returned, 0 removed"
+    assert "  pass  freshness:finished_at: newest row is 0.0 days old; 0 unreadable" in lines
+    status = json.loads((out / "status.json").read_text(encoding="utf-8"))
+    assert status["status"] == "ok" and status["mode"] == "full" and status["checks"] == 9
+    card = (out / "scorecard.md").read_text(encoding="utf-8")
+    assert card.startswith("CRM sync (full): ") and not (out / "sync.lock").exists()
+    assert TOKEN not in "\n".join(lines) + card and "Birch" not in "\n".join(lines)
+
+
+def test_a_failed_run_says_when_the_last_good_sync_was_and_whether_it_is_stale(tmp_path: Path) -> None:
+    def status() -> dict[str, Any]:
+        return dict(json.loads((tmp_path / "crm" / "hubspot" / "status.json").read_text(encoding="utf-8")))
+
+    down = Fake(lambda m, p, q, b: reply(503, {}))
+    code, lines = run_cli(tmp_path, down)
+    assert code == 1 and lines == ["crm-sync: FAILED: hubspot companies page 1: HTTP 503"]
+    assert status() == {"crm": "hubspot", "status": "failed", "at": "2026-11-30T12:00:00Z",
+                        "detail": "hubspot companies page 1: HTTP 503", "last_ok_at": None, "stale": True}  # fmt: skip
+    assert run_cli(tmp_path, hubspot_full([co("1")]))[0] == 0
+    assert run_cli(tmp_path, down, "--max-age-hours", "1", at=T0 + timedelta(minutes=30))[0] == 1
+    assert status()["last_ok_at"] == "2026-11-30T12:00:00Z" and status()["stale"] is False
+    assert run_cli(tmp_path, down, "--max-age-hours", "1", at=T0 + timedelta(hours=2))[0] == 1
+    assert status()["stale"] is True
+
+
+@pytest.mark.parametrize(("args", "env", "message"), [
+    ((), {}, "crm-sync: FAILED: hubspot: no token given"),
+    (("--mapping", "missing.toml"), {"HUBSPOT_TOKEN": TOKEN}, "crm-sync: FAILED: mapping file missing.toml can't be read"),
+])  # fmt: skip
+def test_the_command_fails_with_one_fixed_line(tmp_path: Path, args: tuple[str, ...], env: dict[str, str],
+                                               message: str) -> None:  # fmt: skip
+    code, lines = run_cli(tmp_path, hubspot_full([]), *args, env=env)
+    assert code == 1 and lines == [message]
+
+
+def test_the_command_refuses_while_another_run_holds_the_lock(tmp_path: Path) -> None:
+    out = tmp_path / "crm" / "hubspot"
+    out.mkdir(parents=True)
+    (out / "sync.lock").write_text("1 x", encoding="utf-8")
+    code, lines = run_cli(tmp_path, hubspot_full([co("1")]), at=datetime.now(UTC))
+    assert code == 1 and lines[0].startswith("crm-sync: FAILED: another sync is running")
+
+
+def test_the_command_names_an_unexpected_error_by_type_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: Any, **k: Any) -> crm.Import:
+        raise ZeroDivisionError("secret record value")
+
+    monkeypatch.setattr(crm_import, "pull", boom)
+    code, lines = run_cli(tmp_path, hubspot_full([]))
+    assert code == 1 and lines == ["crm-sync: FAILED: unexpected ZeroDivisionError while reading hubspot"]
