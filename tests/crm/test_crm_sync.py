@@ -122,7 +122,7 @@ def test_hubspot_incremental_searches_changes_oldest_first_and_reads_companies_f
     assert {r["rule_id"] for r in audit.records} == {"GG8"}  # declared searches taken as POST, nothing else
 
 
-def test_hubspot_search_restarts_its_window_before_the_10000_result_cap() -> None:
+def test_hubspot_search_starts_each_page_from_the_last_modified_time_read() -> None:
     bodies: list[Any] = []
 
     def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
@@ -130,31 +130,55 @@ def test_hubspot_search_restarts_its_window_before_the_10000_result_cap() -> Non
             return page([])
         bodies.append(body)
         if len(bodies) == 1:
-            return page([rec("1", hs_lastmodifieddate="2026-11-30T10:30:00Z")], after="9900")
+            return page([rec("1", hs_lastmodifieddate="2026-11-30T10:30:00.250Z")], after="200")
         return page([rec("2", hs_lastmodifieddate="2026-11-30T10:40:00Z")])
 
     imp = pull_hs(Fake(route), since={"accounts": "2026-11-30T10:00:00Z"})
     assert imp.counts["accounts:loaded"] == 2
-    assert bodies[1]["filterGroups"][0]["filters"][0]["value"] == "1796034600000" and "after" not in bodies[1]
+    assert bodies[1]["filterGroups"][0]["filters"][0]["value"] == "1796034600250" and "after" not in bodies[1]
 
 
-def test_hubspot_search_pages_with_the_cursor_inside_a_window() -> None:
+def test_hubspot_search_misses_nothing_when_a_record_is_edited_mid_run() -> None:
+    """A live index paged by offset: record 1 is edited after page 1, moving it to the end. Offset paging would
+    then skip record 3; restarting from the last time read does not."""
+    base = 1796032800000
+    times = {str(i): base + i * 1000 for i in range(1, 6)}
+    served: list[int] = []
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        if not path.endswith("companies/search"):
+            return page([])
+        if served:
+            times["1"] = base + 100_000  # edited by a rep after the first page was read
+        start, after = int(body["filterGroups"][0]["filters"][0]["value"]), int(body.get("after", 0))
+        live = sorted((t, i) for i, t in times.items() if t >= start)
+        chunk = live[after:after + 2]
+        served.append(len(chunk))
+        stamp = [rec(i, hs_lastmodifieddate=datetime.fromtimestamp(t / 1000, UTC).isoformat()) for t, i in chunk]
+        return page(stamp, after=str(after + 2) if after + 2 < len(live) else None)
+
+    imp = pull_hs(Fake(route), since={"accounts": "2026-11-30T10:00:00Z"})
+    assert {k for t, k in imp.ids if t == "accounts"} == {"1", "2", "3", "4", "5"}
+
+
+def test_hubspot_search_pages_by_offset_only_while_a_page_shares_one_millisecond() -> None:
     afters: list[Any] = []
 
     def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
         if not path.endswith("companies/search"):
             return page([])
         afters.append(body.get("after"))
-        return page([rec(str(len(afters)))], after="200") if len(afters) == 1 else page([rec("9")])
+        same = rec(str(len(afters)), hs_lastmodifieddate="2026-11-30T10:00:00Z")
+        return page([same], after="200") if len(afters) == 1 else page([rec("9")])
 
     pull_hs(Fake(route), since={"accounts": "2026-11-30T10:00:00Z"})
     assert afters == [None, "200"]
 
 
 @pytest.mark.parametrize("results", [[], [rec("1", hs_lastmodifieddate="2026-11-30T10:00:00Z")]])
-def test_hubspot_search_fails_when_a_full_window_never_moves_forward(results: list[Any]) -> None:
+def test_hubspot_search_fails_when_one_millisecond_holds_more_than_search_returns(results: list[Any]) -> None:
     fake = Fake(lambda m, p, q, b: page(results, after="9900"))
-    with pytest.raises(crm.ImportFailed, match="more than 10000 companies changed at the same moment; run a full"):
+    with pytest.raises(crm.ImportFailed, match="more than 10000 companies changed in the same millisecond; run a"):
         pull_hs(fake, since={"accounts": "2026-11-30T10:00:00Z"})
 
 
@@ -371,7 +395,7 @@ class Script:
     def __init__(self, companies: list[dict[str, Any]], deals: list[dict[str, Any]] | None = None) -> None:
         self.companies, self.deals = companies, deals or []
         self.since: list[Mapping[str, str] | None] = []
-        self.fail: Exception | None = None
+        self.fail: BaseException | None = None
 
     def __call__(self, since: Mapping[str, str] | None, sink: Callable[[crm.Import], None]) -> crm.Import:
         self.since.append(since)
@@ -384,109 +408,138 @@ def co(i: str, name: str = "Birch", modified: str = "2026-11-30T11:00:00Z") -> d
     return rec(i, name=name, domain=f"b{i}.test", industry="A", hubspot_owner_id="7", hs_lastmodifieddate=modified)
 
 
+def at(hours: float) -> Callable[[], datetime]:
+    return lambda: T0 + timedelta(hours=hours)
+
+
+def marks(conn: sqlite3.Connection) -> dict[str, str]:
+    return dict(conn.execute("SELECT object, since FROM crm_sync_state").fetchall())
+
+
 def test_the_first_run_is_full_the_next_incremental_and_a_day_later_full_again(tmp_path: Path) -> None:
-    conn, script = db(tmp_path), Script([co("1"), co("2"), co("3")])
-    first = sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+    conn, script = db(tmp_path), Script([co("1"), co("2"), co("3", modified="2026-11-30T12:30:00Z")])
+    first = sync.run(conn, "hubspot", script, clock=at(0))
     assert first.mode == "full" and script.since == [None]
     assert len(warehouse.rows(conn, "accounts")) == 3
-    second = sync.run(conn, "hubspot", script, now=T0 + timedelta(hours=1), clock=lambda: T0)
+    # A record modified after the run started (12:30) doesn't move the mark past the start: the next run reads it.
+    assert set(marks(conn).values()) == {"2026-11-30T12:00:00Z"}
+    second = sync.run(conn, "hubspot", script, clock=at(1))
     assert second.mode == "incremental"
-    assert script.since[1] == {"accounts": "2026-11-30T10:50:00Z", "contacts": "2026-11-30T11:50:00Z",
-                               "opportunities": "2026-11-30T11:50:00Z"}  # newest minus 10 minutes; empty: run start
-    assert sync.run(conn, "hubspot", script, now=T0 + timedelta(hours=25), clock=lambda: T0).mode == "full"
+    assert script.since[1] == {o: "2026-11-30T11:50:00Z" for o in sync.OBJECTS}  # the mark minus 10 minutes
+    assert marks(conn)["accounts"] == "2026-11-30T12:30:00Z"  # newest read, still before this run's start
+    assert marks(conn)["contacts"] == "2026-11-30T13:00:00Z"  # nothing changed: this run's start
+    assert sync.run(conn, "hubspot", script, clock=at(25)).mode == "full"
     assert [r["status"] for r in sync.runs(conn, "hubspot")] == ["ok", "ok", "ok"]
     assert sync.runs(conn, "hubspot")[0]["loaded"] == 3
 
 
-def test_an_incremental_run_updates_rows_and_never_moves_the_mark_backwards(tmp_path: Path) -> None:
-    conn, script = db(tmp_path), Script([co("1", modified="2026-11-30T11:00:00Z")])
-    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+def test_an_incremental_run_updates_rows_keeps_what_others_filled_and_never_moves_the_mark_back(tmp_path: Path) -> None:
+    deal = rec("21", createdate="2026-11-01T00:00:00Z")
+    conn, script = db(tmp_path), Script([co("1", modified="2026-11-30T11:00:00Z")], deals=[deal])
+    sync.run(conn, "hubspot", script, clock=at(0))
     conn.execute("UPDATE accounts SET merged_into = account_id")  # a merge a person approved
+    conn.execute("UPDATE opportunities SET first_touch_id = 'touch-1'")  # attribution from another build
+    conn.commit()
     script.companies = [co("1", name="Birch Renamed", modified="2026-11-30T10:00:00Z")]
-    sync.run(conn, "hubspot", script, mode="incremental", now=T0, clock=lambda: T0)
+    sync.run(conn, "hubspot", script, mode="incremental", clock=at(1))
     row = warehouse.rows(conn, "accounts")[0]
     assert (row["name"], row["merged_into"]) == ("Birch Renamed", "hubspot:1")  # updated; the merge kept
-    assert conn.execute("SELECT since FROM crm_sync_state WHERE object = 'accounts'").fetchone()[0] == \
-        "2026-11-30T11:00:00Z"
+    assert warehouse.rows(conn, "opportunities")[0]["first_touch_id"] == "touch-1"
+    assert marks(conn)["accounts"] == "2026-11-30T12:00:00Z"
 
 
-def test_a_full_run_removes_what_the_crm_no_longer_has(tmp_path: Path) -> None:
+def test_a_changed_mapping_or_a_missing_mark_makes_the_run_full(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co("1")])
+    assert sync.run(conn, "hubspot", script, mode="incremental", clock=at(0)).mode == "full"  # no mark yet
+    assert sync.run(conn, "hubspot", script, mapping_id="a", clock=at(1)).mode == "full"  # mapping "" -> "a"
+    assert sync.run(conn, "hubspot", script, mapping_id="a", clock=at(2)).mode == "incremental"
+
+
+def test_a_refused_full_run_backs_off_to_incremental_runs_for_a_quarter_day(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co(str(i)) for i in range(1, 11)])
+    sync.run(conn, "hubspot", script, clock=at(0))
+    script.companies = [co("1")]
+    with pytest.raises(sync.SyncRefused):
+        sync.run(conn, "hubspot", script, clock=at(25))
+    assert sync.run(conn, "hubspot", script, clock=at(26)).mode == "incremental"
+    assert sync.choose_mode(conn, "hubspot", "auto", now=T0 + timedelta(hours=31), full_every=timedelta(hours=24)) \
+        == "full"
+
+
+def test_a_full_run_removes_what_the_crm_no_longer_has_and_counts_cleared_merges(tmp_path: Path) -> None:
     deal = rec("21", createdate="2026-11-01T00:00:00Z")
     conn, script = db(tmp_path), Script([co("1"), co("2"), co("3")], deals=[deal])
-    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
-    conn.execute("UPDATE accounts SET merged_into = 'hubspot:3' WHERE account_id = 'hubspot:1'")
+    sync.run(conn, "hubspot", script, clock=at(0))
     warehouse.load(conn, "accounts", [{"account_id": "salesforce:9", "domain": "", "name": "", "segment_id": None,
                                        "employees": None, "region": None, "owner_id": None, "source_ids": "{}",
-                                       "merged_into": None}])  # fmt: skip
+                                       "merged_into": "hubspot:3"}])  # fmt: skip
+    conn.execute("UPDATE accounts SET merged_into = 'hubspot:3' WHERE account_id = 'hubspot:1'")
+    conn.commit()
     script.companies, script.deals = [co("1"), co("2")], []
-    result = sync.run(conn, "hubspot", script, mode="full", now=T0, clock=lambda: T0)
-    assert result.deleted == {"opportunities": 1, "contacts": 0, "accounts": 1}
+    result = sync.run(conn, "hubspot", script, mode="full", clock=at(1))
+    assert result.deleted == {"opportunities": 1, "contacts": 0, "accounts": 1} and result.merges_cleared == 2
     ids = {r["account_id"]: r["merged_into"] for r in warehouse.rows(conn, "accounts")}
-    assert ids == {"hubspot:1": None, "hubspot:2": None, "salesforce:9": None}  # another CRM's rows untouched
-    assert sync.runs(conn, "hubspot")[-1]["deleted"] == 2
+    assert ids == {"hubspot:1": None, "hubspot:2": None, "salesforce:9": None}  # another CRM's row kept
+    assert (sync.runs(conn, "hubspot")[-1]["deleted"], sync.runs(conn, "hubspot")[-1]["merges_cleared"]) == (2, 2)
 
 
-def test_a_full_run_that_would_empty_a_table_stops_unless_allowed(tmp_path: Path) -> None:
+def test_the_delete_guard_compares_with_what_the_table_held_before_the_run(tmp_path: Path) -> None:
     conn, script = db(tmp_path), Script([co(str(i)) for i in range(1, 11)])
-    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
-    script.companies = [co("1"), co("2"), co("3"), co("4")]
-    with pytest.raises(sync.SyncRefused, match="would remove 6 of 10 rows; check the token's access"):
-        sync.run(conn, "hubspot", script, mode="full", now=T0, clock=lambda: T0)
-    assert len(warehouse.rows(conn, "accounts")) == 10
-    script.companies = [co("1")]
+    sync.run(conn, "hubspot", script, clock=at(0))
+    script.companies = [co(str(i)) for i in range(11, 21)]  # another portal of the same size
+    with pytest.raises(sync.SyncRefused, match="would remove 10 of the 10 rows held before this run"):
+        sync.run(conn, "hubspot", script, mode="full", clock=at(1))
     assert sync.runs(conn, "hubspot")[-1]["status"] == "failed"
-    sync.run(conn, "hubspot", script, mode="full", allow_large_delete=True, now=T0, clock=lambda: T0)
-    assert len(warehouse.rows(conn, "accounts")) == 1
-    script.companies = []  # one row left: removing it is ordinary churn
-    assert sync.run(conn, "hubspot", script, mode="full", now=T0, clock=lambda: T0).deleted["accounts"] == 1
+    script.companies = [co(str(i)) for i in range(1, 5)]
+    sync.run(conn, "hubspot", script, mode="full", allow_large_delete=True, clock=at(2))
+    assert len(warehouse.rows(conn, "accounts")) == 4
+    script.companies = []  # four rows: ordinary churn, never refused
+    assert sync.run(conn, "hubspot", script, mode="full", clock=at(3)).deleted["accounts"] == 4
 
 
 @pytest.mark.parametrize(("error", "detail"), [(crm.ImportFailed("hubspot companies page 2: HTTP 500"),
                                                 "hubspot companies page 2: HTTP 500"),
-                                               (KeyError("x"), "unexpected KeyError")])  # fmt: skip
-def test_a_failed_run_is_recorded_and_leaves_the_mark_where_it_was(tmp_path: Path, error: Exception,
+                                               (KeyError("x"), "unexpected KeyError"),
+                                               (KeyboardInterrupt(), "unexpected KeyboardInterrupt")])  # fmt: skip
+def test_a_failed_run_is_recorded_and_leaves_the_mark_where_it_was(tmp_path: Path, error: BaseException,
                                                                    detail: str) -> None:  # fmt: skip
     conn, script = db(tmp_path), Script([co("1")])
-    sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
-    before = conn.execute("SELECT * FROM crm_sync_state ORDER BY object").fetchall()
+    sync.run(conn, "hubspot", script, clock=at(0))
+    before = marks(conn)
     script.fail = error
     with pytest.raises(type(error)):
-        sync.run(conn, "hubspot", script, now=T0, clock=lambda: T0)
+        sync.run(conn, "hubspot", script, clock=at(1))
     last = sync.runs(conn, "hubspot")[-1]
     assert (last["status"], last["detail"]) == ("failed", detail)
-    assert conn.execute("SELECT * FROM crm_sync_state ORDER BY object").fetchall() == before
+    assert marks(conn) == before
 
 
-def test_an_incremental_run_with_no_state_reads_every_table_whole(tmp_path: Path) -> None:
-    conn, script = db(tmp_path), Script([co("1")])
-    assert sync.run(conn, "hubspot", script, mode="incremental", now=T0, clock=lambda: T0).mode == "incremental"
-    assert script.since == [{}]
-    assert sync.choose_mode(conn, "hubspot", "auto", now=T0, full_every=timedelta(hours=24)) == "full"  # no full yet
+def test_a_run_left_running_by_a_killed_process_is_closed_at_the_next_start(tmp_path: Path) -> None:
+    conn = db(tmp_path)
+    conn.execute("INSERT INTO crm_sync_runs (run_id, crm, mode, started_at, status) "
+                 "VALUES ('old', 'hubspot', 'full', '2026-11-30T09:00:00Z', 'running')")  # fmt: skip
+    conn.commit()
+    sync.run(conn, "hubspot", Script([co("1")]), clock=at(0))
+    first = sync.runs(conn, "hubspot")[0]
+    assert (first["run_id"], first["status"], first["detail"]) == ("old", "failed", "interrupted")
 
 
-def test_one_sync_at_a_time_and_a_dead_runs_lock_is_taken_over(tmp_path: Path) -> None:
+def test_one_run_at_a_time(tmp_path: Path) -> None:
     path = tmp_path / "sync.lock"
-    with sync.lock(path):
-        assert path.exists()
-        with pytest.raises(sync.SyncRefused, match="another sync is running"), sync.lock(path):
-            pass  # pragma: no cover
-    assert not path.exists()
-    path.write_text("123 old\n", encoding="utf-8")
-    with sync.lock(path, now=lambda: datetime.now(UTC) + timedelta(hours=7)):
-        assert path.read_text(encoding="utf-8").split()[0] != "123"
-
-
-def test_a_lock_that_cannot_be_taken_twice_over_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "sync.lock"
-    path.write_text("x", encoding="utf-8")
-
-    def busy(*a: Any, **k: Any) -> int:
-        raise FileExistsError
-
-    monkeypatch.setattr("gtm_stack.crm.sync.os.open", busy)
-    with pytest.raises(sync.SyncRefused, match="could not take the lock"), \
-            sync.lock(path, now=lambda: datetime.now(UTC) + timedelta(hours=7)):
+    with sync.lock(path), pytest.raises(sync.Busy, match="another run is using this warehouse"), sync.lock(path):
         pass  # pragma: no cover
+    with sync.lock(path):  # released on exit (and by the kernel if the process dies)
+        assert path.read_text(encoding="utf-8").strip().isdigit()
+
+
+def test_history_is_found_only_in_a_warehouse_a_sync_wrote(tmp_path: Path) -> None:
+    assert not sync.has_history(tmp_path / "none.db", "hubspot")
+    sqlite3.connect(tmp_path / "bare.db").close()
+    assert not sync.has_history(tmp_path / "bare.db", "hubspot")
+    conn = db(tmp_path)
+    sync.run(conn, "hubspot", Script([co("1")]), clock=at(0))
+    conn.close()
+    assert sync.has_history(tmp_path / "w.db", "hubspot") and not sync.has_history(tmp_path / "w.db", "salesforce")
 
 
 def test_upsert_updates_keeps_and_checks_names() -> None:
@@ -510,9 +563,14 @@ def test_upsert_updates_keeps_and_checks_names() -> None:
 def run_cli(tmp_path: Path, fake: Fake, *args: str, env: dict[str, str] | None = None,
             at: datetime = T0) -> tuple[int, list[str]]:  # fmt: skip
     lines: list[str] = []
-    code = crm_sync.main(["--crm", "hubspot", "--out", str(tmp_path), *args], env={"HUBSPOT_TOKEN": TOKEN} if env is None else env,
-                         transport=fake, say=lines.append, clock=lambda: at, sleep=lambda _: None)  # fmt: skip
+    code = crm_sync.main(["--crm", "hubspot", "--out", str(tmp_path), *args],
+                         env={"HUBSPOT_TOKEN": TOKEN} if env is None else env, transport=fake, say=lines.append,
+                         clock=lambda: at, sleep=lambda _: None)  # fmt: skip
     return code, lines
+
+
+def status(tmp_path: Path) -> dict[str, Any]:
+    return dict(json.loads((tmp_path / "crm" / "hubspot" / "status.json").read_text(encoding="utf-8")))
 
 
 def test_the_command_syncs_scores_and_writes_a_status_file(tmp_path: Path) -> None:
@@ -521,46 +579,65 @@ def test_the_command_syncs_scores_and_writes_a_status_file(tmp_path: Path) -> No
     out = tmp_path / "crm" / "hubspot"
     assert code == 0 and lines[0] == "crm-sync: hubspot full: 3 read calls, 0 refused"
     assert lines[1] == "  accounts: 2 loaded of 2 returned, 0 removed"
-    assert "  pass  freshness:finished_at: newest row is 0.0 days old; 0 unreadable" in lines
-    status = json.loads((out / "status.json").read_text(encoding="utf-8"))
-    assert status["status"] == "ok" and status["mode"] == "full" and status["checks"] == 9
+    assert status(tmp_path) == {"crm": "hubspot", "status": "ok", "at": "2026-11-30T12:00:00Z",
+                                "last_ok_at": "2026-11-30T12:00:00Z", "stale": False, "mode": "full",
+                                "checks_met": 7, "checks": 8, "silent_properties": []}  # fmt: skip
     card = (out / "scorecard.md").read_text(encoding="utf-8")
-    assert card.startswith("CRM sync (full): ") and not (out / "sync.lock").exists()
+    assert card.startswith("CRM sync (full): ")
     assert TOKEN not in "\n".join(lines) + card and "Birch" not in "\n".join(lines)
 
 
-def test_a_failed_run_says_when_the_last_good_sync_was_and_whether_it_is_stale(tmp_path: Path) -> None:
-    def status() -> dict[str, Any]:
-        return dict(json.loads((tmp_path / "crm" / "hubspot" / "status.json").read_text(encoding="utf-8")))
-
+def test_every_run_says_when_the_last_good_sync_was_and_whether_it_is_stale(tmp_path: Path) -> None:
     down = Fake(lambda m, p, q, b: reply(503, {}))
     code, lines = run_cli(tmp_path, down)
     assert code == 1 and lines == ["crm-sync: FAILED: hubspot companies page 1: HTTP 503"]
-    assert status() == {"crm": "hubspot", "status": "failed", "at": "2026-11-30T12:00:00Z",
-                        "detail": "hubspot companies page 1: HTTP 503", "last_ok_at": None, "stale": True}  # fmt: skip
+    assert status(tmp_path) == {"crm": "hubspot", "status": "failed", "at": "2026-11-30T12:00:00Z",
+                                "last_ok_at": None, "stale": True,
+                                "detail": "hubspot companies page 1: HTTP 503"}  # fmt: skip
     assert run_cli(tmp_path, hubspot_full([co("1")]))[0] == 0
     assert run_cli(tmp_path, down, "--max-age-hours", "1", at=T0 + timedelta(minutes=30))[0] == 1
-    assert status()["last_ok_at"] == "2026-11-30T12:00:00Z" and status()["stale"] is False
+    assert status(tmp_path)["last_ok_at"] == "2026-11-30T12:00:00Z" and status(tmp_path)["stale"] is False
     assert run_cli(tmp_path, down, "--max-age-hours", "1", at=T0 + timedelta(hours=2))[0] == 1
-    assert status()["stale"] is True
+    assert status(tmp_path)["stale"] is True
+    for unreadable in ("not json", "[]"):
+        (tmp_path / "crm" / "hubspot" / "status.json").write_text(unreadable, encoding="utf-8")
+        run_cli(tmp_path, down)
+        assert status(tmp_path)["last_ok_at"] is None
 
 
 @pytest.mark.parametrize(("args", "env", "message"), [
     ((), {}, "crm-sync: FAILED: hubspot: no token given"),
     (("--mapping", "missing.toml"), {"HUBSPOT_TOKEN": TOKEN}, "crm-sync: FAILED: mapping file missing.toml can't be read"),
 ])  # fmt: skip
-def test_the_command_fails_with_one_fixed_line(tmp_path: Path, args: tuple[str, ...], env: dict[str, str],
-                                               message: str) -> None:  # fmt: skip
+def test_the_command_fails_with_one_fixed_line_and_a_status_file(tmp_path: Path, args: tuple[str, ...],
+                                                                 env: dict[str, str], message: str) -> None:  # fmt: skip
     code, lines = run_cli(tmp_path, hubspot_full([]), *args, env=env)
-    assert code == 1 and lines == [message]
+    assert code == 1 and lines == [message] and status(tmp_path)["status"] == "failed"
 
 
-def test_the_command_refuses_while_another_run_holds_the_lock(tmp_path: Path) -> None:
+def test_the_command_refuses_while_another_run_holds_the_lock_and_leaves_its_status_alone(tmp_path: Path) -> None:
     out = tmp_path / "crm" / "hubspot"
     out.mkdir(parents=True)
-    (out / "sync.lock").write_text("1 x", encoding="utf-8")
-    code, lines = run_cli(tmp_path, hubspot_full([co("1")]), at=datetime.now(UTC))
-    assert code == 1 and lines[0].startswith("crm-sync: FAILED: another sync is running")
+    with sync.lock(out / "sync.lock"):
+        code, lines = run_cli(tmp_path, hubspot_full([co("1")]))
+    assert code == 1 and lines == ["crm-sync: FAILED: another run is using this warehouse (lock sync.lock)"]
+    assert not (out / "status.json").exists()
+
+
+def test_the_command_names_mapped_properties_that_gave_nothing_and_merges_it_cleared(tmp_path: Path) -> None:
+    mapping = tmp_path / "m.toml"
+    mapping.write_text('[hubspot.fields]\nindustry = ["industry", "clay_industri"]\n', encoding="utf-8")
+    assert run_cli(tmp_path, hubspot_full([co("1"), co("2")]), "--mapping", str(mapping))[0] == 0
+    conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")
+    conn.execute("UPDATE accounts SET merged_into = 'hubspot:2' WHERE account_id = 'hubspot:1'")
+    conn.commit()
+    conn.close()
+    code, lines = run_cli(tmp_path, hubspot_full([co("1")]), "--mapping", str(mapping), "--mode", "full",
+                          at=T0 + timedelta(hours=1))  # fmt: skip
+    assert code == 0 and "  1 approved merges cleared: the account they pointed at was removed" in lines
+    assert "  mapping: industry property clay_industri gave no value in any record; check its name and the " \
+           "token's access" in lines
+    assert status(tmp_path)["silent_properties"] == ["clay_industri"]
 
 
 def test_the_command_names_an_unexpected_error_by_type_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -570,3 +647,31 @@ def test_the_command_names_an_unexpected_error_by_type_only(tmp_path: Path, monk
     monkeypatch.setattr(crm_import, "pull", boom)
     code, lines = run_cli(tmp_path, hubspot_full([]))
     assert code == 1 and lines == ["crm-sync: FAILED: unexpected ZeroDivisionError while reading hubspot"]
+
+
+def test_a_fresh_import_will_not_replace_a_synced_warehouse(tmp_path: Path) -> None:
+    assert run_cli(tmp_path, hubspot_full([co("1")]))[0] == 0
+    said: list[str] = []
+    assert crm_import.main(["--crm", "hubspot", "--out", str(tmp_path)], env={"HUBSPOT_TOKEN": TOKEN},
+                           transport=hubspot_full([co("1")]), say=said.append) == 1  # fmt: skip
+    assert said == ["crm-import: FAILED: warehouse.db is kept by crm-sync (its run history and approved merges); "
+                    "use crm-sync --mode full, or another --out"]  # fmt: skip
+
+
+def test_salesforce_mapped_names_ignore_case_and_never_repeat_a_fixed_field() -> None:
+    seen: list[str] = []
+    fake = sf_route({"Opportunity": [{"Id": "006A", "AccountId": "001A", "StageName": "Closed Lost",
+                                      "CreatedDate": "2026-11-01T00:00:00Z", "Loss_Reason__c": "budget",
+                                      "IsClosed": True, "IsWon": False}]}, seen=seen)  # fmt: skip
+    m = fieldmap.parse({"salesforce": {"fields": {"loss_reason": ["loss_reason__c"], "role": ["TITLE", "accountid"]}}},
+                       "salesforce")  # fmt: skip
+    imp = salesforce.pull(SF, TOKEN, transport=fake, audit=g.ListAudit(), monitor=c.Monitor(), mapping=m)
+    assert imp.tables["opportunities"][0]["loss_reason"] == "budget"
+    assert seen[1] == "SELECT Id, AccountId, SystemModstamp, Email, TITLE FROM Contact"
+    assert m.hits["loss_reason__c"] == 1
+
+
+def test_the_mapping_digest_changes_with_the_mapping() -> None:
+    a = fieldmap.default("hubspot")
+    assert a.digest() == fieldmap.default("hubspot").digest()
+    assert a.digest() != fieldmap.parse({"hubspot": {"stages": {"x": "Y"}}}, "hubspot").digest()

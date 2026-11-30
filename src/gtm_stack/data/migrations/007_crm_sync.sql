@@ -2,7 +2,8 @@
 CREATE TABLE crm_sync_state (
     crm TEXT NOT NULL,
     object TEXT NOT NULL,
-    -- the newest last-modified time read in a successful run (ISO-8601 UTC); the next incremental run starts there
+    -- where the next incremental run starts (ISO-8601 UTC): the newest last-modified time a successful run read,
+    -- never later than that run's start
     since TEXT NOT NULL,
     PRIMARY KEY (crm, object)
 );
@@ -18,5 +19,8 @@ CREATE TABLE crm_sync_runs (
     loaded INTEGER NOT NULL DEFAULT 0,
     skipped INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0,
+    merges_cleared INTEGER NOT NULL DEFAULT 0,
+    -- a digest of the field mapping the run used: a change forces a full run
+    mapping TEXT NOT NULL DEFAULT '',
     detail TEXT
 );

@@ -374,7 +374,9 @@ def test_import_cli_fails_with_a_clear_message_and_writes_nothing(tmp_path: Path
     said: list[str] = []
     assert crm_import.main(["--crm", "hubspot", "--out", str(tmp_path)], env={}, transport=hubspot_crm(),
                            say=said.append) == 1  # fmt: skip
-    assert said == ["crm-import: FAILED: hubspot: no token given"] and not (tmp_path / "crm").exists()
+    out = tmp_path / "crm" / "hubspot"
+    assert said == ["crm-import: FAILED: hubspot: no token given"]
+    assert sorted(p.name for p in out.iterdir()) == ["sync.lock"]  # no warehouse, no scorecard
 
 
 def test_a_clean_crm_passes_every_check() -> None:
@@ -397,9 +399,11 @@ def test_a_record_sent_twice_is_counted_once_and_ids_are_per_object() -> None:
                                 for k in ("loaded", "skipped:duplicate_id")}  # fmt: skip
 
 
-def test_salesforce_works_on_force_com_and_sandbox_hosts() -> None:
-    for url in ("https://acme--uat.sandbox.my.salesforce.com", "https://acme.lightning.force.com"):
-        assert pull_sf(sf_crm(SF_PAGES), url).counts["accounts:loaded"] == 2
+def test_salesforce_works_on_sandbox_hosts_and_refuses_other_salesforce_hosts() -> None:
+    assert pull_sf(sf_crm(SF_PAGES), "https://acme--uat.sandbox.my.salesforce.com").counts["accounts:loaded"] == 2
+    for url in ("https://acme.lightning.force.com", "https://someone.my.site.com", "https://login.salesforce.com"):
+        with pytest.raises(crm.ImportFailed, match="instance URL must be"):
+            pull_sf(sf_crm(SF_PAGES), url)
 
 
 def test_import_cli_never_prints_record_text_on_an_unexpected_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

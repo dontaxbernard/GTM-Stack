@@ -28,7 +28,7 @@ FIXED = {
     "contacts": ["Id", "AccountId", "SystemModstamp"],
     "opportunities": ["Id", "AccountId", "CreatedDate", "CloseDate", "IsClosed", "IsWon", "SystemModstamp"],
 }
-HOSTS = (".salesforce.com", ".force.com")  # where an org's instance URL can live
+HOSTS = (".my.salesforce.com",)  # My Domain hosts, sandboxes too (<org>--<box>.sandbox.my.salesforce.com)
 MAX_SIGN_INS = 3  # per run: a token that keeps expiring at once is a broken app, not a slow run
 
 
@@ -132,7 +132,7 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
     imp = crm.Import("salesforce", mapping, sink, flush_every)
     m = imp.fields
     for obj in SOBJECT:
-        fields = FIXED[obj] + [f for f in m.properties(obj) if f not in FIXED[obj]]
+        fields = FIXED[obj] + [f for f in m.properties(obj) if not any(m.same(f, x) for x in FIXED[obj])]
         for r in _query(client, obj, soql(obj, fields, (since or {}).get(obj)), max_pages, reauth):
             imp.saw(obj, r.get("SystemModstamp"))
             if obj == "accounts":

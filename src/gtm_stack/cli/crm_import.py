@@ -24,7 +24,7 @@ from typing import Any
 from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
-from gtm_stack.crm import hubspot, salesforce
+from gtm_stack.crm import hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.quality import checks as dq
@@ -94,23 +94,28 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     args = ap.parse_args(argv)
     out = args.out / "crm" / args.crm
+    out.mkdir(parents=True, exist_ok=True)
+    db = out / "warehouse.db"
     audit, monitor = guard.ListAudit(), Monitor()
     try:
-        imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
-    except crm.ImportFailed as err:
+        with sync.lock(out / "sync.lock"):
+            if sync.has_history(db, args.crm):
+                say(f"crm-import: FAILED: {db.name} is kept by crm-sync (its run history and approved merges); "
+                    "use crm-sync --mode full, or another --out")  # fmt: skip
+                return 1
+            imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
+            db.unlink(missing_ok=True)
+            conn = warehouse.connect(db)
+            warehouse.migrate(conn)
+            crm.load(conn, imp)
+            tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
+            conn.close()
+    except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         return 1
     except Exception as err:
         say(f"crm-import: FAILED: unexpected {type(err).__name__} while reading {args.crm}")
         return 1
-    out.mkdir(parents=True, exist_ok=True)
-    db = out / "warehouse.db"
-    db.unlink(missing_ok=True)
-    conn = warehouse.connect(db)
-    warehouse.migrate(conn)
-    crm.load(conn, imp)
-    tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
-    conn.close()
     report = suite(tables)
     met = sum(r.passed for r in report.results)
     card = f"CRM import: {met} of {len(report.results)} checks meet target\n\n{counts_table(imp)}\n" \

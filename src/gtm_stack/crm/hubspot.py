@@ -54,11 +54,11 @@ def _lowest(ids: Any) -> str | None:
 
 
 def _ms(value: Any) -> int | None:
-    """Epoch milliseconds from an ISO-8601 time (search filters take milliseconds)."""
-    ts = crm.timestamp(value)
-    if ts is None:
+    """Epoch milliseconds from an ISO-8601 time, keeping HubSpot's milliseconds (search filters take them)."""
+    if crm.timestamp(value) is None:
         return None
-    return int(datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()) * 1000
+    t = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    return round((t if t.tzinfo else t.replace(tzinfo=UTC)).timestamp() * 1000)
 
 
 def _list(client: Client, obj: str, properties: list[str], max_pages: int) -> Iterator[dict[str, Any]]:
@@ -80,9 +80,10 @@ def _list(client: Client, obj: str, properties: list[str], max_pages: int) -> It
 
 
 def _search(client: Client, obj: str, properties: list[str], since: str, max_pages: int) -> Iterator[dict[str, Any]]:
-    """Records modified at or after `since`, oldest first. Search stops at 10,000 results, so when a window is
-    full the next one starts from the last modified time read (GTE: records at that exact time are read twice and
-    the repeat is counted as `duplicate_id`)."""
+    """Records modified at or after `since`, oldest first. Search pages by offset over a live order, so a record
+    edited mid-run would shift the rest and one would be skipped; instead each page starts again from the last
+    modified time read (`GTE`, so records at that exact millisecond are read again and counted as `duplicate_id`).
+    Only while a whole page shares one millisecond does it page by offset, up to search's 10,000-result cap."""
     prop = MODIFIED[obj]
     start = _ms(since)
     if start is None:
@@ -101,13 +102,13 @@ def _search(client: Client, obj: str, properties: list[str], since: str, max_pag
         nxt = crm.text(crm.dig(reply, "paging", "next", "after"))
         if nxt is None:
             return results, None
+        last = _ms(crm.obj(results[-1].get("properties")).get(prop)) if results else None
+        if last is not None and last > int(window):
+            return results, f"{last}:"
         if (crm.whole(nxt) or 0) + SEARCH_LIMIT <= SEARCH_CAP:
             return results, f"{window}:{nxt}"
-        last = _ms(crm.obj(results[-1].get("properties")).get(prop)) if results else None
-        if last is None or last <= int(window):
-            raise crm.ImportFailed(f"{where}: more than {SEARCH_CAP} {obj} changed at the same moment; "
-                                   "run a full sync")  # fmt: skip
-        return results, f"{last}:"
+        raise crm.ImportFailed(f"{where}: more than {SEARCH_CAP} {obj} changed in the same millisecond; "
+                               "run a full sync")  # fmt: skip
 
     return crm.pages(fetch, f"hubspot {obj}", max_pages)
 

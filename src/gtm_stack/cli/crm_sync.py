@@ -5,11 +5,12 @@ changed, and a full run every `--full-every-hours` removes records deleted in th
 environment, as for `crm-import` (see `gtm_stack.cli.crm_import`). An optional mapping file names the company's
 own fields, including those Clay fills in the CRM (`--mapping`, see `gtm_stack.crm.mapping`).
 
-Writes `out/crm/<crm>/warehouse.db` (kept between runs), `scorecard.md` / `.json` / `.html` and `status.json`
-for the scheduler or a monitor to read (after a failed run it also says when the last good sync finished and
-whether that is older than `--max-age-hours`). Exits 1 when the run fails or another run holds the lock, so the
-scheduler's own failure alert fires; failed data-quality checks are findings on the scorecard, not a failed run.
-Every printed line is a fixed template plus numbers, so no record text reaches a log.
+Writes `out/crm/<crm>/warehouse.db` (kept between runs), `scorecard.md` / `.json` / `.html` and `status.json`.
+`status.json` is the contract for a monitor: every run writes it, with `last_ok_at` and `stale` (the last good
+sync is older than `--max-age-hours`, or there is none); alert on `stale`, and on `at` itself going old, which
+means runs stopped. Exits 1 when the run fails or another run holds the lock; failed data-quality checks are
+findings on the scorecard, not a failed run. Every printed line is a fixed template plus numbers and names from
+the mapping file, so no record text reaches a log.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
-from gtm_stack.quality import checks as dq
 
 OBJECTS = crm_import.OBJECTS
 
@@ -46,44 +46,48 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--mode", choices=("auto", "full", "incremental"), default="auto")
     ap.add_argument("--mapping", type=Path, help="the company's field mapping (TOML)")
     ap.add_argument("--full-every-hours", type=float, default=24.0)
-    ap.add_argument("--max-age-hours", type=float, default=26.0, help="older than this, the last good sync is stale")
+    ap.add_argument("--max-age-hours", type=float, default=3.0,
+                    help="older than this, the last good sync is stale (about twice the schedule)")
     ap.add_argument("--allow-large-delete", action="store_true",
-                    help="let a full run remove more than half of a table (after checking the token's access)")
+                    help="let a full run remove more than a tenth of a table (after checking the token's access)")
     args = ap.parse_args(argv)
     out = args.out / "crm" / args.crm
     out.mkdir(parents=True, exist_ok=True)
+    status = _Status(out, args.crm, timedelta(hours=args.max_age_hours))
+
+    def fail(detail: str) -> int:
+        say(f"crm-sync: FAILED: {detail}")
+        status.write("failed", clock(), detail=detail)
+        return 1
+
     try:
         fields = fieldmap.load(args.mapping, args.crm)
     except fieldmap.MappingError as err:
-        say(f"crm-sync: FAILED: {err}")
-        return 1
+        return fail(str(err))
     audit, monitor = guard.ListAudit(), Monitor()
     environ = os.environ if env is None else env
     wire = transport or UrllibTransport()
 
     def pull(since: Mapping[str, str] | None, sink: Callable[[crm.Import], None]) -> crm.Import:
         return crm_import.pull(args.crm, environ, wire, audit, monitor, mapping=fields, since=since, sink=sink,
-                               sleep=sleep)
+                               sleep=sleep)  # fmt: skip
 
     try:
-        with sync.lock(out / "sync.lock", now=clock):
+        with sync.lock(out / "sync.lock"):
             conn = warehouse.connect(out / "warehouse.db")
             try:
-                warehouse.migrate(conn)
-                result = _run(conn, args, pull, clock, say, out)
-                if result is None:
-                    return 1
+                result = _run(conn, args, pull, clock, fields.digest())
                 tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
-                ok_runs = [r for r in sync.runs(conn, args.crm) if r["status"] == "ok"]
             finally:
                 conn.close()
-    except sync.SyncRefused as err:
+    except sync.Busy as err:  # the run holding the lock writes the status file; this one leaves it alone
         say(f"crm-sync: FAILED: {err}")
         return 1
-    report = dq.run_suite("CRM data quality", [
-        *crm_import.suite(tables).results,
-        dq.freshness(ok_runs, "finished_at", max_age=timedelta(hours=args.max_age_hours), now=clock()),
-    ])  # fmt: skip
+    except (sync.SyncRefused, crm.ImportFailed) as err:
+        return fail(str(err))
+    except Exception as err:
+        return fail(f"unexpected {type(err).__name__} while reading {args.crm}")
+    report = crm_import.suite(tables)
     met = sum(r.passed for r in report.results)
     card = (f"CRM sync ({result.mode}): {met} of {len(report.results)} checks meet target\n\n"
             f"{crm_import.counts_table(result.imp)}\n{report.to_markdown()}")  # fmt: skip
@@ -96,35 +100,46 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     for o in OBJECTS:
         say(f"  {o}: {result.imp.counts[o + ':loaded']} loaded of {result.imp.returned(o)} returned, "
             f"{result.deleted.get(o, 0)} removed")  # fmt: skip
+    if result.merges_cleared:
+        say(f"  {result.merges_cleared} approved merges cleared: the account they pointed at was removed")
+    silent = fields.silent({o: result.imp.returned(o) for o in OBJECTS})
+    for f, p in silent:
+        say(f"  mapping: {f} property {p} gave no value in any record; check its name and the token's access")
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")
-    _status(out, args.crm, "ok", clock(), mode=result.mode, checks_met=met, checks=len(report.results))
+    status.write("ok", clock(), mode=result.mode, checks_met=met, checks=len(report.results),
+                 silent_properties=[p for _, p in silent])  # fmt: skip
     say(f"crm-sync: scorecard written to {out / 'scorecard.md'}")
     return 0
 
 
 def _run(conn: sqlite3.Connection, args: argparse.Namespace, pull: sync.Puller, clock: Callable[[], datetime],
-         say: Callable[[str], None], out: Path) -> sync.Result | None:  # fmt: skip
-    """The sync itself; on failure, say why (a fixed message), write the status file and return None."""
-    try:
-        return sync.run(conn, args.crm, pull, mode=args.mode, full_every=timedelta(hours=args.full_every_hours),
-                        allow_large_delete=args.allow_large_delete, clock=clock)  # fmt: skip
-    except (crm.ImportFailed, sync.SyncRefused) as err:
-        detail = str(err)
-    except Exception as err:
-        detail = f"unexpected {type(err).__name__} while reading {args.crm}"
-    say(f"crm-sync: FAILED: {detail}")
-    now = clock()
-    last = max((str(r["finished_at"]) for r in sync.runs(conn, args.crm) if r["status"] == "ok"), default=None)
-    stale = last is None or now - sync.when(last) > timedelta(hours=args.max_age_hours)
-    _status(out, args.crm, "failed", now, detail=detail, last_ok_at=last, stale=stale)
-    return None
+         mapping_id: str) -> sync.Result:  # fmt: skip
+    warehouse.migrate(conn)
+    return sync.run(conn, args.crm, pull, mode=args.mode, full_every=timedelta(hours=args.full_every_hours),
+                    allow_large_delete=args.allow_large_delete, mapping_id=mapping_id, clock=clock)  # fmt: skip
 
 
-def _status(out: Path, name: str, status: str, at: datetime, **extra: object) -> None:
-    """`status.json`, for a monitor: the last run's outcome and time. Fixed messages and numbers only."""
-    body = {"crm": name, "status": status, "at": sync.iso(at), **extra}
-    (out / "status.json").write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+class _Status:
+    """`status.json`: the last run's outcome, when the last good sync finished and whether that is stale. Fixed
+    messages, numbers and mapping names only."""
+
+    def __init__(self, out: Path, name: str, max_age: timedelta) -> None:
+        self.path, self.name, self.max_age = out / "status.json", name, max_age
+
+    def write(self, status: str, at: datetime, **extra: object) -> None:
+        last = at if status == "ok" else self._last_ok()
+        body = {"crm": self.name, "status": status, "at": sync.iso(at),
+                "last_ok_at": sync.iso(last) if last else None,
+                "stale": last is None or at - last > self.max_age, **extra}  # fmt: skip
+        self.path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+
+    def _last_ok(self) -> datetime | None:
+        try:
+            last = json.loads(self.path.read_text(encoding="utf-8")).get("last_ok_at")
+            return sync.when(last) if isinstance(last, str) else None
+        except (OSError, ValueError, AttributeError):
+            return None
 
 
 if __name__ == "__main__":

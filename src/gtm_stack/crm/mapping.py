@@ -16,13 +16,18 @@ Optional, one TOML file per company (`make crm-sync CRM=hubspot MAPPING=crm-mapp
     loss_reason = ["Loss_Reason__c"]
 
 Property names are checked against each CRM's naming rules before they reach a request, so a mapping file can
-never change what a query does, only which fields it reads.
+never change what a query does, only which fields it reads. Names are not checked against the CRM's schema:
+HubSpot leaves a property it doesn't know out of its reply, so `hits` counts the records that gave each property a
+value, and the sync names any mapped property that gave none.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,22 +67,45 @@ class Mapping_:
     fields: dict[str, tuple[str, ...]]
     stages: dict[str, str] = field(default_factory=dict)
     segments: dict[str, str] = field(default_factory=dict)
+    # Records that gave each property a non-empty value, across a run (see the module docstring).
+    hits: Counter[str] = field(default_factory=Counter, compare=False)
+
+    def same(self, a: str, b: str) -> bool:
+        """Salesforce API names are case-insensitive; HubSpot names are exact."""
+        return a.lower() == b.lower() if self.crm == "salesforce" else a == b
 
     def properties(self, obj: str) -> list[str]:
         """Every property to request for one object, in a fixed order, without repeats."""
         out: list[str] = []
         for f, props in self.fields.items():
             if OBJECT[f] == obj:
-                out += [p for p in props if p not in out]
+                out += [p for p in props if not any(self.same(p, q) for q in out)]
         return out
 
     def pick(self, record: Mapping[str, Any], name: str) -> Any:
-        """The first non-empty value among a field's properties, or None."""
+        """The first non-empty value among a field's properties, or None. Salesforce replies use each field's own
+        casing, which a mapping file may not, so there the lookup ignores case."""
+        if self.crm == "salesforce":
+            record = {str(k).lower(): v for k, v in record.items()}
+        found = None
         for prop in self.fields[name]:
-            value = record.get(prop)
+            value = record.get(prop.lower() if self.crm == "salesforce" else prop)
             if value is not None and str(value).strip():
-                return value
-        return None
+                self.hits[prop] += 1
+                found = value if found is None else found
+        return found
+
+    def digest(self) -> str:
+        """Changes whenever the mapping does; a sync runs full after a change."""
+        body = json.dumps([self.fields, self.stages, self.segments], sort_keys=True)
+        return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+    def silent(self, returned: Mapping[str, int]) -> list[tuple[str, str]]:
+        """(field, property) pairs, among fields the mapping file changed, whose property gave no value although
+        records of its object came back: often a misspelled name, or one the token can't read."""
+        base = DEFAULTS.get(self.crm, {})
+        return [(f, p) for f, props in self.fields.items() if props != base.get(f)
+                for p in props if returned.get(OBJECT[f], 0) and not self.hits[p]]
 
 
 def default(crm: str) -> Mapping_:
