@@ -18,7 +18,7 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | CRM | Settings (environment variables) | Token needs |
 | --- | --- | --- |
 | HubSpot | `HUBSPOT_TOKEN` | A service key with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
-| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
+| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (a Connected App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
 ```
 make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ only, no `make setup` needed
@@ -26,6 +26,11 @@ make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ on
 
 It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
+
+To keep the warehouse current, schedule `make crm-sync PY=python3 CRM=hubspot` (hourly, say): it reads only what
+changed since the last good run, removes deleted records once a day, records every run and writes
+`status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
+fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
 
 ## Connect your own accounts
 
@@ -75,6 +80,7 @@ The main ones:
 | --- | --- |
 | `src/gtm_stack/crm` | Read-only HubSpot and Salesforce connectors: page through each CRM's API with retries, map companies, contacts and deals into the warehouse, and count every record as loaded or skipped with a reason |
 | `src/gtm_stack/cli/crm_import.py` | `make crm-import`: a fresh warehouse from your CRM, then the data-quality scorecard |
+| `src/gtm_stack/cli/crm_sync.py` | `make crm-sync`: keeps the warehouse current on a schedule (incremental, a daily full run that removes deleted records, run history, `status.json`) |
 | `src/gtm_stack/data` | `sample_data`: one seeded generator for the 9 tables. Fictional `.test` companies, contact emails stored only as hashes. Plants known problems (4% duplicate accounts, 3% missing owners, orphan contacts, stale signals, a late billing feed) with an answer key. `warehouse`: ordered SQL migrations (SQLite, Postgres-compatible SQL) and a loader. `engine_link`: the engine link |
 | `src/gtm_stack/quality` | Row counts, null rates, referential integrity, freshness, schema-valid rate, a suite report (JSON + HTML), and duplicate detection with guarded merges |
 | `src/gtm_stack/core` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
