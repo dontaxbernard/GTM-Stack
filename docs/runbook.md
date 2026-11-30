@@ -5,9 +5,7 @@ Everything here is read-only: the connector cannot change the CRM.
 
 ## 1. Make a read-only token
 
-**HubSpot** (a super admin does this once, about 10 minutes):
-
-HubSpot calls this a **service key**. A super admin, or a user with **Developer tools access**, does this
+**HubSpot.** HubSpot calls this a **service key**. A super admin, or a user with **Developer tools access**, does this
 once, in about 5 minutes:
 
 1. In HubSpot's left menu, open **Development**, then **Keys**, then **Service keys** (some accounts show it
@@ -24,20 +22,28 @@ access token works the same way.
 
 **Salesforce** (an admin does this once; sandboxes work the same way):
 
-1. Create an integration user whose permission set gives **API Enabled** and **Read** (not Edit) on Account,
-   Contact and Opportunity, and read access to these fields (plus any your mapping file names, section 3b):
+1. Create an integration user: user licence **Salesforce Integration** (free, API only) with the profile
+   **Minimum Access - API Only Integrations**, and a permission set that gives **API Enabled** and **Read** (not
+   Edit) on Account, Contact and Opportunity, and read access to these fields (plus any your mapping file names,
+   section 3b). Read-only depends on this user's permissions, so give it nothing else:
    - Account: Name, Website, Industry, NumberOfEmployees, BillingCountry, OwnerId, SystemModstamp
    - Contact: AccountId, Email, Title, SystemModstamp
    - Opportunity: AccountId, StageName, Amount, CreatedDate, CloseDate, IsClosed, IsWon, SystemModstamp
 2. Let GTM Stack sign in as that user (for scheduled syncs; it signs in again on its own when a token expires):
-   1. **Setup > App Manager > New Connected App** (newer orgs: **New External Client App**). Name it
-      `GTM Stack (read-only)`, tick **Enable OAuth Settings**, use any callback URL (`https://localhost`), and
-      add the scope **Manage user data via APIs (api)**.
-   2. Tick **Enable Client Credentials Flow**, then **Save**.
-   3. **Manage > Edit Policies**: under **Client Credentials Flow**, set **Run As** to the integration user.
-   4. **Manage Consumer Details**: copy the **Consumer Key** and **Consumer Secret**. These are
-      `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET`. `SALESFORCE_INSTANCE_URL` is the org's
-      `https://<org>.my.salesforce.com`.
+   1. **Setup**, search **External Client App Manager**, click **New External Client App**. Name it
+      `GTM Stack (read-only)`, Distribution State **Local**.
+   2. Under **API (Enable OAuth Settings)**, tick **Enable OAuth**, use any callback URL (`https://localhost`),
+      add the scope **Manage user data via APIs (api)**, and under **Flow Enablement** tick **Enable Client
+      Credentials Flow**. **Create**.
+   3. Open the app's **Policies** tab, **Edit**. Under **OAuth Policies**, tick **Enable Client Credentials
+      Flow** and set **Run As** to the integration user. **Save**.
+   4. Open the **Settings** tab, **OAuth Settings**, **Consumer Key and Secret** (Salesforce emails you a code
+      first). Copy both: they are `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET`.
+      `SALESFORCE_INSTANCE_URL` is the org's My Domain URL, `https://<org>.my.salesforce.com`.
+
+   Changes can take up to 10 minutes to apply, so a first try that says the client id or secret was refused may
+   only need a wait. Orgs that still allow **App Manager > New Connected App** can use one with the same scope,
+   client-credentials flow and Run As user (**Manage > Edit Policies**, **Manage Consumer Details**).
 
    For a one-off import you can instead give a ready token: with the
    [Salesforce CLI](https://developer.salesforce.com/tools/salesforcecli), run
@@ -68,32 +74,74 @@ records (2,000 a page), well inside both CRMs' daily limits. HubSpot allows abou
 ## 2b. Keep it in sync on a schedule
 
 `make crm-sync` keeps `out/crm/<crm>/warehouse.db` between runs. The first run reads everything; later runs
-read only what changed since the last good run (about one call per 200 changed HubSpot records); once a day a
-full run removes records deleted in the CRM. Rows are written as they arrive, so a large CRM does not need to
-fit in memory.
+read only what changed since the last good run (HubSpot: two calls per 200 changed contacts or deals, one per
+200 companies; search allows about 5 calls a second); once a day a full run removes records deleted in the CRM.
+Rows are written as they arrive, every 5,000, so memory grows only with the number of records (about 100 bytes
+each), not their contents. Once a CRM is synced, don't run `crm-import` into the same folder: it refuses, because
+it would replace the run history and approved merges.
 
 ```
 make crm-sync PY=python3 CRM=hubspot                              # add MAPPING=crm-mapping.toml (section 3b)
 make crm-sync PY=python3 CRM=hubspot SYNC_ARGS="--mode full"      # force a full run
 ```
 
-Run it every hour from the machine or private CI that holds the token. With cron (`crontab -e`), where
-`/etc/gtm-stack.env` holds the `export HUBSPOT_TOKEN=...` line and only its owner can read it (`chmod 600`):
+Run it every hour from the machine or private CI that holds the token. Use the full path of a Python 3.11 or
+newer (`which python3`; an older one fails at start).
+
+**Linux, cron** (`crontab -e`), where `/etc/gtm-stack.env` holds the `export HUBSPOT_TOKEN=...` line and only its
+owner can read it (`chmod 600`):
 
 ```
-0 * * * *  cd /opt/gtm-stack && . /etc/gtm-stack.env && make crm-sync PY=python3 CRM=hubspot >> out/crm-sync.log 2>&1
+0 * * * *  cd /opt/gtm-stack && . /etc/gtm-stack.env && make crm-sync PY=/usr/bin/python3.12 CRM=hubspot >> out/crm-sync.log 2>&1
 ```
 
-On a Mac, a launchd job does the same; keep the token in Keychain and read it in the job with
-`security find-generic-password -s gtm-hubspot -w`. Only one sync per CRM runs at a time: a second one exits 1
-with `another sync is running`.
+Rotate `out/crm-sync.log` with logrotate (each run adds about 15 lines).
+
+**Mac, launchd.** Put the key in Keychain once (`security add-generic-password -s gtm-hubspot -a "$USER" -w`,
+then paste it), then save this as `~/Library/LaunchAgents/com.gtm-stack.crm-sync.plist`, changing the two paths:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.gtm-stack.crm-sync</string>
+  <key>WorkingDirectory</key><string>/Users/you/gtm-stack</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/zsh</string><string>-c</string>
+    <string>export HUBSPOT_TOKEN="$(security find-generic-password -s gtm-hubspot -w)" &amp;&amp; make crm-sync PY=/opt/homebrew/bin/python3 CRM=hubspot</string>
+  </array>
+  <key>StartCalendarInterval</key><dict><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/Users/you/gtm-stack/out/crm-sync.log</string>
+  <key>StandardErrorPath</key><string>/Users/you/gtm-stack/out/crm-sync.log</string>
+</dict></plist>
+```
+
+Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.gtm-stack.crm-sync.plist`. A
+LaunchAgent can read the Keychain only while you are logged in.
+
+Only one run per CRM at a time: a second one exits 1 with `another run is using this warehouse`. The lock is
+released when a run exits or dies, so a crash never blocks the next hour.
 
 Options (`SYNC_ARGS="..."`): `--mode auto|full|incremental` (default `auto`), `--full-every-hours 24`,
-`--max-age-hours 26` (older than this, the last good sync is stale), `--allow-large-delete` (section 4).
+`--max-age-hours 3` (about twice your schedule), `--allow-large-delete` (section 4). Changing the mapping file
+makes the next run full on its own.
 
-Each run writes `status.json` for a monitor: `status` (`ok` or `failed`), `at`, and after a failure
-`last_ok_at` and `stale` (true when the last good sync is older than `--max-age-hours`). Alert on `stale`, not
-on one failed run: the next run repeats a failed one.
+**Monitor it.** Every run writes `out/crm/<crm>/status.json`:
+
+| Key | Meaning |
+| --- | --- |
+| `status`, `at` | `ok` or `failed`, and when this run ended |
+| `last_ok_at`, `stale` | When the last good sync ended; `stale` is true when that is older than `--max-age-hours`, or there is none |
+| `mode`, `checks_met`, `checks`, `silent_properties` | After a good run: full or incremental, the scorecard, and mapped properties that gave no value |
+| `detail` | After a failed run: the one-line reason (section 4) |
+
+Alert on `stale`, and on `at` going older than two hours, which means runs stopped (machine off, scheduler
+removed). One failed run is not worth a page: the next run repeats it. A check to run from any scheduler or
+monitor, which exits 1 when either is true:
+
+```
+python3 -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
+```
 
 ## 3. Read the result
 
@@ -114,8 +162,6 @@ failed check is a finding about the CRM's data, not a failed run: the command st
 | referential (contacts, deals) | primary company / AccountId | Contacts or deals linked to no account. Link them | none |
 | schema_valid_rate | every account field | A field came back in an unexpected type | all valid |
 | row_count | | No accounts came back: check the token's access | 1 or more |
-
-`crm-sync`'s scorecard adds `freshness:finished_at`: when the last good sync finished.
 
 The scorecard gives counts, not the records behind them; a list of the affected record ids comes next.
 
@@ -144,7 +190,16 @@ loss_reason = ["Loss_Reason__c"]
 Fields you can map: `name`, `domain`, `industry`, `employees`, `region`, `owner` (accounts); `email`, `role`
 (contacts); `stage`, `amount`, `loss_reason` (deals). Up to 5 properties each. A mapping replaces the standard
 list for that field, so list the standard property first if it should win. The token needs read access to every
-property you name.
+property you name. The first non-empty value wins, so a Clay text value such as `51-200` in a number field wins
+over an empty standard field and then reads as no number.
+
+- **Stages:** keys are HubSpot's internal stage ids (**Settings > Objects > Deals > Pipelines**, edit a stage to
+  see its internal id; custom pipelines use numbers, so quote them: `"1234567" = "Discovery"`), or Salesforce's
+  StageName **API name**.
+- **Typos:** HubSpot quietly leaves out a property it doesn't know, so a misspelled name reads as empty. The sync
+  prints `mapping: <field> property <name> gave no value in any record` and lists it in `status.json`; check the
+  name, or that the property has values yet. Salesforce fails the run instead (`a field is misspelled or hidden`).
+- **After a change** the next sync runs full, so every row is read under the new mapping.
 
 ## Your data on disk
 
@@ -159,14 +214,22 @@ The command exits 1 and prints one line. It never prints the token or a record's
 | --- | --- |
 | `no token given` | Set the environment variable for that CRM |
 | `token expired or invalid` | Make a new token. With `SALESFORCE_CLIENT_ID` set, Salesforce signs in again on its own; if it still fails, the Connected App's Run As user lost access |
-| `salesforce sign-in: the client id or secret was refused, or the client-credentials flow is off` | Check the Consumer Key and Secret, and that **Enable Client Credentials Flow** and **Run As** are set (section 1) |
-| `another sync is running` | A run is still going; the scheduler can try again next hour. A lock left by a run that died is taken over after 6 hours |
-| `the full pull would remove N of M rows; check the token's access` | A full run would delete more than half of a table. Usually the token lost access; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"` |
-| `more than 10000 ... changed at the same moment; run a full sync` | A bulk update touched more than 10,000 HubSpot records at once: run with `SYNC_ARGS="--mode full"` |
+| `salesforce sign-in: the client id or secret was refused, or the client-credentials flow is off` | Check the Consumer Key and Secret, and that **Enable Client Credentials Flow** and **Run As** are set (section 1). Right after setup, wait 10 minutes |
+| `salesforce sign-in: HTTP <n>` / `no access token in the reply` | Salesforce is down or the URL is not the org's My Domain; try again later |
+| `salesforce: no client id or secret given` | Set both `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (or neither, with `SALESFORCE_ACCESS_TOKEN`) |
+| `another run is using this warehouse` | A run is still going; the next hour's run goes ahead once it ends |
+| `the full pull would remove N of the M rows held before this run; check the token's access` | A full run would delete more than a tenth of a table. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Meanwhile hourly runs carry on incrementally and try full again every 6 hours |
+| `N approved merges cleared` (not a failure) | Accounts that people had merged pointed at an account the CRM no longer has; review them |
+| `more than 10000 ... changed in the same millisecond; run a full sync` | A bulk update stamped more than 10,000 HubSpot records with one time: run with `SYNC_ARGS="--mode full"` |
+| `the sync start time is unreadable` | The saved state is damaged: run with `SYNC_ARGS="--mode full"` |
+| `warehouse.db is kept by crm-sync` (crm-import) | Use `crm-sync --mode full`, or give `crm-import` another `--out` |
 | `mapping file ...` / `[hubspot.fields] ...` | The mapping file can't be read or a key is wrong; the message names the key |
+| `next-page link is not a query page` | Salesforce's API changed shape; open an issue with the message |
+| `unexpected <Type> while reading <crm>` | A bug or an odd reply; run again, and open an issue with the message if it repeats |
 | `token refused` / `the token is missing a read scope` | Add the three read scopes (HubSpot) or Read access (Salesforce) |
 | `the CRM's daily API limit is used up` | Wait for the limit to reset, or run off-peak |
-| `a field is hidden from this user (field-level security)` | Give the integration user read access to the fields listed in `salesforce.py` |
+| `a field is misspelled or hidden from this user (field-level security)` | Check the mapping file's Salesforce names, and give the integration user read access to them and to the fields in section 1 |
+| `an object is hidden from this user` | Give the integration user Read on Account, Contact and Opportunity |
 | `the instance URL must be ...` | Use the bare org URL, `https://<org>.my.salesforce.com` |
 | `HTTP 5xx` after retries | The CRM is down; run again later. Rate limits (429) are retried with backoff |
 | `reply has no results list` / `next-page cursor repeats` / `got N records, the query matched M` | The CRM's API changed shape or lost a page; open an issue with the message |

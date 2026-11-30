@@ -1,90 +1,115 @@
 # CRM sync: scheduled, incremental, mapped, read-only
 
-Status: draft 1. Builds on [06 CRM connectors](06-crm-connectors.md).
+Status: draft 2 (after review; [what changed](reviews/07-crm-sync/summary.md)). Builds on [06 CRM connectors](06-crm-connectors.md).
 
 ## Problem
 
 `crm-import` reads the whole CRM and rebuilds the warehouse each time. A company running GTM Stack needs the
 warehouse kept current on a schedule without re-reading everything, a Salesforce connection that doesn't expire
-after a few hours, large CRMs that don't have to fit in memory, and its own fields: custom properties, the
+after a few hours, large CRMs that stream instead of loading at once, and its own fields: custom properties, the
 fields Clay fills in the CRM, its deal stage names and its segments.
 
-**Internal customer:** RevOps, who schedules it once and reads the scorecard and status file.
+**Internal customer:** RevOps, who schedules it once and watches `status.json`.
 
 ## Primary metric
 
-**Freshness with fidelity:** the warehouse is never older than the schedule plus one run, every record a run
-reads ends in exactly one counted outcome, and a record changed in the CRM since the last good run is in the
-warehouse after the next one.
+**Freshness with fidelity:** every record a run reads ends in exactly one counted outcome, and a record changed
+in the CRM before a run starts is in the warehouse when that run succeeds. With an hourly schedule the warehouse
+is at most about two hours behind, and `status.json` says `stale` when it isn't.
 
 ## Goals
 
 1. `make crm-sync CRM=hubspot|salesforce` for a scheduler (cron, launchd, a private CI). The first run is full;
    later runs read only records modified since the last good run; a full run every `--full-every-hours` (24)
    removes records the CRM no longer has.
-2. Rows are upserted as they arrive (every 5,000 rows), so a CRM of any size streams through constant memory, a
-   re-read record is updated, never doubled, and a merge a person approved (`merged_into`) is never overwritten.
-3. The high-water mark moves only when the whole run succeeds, so a failed run is repeated by the next one.
-4. Every run is recorded in `crm_sync_runs` (mode, times, status, loaded, skipped, removed, a fixed failure
-   message). `status.json` gives a monitor the last outcome; after a failure it also gives the last good sync's
-   time and whether that is older than `--max-age-hours` (26).
-5. Salesforce signs in with the OAuth client-credentials flow (`SALESFORCE_CLIENT_ID`,
-   `SALESFORCE_CLIENT_SECRET`) and signs in again when the token expires mid-run, at most 3 times a run. A ready
-   `SALESFORCE_ACCESS_TOKEN` still works.
-6. An optional TOML mapping file (`--mapping`) names, per CRM, which properties fill each warehouse field (a
+2. Rows are upserted as they arrive (every 5,000 rows), so a re-read record is updated, never doubled. Memory
+   grows with the number of records (their ids, about 100 bytes each), not their contents.
+3. Columns other parts of GTM Stack fill are written when a row is new and never overwritten by a re-read: an
+   approved merge (`merged_into`), attribution (`first_touch_id`), enrichment (`seniority`).
+4. The high-water mark moves only when the whole run succeeds, and never past the run's start, so a failed run is
+   repeated by the next one and a change made while a run reads is read by the next one.
+5. Every run is recorded in `crm_sync_runs` (mode, times, status, loaded, skipped, removed, merges cleared, the
+   mapping digest, a fixed failure message). `status.json` is the monitor's contract: every run writes it with
+   `last_ok_at` and `stale` (older than `--max-age-hours`, default 3).
+6. Salesforce signs in with the OAuth client-credentials flow (`SALESFORCE_CLIENT_ID`,
+   `SALESFORCE_CLIENT_SECRET`) and signs in again when the token expires mid-run, up to 3 more times a run. A
+   ready `SALESFORCE_ACCESS_TOKEN` still works.
+7. An optional TOML mapping file (`--mapping`) names, per CRM, which properties fill each warehouse field (a
    fallback chain, the first non-empty one wins, so a Clay-filled property can back up the standard one), open
    deal stage names, and industry-to-segment rules (`vertical=<name>`, which joins the engine's segments).
-7. Still read-only by construction: the only new calls are reads, each declared, and the POST ones (HubSpot
+8. Still read-only by construction: the only new calls are reads, each declared, and the POST ones (HubSpot
    search and association reads, the Salesforce sign-in) are named one by one as reads the API takes as POST.
 
 ## Non-goals
 
-Writes to the CRM. Running the scheduler itself (the company's cron or CI does that). Pointing builds 2 to 5 at
-the synced warehouse (next PR). More CRMs. A web UI for the mapping file.
+Writes to the CRM. Running the scheduler itself. Pointing builds 2 to 5 at the synced warehouse (next PR). More
+CRMs. Reading deletes incrementally (HubSpot archived records, Salesforce `getDeleted`); the daily full run
+removes them.
 
 ## Design
 
-**Modes.** `auto` runs full when there is no sync state for every object, no successful full run, or the last
-one is older than `full_every`; otherwise incremental. Incremental asks for records modified at or after the
-saved mark minus a 10-minute overlap, because HubSpot's search index lags a few moments behind writes.
+**Modes.** `auto` runs full when an object has no mark, when the mapping digest differs from the last good
+run's (rows read under two mappings must not sit side by side), or when the last good full run is older than
+`full_every`. After a failed full run it waits `full_every / 4` before trying full again and runs incremental
+meanwhile. `--mode incremental` with no marks runs full.
+
+**Marks.** A full run sets each object's mark to the run's start. An incremental run sets it to the newest
+modified time it read, capped at the run's start, and never moves it back. The next run reads from the mark
+minus 10 minutes, because HubSpot's search index lags writes and a Salesforce transaction's `SystemModstamp`
+can precede its commit.
 
 **HubSpot incremental.** `POST /crm/v3/objects/{obj}/search`, `GTE` on `hs_lastmodifieddate` (contacts:
-`lastmodifieddate`), sorted ascending, 200 a page. Search stops at 10,000 results per query, so before the
-cursor would pass that, the next window starts at the last modified time read (GTE, so records at that instant
-are read twice and the repeat is counted as `duplicate_id`). If more than 10,000 records share one instant the
-window can't move and the run fails with a message saying to run a full sync. Search returns no associations,
-so each page's companies come from one v4 batch read (`/crm/v4/associations/{obj}/companies/batch/read`): the
-primary company (association type 1 for contacts, 5 for deals), else the lowest id. A contact whose own
-`associatedcompanyid` is set needs no lookup.
+`lastmodifieddate`) in epoch milliseconds, sorted ascending, 200 a page. Search pages by offset over a live
+order, so a record edited mid-run would shift the rest and one would be skipped. Instead each page starts again
+from the last modified time read (keyset paging); records at that exact millisecond are read again and counted
+as `duplicate_id`. Only while a whole page shares one millisecond does it page by offset, up to search's
+10,000-result cap; past that the run fails and says to run a full sync. Search returns no associations, so each
+page's companies come from one v4 batch read: the primary company (type 1 for contacts, 5 for deals), else the
+lowest id. A contact whose own `associatedcompanyid` is set needs no lookup. Search has its own rate limit (about
+5 requests a second); the client's backoff absorbs 429s.
 
 **Salesforce incremental.** The same query with `WHERE SystemModstamp >= <time>`. The time is text this code
-wrote and is checked again against the timestamp format before it joins the query.
+wrote and is checked again against the timestamp format before it joins the query. Mapped names are matched
+without regard to case (as SOQL does) and never repeat a field the query already reads. The instance URL must
+be a My Domain host (`*.my.salesforce.com`), since the client secret is sent there.
 
 **Deletes.** Only a full run removes rows: those of this CRM (`hubspot:` / `salesforce:` ids) the pull did not
-return, deals and contacts first, then accounts after clearing merges that pointed at them. Another CRM's rows
-are never touched. If a full run would remove more than half of a table and more than 5 rows, it stops before
-changing anything (`SyncRefused`): a token that suddenly sees less must not empty the warehouse.
-`--allow-large-delete` is the reviewed override.
+return, including records now skipped. Deals and contacts go first, then accounts. Another CRM's rows are never
+removed; a merge (of any row) that pointed at a removed account is cleared, counted and printed. If a full run
+would remove more than 5 rows and more than a tenth of what a table held before the run, it stops before
+removing anything (`SyncRefused`): a token that suddenly sees less, or another portal, must not empty the
+warehouse. The rows it read are already upserted, which is safe. `--allow-large-delete` is the reviewed
+override.
 
-**One run at a time.** A lock file (`O_EXCL`) per CRM; a second run is refused and exits 1, so the scheduler's
-own alert fires. A lock older than 6 hours is from a run that died and is taken over.
+**One run at a time.** `crm-sync` and `crm-import` take an `fcntl.flock` on `sync.lock`; a second run is
+refused (exit 1) and leaves `status.json` to the run that holds it. The kernel releases the lock when the holder
+exits or dies, so a crash never blocks later runs, and the next run closes a row the dead one left `running`.
+`crm-import` refuses to replace a warehouse that has sync history.
 
-**Mapping names are checked.** Property names must match each CRM's naming rules (HubSpot lower-case internal
-names, Salesforce API names), at most 5 per field, so a mapping file can change which fields are read, never
-what a query does. Segment names are lower-case slugs.
+**Mapping names are checked** against each CRM's naming rules, at most 5 per field, so a mapping file can change
+which fields are read, never what a query does. They are not checked against the CRM's schema (that needs more
+scopes). HubSpot leaves a property it doesn't know out of its reply, so the run counts, per mapped property, the
+records that gave it a value and names any that gave none, on its output and in `status.json`.
 
 **Tables.** Migration `007_crm_sync.sql` adds `crm_sync_state (crm, object, since)` and `crm_sync_runs`.
-`warehouse.upsert` uses `INSERT ... ON CONFLICT (key) DO UPDATE`, valid on SQLite and Postgres.
+`warehouse.upsert` uses `INSERT ... ON CONFLICT (key) DO UPDATE`, which Postgres also accepts; the rest of
+the sync (temp tables, the file lock) is SQLite and local-disk only.
 
-**Logs.** As before, every printed line and `status.json` is a fixed template plus numbers; a failure names the
-error's type, never its text, when the error is unexpected.
+**Logs.** Every printed line and `status.json` is a fixed template plus numbers and names from the mapping file;
+an unexpected error is named by its type, never its text.
 
 ## Known limits
 
-- Records deleted in the CRM stay in the warehouse until the next full run (24 hours by default). HubSpot
-  search does not return archived records, and Salesforce's deleted-records API is not read.
-- Records modified during a run may be read again next run (the overlap); this is counted, never doubled.
-- Salesforce fields hidden by field-level security still fail the query with a named error.
-- Amounts stay in each deal's own currency.
-- The scheduler, its alerting, and where `out/` lives are the company's choice; the runbook shows cron and
-  launchd.
+- Records deleted in the CRM stay in the warehouse until the next full run (24 hours by default).
+- A HubSpot deal or contact re-linked to another company without any other change may keep its old company until
+  the next full run, if HubSpot doesn't move its modified time; the live check will settle it.
+- A full run removes an account that comes back later as new, so an approved merge on it is lost; the removal
+  guard and the printed count are the protection.
+- If a page's v4 association lookup partly fails, those records are written with no company until they are read
+  again.
+- Mapped fields take the first non-empty value, so a Clay text value such as `51-200` wins over an empty standard
+  field and then reads as no number.
+- Salesforce fields hidden by field-level security, or misspelled, fail the query (`INVALID_FIELD`).
+- Amounts stay in each deal's own currency. `crm_sync_runs` keeps every run (about 9,000 rows a year hourly).
+- The scheduler, its alerting, and where `out/` lives are the company's choice; the runbook shows cron, launchd
+  and a monitor check.

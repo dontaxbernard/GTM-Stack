@@ -66,7 +66,7 @@ inbound:
 crm-import:
 	$(PY) -m gtm_stack.cli.crm_import --crm $(CRM)
 
-# Keep out/crm/$(CRM)/warehouse.db current, read-only: run it from a scheduler (docs/runbook.md, section 3).
+# Keep out/crm/$(CRM)/warehouse.db current, read-only: run it from a scheduler (docs/runbook.md, section 2b).
 # Optional: MAPPING=crm-mapping.toml (the company's own and Clay-filled fields), SYNC_ARGS="--mode full".
 crm-sync:
 	$(PY) -m gtm_stack.cli.crm_sync --crm $(CRM) $(if $(MAPPING),--mapping $(MAPPING)) $(SYNC_ARGS)

@@ -31,7 +31,7 @@ ERROR_CODES = {
     "MISSING_SCOPES": "the token is missing a read scope",
     "REQUEST_LIMIT_EXCEEDED": "the CRM's daily API limit is used up",
     "INVALID_SESSION_ID": "token expired or invalid",
-    "INVALID_FIELD": "a field is hidden from this user (field-level security)",
+    "INVALID_FIELD": "a field is misspelled or hidden from this user (field-level security)",
     "INVALID_TYPE": "an object is hidden from this user",
 }
 

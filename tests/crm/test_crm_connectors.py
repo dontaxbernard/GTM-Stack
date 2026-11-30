@@ -149,7 +149,7 @@ def test_hubspot_rides_out_a_rate_limit_window() -> None:
     (reply(403, [{"errorCode": "REQUEST_LIMIT_EXCEEDED", "message": "TotalRequests Limit exceeded."}]),
      "hubspot companies page 1: the CRM's daily API limit is used up"),
     (reply(400, [{"errorCode": "INVALID_FIELD", "message": "No such column 'Secret__c'"}]),
-     "hubspot companies page 1: a field is hidden from this user (field-level security)"),
+     "hubspot companies page 1: a field is misspelled or hidden from this user (field-level security)"),
     (reply(400, b"[]"), "hubspot companies page 1: HTTP 400"),
     (reply(400, b"oops"), "hubspot companies page 1: HTTP 400"),
     (reply(404, {}), "hubspot companies page 1: HTTP 404"),
