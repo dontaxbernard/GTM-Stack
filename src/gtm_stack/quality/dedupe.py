@@ -1,4 +1,4 @@
-"""Build 1: find duplicate accounts and propose merges. Nothing is written without a person's yes.
+"""Data quality: find duplicate accounts and propose merges. Nothing is written without a person's yes.
 
 Accounts are grouped by base domain. In each group the record with the most source systems survives, and
 every other record is a duplicate of it. A duplicate whose name differs from the survivor's is flagged for
@@ -193,7 +193,7 @@ def duplicate_rates(result: Result, live: int, *, max_rate: float) -> tuple[dq.C
 class MockCRM:
     """Stands in for a CRM behind the one call a real one would get."""
 
-    # shortcut: the same shape as Build 2's MockCRM and sync, copied; share one CRM client once Build 3 adds
+    # shortcut: the same shape as outbound's MockCRM and sync, copied; share one CRM client once reliability adds
     # typed clients (with retry and a dead-letter queue, which this call does not have yet).
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []

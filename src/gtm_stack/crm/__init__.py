@@ -1,6 +1,6 @@
 """Read a real CRM into the warehouse: one shape for every CRM, read-only by construction.
 
-Each adapter (`hubspot`, `salesforce`) pages through the CRM's list API with Build 3's `core.client.Client`
+Each adapter (`hubspot`, `salesforce`) pages through the CRM's list API with `core.client.Client`
 and returns an `Import`: rows for `segments`, `accounts`, `contacts` and `opportunities`, plus a count of every
 record's outcome. The policy declares reads only, so any write is denied (GG3). Contact emails are hashed here,
 before a row exists; the token never leaves the request headers.
@@ -238,7 +238,7 @@ def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, cr
     if not _first(imp, "opportunities", key):
         return
     result = outcome(is_closed, is_won)
-    # Closed deals take the warehouse's "closed" stage, which Build 2 reads; an open deal keeps the CRM's stage.
+    # Closed deals take the warehouse's "closed" stage, which outbound reads; an open deal keeps the CRM's stage.
     # closed_at only for closed deals: on an open one, both CRMs' close date is the forecast.
     imp.tables["opportunities"].append({
         "opp_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",

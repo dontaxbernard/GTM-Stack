@@ -1,24 +1,24 @@
 """`make demo`: the whole skeleton end to end on generated sample data, no keys, same numbers every run.
 
 1. audit: generate sample data with planted problems, load the warehouse, run the data-quality suite (led by
-   Build 1's metric: CRM completeness and duplicate rate) and prove it finds exactly the planted problems; then
+   the data-quality metric: CRM completeness and duplicate rate) and prove it finds exactly the planted problems; then
    prove a clean run finds nothing. Writes the scorecard as HTML, JSON and Markdown. `--seed` changes its data.
 2. engine: read the engine's sealed plans and lessons into `engine_link` (read-only, fail closed).
 3. guard: show the fail-closed decisions for a pretend CRM.
-4. eval (Build 4): run the copilot's golden set on every prompt version, check each committed result is current,
+4. eval (copilot): run the copilot's golden set on every prompt version, check each committed result is current,
    gate the accepted version against the accepted run, check the lesson write-ups against the engine's rules (and
    the checks against their labels), gate the company-supplied AI's exported answers when given, then detect
    drift in a month of simulated logged traffic, week by week.
-5. dedupe (Build 1): find the planted duplicate accounts exactly, none in clean data, send each safe merge to
+5. dedupe (quality): find the planted duplicate accounts exactly, none in clean data, send each safe merge to
    the CRM through the guard (refused without a person's yes), and write a merge plan that applies nothing.
-6. outbound (Build 2): turn fresh signals into owned leads with checked sequences, drop exactly the planted stale
+6. outbound: turn fresh signals into owned leads with checked sequences, drop exactly the planted stale
    signals, and refuse every CRM write that has no person's yes.
-7. reliability (Build 3): pull the missing billing month and hear the email platform's webhooks through one guarded
+7. reliability: pull the missing billing month and hear the email platform's webhooks through one guarded
    client with retries, so every record lands once or waits in the dead-letter queue, and the alerts fire exactly
    for the planted problems. A clean run fires none.
-8. copilot (Build 4): answer an AE's research, call prep and objection requests over the warehouse, with every
+8. copilot: answer an AE's research, call prep and objection requests over the warehouse, with every
    source read through the guard, checked, and cited.
-9. inbound (Build 5): route a day of form and email submissions to a rep with a context packet, inside the latency
+9. inbound: route a day of form and email submissions to a rep with a context packet, inside the latency
    budget, with redeliveries, repeats, bots and outages handled exactly as planted, and no CRM write without a
    person's yes. A clean run uses no fallback.
 Exits 1 if any step does not give the expected answer.
@@ -52,7 +52,7 @@ ACCOUNT_SCHEMA: dq.Schema = {
 }  # fmt: skip
 
 
-# Build 1's targets: chosen so the planted data misses them and clean data meets them.
+# The data-quality targets: chosen so the planted data misses them and clean data meets them.
 MIN_COMPLETE = 0.98
 MAX_DUPLICATE_RATE = 0.01
 CRM_FIELDS = ("domain", "name", "segment_id", "region", "employees", "owner_id")
@@ -97,7 +97,7 @@ def found_vs_planted(
 
 def step_audit(out: Path, n_accounts: int, say: Callable[[str], None], seed: int = sample_data.SEED) -> bool:
     # shortcut: audits generated sample data, not a live warehouse, so a failure means a check broke, not that
-    # real data got worse; read the real warehouse once Build 3 connects one.
+    # real data got worse; read the real warehouse once reliability connects one.
     planted = sample_data.generate(n_accounts, seed=seed)
     sample_data.write_csv(planted, out / "csv")
     sample_data.write_sql(planted, out / "sample.sql")
@@ -169,7 +169,7 @@ def step_guard(say: Callable[[str], None]) -> bool:
 
 
 def step_copilot(out: Path, say: Callable[[str], None]) -> bool:
-    """Build 4: answer three AE requests over the demo warehouse, reading every source through the guard."""
+    """The copilot: answer three AE requests over the demo warehouse, reading every source through the guard."""
     audit = guard.ListAudit()
     conn = warehouse.connect(out / "warehouse.db")
     try:
@@ -208,7 +208,7 @@ def step_copilot(out: Path, say: Callable[[str], None]) -> bool:
 
 def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None = None, lessons_dir: Path | None = None,
               write_results: bool = False, accept: bool = False) -> bool:  # fmt: skip
-    """Build 4: the golden set, the CI gate against the accepted run, the lesson write-ups, weekly drift."""
+    """The copilot: the golden set, the CI gate against the accepted run, the lesson write-ups, weekly drift."""
     from gtm_stack.data import engine_link  # here, not at the top: it imports the engine
 
     corpus, _, lesson_rows = copilot.eval_corpus()
@@ -396,7 +396,7 @@ def step_outbound(out: Path, n_accounts: int, say: Callable[[str], None]) -> boo
 
 
 def _picked(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[str]:
-    """The contacts Build 2 would email today."""
+    """The contacts outbound would email today."""
     enrich = guard.guarded(outbound.POLICY, audit=guard.ListAudit())(enrichment.MockEnrichment().company)
     return [lead.contact_id for lead in outbound.build_leads(tables, enrich, now=sample_data.AS_OF).leads]
 
@@ -483,7 +483,7 @@ def step_reliability(out: Path, n_accounts: int, say: Callable[[str], None]) -> 
 
 def _inbound(conn: Any, dlq_path: Path, *, plants: bool, known: Sequence[str],
              lessons_: Sequence[Mapping[str, Any]], batch: bool = False) -> dict[str, Any]:  # fmt: skip
-    """One inbound run on `conn`, then the same submissions again and a retry of the writes. `batch` uses Build 3's
+    """One inbound run on `conn`, then the same submissions again and a retry of the writes. `batch` uses reliability's
     batch retry settings with no latency budget, to show what the inbound settings and budget save."""
     warehouse.migrate(conn)
     tables = _tables(conn)

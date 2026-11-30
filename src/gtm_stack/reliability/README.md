@@ -17,8 +17,8 @@ systems, and those fail in ordinary ways: rate limits, 503s, timeouts, the same 
 forged or replayed webhook, a row with the wrong type. A pipeline that calls once and trusts the answer loses
 records quietly, or applies them twice, and nobody hears about it.
 
-Two gaps made this concrete. The latest billing month never arrived, so Build 1's freshness check failed.
-And Build 2 never heard which emails were sent, so it would pick the same contacts again every morning.
+Two gaps made this concrete. The latest billing month never arrived, so the data-quality freshness check failed.
+And outbound never heard which emails were sent, so it would pick the same contacts again every morning.
 
 **Internal customer:** engineering, and every GTM team that reads the warehouse.
 
@@ -79,7 +79,7 @@ demo value. A live read-only check against the real email platform is a separate
 It proves, on known plants, that no record is silently lost or applied twice. Every planted failure is
 retried, replayed or dead-lettered. Every forged delivery is refused. The alerts fire for exactly the planted
 problems, and a clean run fires none. It also proves that a contact the platform just emailed is not picked
-again by Build 2. It does not prove the client works against a real API's quirks: both systems are mocks, and
+again by outbound. It does not prove the client works against a real API's quirks: both systems are mocks, and
 the dead-letter queue is one file with one writer (named as a shortcut in the code).
 
 ## What I learned

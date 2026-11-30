@@ -8,7 +8,7 @@ Reading free/busy changes nothing. A hold is an event on the rep's calendar: a w
 like every other write, and it is sent with an id derived from the lead and slot so a retry never books twice. The
 prospect is not invited and no prospect email is sent anywhere: the hold says only which inbound submission it is.
 
-`CalendarTransport` answers Build 5's calendar calls (free slots and holds) from the connected calendar, so Build 5
+`CalendarTransport` answers inbound's calendar calls (free slots and holds) from the connected calendar, so inbound
 runs unchanged once a run is pointed at it.
 """
 
@@ -233,19 +233,19 @@ ig.register(ig.Provider(
     check_settings=check))  # fmt: skip
 
 
-# --- Build 5's calendar -----------------------------------------------------------------------------------------
+# --- Inbound's calendar -----------------------------------------------------------------------------------------
 
 
 class CalendarTransport:
-    """Answers Build 5's calendar client from the business's connected calendar:
+    """Answers inbound's calendar client from the business's connected calendar:
 
-        GET  /v1/calendars/<rep>/free?from=&to=   -> free slots from now on, as Build 5's list of "...Z" times
+        GET  /v1/calendars/<rep>/free?from=&to=   -> free slots from now on, as inbound's list of "...Z" times
         POST /v1/calendars/<rep>/holds            -> a hold event on the rep's calendar (201)
 
-    A rep with no mapped calendar is 404 and a provider failure is 503, so Build 5 falls back as it does for any
-    calendar outage. Build 5's own guard asks a person before a hold is sent here; that one yes lets exactly this
-    one event through the provider's guard, so nobody is asked twice. Each provider call gets one try and Build 5's
-    timeout, so Build 5's time budget holds, and an expired sign-in is renewed once."""
+    A rep with no mapped calendar is 404 and a provider failure is 503, so inbound falls back as it does for any
+    calendar outage. Inbound's own guard asks a person before a hold is sent here; that one yes lets exactly this
+    one event through the provider's guard, so nobody is asked twice. Each provider call gets one try and inbound's
+    timeout, so inbound's time budget holds, and an expired sign-in is renewed once."""
 
     def __init__(self, conn: sqlite3.Connection, tenant: str, *, transport: Transport, audit: guard.AuditSink,
                  monitor: Monitor, env: Mapping[str, str] | None = None,
@@ -257,7 +257,7 @@ class CalendarTransport:
         self.reps, self.tz, self.hours = reps(on[0].settings), zone(on[0].settings), hours(on[0].settings)
         self._transport, self._audit, self._monitor, self._env, self.now = transport, audit, monitor, env, now
         self._client: Client | None = None
-        self._approved: str | None = None  # the one event URL Build 5's approved hold may create
+        self._approved: str | None = None  # the one event URL inbound's approved hold may create
 
     def _approve(self, action: guard.Action) -> bool:
         return action.operation == "create_event" and action.target == self._approved
@@ -298,7 +298,7 @@ class CalendarTransport:
                 body = json.loads(request.body or b"{}")
                 sid, slot = str(body["submission_id"]), _when(str(body["slot"]))
                 if slot < self.now():
-                    return Response(409, {}, b"")  # the slot has passed: Build 5 picks a new one on retry
+                    return Response(409, {}, b"")  # the slot has passed: inbound picks a new one on retry
                 base = ig.base_url(self.connection)
                 self._approved = base + (_google_events(cal) if name == "google_calendar"
                                          else f"/v1.0/users/{quote(cal, safe='')}/events")  # fmt: skip

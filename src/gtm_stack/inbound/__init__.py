@@ -1,7 +1,7 @@
-"""Build 5: route each inbound form or email to the right rep, with a context packet ready before the first call.
+"""Inbound: route each inbound form or email to the right rep, with a context packet ready before the first call.
 
 Each submission passes the stages below in order, and one that stops is counted under that stage's name, so the
-counts add up. Enrichment (a Clay-shaped mock), the calendar and the CRM (mocks) are called through Build 3's
+counts add up. Enrichment (a Clay-shaped mock), the calendar and the CRM (mocks) are called through the
 `core.client.Client`: guard, retry, idempotency key and monitor. Reads are allowed; the CRM assignment and
 the calendar hold are writes that need a person's yes. Every outside call has a worst-case time and is cut to fit
 the time left in the latency budget, or skipped for a fallback, instead of making the rep wait.
@@ -96,7 +96,7 @@ def _json(status: int, data: Any) -> Response:
 
 
 class MockEnrichment:
-    """A Transport over Build 2's Clay-shaped mock: GET /v1/companies?domain= -> columns, or null if not found."""
+    """A Transport over outbound's Clay-shaped mock: GET /v1/companies?domain= -> columns, or null if not found."""
 
     LATENCY = 0.35
 
@@ -189,7 +189,7 @@ def within(client: Client, remaining: float | None) -> Client | None:
 
 
 class MockCRM:
-    """A Transport (unlike Build 2's MockCRM): POST /v1/leads. Keeps what reached it, so a test can prove a refused
+    """A Transport (unlike outbound's MockCRM): POST /v1/leads. Keeps what reached it, so a test can prove a refused
     write never did."""
 
     def __init__(self) -> None:
@@ -226,7 +226,7 @@ def topic(message: str) -> str:
 
 
 def score(kind: str, company: Mapping[str, Any] | None, employees: int | None) -> int:
-    """Inbound intent plus Build 2's fit and timing points. Warehouse headcount stands in when enrichment has
+    """Inbound intent plus outbound's fit and timing points. Warehouse headcount stands in when enrichment has
     no answer (not found or unavailable), so a known account keeps its fit points."""
     headcount = company.get("headcount") if company else employees
     return INTENT[kind] + scoring.fit_timing(headcount, company.get("funding_stage") if company else None)
@@ -293,7 +293,7 @@ def _book(calendar: Client, clock: SimClock, budget: float | None, rep: str, rou
 
 def _packet(corpus: copilot.Corpus, model: copilot.MockModel, account_id: str | None, company: Mapping[str, Any] | None,
             kind: str, likely: Mapping[str, str]) -> tuple[dict[str, Any], list[str]]:  # fmt: skip
-    """Account brief, prior touchpoints and likely objection, from Build 4's copilot. A new account gets what
+    """Account brief, prior touchpoints and likely objection, from the copilot. A new account gets what
     enrichment knows, and the warehouse-wide most common loss reason, marked partial."""
     head = {"topic": kind, "company": dict(company) if company else None}
     acc = corpus.accounts.get(account_id or "")
@@ -431,14 +431,14 @@ def process(
 ) -> Result:
     """Handle each submission once, oldest first. Every outcome is saved in `inbound_leads`, so a redelivery is
     recognised and a re-run changes nothing. A known contact's submission is saved as a touch, which keeps
-    Build 2 from cold-emailing someone who just wrote in."""
+    outbound from cold-emailing someone who just wrote in."""
     # shortcut: one writer at a time (check, then call, then save, with no claim row); claim each submission
     # first with an insert once a live webhook handler runs more than one worker.
     tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities", "inbound_leads")}
     accounts = {a["account_id"]: a for a in tables["accounts"]}
     # An address matches its account by exact domain first, then by base domain (jo@eu.acme.com -> acme.com), both
-    # lower-cased. Exact duplicates are Build 1's job: the oldest id wins, and a merged account points one hop on.
-    # A base domain shared by two live accounts may be two companies (Build 1 sends that pair to review), so it
+    # lower-cased. Exact duplicates are `dedupe`'s job: the oldest id wins, and a merged account points one hop on.
+    # A base domain shared by two live accounts may be two companies (data quality sends that pair to review), so it
     # matches nothing here.
     by_domain: dict[str, str] = {}
     on_base: dict[str, set[str]] = {}

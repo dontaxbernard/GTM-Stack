@@ -1,4 +1,4 @@
-"""Build 4: an account copilot for AEs that answers only from the warehouse and the engine's lessons, with citations.
+"""Copilot: an account copilot for AEs that answers only from the warehouse and the engine's lessons, with citations.
 
 Three tasks: account research, call prep, and objection handling over win/loss history. Retrieval is pure
 Python: a filter on account, segment and kind, and BM25 ranking for a free-text objection. Every source is read

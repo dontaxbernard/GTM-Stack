@@ -27,7 +27,7 @@ from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe
 
 ROOT = Path(__file__).resolve().parents[3]
-# Build 1's targets, as in the demo's audit.
+# The data-quality targets, as in the demo's audit.
 MIN_COMPLETE = 0.98
 MAX_DUPLICATE_RATE = 0.01
 CRM_FIELDS = ("domain", "name", "segment_id", "region", "employees", "owner_id")
@@ -40,7 +40,8 @@ OBJECTS = ("accounts", "contacts", "opportunities")
 
 
 def suite(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dq.SuiteReport:
-    """Build 1's checks that apply to a CRM. Signal and billing freshness are left out: a CRM has neither feed."""
+    """The data-quality checks that apply to a CRM. Signal and billing freshness are left out: a CRM has
+    neither feed."""
     accounts = tables["accounts"]
     dupes = dedupe.find_duplicates(accounts)
     return dq.run_suite("CRM data quality", [

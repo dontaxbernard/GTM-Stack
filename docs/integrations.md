@@ -60,8 +60,8 @@ each field. A company with no headcount from any provider counts as not found. I
 daily limit or out of time, the next one is asked; if none could answer, the company is reported as
 "unavailable", not "not found".
 
-The enricher has the shapes Builds 2 and 5 already take (Build 2's enrichment lookup and Build 5's enrichment
-client), and Build 5's time budget is respected: no new paid lookup starts once it is spent. The demo still
+The enricher has the shapes outbound and inbound already take (outbound's enrichment lookup and inbound's enrichment
+client), and inbound's time budget is respected: no new paid lookup starts once it is spent. The demo still
 uses sample enrichment; real runs use it once they are pointed at the business's warehouse.
 
 ## Clay (not live yet)

@@ -8,7 +8,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 1 | `core`, `data`, `quality`, `evals` | Foundation: the fail-closed guard and the one HTTP client, the 9-table account model and sample data, data-quality checks and duplicate detection, the eval harness |
 | 2 | `crm`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
-| 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, reliable intake of outside data, inbound qualification and routing |
+| 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing |
 | 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import` |
 
 ## The rules
@@ -18,13 +18,15 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
    bring-your-own connectors use `connections`, their shared connect, test, turn on or off and disconnect.
 3. Workflows never import each other. Shared logic moves down a layer (for example, both outbound and inbound
    score with `scoring` and enrich with `enrichment`).
-4. A new folder must be added to a layer in the rules test before anything can import it.
+4. A new folder must be added to a layer in the rules test before anything can import it. The planned web app
+   joins layer 5 as `web`, beside `cli`; neither imports the other, so logic both need moves down a layer.
+5. The old `builds/` and `packages/` folders are gone for good; the rules test fails if either comes back.
 
 ## Folders
 
 | Folder | What it does | Read more |
 | --- | --- | --- |
-| `core` | The guard (`Policy`, `guarded`, audit), the one HTTP client, webhook signatures, the vendor gate | |
+| `core` | The guard (`Policy`, `guarded`, audit), retry with backoff, idempotency keys, the dead-letter queue, the one HTTP client, webhook signatures, the vendor gate | |
 | `data` | `warehouse` (schema and migrations), `sample_data` (planted problems with an answer key), `engine_link` | |
 | `quality` | `checks` (data-quality checks and the scorecard), `dedupe` (duplicate detection and guarded merges) | [README](quality/README.md) |
 | `evals` | Golden sets, rubric scoring, the regression gate, drift | |
@@ -37,7 +39,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `scoring` | Fit and timing points from firmographics | |
 | `copilot` | Account research with citations, prompts, golden set, and `model_gate` for the business's own model | [README](copilot/README.md) |
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; the n8n schedule file | [README](outbound/README.md) |
-| `reliability` | Retries, idempotency, dead-letter queue, webhooks, monitoring | [README](reliability/README.md) |
+| `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
 | `cli` | `demo`, `connect`, `crm_import` | |
 

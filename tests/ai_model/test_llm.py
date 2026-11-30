@@ -298,15 +298,23 @@ def test_without_the_copilot_gate_no_model_can_be_turned_on(conn: sqlite3.Connec
     assert not ig.get(conn, "acme", "anthropic").enabled
 
 
-def test_the_ai_model_alone_fails_closed_and_the_copilot_gate_replaces_it() -> None:
-    code = ("from gtm_stack import ai_model as llm, connections as ig\n"
+def test_no_model_resolves_without_a_gate_and_the_command_loads_the_real_one() -> None:
+    code = ("from gtm_stack import connections as ig\n"
+            "try:\n    ig.provider('anthropic')\nexcept ig.IntegrationError:\n    pass\n"
+            "else:\n    raise SystemExit('a model provider resolved with no gate loaded')\n"
+            "from gtm_stack import ai_model as llm\n"
             "assert ig.ENABLE_GATES['llm'] is llm._gate_not_loaded\n"
             "from gtm_stack.copilot import model_gate\n"
             "assert ig.ENABLE_GATES['llm'] is model_gate._eval_gate\n")  # fmt: skip
+    wired = ("from gtm_stack.cli import connect\nfrom gtm_stack import connections as ig\n"
+             "assert ig.ENABLE_GATES['llm'].__module__ == 'gtm_stack.copilot.model_gate'\n")  # fmt: skip
     root = Path(__file__).resolve().parents[2]
     done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(root / "src")},
                           capture_output=True, text=True, check=False)  # fmt: skip
     assert done.returncode == 0, done.stderr
+    done = subprocess.run([sys.executable, "-c", wired], env={**os.environ, "PYTHONPATH": str(root / "src")},
+                          capture_output=True, text=True, check=False)  # fmt: skip
+    assert done.returncode == 0, done.stderr  # the integrations command loads the real gate
 
 
 def test_evaluate_refuses_a_provider_that_is_not_a_model(conn: sqlite3.Connection) -> None:

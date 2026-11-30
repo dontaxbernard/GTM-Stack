@@ -67,8 +67,9 @@ daily audit.
 
 Code lives in `src/gtm_stack/`, one folder per job: CRM connectors, enrichment, calendar booking, email sending,
 the business's own AI model, scoring, the copilot, outbound, reliability and inbound, on a shared foundation (the
-guard, the account model, data quality and evals). Each folder only uses the layers below it, and a test enforces
-that. The folder map and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md).
+guard, the account model, data quality and evals). Each folder only uses the layers below it (plus a few listed
+pairs), and a test enforces that. Every folder and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md).
+The main ones:
 
 | Path | What it does |
 | --- | --- |

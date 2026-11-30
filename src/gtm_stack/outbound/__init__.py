@@ -1,4 +1,4 @@
-"""Build 2: turn fresh intent signals into leads a rep can work today. Nothing is written without a person's yes.
+"""Outbound: turn fresh intent signals into leads a rep can work today. Nothing is written without a person's yes.
 
 Each signal passes the stages below in order; one that stops is counted under that stage's name, so the counts
 always add up to the number of signals. Leads get an owner (round robin when the CRM has none) and a templated
@@ -238,7 +238,7 @@ def build_leads(
             action = guard.Action("enrichment", "company_lookup", "GET",
                                   "https://enrich.test/v1/companies?domain=" + quote(domain, safe=""))  # fmt: skip
             # shortcut: an in-process mock with no retry, dead-letter queue or monitoring; when enrichment is a real
-            # HTTP API, call it through core.client.Client (Build 3), which adds all three.
+            # HTTP API, call it through core.client.Client, which adds all three.
             company = enrich(action, domain)
             good = company is not None and enrichment.valid_company(company)
             lookups.append({"headcount": company["headcount"] if good and company is not None else None})

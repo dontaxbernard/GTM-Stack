@@ -9,7 +9,7 @@ Clay has no lookup API: a Clay table sends rows to GTM Stack (its HTTP API colum
 and the Clay provider answers from what was received. Sending domains to a Clay table (its webhook) is a write,
 so it waits for a person's yes like every other write.
 
-The enricher has the shapes Build 2 (`lookup`, its enrichment callable) and Build 5 (`transport`, its enrichment
+The enricher has the shapes outbound (`lookup`, its enrichment callable) and inbound (`transport`, its enrichment
 Client's transport) take, so either build can use it without changes once a run is pointed at it.
 """
 
@@ -56,7 +56,7 @@ def valid_company(c: object) -> bool:
 
 
 def funding_stage(value: object) -> str | None:
-    """A provider's funding text in Build 2's five stages ("Series B" -> series_b; Series C and later -> series_c;
+    """A provider's funding text in outbound's five stages ("Series B" -> series_b; Series C and later -> series_c;
     public, acquired or bootstrapped -> none). None when there is no usable value."""
     if not isinstance(value, str) or not value.strip():
         return None
@@ -373,7 +373,7 @@ class Enricher:
                 "sources": sources}  # fmt: skip
 
     def lookup(self, action: guard.Action, domain: str) -> dict[str, Any] | None:
-        """Build 2's enrichment callable. A provider outage reads as "not found", which Build 2 counts."""
+        """Outbound's enrichment callable. A provider outage reads as "not found", which outbound counts."""
         try:
             return self.company(domain)
         except Unavailable:
@@ -384,8 +384,8 @@ class Enricher:
 
 
 class EnrichmentTransport:
-    """Build 5's enrichment Client sends `GET /v1/companies?domain=...`; this answers it from the waterfall: the
-    company as JSON, `null` when not found, and 503 when every provider is down (so Build 5 uses its fallback)."""
+    """Inbound's enrichment Client sends `GET /v1/companies?domain=...`; this answers it from the waterfall: the
+    company as JSON, `null` when not found, and 503 when every provider is down (so inbound uses its fallback)."""
 
     def __init__(self, enricher: Enricher) -> None:
         self.enricher = enricher
@@ -393,7 +393,7 @@ class EnrichmentTransport:
     def send(self, request: Request, timeout: float) -> Response:
         domain = (parse_qs(urlsplit(request.url).query).get("domain") or [""])[0]
         try:
-            # Build 5's timeout is the time budget: no new paid lookup starts once it is spent.
+            # Inbound's timeout is the time budget: no new paid lookup starts once it is spent.
             company = self.enricher.company(domain, budget=timeout)
         except Unavailable:
             return Response(503, {}, b"")

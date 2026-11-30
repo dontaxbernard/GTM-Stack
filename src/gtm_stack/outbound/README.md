@@ -50,7 +50,7 @@ Real mode does not exist yet: the enrichment vendor and CRM are mocks, and no ke
 | Schedule | n8n, as an exported file: [n8n/signal-outbound.json](n8n/signal-outbound.json) | Scheduling and run history are what a workflow tool is for. Cron in code would rebuild them. |
 | Signals, enrichment, scoring, routing, copy | Python | This logic must be versioned, unit-tested and covered at 100%. n8n Code nodes cannot be. |
 | Scoring | A rule | No model SDK is approved, there are no outcomes to learn from yet, and a rep can read the rule in one line. |
-| Copy | Templates plus checks | No model is approved. The four copy checks look only at the output, so Build 4 can reuse them for model-written copy. |
+| Copy | Templates plus checks | No model is approved. The four copy checks look only at the output, so model-written copy can reuse them. |
 | Routing and sending | Not a native CRM workflow | CRM assignment rules and sequences cannot see the warehouse signals or enrichment. A real CRM would still send the emails once writes are approved. |
 | CRM writes | Python via `core` (the guard), never n8n | Writes need a person's yes and an audit record. |
 
@@ -61,7 +61,7 @@ n8n's execution list. Current n8n excludes the Execute Command node by default (
 setting), so importing this file needs that node allowed. The schedule runs the demo step, which also checks
 the planted answers; a pipeline-only entry point comes with real signal feeds. **Do not import or activate
 it yet:** enrollments are not saved back as touches, so once CRM writes are approved, each morning's run would
-pick the same contacts again. Build 3 saves the email platform's "sent" webhooks as touches, which closes that
+pick the same contacts again. Reliability saves the email platform's "sent" webhooks as touches, which closes that
 gap in code (its demo proves a contact just emailed is not picked again). The file stays inactive until a live
 webhook handler and approved CRM writes exist.
 

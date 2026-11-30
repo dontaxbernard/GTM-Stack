@@ -1,4 +1,4 @@
-"""Build 3: connect the warehouse to outside systems without losing or doubling a record.
+"""Reliability: connect the warehouse to outside systems without losing or doubling a record.
 
 Two outside systems, both mocks here: a billing system the warehouse pulls the missing month from, and an email
 platform it reads campaigns from and hears "sent" webhooks from. Every call goes through `core.client.Client`
@@ -297,7 +297,7 @@ def receive(
         if cur.rowcount == 0:
             return "duplicate"
         if event["kind"] != "email_sent":
-            return "recorded"  # shortcut: replies and other kinds are kept, not acted on, until Build 5 reads them
+            return "recorded"  # shortcut: replies and other kinds are kept, not acted on, until inbound reads them
         conn.execute("INSERT INTO touches (touch_id, account_id, contact_id, channel, campaign_id, arm_id, "
                      "sequence_step, at) VALUES (?, ?, ?, 'email', ?, ?, ?, ?)",
                      (f"wh-{eid}", contact["account_id"], contact["contact_id"], event["campaign_id"],

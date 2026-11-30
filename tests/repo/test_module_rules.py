@@ -67,6 +67,10 @@ def test_every_folder_is_in_exactly_one_layer() -> None:
     assert sorted(listed) == sorted(folders) and len(listed) == len(set(listed))
 
 
+def test_the_old_build_and_package_folders_stay_gone() -> None:
+    assert not (ROOT / "builds").exists() and not (ROOT / "packages").exists()
+
+
 def test_the_readme_lists_every_layer_in_order() -> None:
     readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
     rows = [line for line in readme.splitlines() if line.split("|")[1:2] and line.split("|")[1].strip().isdigit()]

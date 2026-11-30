@@ -7,7 +7,7 @@ person's yes; in the demo nobody says yes, so nothing is written.
 
 **Primary metric: time to first context, and routing latency.** On the 2,000-account sample (`make inbound`),
 one day of 217 submissions with planted outages, the slowest lead has its packet in 4.25 s and its proposed rep
-and slot in 4.4 s, inside the 6 s budget. The same day with Build 3's batch retry settings and no budget takes
+and slot in 4.4 s, inside the 6 s budget. The same day with reliability's batch retry settings and no budget takes
 43.65 s, and 2 leads go over the budget: the two whose enrichment lookup hangs.
 
 Times are simulated: each mock call costs a fixed latency (enrichment 0.35 s, calendar 0.15 s), a timeout costs
@@ -29,7 +29,7 @@ who own accounts).
 ```text
 submission -> well formed? -> seen before? -> bot? -> valid address? -> already routed within 24 h? -> support?
            -> match account by domain -> enrich (mock, via Client) -> score -> qualified or existing account?
-           -> context packet (Build 4's copilot) -> rep and first free slot (calendar, via Client)
+           -> context packet (the copilot) -> rep and first free slot (calendar, via Client)
            -> CRM assignment, then calendar hold (writes: need a person's yes) -> inbound_leads + touches
 ```
 
@@ -40,7 +40,7 @@ Each submission stops at one stage and is counted there, so the counts add up.
 - **Dedupe and idempotency**: `inbound_leads` is keyed on the submission id, so a redelivery or a re-run
   changes nothing. A submission from someone already routed within 24 hours either side is a repeat; one after a
   nurtured or support request is looked at again.
-- **Score**: intent from the message (demo 45, pricing 35, general 15) plus Build 2's fit and timing points.
+- **Score**: intent from the message (demo 45, pricing 35, general 15) plus outbound's fit and timing points.
   Qualified at 50. A customer, an open deal or an owned account is routed whatever the score (to the owner, or
   an SDR when it has none). A demo or pricing request is never nurtured because enrichment had no answer.
 - **Routing**: the account's owner, else an SDR picked by a hash of the address, so the same person always
@@ -56,9 +56,9 @@ Each submission stops at one stage and is counted there, so the counts add up.
   `done`) is saved, and `retry_writes` sends whatever is unfinished, assignment or hold, again with the same
   idempotency key, after a person's yes or once a system is back. Before a hold it checks the slot again and
   replaces one that has passed or been taken.
-- **Closing the loop**: every outcome lands in Build 1's warehouse (`inbound_leads`). A known contact's
-  submission is saved as a touch (a record that we were in contact), so Build 2's outbound does not cold-email
-  someone who just wrote in. All calls go through Build 3's `core.client.Client` (guard, retry,
+- **Closing the loop**: every outcome lands in the warehouse (`inbound_leads`). A known contact's
+  submission is saved as a touch (a record that we were in contact), so outbound does not cold-email
+  someone who just wrote in. All calls go through `core.client.Client` (guard, retry,
   idempotency key, monitor, alerts).
 
 One packet, abridged from `out/inbound_packets.json`:
@@ -81,7 +81,7 @@ objection:    likely "price": Pine Supply 0435 lost a $119,000 deal ... too expe
   20 new-company packets are partial.
 - 131 CRM assignments proposed and, with no person's yes, refused and audited (GG6), as designed; no hold
   sent. Nothing is applied; a retry still waits for a person.
-- A re-run adds 0 rows and 0 touches. Build 2 picks none of the 5 known contacts who wrote in.
+- A re-run adds 0 rows and 0 touches. Outbound picks none of the 5 known contacts who wrote in.
 
 ## Run it
 
@@ -112,8 +112,8 @@ Outputs: `out/inbound_plan.json` (counts, latency, fallbacks, monitor report, le
 - The address hash is plain SHA-256, so it is pseudonymous, not anonymous: a known address can be matched.
 - SDR choice ignores load, territory and hours; the calendar mock is UTC working hours.
 - The duplicate rule is per address (a `+tag` makes a new address), so two people at one company are two
-  leads, and only known contacts become touches, so Build 2 can still email other contacts at that account.
-- The sender of an email is not verified, so a forged one could create a touch that pauses Build 2 for a
+  leads, and only known contacts become touches, so outbound can still email other contacts at that account.
+- The sender of an email is not verified, so a forged one could create a touch that pauses outbound for a
   contact.
 - The likely objection is the segment's most common loss reason, not what the buyer said.
 

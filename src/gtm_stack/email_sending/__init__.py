@@ -376,7 +376,7 @@ class Mailer:
         return Outcome(m.message_id, done, provider_id)
 
     def enroll(self, address: Callable[[str], str | None]) -> Callable[[guard.Action, Mapping[str, Any]], bool]:
-        """Build 2's `enroll` callable: sends a lead's first step (day 0) to the contact's address, which
+        """Outbound's `enroll` callable: sends a lead's first step (day 0) to the contact's address, which
         `address(contact_id)` reads from the CRM at send time. Later steps wait for the scheduler. A preview is
         not an enrollment (nothing went out), and a "no" from the approver counts as refused."""
 

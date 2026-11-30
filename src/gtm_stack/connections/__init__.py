@@ -301,7 +301,7 @@ def test(conn: sqlite3.Connection, tenant: str, name: str, *, transport: Transpo
     return ok, detail
 
 
-# Extra conditions a kind adds before it can be enabled (Build 4's evals for a model), by kind.
+# Extra conditions a kind adds before it can be enabled (the copilot's evals for a model), by kind.
 ENABLE_GATES: dict[str, Callable[[sqlite3.Connection, Connection], str | None]] = {}
 
 

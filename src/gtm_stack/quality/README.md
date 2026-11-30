@@ -61,7 +61,7 @@ make test              # ruff, mypy strict, pytest with 100% line + branch cover
 ```
 
 Real mode does not exist yet: the CRM is a mock, and the audit reads generated data. Pointing it at a real
-warehouse comes with Build 3's integrations.
+warehouse comes with reliability's integrations.
 
 ## Why this and not X
 
