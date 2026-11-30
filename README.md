@@ -46,9 +46,9 @@ make setup ENGINE_SRC=../gtm-platform   # venv, hash-checked pins, the engine at
 make demo                               # every build end to end on sample data; exits 1 if any step is wrong
 make test                               # ruff, mypy strict, Bandit, pip-audit (needs network), pytest, 100% coverage
 make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
-make eval                               # Build 4's CI gate: golden set, prompt versions, lesson rules, drift
-make copilot                            # Build 4's copilot answering three AE requests, with citations
-make inbound                            # Build 5: a day of inbound forms and emails routed with context packets
+make eval                               # the copilot's CI gate: golden set, prompt versions, lesson rules, drift
+make copilot                            # the copilot answering three AE requests, with citations
+make inbound                            # inbound: a day of inbound forms and emails routed with context packets
 ```
 
 Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `8fc6f40`, which needs read
@@ -60,31 +60,35 @@ Live mode is only that claim for now: no code sends anything yet. pip-audit chec
 the engine, which is installed from git.
 
 `make demo` writes everything to `out/` (not committed), including `out/scorecard.html`, the data-quality scorecard
-(also as `.json` and `.md`). See [Build 1's README](builds/01_revenue_data/README.md) for the metric and the
+(also as `.json` and `.md`). See [the data-quality README](src/gtm_stack/quality/README.md) for the metric and the
 daily audit.
 
 ## What's here
 
+Code lives in `src/gtm_stack/`, one folder per job: CRM connectors, enrichment, calendar booking, email sending,
+the business's own AI model, scoring, the copilot, outbound, reliability and inbound, on a shared foundation (the
+guard, the account model, data quality and evals). Each folder only uses the layers below it, and a test enforces
+that. The folder map and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md).
+
 | Path | What it does |
 | --- | --- |
-| `packages/crm_connectors` | Read-only HubSpot and Salesforce connectors: page through each CRM's API with retries, map companies, contacts and deals into the warehouse, and count every record as loaded or skipped with a reason |
-| `scripts/crm_import.py` | `make crm-import`: a fresh warehouse from your CRM, then the data-quality scorecard |
-| `packages/sample_data` | One seeded generator for the 9 tables. Fictional `.test` companies, contact emails stored only as hashes. Plants known problems (4% duplicate accounts, 3% missing owners, orphan contacts, stale signals, a late billing feed) with an answer key |
-| `packages/warehouse` | Ordered SQL migrations (SQLite, Postgres-compatible SQL), a loader, and the engine link |
-| `packages/dq_checks` | Row counts, null rates, referential integrity, freshness, schema-valid rate, and a suite report (JSON + HTML) |
-| `packages/gtm_guard` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
-| `packages/eval_harness` | Versioned golden sets, deterministic checks (schema, refusal, expected citations, precision, mentions), a pluggable judge (`MockJudge` by default, no keys), a CI regression gate against a committed baseline, and drift detection (rates in points, length in percent) |
-| `scripts/demo.py` | `make demo`: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, Build 4's eval gate, lesson checks and drift detection give the expected answers, and Build 5 routes inbound inside its latency budget |
+| `src/gtm_stack/crm` | Read-only HubSpot and Salesforce connectors: page through each CRM's API with retries, map companies, contacts and deals into the warehouse, and count every record as loaded or skipped with a reason |
+| `src/gtm_stack/cli/crm_import.py` | `make crm-import`: a fresh warehouse from your CRM, then the data-quality scorecard |
+| `src/gtm_stack/data` | `sample_data`: one seeded generator for the 9 tables. Fictional `.test` companies, contact emails stored only as hashes. Plants known problems (4% duplicate accounts, 3% missing owners, orphan contacts, stale signals, a late billing feed) with an answer key. `warehouse`: ordered SQL migrations (SQLite, Postgres-compatible SQL) and a loader. `engine_link`: the engine link |
+| `src/gtm_stack/quality` | Row counts, null rates, referential integrity, freshness, schema-valid rate, a suite report (JSON + HTML), and duplicate detection with guarded merges |
+| `src/gtm_stack/core` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
+| `src/gtm_stack/evals` | Versioned golden sets, deterministic checks (schema, refusal, expected citations, precision, mentions), a pluggable judge (`MockJudge` by default, no keys), a CI regression gate against a committed baseline, and drift detection (rates in points, length in percent) |
+| `src/gtm_stack/cli/demo.py` | `make demo`: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, the copilot's eval gate, lesson checks and drift detection give the expected answers, and inbound routes inside its latency budget |
 
 The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportunities`, `usage_daily`,
-`billing`, `engine_link`. Builds add their own: `webhook_events` (Build 3) and `inbound_leads` (Build 5). Everything joins on `account_id`; engine campaigns join through `segment_id`.
+`billing`, `engine_link`. Modules add their own: `webhook_events` (reliability) and `inbound_leads` (inbound). Everything joins on `account_id`; engine campaigns join through `segment_id`.
 
 ## How this connects to the GTM Engine
 
 The engine is a pinned dependency at commit `8fc6f40`, used the way a customer would use it. This repo reads
 only the engine's own files (sealed plans and lessons) and checks them with the engine's own schema and seal
 check. It never copies or writes engine files: a plan edited after it was sealed is refused, and nothing
-partial is loaded. `gtm_guard` uses the same decision pattern as the engine's guard (deny beats ask beats
+partial is loaded. The guard (`core`) uses the same decision pattern as the engine's guard (deny beats ask beats
 allow, fail closed, audit every decision) rebuilt for API calls; no engine code is copied.
 
 The engine's own numbers (tests, coverage, guard rules, stress trials) are in [OVERVIEW.md](OVERVIEW.md).
@@ -92,7 +96,7 @@ The engine's own numbers (tests, coverage, guard rules, stress trials) are in [O
 ## Rules this repo keeps
 
 Vendor-neutral names for outreach (campaign, arm, sequence, company). No real company data in the repo, ever. Standard library only
-in `packages/` unless a dependency is approved. 100% line + branch coverage with tests for every refusal path.
+in `src/` unless a dependency is approved. 100% line + branch coverage with tests for every refusal path.
 
 ## License
 

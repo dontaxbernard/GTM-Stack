@@ -11,7 +11,7 @@ run and whether they won. Setup and day-to-day operation are in the [README](REA
 ```
 CRM (HubSpot, Salesforce)  --read-only connector-->  warehouse (9 tables)  -->  data-quality scorecard
                                                           |
-             signals, enrichment, billing, email  -->  builds 1-5  -->  merge plans, leads, routing, briefs
+             signals, enrichment, billing, email  -->  modules     -->  merge plans, leads, routing, briefs
                                                           |
                                                 GTM Engine (sealed plans, lessons; read-only)
 ```
@@ -43,13 +43,13 @@ sealed plans and lessons, through the engine's own schema and seal checks.
 
 | Build | Business metric | Verified result (sample data) |
 | --- | --- | --- |
-| [1. Revenue data layer and data quality](builds/01_revenue_data/README.md) | CRM completeness and duplicate rate | 97.1% complete; duplicates 3.8% now, 1.3% projected once the 54 safe merges are approved. 80 of 80 planted duplicates found, 0 in clean data |
-| [2. Signal-based outbound](builds/02_signal_outbound/README.md) | Qualified leads routed to a rep with a ready sequence | 223 leads from fresh buying signals |
-| [3. Integrations and reliability](builds/03_reliability/README.md) | Records lost, doubled or forged where outside data enters | 200 / 6 / 3 with single-try calls and no checks; 0 / 0 / 0 with this build |
-| [4. Account copilot with evals and drift](builds/04_copilot_evals/README.md) | Eval pass rate, and drift alerts per week | 94.4% (34 of 36) on the accepted prompt, with a stand-in model; weaker prompts blocked in CI; 1 drift alert, in the planted week only |
-| [5. Inbound qualification and routing](builds/05_inbound_routing/README.md) | Time to first context (the rep's call brief), and routing latency | Under planted outages, the slowest lead has its brief in 4.25 s and a rep and slot in 4.4 s (6 s budget); 43.65 s with batch retry settings and no budget |
+| [1. Revenue data layer and data quality](src/gtm_stack/quality/README.md) | CRM completeness and duplicate rate | 97.1% complete; duplicates 3.8% now, 1.3% projected once the 54 safe merges are approved. 80 of 80 planted duplicates found, 0 in clean data |
+| [2. Signal-based outbound](src/gtm_stack/outbound/README.md) | Qualified leads routed to a rep with a ready sequence | 223 leads from fresh buying signals |
+| [3. Integrations and reliability](src/gtm_stack/reliability/README.md) | Records lost, doubled or forged where outside data enters | 200 / 6 / 3 with single-try calls and no checks; 0 / 0 / 0 with this build |
+| [4. Account copilot with evals and drift](src/gtm_stack/copilot/README.md) | Eval pass rate, and drift alerts per week | 94.4% (34 of 36) on the accepted prompt, with a stand-in model; weaker prompts blocked in CI; 1 drift alert, in the planted week only |
+| [5. Inbound qualification and routing](src/gtm_stack/inbound/README.md) | Time to first context (the rep's call brief), and routing latency | Under planted outages, the slowest lead has its brief in 4.25 s and a rep and slot in 4.4 s (6 s budget); 43.65 s with batch retry settings and no budget |
 
-Shared across builds: `gtm_guard` (reads on an allow-list, writes only after a person's yes, anything unknown
+Shared across modules: the guard, `core` (reads on an allow-list, writes only after a person's yes, anything unknown
 denied), one guarded client with retries, duplicate-safe writes and a dead-letter queue that keeps failed
 records for replay, a data-quality suite, and an eval harness with a CI regression gate. Nothing writes to a
 live system: every merge, CRM sync and CRM assignment is refused until a person approves it.

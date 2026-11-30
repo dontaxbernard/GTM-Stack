@@ -62,8 +62,8 @@ jobs:
           BASE: ${{ github.base_ref }}
         run: |
           git fetch --depth=1 origin "$BASE"
-          if ! git diff --quiet FETCH_HEAD -- builds/04_copilot_evals/results/accepted.json; then
-            echo "::warning file=builds/04_copilot_evals/results/accepted.json::This PR moves the eval gate's baseline. Merge only if it accepts a new prompt version on purpose."
+          if ! git diff --quiet FETCH_HEAD -- src/gtm_stack/copilot/results/accepted.json; then
+            echo "::warning file=src/gtm_stack/copilot/results/accepted.json::This PR moves the eval gate's baseline. Merge only if it accepts a new prompt version on purpose."
           fi
       - name: Demo runs cold and gives the expected answers
         run: make demo PY=python

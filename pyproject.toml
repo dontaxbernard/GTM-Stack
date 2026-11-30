@@ -9,11 +9,11 @@ classifiers = ["License :: Other/Proprietary License", "Private :: Do Not Upload
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["packages", "scripts", "builds/01_revenue_data", "builds/02_signal_outbound", "builds/03_reliability", "builds/04_copilot_evals", "builds/05_inbound_routing", "tests"]
+pythonpath = ["src", "scripts", "tests"]
 addopts = "-q --strict-markers"
 
 [tool.coverage.run]
-source = ["packages", "scripts", "builds"]
+source = ["src", "scripts"]
 branch = true
 
 [tool.coverage.report]
@@ -36,7 +36,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-mypy_path = "packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability:builds/04_copilot_evals:builds/05_inbound_routing"
+mypy_path = "src:scripts"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]

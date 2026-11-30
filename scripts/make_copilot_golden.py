@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import sample_data
+from gtm_stack.data import sample_data
 
 ROOT = Path(__file__).resolve().parent.parent
 LESSON_SEGMENTS = {"les-20261128-question-subjects-technical-buyers-x8r2": "vertical=fintech"}

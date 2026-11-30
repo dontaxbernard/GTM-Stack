@@ -1,7 +1,7 @@
 # Bring your own enrichment
 
 GTM Stack enriches companies with the business's own enrichment accounts, never a shared key. Today this is a
-command-line tool (`make integrations ARGS="..."`, the script is `scripts/connect.py`); the hosted app will put
+command-line tool (`make integrations ARGS="..."`, the command is `src/gtm_stack/cli/connect.py`); the hosted app will put
 the same steps behind a toggle. Run `make setup` once first.
 
 | Provider | What you need | What the test costs | What GTM Stack reads |

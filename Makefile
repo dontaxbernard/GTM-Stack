@@ -4,7 +4,7 @@ PY ?= .venv/bin/python
 ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 # shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
-export PYTHONPATH := packages:scripts:builds/01_revenue_data:builds/02_signal_outbound:builds/03_reliability:builds/04_copilot_evals:builds/05_inbound_routing
+export PYTHONPATH := src
 
 .PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import integrations
 
@@ -17,13 +17,13 @@ setup:
 # Bandit scans shipped code only; tests use assert by design.
 # shortcut: Bandit 1.9.4 prints 9 harmless "nosec encountered" warnings on the f-string SQL lines (each nosec is still
 # needed: removing one fails the scan); re-check when Bandit is upgraded past 1.9.4.
-# shortcut: the scan list (packages scripts builds) is fixed; add any new top-level code folder to it when one is created.
+# shortcut: the scan list (src scripts) is fixed; add any new top-level code folder to it when one is created.
 # pip-audit checks requirements.txt against PyPI's advisories (needs network); triaged false positives go in
 # security/pip-audit-allowlist.toml with a reason and an expiry. The daily audit runs it too, for new disclosures.
 lint:
 	$(PY) -m ruff check .
-	$(PY) -m mypy packages scripts builds tests
-	$(PY) -m bandit -q -r packages scripts builds
+	$(PY) -m mypy src scripts tests
+	$(PY) -m bandit -q -r src scripts
 	$(PY) scripts/dep_audit.py
 
 deps-audit:
@@ -33,40 +33,40 @@ test: lint
 	$(PY) -m pytest --cov --cov-report=term-missing --cov-fail-under=100
 
 demo:
-	$(PY) scripts/demo.py --out out
+	$(PY) -m gtm_stack.cli.demo --out out
 
 # The CI regression gate: exits 1 if the accepted prompt version falls under the floor or below its committed result.
 eval:
-	$(PY) scripts/demo.py --out out --only eval $(EVAL_ARGS)
+	$(PY) -m gtm_stack.cli.demo --out out --only eval $(EVAL_ARGS)
 
 # After a reviewed prompt or golden change: rewrite each prompt version's committed results, then commit them.
 eval-results:
-	$(PY) scripts/demo.py --out out --only eval --write-results
+	$(PY) -m gtm_stack.cli.demo --out out --only eval --write-results
 
-# Only in a reviewed PR that accepts a new prompt version (ACCEPTED in copilot.py): the gate's new baseline.
+# Only in a reviewed PR that accepts a new prompt version (ACCEPTED in src/gtm_stack/copilot/__init__.py): the gate's new baseline.
 eval-accept:
-	$(PY) scripts/demo.py --out out --only eval --write-results --accept
+	$(PY) -m gtm_stack.cli.demo --out out --only eval --write-results --accept
 
 copilot:
-	$(PY) scripts/demo.py --out out --only copilot
+	$(PY) -m gtm_stack.cli.demo --out out --only copilot
 
 audit:
-	$(PY) scripts/demo.py --out out --only audit $(AUDIT_ARGS)
+	$(PY) -m gtm_stack.cli.demo --out out --only audit $(AUDIT_ARGS)
 
 outbound:
-	$(PY) scripts/demo.py --out out --only outbound
+	$(PY) -m gtm_stack.cli.demo --out out --only outbound
 
 reliability:
-	$(PY) scripts/demo.py --out out --only reliability
+	$(PY) -m gtm_stack.cli.demo --out out --only reliability
 
 inbound:
-	$(PY) scripts/demo.py --out out --only inbound
+	$(PY) -m gtm_stack.cli.demo --out out --only inbound
 
-# Read a real CRM (read-only) into out/crm/$(CRM)/ and score it. Tokens come from the environment: see scripts/crm_import.py.
+# Read a real CRM (read-only) into out/crm/$(CRM)/ and score it. Tokens come from the environment: see src/gtm_stack/cli/crm_import.py.
 crm-import:
-	$(PY) scripts/crm_import.py --crm $(CRM)
+	$(PY) -m gtm_stack.cli.crm_import --crm $(CRM)
 
 # Connect, test, turn on or off, and disconnect the business's own accounts: enrichment, calendars, email and AI models.
-# Keys stay in the environment; see scripts/connect.py. Example: make integrations ARGS=list
+# Keys stay in the environment; see src/gtm_stack/cli/connect.py. Example: make integrations ARGS=list
 integrations:
-	$(PY) scripts/connect.py $(ARGS)
+	$(PY) -m gtm_stack.cli.connect $(ARGS)

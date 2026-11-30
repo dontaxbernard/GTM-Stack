@@ -49,8 +49,8 @@ read -rs HUBSPOT_TOKEN && export HUBSPOT_TOKEN    # paste the token, press Enter
 make crm-import PY=python3 CRM=hubspot
 ```
 
-Without `make` (Windows: set the variables with `set`, and use `;` instead of `:` in `PYTHONPATH`):
-`PYTHONPATH=packages:scripts:builds/01_revenue_data python3 scripts/crm_import.py --crm hubspot`
+Without `make` (Windows: set the variables with `set`):
+`PYTHONPATH=src python3 -m gtm_stack.cli.crm_import --crm hubspot`
 
 It reads every company, contact and deal, loads a fresh `out/crm/<crm>/warehouse.db` and writes the
 scorecard. Cost: about 1,000 API calls per 100,000 HubSpot records (100 a page), or 50 per 100,000 Salesforce
