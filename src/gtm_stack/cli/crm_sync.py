@@ -16,6 +16,7 @@ the mapping file, so no record text reaches a log.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sqlite3
@@ -23,12 +24,13 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.cli import crm_import
-from gtm_stack.core.client import Monitor, Transport, UrllibTransport
+from gtm_stack.core.client import Monitor, Request, Response, Transport, UrllibTransport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
@@ -66,7 +68,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return fail(str(err))
     audit, monitor = guard.ListAudit(), Monitor()
     environ = os.environ if env is None else env
-    wire = transport or UrllibTransport()
+    wire = _ServerClock(transport or UrllibTransport())
 
     def pull(since: Mapping[str, str] | None, sink: Callable[[crm.Import], None]) -> crm.Import:
         return crm_import.pull(args.crm, environ, wire, audit, monitor, mapping=fields, since=since, sink=sink,
@@ -75,9 +77,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     try:
         with sync.lock(out / "sync.lock"):
             conn = warehouse.connect(out / "warehouse.db")
+            conn.execute("PRAGMA journal_mode = WAL")  # readers (the other builds) never wait on a sync's writes
             try:
-                result = _run(conn, args, pull, clock, fields.digest())
-                tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
+                result = _run(conn, args, pull, clock, fields.digest(), lambda: wire.first)
+                tables = {t: [r for r in warehouse.rows(conn, t) if r["deleted_in_crm_at"] is None] for t in OBJECTS}
+                full_at = sync.last_full(conn, args.crm)
             finally:
                 conn.close()
     except sync.Busy as err:  # the run holding the lock writes the status file; this one leaves it alone
@@ -99,25 +103,48 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         f"{sum(r['decision'] != 'allow' for r in audit.records)} refused")  # fmt: skip
     for o in OBJECTS:
         say(f"  {o}: {result.imp.counts[o + ':loaded']} loaded of {result.imp.returned(o)} returned, "
-            f"{result.deleted.get(o, 0)} removed")  # fmt: skip
-    if result.merges_cleared:
-        say(f"  {result.merges_cleared} approved merges cleared: the account they pointed at was removed")
+            f"{result.deleted.get(o, 0)} marked deleted")  # fmt: skip
     silent = fields.silent({o: result.imp.returned(o) for o in OBJECTS})
     for f, p in silent:
         say(f"  mapping: {f} property {p} gave no value in any record; check its name and the token's access")
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")
-    status.write("ok", clock(), mode=result.mode, checks_met=met, checks=len(report.results),
-                 silent_properties=[p for _, p in silent])  # fmt: skip
+    # Deletes reach the warehouse only through a good full run; refused ones leave incremental runs green.
+    now = clock()
+    deletes_stale = full_at is None or now - sync.when(full_at) > 2 * timedelta(hours=args.full_every_hours)
+    if deletes_stale:
+        say("  deletes: no good full run for two cycles, so records deleted in the CRM are still here; see the "
+            "last failed run")  # fmt: skip
+    status.write("ok", now, mode=result.mode, checks_met=met, checks=len(report.results),
+                 silent_properties=[p for _, p in silent], last_full_ok_at=full_at,
+                 deletes_stale=deletes_stale)  # fmt: skip
     say(f"crm-sync: scorecard written to {out / 'scorecard.md'}")
     return 0
 
 
 def _run(conn: sqlite3.Connection, args: argparse.Namespace, pull: sync.Puller, clock: Callable[[], datetime],
-         mapping_id: str) -> sync.Result:  # fmt: skip
+         mapping_id: str, server_time: Callable[[], datetime | None]) -> sync.Result:  # fmt: skip
     warehouse.migrate(conn)
     return sync.run(conn, args.crm, pull, mode=args.mode, full_every=timedelta(hours=args.full_every_hours),
-                    allow_large_delete=args.allow_large_delete, mapping_id=mapping_id, clock=clock)  # fmt: skip
+                    allow_large_delete=args.allow_large_delete, mapping_id=mapping_id,
+                    backup_to=args.out / "crm" / args.crm / "warehouse.db.bak", server_time=server_time,
+                    clock=clock)  # fmt: skip
+
+
+class _ServerClock:
+    """A transport that notes the CRM's clock from its first reply's `Date` header."""
+
+    def __init__(self, inner: Transport) -> None:
+        self.inner = inner
+        self.first: datetime | None = None
+
+    def send(self, request: Request, timeout: float) -> Response:
+        response = self.inner.send(request, timeout)
+        if self.first is None:
+            date = {k.lower(): v for k, v in response.headers.items()}.get("date", "")
+            with contextlib.suppress(TypeError, ValueError):  # no readable Date: the check is skipped, not the run
+                self.first = parsedate_to_datetime(date).astimezone(UTC)
+        return response
 
 
 class _Status:

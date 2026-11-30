@@ -9,9 +9,9 @@ and the runbook; reports in this folder. Changes in draft 2:
   milliseconds, so a record edited mid-run can't shift the rest and make one be skipped. Offset paging is left
   only for a page that shares one millisecond.
 - **Delete guard.** It compares with what a table held before the run (a token pointed at another portal of the
-  same size is now refused), stops above a tenth of a table and more than 5 rows, and counts and prints approved
-  merges a removal clears. After a refused full run, `auto` runs incremental for 6 hours before trying full
-  again, instead of a whole-CRM pull every hour.
+  same size is now refused) and stops above a tenth of a table (and, after the council, above 500 rows). After
+  a refused full run, `auto` runs incremental for 6 hours before trying full again, instead of a whole-CRM pull
+  every hour.
 - **Lock.** `fcntl.flock`, released by the kernel when a run exits or dies: no stale-lock guess, no takeover
   race. `crm-import` takes it too and refuses to replace a warehouse that has sync history. A run left
   `running` by a killed process is closed at the next start; an interrupt is recorded as failed.
@@ -32,3 +32,24 @@ association-only changes on HubSpot until the live check settles them; a removed
 merge; partial association failures; first-non-empty mapping values; no schema check of mapped names (needs more
 scopes). Kept incremental reads rather than an hourly full pull (zoom-out Z1): a large CRM's full pull doesn't fit
 an hourly schedule, and the full run still reconciles daily.
+
+## Council (5 advisors, anonymous peer review, chairman) on draft 2
+
+The chairman's verdict: keep one PR (splitting out Salesforce costs a git beginner more than it saves), fix four
+things, and prove incremental sync live before merging. Changes in draft 3:
+
+- **Soft deletes.** A full run marks rows `deleted_in_crm_at` instead of removing them, so nothing is
+  irreversible and a record that comes back keeps its merge (that known limit is gone). The guard also caps
+  marks at 500 rows, and `status.json` sets `deletes_stale` when full runs keep failing while incremental runs
+  stay green.
+- **Id tie-breaker.** HubSpot search never uses its own offset cursor: a page that ends inside one millisecond
+  goes on by `hs_object_id`, so a Clay bulk write of any size is read in full and the 10,000-result cap no longer
+  applies.
+- **Clock check.** The CRM's `Date` header is compared with this computer's clock; more than 5 minutes apart
+  stops the run before any mark moves.
+- **Recovery and readers.** Each full run copies the warehouse to `warehouse.db.bak` first (restore is one `cp`);
+  WAL mode lets the other builds read during a sync.
+- **Live proof.** A full run, edits in HubSpot (including a Clay-style write and a deleted contact), then two
+  incremental runs on the owner's real portal, before merge.
+
+Parked: change history for stage and amount (a good PR 4); schema checks of mapped names (needs more scopes).

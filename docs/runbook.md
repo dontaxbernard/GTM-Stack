@@ -75,7 +75,9 @@ records (2,000 a page), well inside both CRMs' daily limits. HubSpot allows abou
 
 `make crm-sync` keeps `out/crm/<crm>/warehouse.db` between runs. The first run reads everything; later runs
 read only what changed since the last good run (HubSpot: two calls per 200 changed contacts or deals, one per
-200 companies; search allows about 5 calls a second); once a day a full run removes records deleted in the CRM.
+200 companies; search allows about 5 calls a second); once a day a full run marks records deleted in the CRM (`deleted_in_crm_at`; nothing is removed, and a record
+that comes back is unmarked). Each full run first copies the warehouse to `warehouse.db.bak`; to go back, stop
+the schedule and run `cp out/crm/hubspot/warehouse.db.bak out/crm/hubspot/warehouse.db`.
 Rows are written as they arrive, every 5,000, so memory grows only with the number of records (about 100 bytes
 each), not their contents. Once a CRM is synced, don't run `crm-import` into the same folder: it refuses, because
 it would replace the run history and approved merges.
@@ -133,14 +135,15 @@ makes the next run full on its own.
 | `status`, `at` | `ok` or `failed`, and when this run ended |
 | `last_ok_at`, `stale` | When the last good sync ended; `stale` is true when that is older than `--max-age-hours`, or there is none |
 | `mode`, `checks_met`, `checks`, `silent_properties` | After a good run: full or incremental, the scorecard, and mapped properties that gave no value |
+| `last_full_ok_at`, `deletes_stale` | After a good run: when the last good full run ended; `deletes_stale` is true after two cycles without one, so deleted records are still showing |
 | `detail` | After a failed run: the one-line reason (section 4) |
 
-Alert on `stale`, and on `at` going older than two hours, which means runs stopped (machine off, scheduler
+Alert on `stale` or `deletes_stale`, and on `at` going older than two hours, which means runs stopped (machine off, scheduler
 removed). One failed run is not worth a page: the next run repeats it. A check to run from any scheduler or
 monitor, which exits 1 when either is true:
 
 ```
-python3 -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
+python3 -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
 ```
 
 ## 3. Read the result
@@ -218,8 +221,9 @@ The command exits 1 and prints one line. It never prints the token or a record's
 | `salesforce sign-in: HTTP <n>` / `no access token in the reply` | Salesforce is down or the URL is not the org's My Domain; try again later |
 | `salesforce: no client id or secret given` | Set both `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (or neither, with `SALESFORCE_ACCESS_TOKEN`) |
 | `another run is using this warehouse` | A run is still going; the next hour's run goes ahead once it ends |
-| `the full pull would remove N of the M rows held before this run; check the token's access` | A full run would delete more than a tenth of a table. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Meanwhile hourly runs carry on incrementally and try full again every 6 hours |
-| `N approved merges cleared` (not a failure) | Accounts that people had merged pointed at an account the CRM no longer has; review them |
+| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Meanwhile hourly runs carry on incrementally and try full again every 6 hours |
+| `this computer's clock is N minutes off the CRM's` | Turn on automatic time (Mac: **System Settings > General > Date & Time**; Linux: `timedatectl set-ntp true`), then run again |
+| `deletes: no good full run for two cycles` (not a failure) | Full runs keep failing (see the last failed run's message) while incremental runs carry on; fix that so deletes show again |
 | `more than 10000 ... changed in the same millisecond; run a full sync` | A bulk update stamped more than 10,000 HubSpot records with one time: run with `SYNC_ARGS="--mode full"` |
 | `the sync start time is unreadable` | The saved state is damaged: run with `SYNC_ARGS="--mode full"` |
 | `warehouse.db is kept by crm-sync` (crm-import) | Use `crm-sync --mode full`, or give `crm-import` another `--out` |

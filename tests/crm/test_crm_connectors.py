@@ -105,7 +105,8 @@ def test_hubspot_pulls_every_page_and_maps_each_record_to_one_counted_outcome() 
     a1, a2, a3 = imp.tables["accounts"]
     assert a1 == {"account_id": "hubspot:1", "domain": "birch1.test", "name": "Birch Labs 1",
                   "segment_id": "industry=computer_software", "employees": 120, "region": "United States",
-                  "owner_id": "hubspot:owner:77", "source_ids": '{"crm": "hubspot:1"}', "merged_into": None}  # fmt: skip
+                  "owner_id": "hubspot:owner:77", "source_ids": '{"crm": "hubspot:1"}', "merged_into": None,
+                  "deleted_in_crm_at": None}  # fmt: skip
     assert a2["domain"] == "birch2.test"
     assert (a3["segment_id"], a3["employees"], a3["owner_id"]) == (None, None, None)
     assert imp.tables["segments"] == [{"segment_id": "industry=computer_software", "name": "COMPUTER_SOFTWARE",
@@ -187,7 +188,7 @@ def test_odd_record_shapes_are_kept_or_skipped_never_crash() -> None:
     imp, _, _ = pull_hs(Fake(route))
     assert imp.tables["accounts"][0] | {"source_ids": ""} == {
         "account_id": "hubspot:5", "domain": "", "name": "", "segment_id": None, "employees": None, "region": None,
-        "owner_id": None, "source_ids": "", "merged_into": None}  # fmt: skip
+        "owner_id": None, "source_ids": "", "merged_into": None, "deleted_in_crm_at": None}  # fmt: skip
     assert [k["account_id"] for k in imp.tables["contacts"]] == ["", "", ""]
     assert imp.counts["opportunities:skipped:no_id"] == 1
 

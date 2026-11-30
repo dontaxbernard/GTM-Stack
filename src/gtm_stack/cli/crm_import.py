@@ -39,6 +39,7 @@ CRM_FIELDS = ("domain", "name", "segment_id", "region", "employees", "owner_id")
 ACCOUNT_SCHEMA: dq.Schema = {
     "account_id": str, "domain": str, "name": str, "segment_id": (str, type(None)), "employees": (int, type(None)),
     "region": (str, type(None)), "owner_id": (str, type(None)), "source_ids": str, "merged_into": (str, type(None)),
+    "deleted_in_crm_at": (str, type(None)),
 }  # fmt: skip
 OBJECTS = ("accounts", "contacts", "opportunities")
 

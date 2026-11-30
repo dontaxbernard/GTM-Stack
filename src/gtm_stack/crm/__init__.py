@@ -259,7 +259,7 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
         "account_id": f"{imp.crm}:{key}", "domain": domain(website), "name": text(name) or "",
         "segment_id": segment(imp, industry), "employees": whole(employees), "region": text(region),
         "owner_id": f"{imp.crm}:owner:{owner_id}" if owner_id else None,
-        "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None,
+        "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None, "deleted_in_crm_at": None,
     })  # fmt: skip
     imp.counts["accounts:loaded"] += 1
     imp.added()
@@ -275,7 +275,8 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any) -
         return
     # An unlinked contact keeps an empty account_id, so the referential check counts it instead of it vanishing.
     imp.tables["contacts"].append({"contact_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
-                                   "role": text(role), "seniority": None, "email_hash": digest})  # fmt: skip
+                                   "role": text(role), "seniority": None, "email_hash": digest,
+                                   "deleted_in_crm_at": None})  # fmt: skip
     imp.counts["contacts:loaded"] += 1
     imp.added()
 
@@ -296,6 +297,7 @@ def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, cr
         "stage": "closed" if result else imp.fields.stages.get(text(stage) or "", text(stage) or ""),
         "amount": whole(amount), "created_at": created_at, "closed_at": timestamp(closed) if result else None,
         "outcome": result, "loss_reason": text(loss_reason) if result == "lost" else None, "first_touch_id": None,
+        "deleted_in_crm_at": None,
     })  # fmt: skip
     imp.counts["opportunities:loaded"] += 1
     imp.added()
