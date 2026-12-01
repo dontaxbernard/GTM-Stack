@@ -7,9 +7,11 @@ Nothing reaches a prospect by default. Each provider has a `mode`:
     live     the message is sent, and each send still waits for a person's yes
 
 Every message, in every mode, must pass the same checks first: valid addresses, no line breaks in headers, the
-recipient not on the business's do-not-email list, the sender's daily limit (default 50) not spent, and a message
-id never used before (so a retry can never send twice). Live mode also needs the business's postal address and an
-unsubscribe address, which go into every message's footer and its List-Unsubscribe header.
+recipient and its domain not on the business's do-not-email lists, the sender not paused for its bounce or complaint
+rate, the sender's daily limit (default 50) and the per-company daily limit (default 3 to one recipient domain) not
+spent, and a message id never used before (so a retry can never send twice). Bounces, complaints and opt-outs come
+back through `health` and put the address on the do-not-email list. Live mode also needs the business's postal
+address and an unsubscribe address, which go into every message's footer and its List-Unsubscribe header.
 
 Recipient addresses are used only in memory, for the one call that sends: GTM Stack records a hash of each.
 """
@@ -34,6 +36,7 @@ from gtm_stack.core.client import CallFailed, Client
 
 MODES = ("preview", "draft", "live")
 DAILY_LIMIT = 50  # messages per sender per day unless the business sets `daily_limit`: protects its domain's reputation
+DOMAIN_DAILY_LIMIT = 3  # messages per recipient domain per day (`domain_daily_limit`): no flood into one company
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
 MAX_SUBJECT, MAX_BODY = 200, 20_000
 GOOGLE_SIGNIN = "https://oauth2.googleapis.com/token"
@@ -46,6 +49,11 @@ class MailError(ig.IntegrationError):
 
 def email_hash(address: str) -> str:
     return hashlib.sha256(address.strip().lower().encode()).hexdigest()
+
+
+def domain_hash(address_or_domain: str) -> str:
+    """The hash of an address's domain (or of a bare domain), as the per-company limit and domain blocks store it."""
+    return hashlib.sha256(address_or_domain.strip().lower().rsplit("@", 1)[-1].encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,9 @@ def _check(drafts: bool) -> Callable[[Mapping[str, str]], None]:
         url = s.get("unsubscribe_url", "")
         if url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?=&%-]*)?", url):
             raise ig.IntegrationError("unsubscribe_url must be an https address with no spaces")
+        for key in ("daily_limit", "domain_daily_limit"):
+            if key in s and not (s[key].isascii() and s[key].isdigit() and 1 <= int(s[key]) <= 10_000):
+                raise ig.IntegrationError(f"{key} must be a whole number from 1 to 10000")
         for key in ("from_name", "postal_address"):
             if any(ch in s.get(key, "") for ch in "\r\n"):
                 raise ig.IntegrationError(f"{key} must be one line")
@@ -223,7 +234,8 @@ def _mailgun_base(s: Mapping[str, str]) -> str:
     return "https://api.eu.mailgun.net" if s.get("region") == "eu" else "https://api.mailgun.net"
 
 
-COMMON = ("from", "from_name", "mode", "unsubscribe", "unsubscribe_url", "postal_address", "daily_limit")
+COMMON = ("from", "from_name", "mode", "unsubscribe", "unsubscribe_url", "postal_address", "daily_limit",
+          "domain_daily_limit")
 for _p in (
     ig.Provider("gmail", "email", "Gmail (Google Workspace)", "https://gmail.googleapis.com", ig.OAUTH_NEEDS,
                 reads={"profile": "/gmail/v1/users/me/profile"},
@@ -239,11 +251,12 @@ for _p in (
                                "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/User.Read "
                                "offline_access"), check_settings=_check(True)),
     ig.Provider("sendgrid", "email", "SendGrid", "https://api.sendgrid.com", ("api_key",),
-                reads={"scopes": "/v3/scopes"}, writes={"send": "/v3/mail/send"}, test=_sendgrid_test,
+                reads={"scopes": "/v3/scopes", "suppressions": "/v3/suppression/"}, writes={"send": "/v3/mail/send"},
+                test=_sendgrid_test,
                 headers=lambda s: {"Authorization": f"Bearer {s['api_key']}"}, settings=COMMON,
                 check_settings=_check(False)),
     ig.Provider("mailgun", "email", "Mailgun", "https://api.mailgun.net", ("api_key",),
-                reads={"domain": "/v3/domains/"}, writes={"send": "/v3/"}, test=_mailgun_test,
+                reads={"domain": "/v3/domains/", "suppressions": "/v3/"}, writes={"send": "/v3/"}, test=_mailgun_test,
                 headers=_basic,
                 settings=(*COMMON, "domain", "region"), check_settings=_mailgun_check, base_for=_mailgun_base),
 ):
@@ -257,11 +270,15 @@ def suppress(conn: sqlite3.Connection, tenant: str, address: str, reason: str = 
     """Put an address on the business's do-not-email list (kept as a hash). Nothing is ever sent to it again."""
     if not ADDRESS.fullmatch(address.strip()):
         raise MailError("not an email address")
-    digest = email_hash(address)
     with conn:
-        conn.execute("DELETE FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?", (tenant, digest))
-        conn.execute("INSERT INTO email_suppressions (tenant, email_sha256, at, reason) VALUES (?, ?, ?, ?)",
-                     (tenant, digest, ig._now(), reason[:40]))  # fmt: skip
+        suppress_hash(conn, tenant, email_hash(address), reason)
+
+
+def suppress_hash(conn: sqlite3.Connection, tenant: str, digest: str, reason: str) -> None:
+    """The same, from the address's hash. The caller commits."""
+    conn.execute("DELETE FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?", (tenant, digest))
+    conn.execute("INSERT INTO email_suppressions (tenant, email_sha256, at, reason) VALUES (?, ?, ?, ?)",
+                 (tenant, digest, ig._now(), reason[:40]))  # fmt: skip
 
 
 def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | None:
@@ -276,11 +293,23 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
     if conn.execute("SELECT 1 FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?",
                     (c.tenant, email_hash(m.to))).fetchone():  # fmt: skip
         return "the recipient is on the do-not-email list"
+    if conn.execute("SELECT 1 FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
+                    (c.tenant, domain_hash(m.to))).fetchone():  # fmt: skip
+        return "the recipient's domain is on the do-not-email list"
+    paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ? AND provider = ?",
+                          (c.tenant, c.provider.name)).fetchone()  # fmt: skip
+    if paused:
+        return f"sending is paused: {paused['reason']}"
     day = datetime.now(UTC).strftime("%Y-%m-%d")
     used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
                         "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
     if used["n"] >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
         return "today's sending limit is spent"
+    to = domain_hash(m.to)
+    same = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND to_domain_sha256 = ? AND status "
+                        "IN (?, ?, ?, ?) AND at >= ?", (c.tenant, to, *SPENT, day)).fetchone()  # fmt: skip
+    if same["n"] >= int(c.settings.get("domain_daily_limit", DOMAIN_DAILY_LIMIT)):
+        return "today's limit for the recipient's company is spent"
     return None
 
 
@@ -297,9 +326,10 @@ def _claim(conn: sqlite3.Connection, c: ig.Connection, m: Message, how: str, sta
         with conn:
             conn.execute("DELETE FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN (?, ?, ?)",
                          (c.tenant, m.message_id, *FREE))  # fmt: skip
-            row = (c.tenant, m.message_id, c.provider.name, ig._now(), how, email_hash(m.to), status)
-            conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status, "
-                         "detail) VALUES (?, ?, ?, ?, ?, ?, ?, '')", row)
+            row = (c.tenant, m.message_id, c.provider.name, ig._now(), how, email_hash(m.to), domain_hash(m.to),
+                   status)
+            conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, "
+                         "to_domain_sha256, status, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')", row)
     except sqlite3.IntegrityError:
         return False
     return True

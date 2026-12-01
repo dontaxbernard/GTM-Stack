@@ -267,7 +267,7 @@ def test_odd_replies_still_count_as_sent(conn: sqlite3.Connection) -> None:
     out = mailer(conn, Fake({"/v1.0/me/messages": (201, [])})).send(mail.Message("m4", MSG.to, "s", "b"))
     assert out.status == "drafted"
     ig.disable(conn, "acme", "outlook_mail")
-    on(conn, "mailgun", **LIVE)
+    on(conn, "mailgun", **LIVE, domain_daily_limit="10")  # a fourth message to example.com today
     out = mailer(conn, Fake({"/v3/mg.acme.com/messages": (200, [])})).send(mail.Message("m5", MSG.to, "s", "b"))
     assert out.status == "sent"
 

@@ -8,6 +8,11 @@
     evaluate PROVIDER                                an AI model: run the copilot's golden set (needed to turn it on)
     email-test                                       draft mode only: one test draft to the sender's own mailbox
     suppress EMAIL                                   add an address to the do-not-email list (kept as a hash)
+    block-domain DOMAIN                              never email anyone at a domain (a customer, partner, competitor)
+    email-sync                                       SendGrid, Mailgun: read their bounce, complaint and opt-out lists
+    email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
+    email-health                                     sends, bounce, complaint, opt-out and reply rates (7 and 30 days)
+    resume                                           send again after a pause for bounces or complaints
     sends                                            every email handled, by message id (recipients as hashes)
     enrich DOMAIN ...                                look companies up through the enabled providers, in order
     events                                           what happened, in order
@@ -36,6 +41,7 @@ from gtm_stack import enrichment
 from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.data import warehouse
+from gtm_stack.email_sending import health
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -67,6 +73,12 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
         sub.add_parser(name).add_argument("provider")
     sub.add_parser("enrich").add_argument("domains", nargs="+")
     sub.add_parser("suppress").add_argument("address")
+    sub.add_parser("block-domain").add_argument("domain")
+    ev = sub.add_parser("email-event")
+    ev.add_argument("kind", choices=health.KINDS)
+    ev.add_argument("address")
+    for name in ("email-sync", "email-health", "resume"):
+        sub.add_parser(name)
     sub.add_parser("sends")
     sub.add_parser("email-test")
     args = ap.parse_args(argv)
@@ -78,6 +90,8 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     try:
         if args.cmd == "email-test":
             return _email_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
+        if args.cmd in ("block-domain", "email-sync", "email-event", "email-health", "resume"):
+            return _protect(args, conn, transport, audit, monitor, env, say)
         return _step(args, conn, transport, audit, monitor, env, say)
     except ig.IntegrationError as err:
         say(f"refused: {err}")
@@ -145,6 +159,38 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
             say(f"{domain}: {json.dumps(enricher.company(domain), sort_keys=True)}")
         except enrichment.Unavailable:
             say(f"{domain}: every provider failed; try again later")
+    return 0
+
+
+def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
+             env: Mapping[str, str] | None, say: Callable[[str], None]) -> int:  # fmt: skip
+    """Protecting the sending domain: domain blocks, bounce and complaint events, health, and resuming a pause."""
+    t = args.tenant
+    if args.cmd == "block-domain":
+        health.block_domain(conn, t, args.domain)
+        say("domain added to the do-not-email list")
+        return 0
+    on = ig.connections(conn, t, "email", enabled_only=True)
+    if not on:
+        raise ig.IntegrationError("no email provider is on")
+    name = on[0].provider.name
+    if args.cmd == "email-sync":
+        new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor, env=env))
+        say(f"{name}: " + ", ".join(f"{n} new {k}" for k, n in new.items()))
+    elif args.cmd == "email-event":
+        taken = health.record(conn, t, name, args.kind, address=args.address)
+        say(f"{args.kind} recorded" if taken else f"{args.kind} was already recorded")
+    elif args.cmd == "resume":
+        health.resume(conn, t, name)
+        say(f"{name}: sending resumed")
+    else:
+        for days in (health.WINDOW_DAYS, 30):
+            h = health.health(conn, t, name, days=days)
+            rates = ", ".join(f"{k} {h[k]}" + (f" ({h[k + '_rate']:.1%})" if h["sent"] else "") for k in health.KINDS)
+            say(f"{name}, last {days} days: {h['sent']} sent; {rates}")
+    paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ? AND provider = ?", (t, name)).fetchone()
+    if paused:
+        say(f"{name} is paused: {paused['reason']}")
     return 0
 
 
