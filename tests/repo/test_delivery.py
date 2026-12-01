@@ -9,7 +9,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 TEXT = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 DOC: dict[Any, Any] = yaml.safe_load(TEXT)
-CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 
 
 def test_release_runs_only_after_ci_passes_on_a_push_to_main() -> None:
@@ -22,23 +21,20 @@ def test_release_runs_only_after_ci_passes_on_a_push_to_main() -> None:
     assert DOC["concurrency"] == {"group": "release", "cancel-in-progress": False}
 
 
-def test_release_builds_the_tested_commit_and_writes_only_releases() -> None:
+def test_release_builds_the_tested_commit_without_running_it_and_writes_only_releases() -> None:
     job = DOC["jobs"]["release"]
     assert DOC["permissions"] == {"contents": "read"} and job["permissions"] == {"contents": "write"}
-    checkout = job["steps"][0]
-    assert checkout["with"] == {"ref": "${{ github.event.workflow_run.head_sha }}", "persist-credentials": False}
     assert job["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}"
-    run = "\n".join(s.get("run", "") for s in job["steps"])
-    assert 'git archive --format=tar.gz' in run and '"$SHA"' in run and "sha256sum" in run
+    run = "\n".join(s["run"] for s in job["steps"])
+    assert 'compare/$SHA...main' in run and "is not on main" in run
+    assert "tarball/$SHA" in run and "sha256sum" in run and "commits/$SHA" in run
     assert '--target "$SHA"' in run and 'gh release view "$TAG"' in run and "already released" in run
-    assert "git show -s --format=%cd" in run and "date -u" not in run  # the commit's date: a re-run makes no new tag
+    assert "date -u" not in run  # the commit's date: a re-run makes no new tag
     assert "secrets." not in TEXT and "pull_request" not in TEXT
 
 
-def test_every_action_is_pinned_to_a_commit() -> None:
-    used = re.findall(r"uses: (\S+)", TEXT)
-    assert used == [CHECKOUT.split(" #")[0]] and CHECKOUT in TEXT
-    assert CHECKOUT in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+def test_nothing_is_checked_out_or_run_from_the_commit() -> None:
+    assert "uses:" not in TEXT and "checkout" not in TEXT.replace("checked out", "")
 
 
 def test_the_template_asks_for_results_verification_limits_and_safety() -> None:

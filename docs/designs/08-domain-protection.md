@@ -82,8 +82,9 @@ Hashes are pseudonymous: a hash of a known address or domain can be matched.
 
 ### Release on merge (`.github/workflows/release.yml`)
 
-On `workflow_run` of `ci` (success, a push, this repository, main), check out the tested commit, `git archive` it
-with `SHA256SUMS`, and publish a GitHub Release with `gh` (already on the runner). The tag is
+On `workflow_run` of `ci` (success, a push, this repository, main), confirm the tested commit is on main, fetch its
+source archive and version through the API (nothing from the commit is checked out or run), write `SHA256SUMS`,
+and publish a GitHub Release with `gh` (already on the runner). The tag is
 `v<pyproject version>+<commit date, UTC>.<short commit>`, so a re-run finds the release and stops. The version is
 not bumped automatically, so tags sort by date, not by SemVer. The job alone gets `contents: write`.
 
