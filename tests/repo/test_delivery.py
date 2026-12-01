@@ -16,7 +16,9 @@ def test_release_runs_only_after_ci_passes_on_a_push_to_main() -> None:
     trigger = DOC[True]  # YAML reads the key `on` as True
     assert trigger == {"workflow_run": {"workflows": ["ci"], "types": ["completed"], "branches": ["main"]}}
     job = DOC["jobs"]["release"]
-    assert job["if"] == "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'"
+    want = ("github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && "
+            "github.event.workflow_run.head_repository.full_name == github.repository")
+    assert " ".join(job["if"].split()) == want
     assert DOC["concurrency"] == {"group": "release", "cancel-in-progress": False}
 
 
@@ -28,7 +30,8 @@ def test_release_builds_the_tested_commit_and_writes_only_releases() -> None:
     assert job["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}"
     run = "\n".join(s.get("run", "") for s in job["steps"])
     assert 'git archive --format=tar.gz' in run and '"$SHA"' in run and "sha256sum" in run
-    assert '--target "$SHA"' in run and "already released" in run
+    assert '--target "$SHA"' in run and 'gh release view "$TAG"' in run and "already released" in run
+    assert "git show -s --format=%cd" in run and "date -u" not in run  # the commit's date: a re-run makes no new tag
     assert "secrets." not in TEXT and "pull_request" not in TEXT
 
 
@@ -55,3 +58,20 @@ def test_the_delivery_doc_names_every_workflow() -> None:
     doc = (ROOT / "docs/delivery.md").read_text(encoding="utf-8")
     for workflow in (ROOT / ".github/workflows").glob("*.yml"):
         assert f"`{workflow.stem}`" in doc, workflow.stem
+
+
+def test_dependabot_groups_weekly_updates_for_python_and_actions() -> None:
+    config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+    assert config["version"] == 2
+    assert {u["package-ecosystem"]: u["schedule"]["interval"] for u in config["updates"]} == {
+        "pip": "weekly", "github-actions": "weekly"}  # fmt: skip
+    assert all(u["groups"] and u["open-pull-requests-limit"] <= 2 for u in config["updates"])
+
+
+def test_coderabbit_reviews_with_the_repo_rules_and_never_approves() -> None:
+    config = yaml.safe_load((ROOT / ".coderabbit.yaml").read_text(encoding="utf-8"))
+    reviews = config["reviews"]
+    assert reviews["auto_review"]["enabled"] is True and reviews["request_changes_workflow"] is False
+    rules = " ".join(p["instructions"] for p in reviews["path_instructions"])
+    for rule in ("person's yes", "SHA-256 hashes", "scoped by tenant", "100% line and branch", "pinned to a full commit"):
+        assert rule in rules

@@ -12,7 +12,7 @@
     email-sync                                       SendGrid, Mailgun: read their bounce, complaint and opt-out lists
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
     email-health                                     sends, bounce, complaint, opt-out and reply rates (7 and 30 days)
-    resume                                           send again after a pause for bounces or complaints
+    resume                                           send again after a pause for bounces or complaints (all providers)
     sends                                            every email handled, by message id (recipients as hashes)
     enrich DOMAIN ...                                look companies up through the enabled providers, in order
     events                                           what happened, in order
@@ -168,29 +168,34 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
     t = args.tenant
     if args.cmd == "block-domain":
         health.block_domain(conn, t, args.domain)
-        say("domain added to the do-not-email list")
+        say("domain and its subdomains added to the do-not-email list")
         return 0
-    on = ig.connections(conn, t, "email", enabled_only=True)
-    if not on:
-        raise ig.IntegrationError("no email provider is on")
-    name = on[0].provider.name
-    if args.cmd == "email-sync":
-        new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor, env=env))
-        say(f"{name}: " + ", ".join(f"{n} new {k}" for k, n in new.items()))
-    elif args.cmd == "email-event":
-        taken = health.record(conn, t, name, args.kind, address=args.address)
-        say(f"{args.kind} recorded" if taken else f"{args.kind} was already recorded")
-    elif args.cmd == "resume":
-        health.resume(conn, t, name)
-        say(f"{name}: sending resumed")
-    else:
+    if args.cmd == "resume":
+        health.resume(conn, t)
+        say("sending resumed")
+        return 0
+    if args.cmd == "email-health":
         for days in (health.WINDOW_DAYS, 30):
-            h = health.health(conn, t, name, days=days)
-            rates = ", ".join(f"{k} {h[k]}" + (f" ({h[k + '_rate']:.1%})" if h["sent"] else "") for k in health.KINDS)
-            say(f"{name}, last {days} days: {h['sent']} sent; {rates}")
-    paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ? AND provider = ?", (t, name)).fetchone()
-    if paused:
-        say(f"{name} is paused: {paused['reason']}")
+            h = health.health(conn, t, days=days)
+            rates = ", ".join(f"{k} {h[k]}" + (f" ({h[k + '_rate']:.2%})" if h["sent"] else "") for k in health.KINDS)
+            say(f"last {days} days: {h['sent']} sent; {rates}")
+    else:
+        on = ig.connections(conn, t, "email", enabled_only=True)
+        if not on:
+            raise ig.IntegrationError("no email provider is on")
+        name = on[0].provider.name
+        if args.cmd == "email-sync":
+            new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor,
+                                                           env=env))  # fmt: skip
+            say(f"{name}: " + ", ".join(f"{new[k]} new {k}" for k in health.SUPPRESS))
+            if new["cut_short"]:
+                say(f"warning: {new['cut_short']} list(s) over 10,000 entries; only the first 10,000 were read")
+        else:
+            taken = health.record(conn, t, name, args.kind, address=args.address)
+            say(f"{args.kind} recorded" if taken else f"{args.kind} was already recorded today")
+    reason = health.paused(conn, t)
+    if reason:
+        say(f"sending is paused: {reason}")
     return 0
 
 

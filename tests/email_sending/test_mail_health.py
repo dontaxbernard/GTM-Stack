@@ -23,11 +23,12 @@ KEY = {"api_key": "env:GTM_ACME_KEY"}
 BASE = {"gmail": {"from": "sdr@acme.com"}, "sendgrid": {"from": "sdr@acme.com"},
         "mailgun": {"from": "sdr@acme.com", "domain": "mg.acme.com"}}  # fmt: skip
 REFS = {"gmail": OAUTH, "sendgrid": KEY, "mailgun": KEY}
-LIVE = {"mode": "live", "unsubscribe": "optout@acme.com", "postal_address": "1 Main St, Springfield, IL 62701"}
+LIVE: dict[str, Any] = {"mode": "live", "unsubscribe": "optout@acme.com", "postal_address": "1 Main St, Springfield, IL 62701"}
+EMPTY: dict[str, Any] = {f"/v3/suppression/{p}": [] for p in ("bounces", "spam_reports", "unsubscribes")}
 
 
 class Fake:
-    """Answers by path and query, so paging can be checked. A list of answers is served in turn."""
+    """Answers by path. A list of answers is served in turn, then an empty list."""
 
     def __init__(self, routes: dict[str, Any] | None = None) -> None:
         self.routes: dict[str, Any] = {
@@ -41,13 +42,11 @@ class Fake:
 
     def send(self, request: Request, timeout: float) -> Response:
         self.sent.append(request)
-        parts = urlsplit(request.url)
-        answer = self.routes.get(parts.path, (404, None))
+        answer = self.routes.get(urlsplit(request.url).path, (404, None))
         if isinstance(answer, list):
             answer = answer.pop(0) if answer else (200, [])
         status, body = answer
-        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-        return Response(status, {}, raw)
+        return Response(status, {}, body if isinstance(body, bytes) else json.dumps(body).encode())
 
     def gets(self, path: str) -> list[dict[str, list[str]]]:
         return [parse_qs(urlsplit(r.url).query) for r in self.sent if urlsplit(r.url).path == path]
@@ -61,12 +60,15 @@ def conn() -> Iterator[sqlite3.Connection]:
     c.close()
 
 
-def on(conn: sqlite3.Connection, name: str, /, **settings: str) -> None:
+def on(conn: sqlite3.Connection, name: str, /, *, synced: bool = True, **settings: str) -> None:
     ig.connect(conn, "acme", name, REFS[name], settings={**BASE[name], **settings})
     ok, detail = ig.test(conn, "acme", name, transport=Fake(), audit=guard.ListAudit(), monitor=Monitor(), env=ENV,
                          sleep=lambda s: None)  # fmt: skip
     assert ok, detail
     ig.enable(conn, "acme", name)
+    if synced:
+        with conn:
+            ig._event(conn, "acme", name, "email synced")
 
 
 def factory(fake: Fake) -> Any:
@@ -81,50 +83,66 @@ def mailer(conn: sqlite3.Connection, fake: Fake | None = None) -> mail.Mailer:
     return mail.Mailer(conn, "acme", factory(fake or Fake()), approve=lambda a: True)
 
 
+def addr(i: int) -> str:
+    return f"p{i}@example.com"
+
+
 def sent(conn: sqlite3.Connection, n: int, provider: str = "sendgrid", status: str = "sent") -> None:
-    """n messages handled today, written straight to the log (sending 50 through a fake adds nothing)."""
-    now = ig._now()
+    """Messages to addr(0..n-1), written straight to the log (sending 1,000 through a fake adds nothing)."""
     with conn:
         for i in range(n):
             conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, "
-                         "to_domain_sha256, status, detail) VALUES ('acme', ?, ?, ?, 'live', 'h', 'd', ?, '')",
-                         (f"old-{provider}-{i}", provider, now, status))  # fmt: skip
+                         "to_domain_sha256, status, detail) VALUES ('acme', ?, ?, ?, 'live', ?, 'c', ?, '')",
+                         (f"old-{status}-{i}", provider, ig._now(), mail.email_hash(addr(i)), status))  # fmt: skip
 
 
 def events(conn: sqlite3.Connection, kind: str, n: int, provider: str = "sendgrid", start: int = 0) -> None:
     for i in range(start, start + n):
-        assert health.record(conn, "acme", provider, kind, address=f"p{i}@example.com")
+        assert health.record(conn, "acme", provider, kind, address=addr(i))
 
 
-def paused(conn: sqlite3.Connection, provider: str = "sendgrid") -> str | None:
-    row = conn.execute("SELECT reason FROM email_pauses WHERE tenant = 'acme' AND provider = ?", (provider,)).fetchone()
-    return None if row is None else str(row["reason"])
+def paused(conn: sqlite3.Connection) -> str | None:
+    return health.paused(conn, "acme")
 
 
-# --- before sending: per-company limit and domain blocks -------------------------------------------------------
+def msg(i: int | str, to: str) -> mail.Message:
+    return mail.Message(f"m{i}", to, "s", "b")
 
 
-def test_the_per_company_limit_caps_sends_to_one_domain_each_day(conn: sqlite3.Connection) -> None:
+# --- before sending: per-company limit, domain blocks, fresh lists ------------------------------------------------
+
+
+def test_the_per_company_limit_caps_sends_to_one_company_in_24_hours(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", **LIVE, domain_daily_limit="2")
     m = mailer(conn)
-    assert [m.send(mail.Message(f"m{i}", f"p{i}@Example.com", "s", "b")).status for i in range(2)] == ["sent"] * 2
-    assert m.send(mail.Message("m3", "p3@example.com", "s", "b")).detail == \
-        "today's limit for the recipient's company is spent"
-    assert m.send(mail.Message("m4", "p4@other.com", "s", "b")).status == "sent"  # another company is unaffected
+    assert [m.send(msg(i, to)).status for i, to in enumerate(("a@Example.com", "b@eu.example.com"))] == ["sent"] * 2
+    assert m.send(msg(3, "c@example.com")).detail == \
+        "the limit for the recipient's company in the last 24 hours is spent"
+    assert m.send(msg(4, "d@other.com")).status == "sent"  # another company is unaffected
+    with conn:
+        conn.execute("UPDATE email_sends SET at = ? WHERE message_id IN ('m0', 'm1')",
+                     (health._stamp(datetime.now(UTC) - timedelta(hours=25)),))  # fmt: skip
+    assert m.send(msg(5, "e@example.com")).status == "sent"  # a rolling 24 hours, not the calendar day
+
+
+def test_webmail_addresses_have_no_per_company_limit(conn: sqlite3.Connection) -> None:
+    on(conn, "sendgrid", **LIVE, domain_daily_limit="1")
+    m = mailer(conn)
+    assert [m.send(msg(i, f"p{i}@gmail.com")).status for i in range(3)] == ["sent"] * 3
+    assert conn.execute("SELECT COUNT(*) FROM email_sends WHERE to_domain_sha256 IS NULL").fetchone()[0] == 3
 
 
 def test_previews_do_not_spend_the_per_company_limit(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", domain_daily_limit="1")
     m = mailer(conn)
-    assert [m.send(mail.Message(f"m{i}", f"p{i}@example.com", "s", "b")).status for i in range(3)] == \
-        ["previewed"] * 3
+    assert [m.send(msg(i, addr(i))).status for i in range(3)] == ["previewed"] * 3
 
 
 def test_the_default_per_company_limit_is_three(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", **LIVE)
     m = mailer(conn)
-    out = [m.send(mail.Message(f"m{i}", f"p{i}@example.com", "s", "b")).status for i in range(4)]
-    assert out == ["sent", "sent", "sent", "skipped"] and mail.DOMAIN_DAILY_LIMIT == 3
+    assert [m.send(msg(i, addr(i))).status for i in range(4)] == ["sent", "sent", "sent", "skipped"]
+    assert mail.DOMAIN_DAILY_LIMIT == 3
 
 
 @pytest.mark.parametrize("key, value", [("daily_limit", "0"), ("daily_limit", "ten"), ("domain_daily_limit", "-1"),
@@ -134,12 +152,14 @@ def test_limits_must_be_whole_numbers_in_range(conn: sqlite3.Connection, key: st
         ig.connect(conn, "acme", "sendgrid", KEY, settings={**BASE["sendgrid"], key: value})
 
 
-def test_a_blocked_domain_is_never_emailed_and_is_kept_as_a_hash(conn: sqlite3.Connection) -> None:
+def test_a_blocked_domain_and_its_subdomains_are_never_emailed(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", **LIVE)
     health.block_domain(conn, "acme", " Customer.COM ", "customer")
     health.block_domain(conn, "acme", "customer.com")  # again: replaces, no error
-    out = mailer(conn).send(mail.Message("m1", "cfo@customer.com", "s", "b"))
-    assert (out.status, out.detail) == ("skipped", "the recipient's domain is on the do-not-email list")
+    m = mailer(conn)
+    for i, to in enumerate(("cfo@customer.com", "ops@eu.customer.com")):
+        assert m.send(msg(i, to)).detail == "the recipient's domain is on the do-not-email list"
+    assert m.send(msg(9, "a@notcustomer.com")).status == "sent"
     rows = [dict(r) for r in conn.execute("SELECT * FROM email_domain_blocks")]
     assert len(rows) == 1 and "customer" not in rows[0]["domain_sha256"] and rows[0]["reason"] == "blocked"
     assert mail.domain_hash("x@customer.com") == mail.domain_hash("customer.com") == rows[0]["domain_sha256"]
@@ -149,6 +169,26 @@ def test_a_blocked_domain_is_never_emailed_and_is_kept_as_a_hash(conn: sqlite3.C
 def test_a_bad_domain_is_refused(conn: sqlite3.Connection, domain: str) -> None:
     with pytest.raises(mail.MailError, match="not a domain"):
         health.block_domain(conn, "acme", domain)
+
+
+def test_live_sending_with_a_list_needs_a_read_in_the_last_day(conn: sqlite3.Connection) -> None:
+    on(conn, "sendgrid", synced=False, **LIVE)
+    assert mailer(conn).send(msg(1, addr(1))).detail == \
+        "the bounce lists are not read in the last 24 hours: run email-sync first"
+    with conn:
+        conn.execute("INSERT INTO integration_events (event_id, at, tenant, provider, event, detail) VALUES "
+                     "('old', ?, 'acme', 'sendgrid', 'email synced', '')",
+                     (health._stamp(datetime.now(UTC) - timedelta(hours=25)),))  # fmt: skip
+    assert mailer(conn).send(msg(1, addr(1))).status == "skipped"  # a day-old read is too old
+    health.sync(conn, "acme", factory(Fake(dict(EMPTY))))
+    assert mailer(conn).send(msg(1, addr(1))).status == "sent"
+
+
+@pytest.mark.parametrize("name, settings", [("sendgrid", {}), ("gmail", LIVE)])
+def test_previews_and_providers_without_lists_need_no_read(conn: sqlite3.Connection, name: str,
+                                                           settings: dict[str, Any]) -> None:  # fmt: skip
+    on(conn, name, synced=False, **settings)
+    assert mailer(conn).send(msg(1, addr(1))).status in ("previewed", "sent")
 
 
 # --- events: bounces, complaints, opt-outs, replies -------------------------------------------------------------
@@ -162,38 +202,41 @@ def test_a_hard_bounce_complaint_or_opt_out_suppresses_at_once(conn: sqlite3.Con
     assert health.record(conn, "acme", "sendgrid", kind, address="Ana@Example.com")
     row = conn.execute("SELECT * FROM email_suppressions").fetchone()
     assert row["email_sha256"] == mail.email_hash("ana@example.com") and row["reason"] == reason
-    assert mailer(conn).send(mail.Message("m1", "ana@example.com", "s", "b")).detail == \
-        "the recipient is on the do-not-email list"
+    assert mailer(conn).send(msg(1, "ana@example.com")).detail == "the recipient is on the do-not-email list"
 
 
-def test_the_same_event_is_taken_once(conn: sqlite3.Connection) -> None:
-    at = datetime(2026, 11, 30, tzinfo=UTC)
+def test_the_same_event_is_taken_once_a_day(conn: sqlite3.Connection) -> None:
+    at = datetime(2026, 11, 30, 9, tzinfo=UTC)
     assert health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com", at=at)
-    assert not health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com", at=at)
+    assert not health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com",
+                             at=at + timedelta(hours=5))  # fmt: skip
     assert not health.record(conn, "acme", "sendgrid", "bounce_soft", digest=mail.email_hash("a@example.com"), at=at)
-    assert conn.execute("SELECT COUNT(*) FROM email_events").fetchone()[0] == 1
+    assert health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com", at=at + timedelta(days=1))
+    assert conn.execute("SELECT COUNT(*) FROM email_events").fetchone()[0] == 2
 
 
 def test_three_soft_bounces_in_thirty_days_suppress(conn: sqlite3.Connection) -> None:
     now = datetime.now(UTC)
-    health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com", at=now - timedelta(days=40))
-    for days in (2, 1):
+    for days in (40, 2, 1):
         health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com", at=now - timedelta(days=days))
     assert conn.execute("SELECT COUNT(*) FROM email_suppressions").fetchone()[0] == 0  # the old one doesn't count
     health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com")
     assert conn.execute("SELECT reason FROM email_suppressions").fetchone()[0] == "bounced (soft, repeated)"
 
 
-def test_a_reply_is_counted_and_suppresses_nothing(conn: sqlite3.Connection) -> None:
+def test_rates_count_addresses_gtm_emailed_once_each(conn: sqlite3.Connection) -> None:
     sent(conn, 4)
-    health.record(conn, "acme", "sendgrid", "reply", address="a@example.com")
-    h = health.health(conn, "acme", "sendgrid")
-    assert (h["sent"], h["reply"], h["reply_rate"]) == (4, 1, 0.25)
-    assert conn.execute("SELECT COUNT(*) FROM email_suppressions").fetchone()[0] == 0
+    sent(conn, 1, status="previewed")  # never left: not a send
+    events(conn, "reply", 2)
+    health.record(conn, "acme", "sendgrid", "reply", address=addr(0), at=datetime.now(UTC) - timedelta(days=1))
+    events(conn, "reply", 1, start=50)  # an address GTM Stack never emailed
+    h = health.health(conn, "acme")
+    assert (h["sent"], h["reply"], h["reply_rate"]) == (4, 2, 0.5)
+    assert conn.execute("SELECT COUNT(*) FROM email_suppressions").fetchone()[0] == 0  # a reply suppresses nothing
 
 
 def test_with_no_sends_rates_are_none(conn: sqlite3.Connection) -> None:
-    h = health.health(conn, "acme", "sendgrid", days=30)
+    h = health.health(conn, "acme", days=30)
     assert h["sent"] == 0 and h["bounce_hard_rate"] is None and h["days"] == 30
 
 
@@ -216,65 +259,84 @@ def test_bad_events_are_refused(conn: sqlite3.Connection, kind: str, address: st
 # --- the pause --------------------------------------------------------------------------------------------------
 
 
-def test_bounces_over_two_percent_pause_the_sender(conn: sqlite3.Connection) -> None:
+def test_hard_bounces_over_two_percent_pause_all_sending(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", **LIVE)
     sent(conn, 100)
     events(conn, "bounce_hard", 2)
     assert paused(conn) is None  # exactly 2% is allowed
-    events(conn, "bounce_hard", 3, start=2)  # the third pauses; the rest are still taken
+    events(conn, "bounce_hard", 1, start=2)
     assert paused(conn) == "3 hard bounces in 100 sends over 7 days; clean the list, then resume"
-    out = mailer(conn).send(mail.Message("m1", "new@other.com", "s", "b"))
-    assert out.detail.startswith("sending is paused: 3 hard bounces")
+    assert mailer(conn).send(msg(1, "new@other.com")).detail.startswith("sending is paused: 3 hard bounces")
     assert any(e["event"] == "email paused" for e in ig.events(conn, "acme"))
+    ig.disable(conn, "acme", "sendgrid")
+    on(conn, "mailgun", **LIVE)  # another provider sends from the same domain: still paused
+    assert mailer(conn).send(msg(2, "new@other.com")).detail.startswith("sending is paused")
 
 
-def test_complaints_over_a_tenth_of_a_percent_pause(conn: sqlite3.Connection) -> None:
-    sent(conn, 1000)
-    events(conn, "complaint", 1)
-    assert paused(conn) is None
-    events(conn, "complaint", 1, start=1)
-    assert paused(conn) == "2 spam complaints in 1000 sends over 7 days; clean the list, then resume"
+@pytest.mark.parametrize("sends, complaints, pauses", [(1000, 1, False), (1000, 2, True), (3000, 2, False),
+                                                       (3000, 4, True)])  # fmt: skip
+def test_complaints_over_a_tenth_of_a_percent_pause(conn: sqlite3.Connection, sends: int, complaints: int,
+                                                    pauses: bool) -> None:  # fmt: skip
+    sent(conn, sends)
+    events(conn, "complaint", complaints)
+    assert (paused(conn) is not None) is pauses
 
 
-@pytest.mark.parametrize("kind, n", [("bounce_hard", 5), ("complaint", 2)])
-def test_under_fifty_sends_a_count_pauses(conn: sqlite3.Connection, kind: str, n: int) -> None:
+@pytest.mark.parametrize("sends, bounces, pauses", [(10, 1, False), (10, 2, True), (49, 1, False), (50, 2, True),
+                                                    (60, 1, False)])  # fmt: skip
+def test_under_fifty_sends_the_rate_is_taken_over_fifty(conn: sqlite3.Connection, sends: int, bounces: int,
+                                                        pauses: bool) -> None:  # fmt: skip
+    sent(conn, sends)
+    events(conn, "bounce_hard", bounces)
+    assert (paused(conn) is not None) is pauses
+
+
+def test_both_limits_at_once_name_both(conn: sqlite3.Connection, monkeypatch: Any) -> None:
     sent(conn, 10)
-    events(conn, kind, n - 1)
-    assert paused(conn) is None
-    health.record(conn, "acme", "sendgrid", kind, address="last@example.com")
-    assert paused(conn) is not None
+    monkeypatch.setattr(health, "check", lambda *a: None)
+    events(conn, "bounce_hard", 2)
+    events(conn, "complaint", 2, start=2)
+    monkeypatch.undo()
+    assert health.check(conn, "acme", "sendgrid") == \
+        "2 hard bounces and 2 spam complaints in 10 sends over 7 days; clean the list, then resume"
 
 
-def test_a_pause_is_recorded_once_and_old_events_and_other_senders_do_not_count(conn: sqlite3.Connection) -> None:
+def test_old_events_strangers_repeats_and_untimed_entries_do_not_pause(conn: sqlite3.Connection) -> None:
     sent(conn, 10)
     old = datetime.now(UTC) - timedelta(days=8)
     for i in range(5):
-        health.record(conn, "acme", "sendgrid", "bounce_hard", address=f"o{i}@example.com", at=old)
-    events(conn, "complaint", 2, provider="mailgun")
+        health.record(conn, "acme", "sendgrid", "bounce_hard", address=addr(i), at=old)
+    events(conn, "complaint", 5, start=100)  # addresses GTM Stack never emailed
+    for day in range(3):  # the same address on three days is one address
+        when = datetime.now(UTC) - timedelta(days=day)
+        health.record(conn, "acme", "sendgrid", "complaint", address=addr(0), at=when)
+    health.record(conn, "acme", "sendgrid", "complaint", address=addr(1), cleared=True)  # a list entry with no time
     assert paused(conn) is None
-    assert paused(conn, "mailgun") is not None  # mailgun's own complaints pause mailgun only
-    events(conn, "complaint", 3, start=10)
+    events(conn, "complaint", 1, start=2)
     assert paused(conn) is not None
-    assert [(e["provider"], e["event"]) for e in ig.events(conn, "acme")].count(("sendgrid", "email paused")) == 1
+    events(conn, "complaint", 1, start=3)
+    assert [e["event"] for e in ig.events(conn, "acme")].count("email paused") == 1
 
 
 def test_resume_needs_a_pause_and_counts_only_later_events(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", **LIVE)
-    with pytest.raises(mail.MailError, match="is not paused"):
-        health.resume(conn, "acme", "sendgrid")
+    with pytest.raises(mail.MailError, match="sending is not paused"):
+        health.resume(conn, "acme")
     sent(conn, 10)
     events(conn, "complaint", 2)
     assert paused(conn) is not None
-    health.resume(conn, "acme", "sendgrid")
+    health.resume(conn, "acme")
     assert paused(conn) is None
-    assert mailer(conn).send(mail.Message("m1", "new@other.com", "s", "b")).status == "sent"
-    health.record(conn, "acme", "sendgrid", "complaint", address="later@example.com")
-    assert paused(conn) is None  # one complaint since the resume
-    health.record(conn, "acme", "sendgrid", "complaint", address="later2@example.com")
+    assert mailer(conn).send(msg(1, "new@other.com")).status == "sent"
+    # a complaint dated before the resume, read from a list only now, was part of what the person dealt with
+    health.record(conn, "acme", "sendgrid", "complaint", address=addr(2), at=datetime.now(UTC) - timedelta(hours=2))
+    health.record(conn, "acme", "sendgrid", "complaint", address=addr(3))
+    assert paused(conn) is None
+    health.record(conn, "acme", "sendgrid", "complaint", address=addr(4))
     assert paused(conn) is not None
 
 
-# --- reading the provider's suppression lists -------------------------------------------------------------------
+# --- reading the provider's lists -------------------------------------------------------------------------------
 
 
 def stamp(days: int) -> int:
@@ -289,21 +351,22 @@ def test_sendgrid_lists_are_read_page_by_page_and_only_once(conn: sqlite3.Connec
                                                                                          "created": stamp(400)}]),
                                     (200, [{"email": "not-an-address", "created": 1}, "junk", {"email": 7}])],
         "/v3/suppression/spam_reports": [(200, {"unexpected": "shape"})],
-        "/v3/suppression/unsubscribes": [(200, [{"email": "c@x.com", "created": stamp(2)}])],
+        "/v3/suppression/unsubscribes": [(200, [{"email": "c@x.com", "created": "?"}])],
     })  # fmt: skip
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 2, "complaint": 0, "unsubscribe": 1}
-    assert [q["offset"] for q in fake.gets("/v3/suppression/bounces")] == [["0"], ["2"], ["4"]]  # a full page: ask again
+    out = health.sync(conn, "acme", factory(fake))
+    assert out == {"bounce_hard": 2, "complaint": 0, "unsubscribe": 1, "cut_short": 0}
+    assert [q["offset"] for q in fake.gets("/v3/suppression/bounces")] == [["0"], ["2"], ["4"]]  # a full page: again
     assert all(r.method == "GET" for r in fake.sent if "/suppression/" in r.url)
-    old = conn.execute("SELECT at FROM email_events WHERE event_id LIKE '%' || ? || '%'",
-                       (mail.email_hash("b@x.com"),)).fetchone()["at"]  # fmt: skip
-    assert old < health._stamp(datetime.now(UTC) - timedelta(days=300))  # the entry keeps its own time
+    rows = {r["to_sha256"]: dict(r) for r in conn.execute("SELECT * FROM email_events")}
+    assert rows[mail.email_hash("b@x.com")]["at"] < health._stamp(datetime.now(UTC) - timedelta(days=300))
+    assert rows[mail.email_hash("c@x.com")]["cleared"] == 1  # no usable time: suppressed, never counted for a pause
     assert conn.execute("SELECT COUNT(*) FROM email_suppressions").fetchone()[0] == 3
-    again = Fake({"/v3/suppression/bounces": [(200, [{"email": "a@x.com", "created": stamp(1)}])],
-                  "/v3/suppression/spam_reports": [], "/v3/suppression/unsubscribes": []})
-    assert health.sync(conn, "acme", factory(again)) == {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0}
+    assert ig.events(conn, "acme")[-1]["event"] == "email synced"
+    again = Fake({**EMPTY, "/v3/suppression/bounces": [(200, [{"email": "a@x.com", "created": stamp(1)}])]})
+    assert health.sync(conn, "acme", factory(again))["bounce_hard"] == 0
 
 
-def test_mailgun_lists_follow_the_next_page(conn: sqlite3.Connection, monkeypatch: Any) -> None:
+def test_mailgun_lists_follow_the_next_page_of_the_same_list(conn: sqlite3.Connection, monkeypatch: Any) -> None:
     monkeypatch.setattr(health, "PAGE", 1)
     on(conn, "mailgun", **LIVE)
     nxt = "https://api.mailgun.net/v3/mg.acme.com/bounces?page=next&address=a%40x.com&limit=1"
@@ -316,23 +379,41 @@ def test_mailgun_lists_follow_the_next_page(conn: sqlite3.Connection, monkeypatc
         "/v3/mg.acme.com/complaints": [(200, {"items": "nope"})],
         "/v3/mg.acme.com/unsubscribes": [(200, [])],
     })  # fmt: skip
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 2, "complaint": 0, "unsubscribe": 0}
+    assert health.sync(conn, "acme", factory(fake))["bounce_hard"] == 2
     assert fake.gets("/v3/mg.acme.com/bounces")[1] == {"page": ["next"], "address": ["a@x.com"], "limit": ["1"]}
+    away = (200, {"items": [{"address": "c@x.com"}], "paging": {"next": "https://api.mailgun.net/v3/x/events"}})
+    with pytest.raises(mail.MailError, match="next page of bounces points somewhere else"):
+        health.sync(conn, "acme", factory(Fake({"/v3/mg.acme.com/bounces": [away]})))
 
 
-def test_each_list_stops_at_the_page_cap(conn: sqlite3.Connection, monkeypatch: Any) -> None:
+def test_the_guard_lets_the_list_reads_reach_only_their_own_paths(conn: sqlite3.Connection) -> None:
+    on(conn, "mailgun", **LIVE)
+    client = factory(Fake())(ig.get(conn, "acme", "mailgun"))
+    for path in ("/v3/mg.acme.com/events", "/v3/domains/mg.acme.com/credentials", "/v3/other.com/bounces"):
+        with pytest.raises(guard.GuardRefused):
+            client.call("bounces", "GET", path)
+    policy = ig.REGISTRY["mailgun"].policy()  # no settings: the {domain} stays unfilled, so nothing matches it
+    assert policy.targets["mailgun.bounces"] == "https://api.mailgun.net/v3/{domain}/bounces"
+    assert ig.REGISTRY["sendgrid"].policy().targets["sendgrid.complaints"] == \
+        "https://api.sendgrid.com/v3/suppression/spam_reports"
+
+
+def test_each_list_stops_at_the_page_cap_and_says_so(conn: sqlite3.Connection, monkeypatch: Any) -> None:
     monkeypatch.setattr(health, "PAGE", 1)
     monkeypatch.setattr(health, "MAX_PAGES", 1)
     on(conn, "sendgrid", **LIVE)
-    full = [(200, [{"email": "a@x.com", "created": 1}]), (200, [{"email": "b@x.com", "created": 1}])]
-    fake = Fake({p: list(full) for _, p in health.SENDGRID})
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 1, "complaint": 1, "unsubscribe": 1}
+    fake = Fake({p: [(200, [{"email": "a@x.com", "created": 1}])] for p in EMPTY})
+    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 1, "complaint": 1, "unsubscribe": 1,
+                                                        "cut_short": 3}  # fmt: skip
     ig.disable(conn, "acme", "sendgrid")
     on(conn, "mailgun", **LIVE)
-    nxt = "https://api.mailgun.net/v3/mg.acme.com/x?page=next"
-    page = (200, {"items": [{"address": "c@x.com", "created_at": ""}], "paging": {"next": nxt}})
-    fake = Fake({f"/v3/mg.acme.com/{n}": [page, page] for _, n in health.MAILGUN})
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 1, "complaint": 1, "unsubscribe": 1}
+
+    def page(n: str) -> tuple[int, Any]:
+        return 200, {"items": [{"address": "c@x.com", "created_at": ""}],
+                     "paging": {"next": f"https://api.mailgun.net/v3/mg.acme.com/{n}?page=next"}}
+
+    fake = Fake({f"/v3/mg.acme.com/{n}": [page(n), page(n)] for _, n in health.LISTS})
+    assert health.sync(conn, "acme", factory(fake))["cut_short"] == 3
     assert len(fake.sent) == 3  # one page per list, though each said there was more
 
 
@@ -340,16 +421,18 @@ def test_odd_mailgun_pages_end_the_list(conn: sqlite3.Connection, monkeypatch: A
     monkeypatch.setattr(health, "PAGE", 2)
     on(conn, "mailgun", **LIVE)
     fake = Fake({"/v3/mg.acme.com/bounces": [(200, {"items": ["junk", {"address": 5}], "paging": "odd"})],
-                 "/v3/mg.acme.com/complaints": [], "/v3/mg.acme.com/unsubscribes": []})  # fmt: skip
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0}
+                 "/v3/mg.acme.com/complaints": [], "/v3/mg.acme.com/unsubscribes": []})
+    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0,
+                                                        "cut_short": 0}  # fmt: skip
 
 
 @pytest.mark.parametrize("status, hint", [(403, "needs read access to suppressions"), (500, "")])
-def test_a_failed_read_names_the_cause(conn: sqlite3.Connection, status: int, hint: str) -> None:
-    on(conn, "sendgrid", **LIVE)
+def test_a_failed_read_names_the_cause_and_is_not_a_sync(conn: sqlite3.Connection, status: int, hint: str) -> None:
+    on(conn, "sendgrid", synced=False, **LIVE)
     fake = Fake({"/v3/suppression/bounces": (status, {})})
     with pytest.raises(mail.MailError, match=f"HTTP {status}\\)" + (f": the key {hint}" if hint else "$")):
         health.sync(conn, "acme", factory(fake))
+    assert all(e["event"] != "email synced" for e in ig.events(conn, "acme"))
 
 
 def test_sync_needs_a_provider_with_a_list(conn: sqlite3.Connection) -> None:
@@ -379,40 +462,40 @@ def test_command_line_protection(tmp_path: Any) -> None:
     def run(*args: str, fake: Fake | None = None) -> int:
         return cli.run(["--db", db, "--tenant", "acme", *args], transport=fake or Fake(), env=ENV, say=out.append)
 
-    assert run("block-domain", "customer.com") == 0 and out[-1] == "domain added to the do-not-email list"
-    assert run("email-health") == 1 and out[-1] == "refused: no email provider is on"
+    assert run("block-domain", "customer.com") == 0
+    assert out[-1] == "domain and its subdomains added to the do-not-email list"
+    assert run("email-sync") == 1 and out[-1] == "refused: no email provider is on"
     assert run("block-domain", "bad") == 1 and out[-1] == "refused: not a domain, such as acme.com"
-    c = warehouse.connect(db)
-    on(c, "sendgrid", **LIVE)
-    c.close()
     assert run("email-health") == 0
     assert out[-2:] == [
-        "sendgrid, last 7 days: 0 sent; bounce_hard 0, bounce_soft 0, complaint 0, unsubscribe 0, reply 0",
-        "sendgrid, last 30 days: 0 sent; bounce_hard 0, bounce_soft 0, complaint 0, unsubscribe 0, reply 0"]
+        "last 7 days: 0 sent; bounce_hard 0, bounce_soft 0, complaint 0, unsubscribe 0, reply 0",
+        "last 30 days: 0 sent; bounce_hard 0, bounce_soft 0, complaint 0, unsubscribe 0, reply 0"]
     c = warehouse.connect(db)
+    on(c, "sendgrid", **LIVE)
     sent(c, 10)
     c.close()
-    assert run("email-event", "reply", "a@example.com") == 0 and out[-1] == "reply recorded"
-    assert run("email-event", "complaint", "b@example.com") == 0
-    assert run("email-event", "complaint", "c@example.com") == 0
-    assert out[-1].startswith("sendgrid is paused: 2 spam complaints in 10 sends")
-    assert run("email-health") == 0 and "complaint 2 (20.0%), unsubscribe 0 (0.0%), reply 1 (10.0%)" in out[-3]
-    assert run("resume") == 0 and out[-1] == "sendgrid: sending resumed"
-    assert run("resume") == 1 and out[-1] == "refused: sendgrid is not paused"
-    fake = Fake({"/v3/suppression/bounces": [(200, [{"email": "d@x.com", "created": stamp(1)}])],
-                 "/v3/suppression/spam_reports": [], "/v3/suppression/unsubscribes": []})
-    assert run("email-sync", fake=fake) == 0 and out[-1] == "sendgrid: 1 new bounce_hard, 0 new complaint, " \
-        "0 new unsubscribe"
+    assert run("email-event", "reply", addr(0)) == 0 and out[-1] == "reply recorded"
+    assert run("email-event", "reply", addr(0)) == 0 and out[-1] == "reply was already recorded today"
+    assert run("email-event", "complaint", addr(1)) == 0
+    assert run("email-event", "complaint", addr(2)) == 0
+    assert out[-1].startswith("sending is paused: 2 spam complaints in 10 sends")
+    assert run("email-health") == 0 and "complaint 2 (20.00%), unsubscribe 0 (0.00%), reply 1 (10.00%)" in out[-3]
+    assert run("resume") == 0 and out[-1] == "sending resumed"
+    assert run("resume") == 1 and out[-1] == "refused: sending is not paused"
+    fake = Fake({**EMPTY, "/v3/suppression/bounces": [(200, [{"email": "d@x.com", "created": stamp(1)}])]})
+    assert run("email-sync", fake=fake) == 0
+    assert out[-1] == "sendgrid: 1 new bounce_hard, 0 new complaint, 0 new unsubscribe"
     with pytest.raises(SystemExit):
         run("email-event", "opened", "a@example.com")
 
 
-def test_a_duplicate_event_on_the_command_line_says_so(tmp_path: Any, monkeypatch: Any) -> None:
+def test_the_command_line_warns_when_a_list_is_cut_short(tmp_path: Any, monkeypatch: Any) -> None:
     db, out = str(tmp_path / "w.db"), list[str]()
     c = warehouse.connect(db)
     warehouse.migrate(c)
     on(c, "sendgrid")
     c.close()
-    monkeypatch.setattr(health, "record", lambda *a, **k: False)
-    assert cli.run(["--db", db, "--tenant", "acme", "email-event", "reply", "a@x.com"], say=out.append) == 0
-    assert out[-1] == "reply was already recorded"
+    monkeypatch.setattr(health, "sync", lambda *a: {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0,
+                                                    "cut_short": 1})  # fmt: skip
+    assert cli.run(["--db", db, "--tenant", "acme", "email-sync"], say=out.append) == 0
+    assert out[-1] == "warning: 1 list(s) over 10,000 entries; only the first 10,000 were read"

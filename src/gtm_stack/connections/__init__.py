@@ -66,7 +66,7 @@ class Provider:
     title: str
     base_url: str
     needs: tuple[str, ...]  # names of the secret values this provider needs, such as ("api_key",)
-    reads: Mapping[str, str]  # operation -> URL path prefix
+    reads: Mapping[str, str]  # operation -> URL path prefix; `{name}` is filled from the connection's settings
     # One harmless read (client, secrets, settings) -> detail; raises on failure.
     test: Callable[[Client, Mapping[str, str], Mapping[str, str]], str]
     headers: Callable[[Mapping[str, str]], Mapping[str, str]]
@@ -82,9 +82,12 @@ class Provider:
     timeout: float = 10.0  # seconds per call; a model writing an answer needs longer
     base_for: Callable[[Mapping[str, str]], str] | None = None  # the API address from settings (Mailgun's region)
 
-    def policy(self, base_url: str | None = None) -> guard.Policy:
+    def policy(self, base_url: str | None = None, settings: Mapping[str, str] | None = None) -> guard.Policy:
+        """Each operation may reach only its own path. A path naming a setting (Mailgun's `{domain}`) is filled
+        from the connection's settings, which `check_settings` has already validated."""
         base = (base_url or self.base_url).rstrip("/")
-        ops = {**self.reads, **self.writes}
+        ops = {op: path if settings is None else path.format_map(settings)
+               for op, path in {**self.reads, **self.writes}.items()}  # fmt: skip
         return guard.Policy(reads={self.name: frozenset(self.reads)}, writes={self.name: frozenset(self.writes)},
                             targets={f"{self.name}.{op}": base + path for op, path in ops.items()},
                             post_reads={self.name: self.post_reads})  # fmt: skip
@@ -230,7 +233,7 @@ def client(c: Connection, *, transport: Transport, audit: guard.AuditSink, monit
     headers = {"Accept": "application/json", **c.provider.headers(values)}
     base = base_url(c)
     # A paid lookup is sent once: a timed-out call the provider did serve would be billed again on a retry.
-    return Client(c.provider.name, base, c.provider.policy(base), transport=transport, audit=audit,
+    return Client(c.provider.name, base, c.provider.policy(base, c.settings), transport=transport, audit=audit,
                   monitor=monitor, approve=approve, attempts=1 if c.provider.paid else attempts, sleep=sleep,
                   timeout=timeout, headers=headers)  # fmt: skip
 

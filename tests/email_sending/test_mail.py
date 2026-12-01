@@ -66,6 +66,8 @@ def on(conn: sqlite3.Connection, name: str, fake: Fake | None = None, /, **setti
                          env=ENV, sleep=lambda s: None)  # fmt: skip
     assert ok, detail
     ig.enable(conn, "acme", name)
+    with conn:  # live SendGrid and Mailgun need their bounce lists read in the last day (see test_mail_health.py)
+        ig._event(conn, "acme", name, "email synced")
 
 
 def mailer(conn: sqlite3.Connection, fake: Fake, *, yes: bool = True) -> mail.Mailer:

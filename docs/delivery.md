@@ -4,8 +4,9 @@ What runs on a pull request, what runs on merge, what runs on a schedule, and ho
 
 ## On every pull request
 
-Each pull request uses the template in `.github/pull_request_template.md` and needs an owner's review
-(`.github/CODEOWNERS`). It can merge only when every check below is green.
+Each pull request uses the template in `.github/pull_request_template.md`. CodeRabbit reviews it first (its rules
+are in `.coderabbit.yaml`; it comments, never approves), then an owner reviews it (`.github/CODEOWNERS`). It can
+merge only when every check below is green.
 
 | Check | Workflow | What fails it |
 | --- | --- | --- |
@@ -20,7 +21,10 @@ Each pull request uses the template in `.github/pull_request_template.md` and ne
 
 1. `ci`, `security` and `codeql` run again on the merged commit.
 2. When `ci` passes, `release` publishes that exact commit as a GitHub Release: a source archive and its
-   SHA-256 in `SHA256SUMS`, tagged `v<version>+<date>.<commit>`. A commit that failed a gate is never released.
+   SHA-256 in `SHA256SUMS`, tagged `v<version>+<commit date>.<commit>`. A commit that failed `ci` is never
+   released. `security` and `codeql` run beside it and report on the same commit; a red one there is fixed in the
+   next pull request. A re-run of the same commit publishes nothing new. When two merges land minutes apart, `ci`
+   on the first is cancelled, so only the second is released.
 3. `scorecard` scores the repository's supply-chain practices and publishes the result.
 
 ## On a schedule
@@ -30,6 +34,7 @@ Each pull request uses the template in `.github/pull_request_template.md` and ne
 | Daily 06:17 | `audit` | Data-quality audit on fresh sample data, then pip-audit for advisories published since the pins |
 | Mondays 06:41 | `security`, `scorecard` | Secret scan and supply-chain score |
 | Mondays 07:23 | `codeql` | Code scanning with the newest queries |
+| Mondays 06:00 | Dependabot | One grouped pull request each for Python packages and Actions, through the same checks |
 
 A red scheduled run emails the repository owner.
 
@@ -46,7 +51,9 @@ make test                                # optional: the same gates, on this mac
 ```
 
 Or download the archive from the release and check it first: `sha256sum -c SHA256SUMS`. To roll back, check out
-the previous tag and run `make setup` again; warehouse migrations only add, so an older version still reads it.
+the previous tag and run `make setup` again. Migrations only add, so an older version still reads the warehouse,
+but it also lacks the newer version's checks: an older tag doesn't know about domain blocks or the sending pause.
+Installing needs read access to the GTM Engine at its pinned commit.
 
 Scheduled jobs on the business's side (the CRM import, `email-sync` before each sending run) run from the
 business's scheduler (cron, launchd or its own CI) with secrets in that scheduler's secret store. This repository
