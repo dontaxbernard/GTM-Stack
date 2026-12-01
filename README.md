@@ -111,6 +111,8 @@ pull request; not real customer results):
   Of the bring-your-own connections, only a Gmail draft has run on a live account so far.
 - The copilot's sample score measures retrieval and prompts with a stand-in model. A business's own model is
   measured on the same golden set before it can be turned on.
+- Vendor-name gate: not yet configured. The `GTM_BANNED_DIGESTS` secret holds a placeholder, so the demo runs in
+  mock mode and `GTM_SENDING_MODE=live` refuses to start until a real digest replaces it.
 - Billing data is still a mock, and inbound latencies are simulated from fixed timings.
 - It runs from the command line on the business's machine; there is no hosted app yet.
 
