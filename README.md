@@ -1,18 +1,135 @@
-# gtm-stack
+# GTM Stack
 
-GTM Stack reads a company's CRM (HubSpot or Salesforce), changes nothing in it, and grades its data: how
-complete the accounts are, how many look duplicated, and how many contacts and deals point at no account.
-Around that it runs the rest of a go-to-market stack: signal-based outbound, reliable integrations, an AI
-copilot with an eval gate, and inbound routing, alongside the GTM Engine, which decides what to test in
-outreach and whether it won. Today the CRM import and its scorecard run on real data; the other builds run on
-sample data until the sync release connects them.
+GTM Stack runs a B2B company's go-to-market data and outreach as code. It grades the CRM, turns buying signals
+into qualified leads with an owner and a ready sequence, sends outbound email behind limits that protect the
+sending domain, and gets inbound leads to the right rep with a call brief before the first call. Every write to a
+CRM, calendar or inbox waits for a person's yes.
 
-Results, architecture and each build's metric: [OVERVIEW.md](OVERVIEW.md). Operating it day to day:
-[docs/runbook.md](docs/runbook.md).
+Architecture, each module's metric and the quality gates: [OVERVIEW.md](OVERVIEW.md). Day-to-day operation:
+[docs/runbook.md](docs/runbook.md). What runs on a pull request, on merge and on a schedule:
+[docs/delivery.md](docs/delivery.md).
+
+## The problems it solves
+
+| Funnel stage | The pain | What GTM Stack does |
+| --- | --- | --- |
+| CRM data (every stage) | Duplicate accounts, missing owners and contacts tied to no account break routing, scoring and reporting | Reads HubSpot or Salesforce read-only, scores completeness and the duplicate rate, and proposes merges a person approves |
+| Top of funnel | Reps start the day with a cold list while funding, hiring and product-usage signals sit unused | Finds accounts with a fresh buying signal that fit the target profile, routes each to its owner (or a rep by round robin when it has none), and writes a checked three-email sequence for each |
+| Outbound | One bad list puts the domain in spam for everyone, customers included | Suppression lists, bounce and complaint handling, a per-company daily limit, domain blocks and an automatic pause, before any message leaves |
+| Inbound | The warmest leads go cold while someone looks up the company, the owner and a free slot | Qualifies each form or email, picks a rep and a meeting slot inside a 6-second budget, and writes the rep a brief |
+| AI answers | A model's answers drift, and nobody notices until a rep repeats a wrong one | Account answers with citations, checked against a golden set on every pull request, with drift alerts |
+
+## How it works
+
+```mermaid
+flowchart LR
+    CRM[(HubSpot / Salesforce)] -- read-only --> WH[(Warehouse<br/>SQLite, Postgres-compatible SQL)]
+    ENGINE[GTM Engine<br/>sealed tests, lessons] -. read-only .-> WH
+    WH --> DQ[Data-quality scorecard<br/>and proposed merges]
+    WH --> OUT[Signal-based outbound<br/>leads, owner, sequence]
+    WH --> IN[Inbound routing<br/>rep, slot, call brief]
+    WH --> COP[Account copilot<br/>golden set, drift]
+    ENR[Apollo, PDL, ZoomInfo<br/>the business's own keys] -- firmographics --> OUT
+    ENR -- firmographics --> IN
+    OUT --> SAFE{Domain protection<br/>suppression, limits, pause}
+    SAFE -- a person's yes --> MAIL[Gmail / Outlook /<br/>SendGrid / Mailgun]
+    MAIL -- bounces, complaints, opt-outs --> SAFE
+    IN -- a person's yes --> CAL[Rep calendars]
+    GUARD[[Guard: reads on an allow-list,<br/>writes need a yes, retries,<br/>dead-letter queue]] --- MAIL
+    GUARD --- CRM
+    GUARD --- CAL
+    GUARD --- ENR
+```
+
+Every outside call goes through one guarded client: reads on an allow-list, writes only after a person's yes,
+anything unknown refused, with retries, idempotency keys and a dead-letter queue that keeps failed records for
+replay. Keys stay in the environment; only references such as `env:GTM_ACME_APOLLO_KEY` are saved.
+
+## What runs, and when
+
+| When | What |
+| --- | --- |
+| Every pull request | Lint, strict types, Bandit, pip-audit, tests on Python 3.11 to 3.13 at 100% line and branch coverage, each module's gate against planted problems, the eval gate, a secret scan and CodeQL. CodeRabbit and an owner review it. |
+| Every merge to main | The same checks again, then the tested commit is published as a release with a SHA-256 checksum |
+| Daily | A data-quality audit on fresh sample data, and a scan of the pinned dependencies for new advisories |
+| Weekly | Secret scan, CodeQL, OpenSSF Scorecard, and Dependabot updates |
+| On the business's own scheduler | `make crm-import`, and `make integrations ARGS="--tenant <id> email-sync"` before each sending run, with keys from that scheduler's secret store |
+
+This repository is public, so its scheduled and pull-request Actions run only on sample data. The one live check,
+`crm-live-check`, is started by hand from main and reads a test CRM. A business's real CRM is read on its own machine.
+
+## Protecting the sending domain
+
+- **Do-not-email list.** Hard bounces, spam complaints and opt-outs suppress the address at once; three soft
+  bounces in 30 days do too. SendGrid's and Mailgun's own lists are read by
+  `email-sync`, and live sending through them won't start unless the lists were read in the last 24 hours.
+- **Automatic pause.** Sending stops for the whole business when hard bounces pass 2% or complaints pass 0.1% of
+  the last 7 days' sends (at least 2 addresses either way; under 50 sends, the rate is taken over 50), and stays stopped until a person resumes it.
+- **Per-company limit.** At most 3 messages to one company in 24 hours (configurable), and a daily cap per sender (50 by default).
+- **Domain blocks.** Customers, partners and competitors, with their subdomains, are never emailed.
+- **Each message once.** A message id is sent at most once, even when a run retries or two runs overlap.
+- **Opt-out in every message.** A postal address and an opt-out line, plus a `List-Unsubscribe` header (one-click
+  when the business has an unsubscribe page). Outlook doesn't allow the header, so Outlook messages carry the
+  footer only.
+- **Off by default.** A new email connection only previews. Drafts and live sends are turned on deliberately,
+  and each live send waits for a person's yes.
+
+Details: [docs/email.md](docs/email.md).
+
+## Results
+
+**Live API runs (as of Dec 1, 2026):**
+
+| What | Result |
+| --- | --- |
+| HubSpot, read-only import | Ran against a live HubSpot account: 1 company, 2 contacts, 0 deals. 6 of 8 data-quality checks passed. The 2 that failed flagged real gaps in that data: the company had no owner, and key fields were empty. |
+| Gmail | 1 test draft created in the sender's own mailbox, not sent |
+| Outbound email | 0 sent. Live sending hasn't been turned on, so there are no reply, bounce or meeting numbers yet. `email-health` reports them once it is. |
+
+**On generated sample data** (2,000 fictional accounts with planted problems and an answer key, checked on every
+pull request; not real customer results):
+
+| Module | Result |
+| --- | --- |
+| Data quality | 80 of 80 planted duplicate accounts found, 0 false finds on clean data. Duplicate rate 3.8% now, 1.3% once the 54 safe merges are approved. |
+| Signal-based outbound | 223 qualified leads routed to a rep with a ready sequence |
+| Integrations | Records lost, doubled or forged under planted failures: 200 / 6 / 3 with single tries and no checks; 0 / 0 / 0 with the guarded client |
+| Account copilot | 94.4% (34 of 36) on the golden set with a stand-in model; weaker prompts blocked in CI |
+| Inbound routing | Slowest lead under planted outages (simulated timings) gets its brief in 4.25 s and a rep and slot in 4.4 s (6 s budget), against 43.65 s with batch retry settings |
+
+## Known limitations
+
+- Signal-based outbound, inbound routing and the copilot still run on the sample warehouse. Pointing them at the
+  imported CRM comes with the scheduled CRM sync.
+- Nothing is written to a CRM yet. Merges, assignments and enrollments are proposed, and a person applies them.
+- Only the first email of a sequence is sent; follow-ups need the scheduler.
+- Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
+  GTM Stack doesn't read mailboxes.
+- Clay isn't live yet: it needs a public address to post rows to, which the hosted app will serve. ZoomInfo is
+  experimental: its access tokens expire and its sign-in isn't built.
+- Enrichment, calendars, Outlook, SendGrid and Mailgun are built and tested against each provider's published API.
+  Of the bring-your-own connections, only a Gmail draft has run on a live account so far.
+- The copilot's sample score measures retrieval and prompts with a stand-in model. A business's own model is
+  measured on the same golden set before it can be turned on.
+- Vendor-name gate: not yet configured. The `GTM_BANNED_DIGESTS` secret holds a placeholder, so the demo runs in
+  mock mode and `GTM_SENDING_MODE=live` refuses to start until a real digest replaces it.
+- Billing data is still a mock, and inbound latencies are simulated from fixed timings.
+- It runs from the command line on the business's machine; there is no hosted app yet.
+
+## Lessons from building it
+
+- **Plant the answer before measuring.** Sample data with known duplicates, stale signals and outages makes
+  every result checkable on every pull request, so a number can't drift quietly.
+- **Fail closed at one choke point.** One guarded client for every outside call made "never write without a yes"
+  a single rule to test, not a habit spread across modules.
+- **Protect the domain before the first send.** Bounces and complaints are cheap to handle and expensive to
+  recover from, so the pause and the limits shipped before the first live send.
+- **Measure only what is true.** Results are split into live and sample. Live reply and meeting rates stay blank
+  until real email has gone out.
 
 ## Connect your CRM
 
-Read-only: the connector declares reads only, so it cannot change anything in your CRM, and it never stores a
+Read-only: the connector declares reads only, so it can't change anything in your CRM, and it never stores a
 contact's email (only its SHA-256). Give it a token that can only read, too:
 
 | CRM | Settings (environment variables) | Token needs |
@@ -29,75 +146,34 @@ It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecar
 
 ## Connect your own accounts
 
-Connect Clay, Apollo, People Data Labs or ZoomInfo with your own account. Keys stay in your environment: only a
-reference such as `env:GTM_ACME_APOLLO_KEY` is saved. Connect, test, turn on and disconnect are all
-`make integrations ARGS="..."` commands; see [docs/integrations.md](docs/integrations.md). Inbound routing can
-hold time on the reps' own Google or Outlook calendars, connected the same way: see
-[docs/calendar.md](docs/calendar.md). The account copilot can answer with your own AI model (Claude, OpenAI,
-Gemini, Azure OpenAI or self-hosted), turned on only after it passes the copilot's golden set: see
-[docs/llm.md](docs/llm.md). Outbound email can go through your own Gmail, Outlook, SendGrid or Mailgun, previewing
-only until you turn on drafts or live sends: see [docs/email.md](docs/email.md). The demo uses sample
-enrichment, a sample calendar and the stand-in model, and sends no email.
+Connect Apollo or People Data Labs with your own account (ZoomInfo experimental; Clay waits on the hosted app) ([docs/integrations.md](docs/integrations.md)).
+Inbound routing can hold time on the reps' own Google or Outlook calendars ([docs/calendar.md](docs/calendar.md)).
+The copilot can answer with your own AI model, turned on only after it passes the golden set
+([docs/llm.md](docs/llm.md)). Outbound email goes through your own Gmail, Outlook, SendGrid or Mailgun
+([docs/email.md](docs/email.md)). All of it is `make integrations ARGS="..."`.
 
-## Run on sample data
+## Install and run
 
 ```
-make setup ENGINE_SRC=../gtm-platform   # venv, hash-checked pins, the engine at its pinned commit
-make demo                               # every build end to end on sample data; exits 1 if any step is wrong
-make test                               # ruff, mypy strict, Bandit, pip-audit (needs network), pytest, 100% coverage
-make audit                              # data-quality audit and scorecard only (also runs daily in Actions)
-make eval                               # the copilot's CI gate: golden set, prompt versions, lesson rules, drift
-make copilot                            # the copilot answering three AE requests, with citations
-make inbound                            # inbound: a day of inbound forms and emails routed with context packets
+git checkout <a release tag>   # from the Releases page; see docs/delivery.md
+make setup                     # venv, hash-checked pins, the GTM Engine at its pinned commit
+make test                      # ruff, mypy strict, Bandit, pip-audit, pytest at 100% coverage
+make demo                      # every module end to end on sample data; exits 1 if any answer is wrong
 ```
 
-Without `ENGINE_SRC`, `make setup` installs the engine from GitHub at commit `8fc6f40`, which needs read
-access to the engine repo.
-
-Vendor-name gate: not yet configured. The `GTM_BANNED_DIGESTS` secret holds a placeholder until an email vendor
-is onboarded, so every run is mock, and `GTM_SENDING_MODE=live` refuses to start until a real digest replaces it.
-Live mode is only that claim for now: no code sends anything yet. pip-audit checks `requirements.txt` only, not
-the engine, which is installed from git.
-
-`make demo` writes everything to `out/` (not committed), including `out/scorecard.html`, the data-quality scorecard
-(also as `.json` and `.md`). See [the data-quality README](src/gtm_stack/quality/README.md) for the metric and the
-daily audit.
+`make setup` installs the engine from GitHub at commit `8fc6f40`; `make setup ENGINE_SRC=../gtm-platform` uses a
+local checkout instead. `make audit`, `make outbound`, `make reliability`, `make eval`, `make copilot` and `make inbound` run one module.
+`make demo` writes to `out/` (never committed), including the scorecard at `out/scorecard.html`.
 
 ## What's here
 
-Code lives in `src/gtm_stack/`, one folder per job: CRM connectors, enrichment, calendar booking, email sending,
-the business's own AI model, scoring, the copilot, outbound, reliability and inbound, on a shared foundation (the
-guard, the account model, data quality and evals). Each folder only uses the layers below it (plus a few listed
-pairs), and a test enforces that. Every folder and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md).
-The main ones:
+Code lives in `src/gtm_stack/`, one folder per job, in layers that only use the layers below them; a test
+enforces it. Every folder and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md). The GTM Engine
+(sealed outreach tests and lessons) is a pinned dependency at commit `8fc6f40`, read only through its own schema
+and seal checks; see [OVERVIEW.md](OVERVIEW.md).
 
-| Path | What it does |
-| --- | --- |
-| `src/gtm_stack/crm` | Read-only HubSpot and Salesforce connectors: page through each CRM's API with retries, map companies, contacts and deals into the warehouse, and count every record as loaded or skipped with a reason |
-| `src/gtm_stack/cli/crm_import.py` | `make crm-import`: a fresh warehouse from your CRM, then the data-quality scorecard |
-| `src/gtm_stack/data` | `sample_data`: one seeded generator for the 9 tables. Fictional `.test` companies, contact emails stored only as hashes. Plants known problems (4% duplicate accounts, 3% missing owners, orphan contacts, stale signals, a late billing feed) with an answer key. `warehouse`: ordered SQL migrations (SQLite, Postgres-compatible SQL) and a loader. `engine_link`: the engine link |
-| `src/gtm_stack/quality` | Row counts, null rates, referential integrity, freshness, schema-valid rate, a suite report (JSON + HTML), and duplicate detection with guarded merges |
-| `src/gtm_stack/core` | Fail-closed decisions for outside calls: reads on an allow-list pass, writes need a person's yes, anything unknown or broken is denied. Plus retry with backoff, idempotency keys and an on-disk dead-letter queue |
-| `src/gtm_stack/evals` | Versioned golden sets, deterministic checks (schema, refusal, expected citations, precision, mentions), a pluggable judge (`MockJudge` by default, no keys), a CI regression gate against a committed baseline, and drift detection (rates in points, length in percent) |
-| `src/gtm_stack/cli/demo.py` | `make demo`: proves the checks find exactly the planted problems, a clean run finds nothing, the engine link loads, the guard decides as expected, the copilot's eval gate, lesson checks and drift detection give the expected answers, and inbound routes inside its latency budget |
-
-The 9 tables: `accounts`, `contacts`, `segments`, `signals`, `touches`, `opportunities`, `usage_daily`,
-`billing`, `engine_link`. Modules add their own: `webhook_events` (reliability) and `inbound_leads` (inbound). Everything joins on `account_id`; engine campaigns join through `segment_id`.
-
-## How this connects to the GTM Engine
-
-The engine is a pinned dependency at commit `8fc6f40`, used the way a customer would use it. This repo reads
-only the engine's own files (sealed plans and lessons) and checks them with the engine's own schema and seal
-check. It never copies or writes engine files: a plan edited after it was sealed is refused, and nothing
-partial is loaded. The guard (`core`) uses the same decision pattern as the engine's guard (deny beats ask beats
-allow, fail closed, audit every decision) rebuilt for API calls; no engine code is copied.
-
-The engine's own numbers (tests, coverage, guard rules, stress trials) are in [OVERVIEW.md](OVERVIEW.md).
-
-## Rules this repo keeps
-
-Vendor-neutral names for outreach (campaign, arm, sequence, company). No real company data in the repo, ever. Standard library only
-in `src/` unless a dependency is approved. 100% line + branch coverage with tests for every refusal path.
+Rules the code keeps: no real company data in the repository; contact emails only as hashes; standard library
+only in `src/` unless a dependency is approved; every refusal path tested.
 
 ## License
 

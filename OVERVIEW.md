@@ -22,7 +22,7 @@ reads only, so it cannot change the CRM.
 
 ## GTM Engine
 
-[gtm-platform](https://github.com/dontaxbernard/gtm-platform) (private; access on request) decides what to
+[gtm-platform](https://github.com/dontaxbernard/gtm-platform) decides what to
 test in outbound email and whether it won, then turns results into lessons that carry across companies.
 This repo installs it at one pinned commit, `8fc6f40`.
 
@@ -68,6 +68,9 @@ live system: every merge, CRM sync and CRM assignment is refused until a person 
 | Each build's demo step against its planted answer key, then the full demo cold | Every pull request, one named step per build |
 | Eval regression gate: golden set, accepted prompt, lesson rules, drift | Every pull request; a pull request that moves the baseline is flagged |
 | Data-quality audit on a fresh seed, scorecard on the run page | Daily |
+| Secret scan of the full history, CodeQL, CodeRabbit review | Every pull request |
+| Release of the tested commit with a SHA-256 checksum | Every merge to main, once `ci` passes |
+| Dependabot updates (Python packages, Actions), OpenSSF Scorecard | Weekly |
 
 ## Verify it
 
