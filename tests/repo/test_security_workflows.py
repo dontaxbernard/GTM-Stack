@@ -1,6 +1,9 @@
 """The security workflows: gitleaks over the full history (any finding fails), CodeQL code scanning, and the
-OpenSSF Scorecard Action. Each parses as YAML, starts read-only, grants a write only to the job that needs it, and
-uses only Actions pinned to the exact commits below (checked against their release tags when pinned)."""
+OpenSSF Scorecard Action. Each parses as YAML, starts read-only, and grants a write only to the job that needs it.
+Every workflow uses only known Actions, each pinned to a full commit with its release tag beside it, and the same
+Action at the same commit everywhere, so a Dependabot bump that moves them together passes and a stray pin fails.
+It doesn't check that a commit is the one its tag names. The owner checks that on each Dependabot pull request,
+from its compare links."""
 
 import re
 from pathlib import Path
@@ -13,14 +16,11 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 TEXT = {name: (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8") for name in ("security", "codeql", "scorecard")}
 DOC: dict[str, Any] = {name: yaml.safe_load(text) for name, text in TEXT.items()}
-# Every Action these workflows may use: name -> (commit, release tag). Bump a pin here and in the workflow together.
-PINS = {
-    "actions/checkout": ("3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1"),
-    "github/codeql-action/init": ("33d7b85da1a04171e211befe2c739303b9a4c066", "v4.39.3"),
-    "github/codeql-action/analyze": ("33d7b85da1a04171e211befe2c739303b9a4c066", "v4.39.3"),
-    "github/codeql-action/upload-sarif": ("33d7b85da1a04171e211befe2c739303b9a4c066", "v4.39.3"),
-    "ossf/scorecard-action": ("fa7117db83c52d787ae5a89f350999701505d78e", "v2.5.0"),
-}
+ALL = {p.stem: p.read_text(encoding="utf-8") for p in sorted(WORKFLOWS.glob("*.yml"))}
+# The only Actions any workflow may use. A new one needs the owner's approval before it is added here.
+KNOWN = {"actions/checkout", "actions/setup-python", "github/codeql-action/init", "github/codeql-action/analyze",
+         "github/codeql-action/upload-sarif", "ossf/scorecard-action"}  # fmt: skip
+PIN = re.compile(r"^\s*(?:- )?uses: (\S+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$", re.M)
 
 
 def steps(name: str, job: str) -> list[dict[str, Any]]:
@@ -28,17 +28,24 @@ def steps(name: str, job: str) -> list[dict[str, Any]]:
     return found
 
 
+@pytest.mark.parametrize("name", list(ALL))
+def test_every_action_is_known_and_pinned_to_a_commit_with_its_tag(name: str) -> None:
+    used = PIN.findall(ALL[name])
+    assert len(used) == ALL[name].count("uses: ")  # no uses: line without a full commit and a tag comment
+    assert {action for action, _, _ in used} <= KNOWN
+
+
+def test_each_action_is_at_one_commit_across_every_workflow() -> None:
+    pins: dict[str, set[tuple[str, str]]] = {}
+    for text in ALL.values():
+        for action, sha, tag in PIN.findall(text):
+            pins.setdefault("/".join(action.split("/")[:2]), set()).add((sha, tag))
+    assert pins and all(len(found) == 1 for found in pins.values()), pins
+
+
 @pytest.mark.parametrize("name", list(TEXT))
-def test_every_action_is_one_of_the_known_pins_with_its_tag(name: str) -> None:
-    used = re.findall(r"^\s*(?:- )?uses: (\S+)@(\S+) # (\S+)$", TEXT[name], re.M)
-    assert used and len(used) == TEXT[name].count("uses: ")  # no uses: line without a pin and a tag comment
-    assert all(PINS[action] == (sha, tag) for action, sha, tag in used)
-    assert "secrets." not in TEXT[name]  # none of them needs a stored secret
-
-
-def test_checkout_pin_matches_ci() -> None:
-    sha, tag = PINS["actions/checkout"]
-    assert f"actions/checkout@{sha} # {tag}" in (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+def test_security_workflows_need_no_stored_secret(name: str) -> None:
+    assert "secrets." not in TEXT[name]
 
 
 @pytest.mark.parametrize("name", list(TEXT))

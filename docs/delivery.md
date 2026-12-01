@@ -53,7 +53,7 @@ make test                                # optional: the same gates, on this mac
 Or download the archive from the release and check it first: `sha256sum -c SHA256SUMS`. To roll back, check out
 the previous tag and run `make setup` again. Migrations only add, so an older version still reads the warehouse,
 but it also lacks the newer version's checks: an older tag doesn't know about domain blocks or the sending pause.
-Installing needs read access to the GTM Engine at its pinned commit.
+`make setup` installs the GTM Engine from GitHub at its pinned commit.
 
 Scheduled jobs on the business's side (the CRM import, `email-sync` before each sending run) run from the
 business's scheduler (cron, launchd or its own CI) with secrets in that scheduler's secret store. This repository
