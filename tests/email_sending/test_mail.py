@@ -66,6 +66,8 @@ def on(conn: sqlite3.Connection, name: str, fake: Fake | None = None, /, **setti
                          env=ENV, sleep=lambda s: None)  # fmt: skip
     assert ok, detail
     ig.enable(conn, "acme", name)
+    with conn:  # live SendGrid and Mailgun need their bounce lists read in the last day (see test_mail_health.py)
+        ig._event(conn, "acme", name, "email synced")
 
 
 def mailer(conn: sqlite3.Connection, fake: Fake, *, yes: bool = True) -> mail.Mailer:
@@ -267,7 +269,7 @@ def test_odd_replies_still_count_as_sent(conn: sqlite3.Connection) -> None:
     out = mailer(conn, Fake({"/v1.0/me/messages": (201, [])})).send(mail.Message("m4", MSG.to, "s", "b"))
     assert out.status == "drafted"
     ig.disable(conn, "acme", "outlook_mail")
-    on(conn, "mailgun", **LIVE)
+    on(conn, "mailgun", **LIVE, domain_daily_limit="10")  # a fourth message to example.com today
     out = mailer(conn, Fake({"/v3/mg.acme.com/messages": (200, [])})).send(mail.Message("m5", MSG.to, "s", "b"))
     assert out.status == "sent"
 

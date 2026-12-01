@@ -25,7 +25,7 @@ approval screen. Until then, start with draft mode: the person pressing Send in 
 - One sending address, such as `sdr@acme.com`. For Gmail and Outlook it is the mailbox you sign in as.
 - Your business's postal address, and an address that receives opt-out requests (such as `optout@acme.com`).
   Both go into every draft and sent message, as US law (CAN-SPAM) requires. A web page that unsubscribes in one
-  click (`unsubscribe_url`) is better still: Gmail and Yahoo expect one from anyone sending in bulk.
+  click (`unsubscribe_url`) is better still: Gmail expects one from anyone sending in bulk.
 - Your sending domain set up with SPF, DKIM and DMARC records, or mail is likely to land in spam. Google
   Workspace, Microsoft 365, SendGrid and Mailgun each have a guide for this in their admin consoles.
 - Secret values saved where GTM Stack runs, never typed on the command line. On your own machine, add lines such
@@ -95,6 +95,7 @@ Mailgun: the same, with `connect mailgun`, `--secret api_key=env:GTM_ACME_MAILGU
 | `unsubscribe_url` | a web page that unsubscribes in one click (https) | none |
 | `postal_address` | your business's mailing address, on one line | required for draft and live |
 | `daily_limit` | most messages per day from this sender | 50 |
+| `domain_daily_limit` | most messages per day to one recipient domain (one company) | 3 |
 | `domain`, `region` | Mailgun only | `region` = `us` |
 | `directory_id` | Outlook only | required |
 
@@ -112,8 +113,10 @@ A business sends from one email provider at a time: turn one off before turning 
 Before any message, in any mode:
 
 - valid addresses, and no line breaks in the subject or names (they could add hidden recipients);
-- the recipient isn't on your do-not-email list;
-- the sender's `daily_limit` isn't spent (drafts count; previews don't);
+- the recipient isn't on your do-not-email list, and its domain isn't blocked;
+- the sender isn't paused for its bounce or complaint rate (below);
+- the sender's `daily_limit` isn't spent, and neither is `domain_daily_limit` for the recipient's company (drafts
+  count; previews don't);
 - the message hasn't gone out before. Each message has an id (the lead and the sequence step), and an id goes out
   at most once, even if two runs overlap.
 
@@ -125,17 +128,76 @@ Every draft and sent message ends with your postal address and an opt-out line, 
 `List-Unsubscribe` header (one-click, when you set `unsubscribe_url`). Outlook messages carry the footer only,
 because Microsoft doesn't allow that header to be set. SendGrid's open and click tracking are turned off.
 
-## Opt-outs and bounces
+## Protecting your sending domain
 
-GTM Stack doesn't read replies or bounces yet. Someone needs to check the `unsubscribe` inbox (and the sending
-mailbox for bounces) at least weekly and add each address:
+A domain that sends to bad addresses or draws spam complaints lands in spam for everyone, including your
+customers. GTM Stack guards it in four ways.
+
+**Bounces, complaints and opt-outs go on the do-not-email list.** A hard bounce, a spam complaint or an opt-out
+suppresses the address at once; three soft bounces (a full mailbox, a server down) in 30 days do too.
+
+- SendGrid and Mailgun keep bounce, spam-complaint and unsubscribe lists, and GTM Stack reads them (read-only):
+
+  ```
+  make integrations ARGS="--tenant acme email-sync"
+  ```
+
+  Add it to the scheduler, before each sending run. **Live sending through SendGrid or Mailgun refuses to start
+  unless the lists were read in the last 24 hours.** SendGrid's key also needs **Suppressions: Read Access**
+  (Settings > API Keys > edit the key); an existing key needs this added. Each list is read up to 10,000 entries a
+  run, and `email-sync` warns when a list is longer.
+- Gmail and Outlook have no such list: bounces arrive as emails in the sending mailbox. Someone checks the sending
+  mailbox at least weekly and records each one:
+
+  ```
+  make integrations ARGS="--tenant acme email-event bounce_hard person@example.com"
+  ```
+
+- **Opt-outs reach your own `unsubscribe` inbox or page, with every provider.** The provider's list only holds
+  people who unsubscribed through the provider itself. Someone checks your opt-out inbox or page at least weekly
+  and records each request:
+
+  ```
+  make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"
+  ```
+
+The kinds are `bounce_hard`, `bounce_soft`, `complaint`, `unsubscribe` and `reply`. The same address and kind is
+recorded once a day, however many times it is entered. `suppress EMAIL` still adds an address by hand.
+
+US law requires opt-outs to be honoured within 10 business days. Nothing is sent to an address on the list again.
+
+**Sending pauses itself.** Over the last 7 days, sending pauses when at least 2 addresses hard-bounced and they
+are more than 2% of messages sent, or at least 2 addresses complained and they are more than 0.1%. Under 50 sends,
+the rate is taken over 50, so 2 hard bounces or 2 complaints on a small list pause it. Only addresses GTM Stack
+emailed count, each once. The pause covers the whole business: turning on another provider doesn't get around
+it, because the domain is the same. Every message is skipped with the reason. Gmail asks bulk senders to stay
+under 0.1% complaints and never reach 0.3%, so this stops well before the domain is hurt.
+
+Complaints only count when a mailbox provider reports them back, and many don't, so the real complaint rate is
+higher than the one shown. Treat any complaint as a warning.
+
+Find the cause (an old list, a bad enrichment source, copy that reads as spam), then:
 
 ```
-make integrations ARGS="--tenant acme suppress person@example.com"
+make integrations ARGS="--tenant acme resume"
 ```
 
-US law requires opt-outs to be honoured within 10 business days. Nothing is sent to an address on the list
-again.
+Events dated before the resume no longer count toward the next pause.
+
+**No flood into one company.** At most `domain_daily_limit` messages (default 3) go to one company in any 24
+hours. A company is its registrable domain, so `eu.acme.com` and `acme.com` count together. Webmail addresses
+(such as gmail.com) belong to no company and have no per-company limit; `daily_limit` still applies.
+
+**Blocked domains.** Customers, partners and competitors should never get cold email. A block covers the domain
+and every subdomain:
+
+```
+make integrations ARGS="--tenant acme block-domain customer.com"
+```
+
+**Measure it.** `email-health` shows the last 7 and 30 days: messages sent (drafts count as sent, since a person
+sends them), and for each of hard bounces, soft bounces, complaints, opt-outs and replies, the number of addresses
+GTM Stack emailed that had one, with its rate. Replies count once recorded with `email-event reply`.
 
 ## What GTM Stack keeps
 
@@ -156,8 +218,15 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 ## Known limits
 
 - Only the first sequence step is sent. Follow-ups need the scheduler, which comes with scheduled runs.
-- Replies and bounces aren't read back yet (see above).
+- Replies, opt-outs that reach your own inbox or page, and Gmail and Outlook bounces are recorded by a person
+  (see above); GTM Stack doesn't read the mailbox.
+- Recipients and domains are stored as hashes. A hash of a known address or domain can be matched, so treat them
+  as personal data.
 - The CRM isn't told a message went out yet; `sends` is the record.
+- Two sending runs at the same moment can each pass `daily_limit` and the per-company limit once before either
+  is recorded. Run one sender at a time.
+- SendGrid's blocks, invalid-address and group-unsubscribe lists aren't read; Mailgun's bounce list is read as
+  hard bounces, so soft bounces come only from `email-event`.
 - Outlook sends without a `List-Unsubscribe` header.
 - Requests follow each provider's published API and are tested against those shapes. Nothing has been sent
   through a live account yet: run `email-test` in draft mode first.

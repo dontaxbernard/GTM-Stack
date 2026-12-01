@@ -1,0 +1,37 @@
+# CodeRabbit reviews every pull request alongside the owner's review. It comments; it never approves or merges.
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/**"
+      instructions: >-
+        Python standard library only unless the dependency is already in requirements.in. Every outside call goes
+        through core's guarded Client with a declared read or a write that needs a person's yes. Nothing may write
+        to a CRM, send email live or spend a paid lookup without that yes. Contact emails and recipient domains are
+        stored only as SHA-256 hashes, never in plain text, logs or error messages. Every SQL statement is scoped
+        by tenant. Flag any refusal path without a test.
+    - path: "src/gtm_stack/data/migrations/**"
+      instructions: >-
+        SQL must run on SQLite and Postgres. A migration that has shipped is never edited; changes go in a new file.
+    - path: "tests/**"
+      instructions: >-
+        Coverage must stay at 100% line and branch, with a negative test for each refusal. Test data uses only
+        fictional .test or example domains, never real company data.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Every Action pinned to a full commit SHA with its tag in a comment. Workflows start read-only and grant a
+        write only to the job that needs it. No step reads a business's real CRM or mailbox.
+    - path: "**/*.md"
+      instructions: >-
+        Product docs for the people who run GTM Stack. Results must be real and labelled as sample or live; never
+        invent reply rates or meetings.
+chat:
+  auto_reply: true
