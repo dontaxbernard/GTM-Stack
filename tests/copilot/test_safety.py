@@ -9,7 +9,7 @@ import pytest
 from gtm_stack import copilot as cp
 from gtm_stack import evals as ev
 
-CORPUS, _, _ = cp.eval_corpus()
+CORPUS = cp.eval_corpus()[0]
 MODEL = cp.MockModel(cp.load_prompt(cp.ACCEPTED))
 
 
