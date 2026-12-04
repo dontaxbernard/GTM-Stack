@@ -14,6 +14,14 @@ ends with a check that has to pass before the next one starts.
 | A named GTM owner, and a security contact | GTM lead | Approvals and incidents |
 | The sending domain's SPF, DKIM and DMARC records | IT or email admin | Needed before any live email ([email](email.md#before-you-start)) |
 
+## Sizing
+
+Tested on generated data at 250,000 accounts, 1,000,000 contacts and 200,000 deals (Dec 3, 2026): loading the
+warehouse and scoring it took 12 seconds, used 1.8 GB of memory at peak, and made a 199 MB warehouse. Plan on 4 GB of
+memory and 1 GB of disk per million contacts, plus backups. At that size, reading the CRM itself takes longest: the
+CRM's own API rate limits set the pace (about 10,000 page reads for a million contacts), so schedule the first
+full import off-peak.
+
 ## Week by week
 
 | Week | Work | Exit check |
