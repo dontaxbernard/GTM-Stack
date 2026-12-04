@@ -77,7 +77,7 @@ def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(t
     assert (out / "crm" / "hubspot").exists()
     code, said = _run(out, "offboard", "--tenant", "acme", answers=("acme",))
     assert code == 0 and not (out / "crm" / "hubspot").exists()
-    assert "  apollo: api_key (env:GTM_ACME_APOLLO_KEY)" in said and "revoke the CRM token" in said[-1]
+    assert "  apollo: api_key (kept in env:GTM_ACME_APOLLO_KEY)" in said and "revoke the CRM token" in said[-1]
     rec = _receipts(out)[0]
     assert rec["action"] == "offboard" and rec["folders"] == [
         {"folder": str(out / "crm" / "hubspot"), "files_deleted": 2, "exists_after": False}]  # fmt: skip

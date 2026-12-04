@@ -85,8 +85,8 @@ def test_erase_refuses_to_claim_success_when_rows_remain(tmp_path: Path) -> None
 
 def test_purge_deletes_only_that_business_and_proves_it(tmp_path: Path) -> None:
     conn = _db(tmp_path / "w.db")
-    refs = lifecycle.secret_refs(conn, "acme")
-    assert refs == [{"provider": "apollo", "secret": "api_key", "ref": "env:GTM_ACME_KEY"}]
+    assert lifecycle.keys_to_revoke(conn, "acme") == [
+        {"provider": "apollo", "setting": "api_key", "kept_in": "env:GTM_ACME_KEY"}]
     rec = lifecycle.purge_tenant(conn, "acme")
     assert rec["deleted"]["email_sends"] == 1 and rec["deleted"]["integrations"] == 1
     assert set(rec["remaining"].values()) == {0}
@@ -98,8 +98,8 @@ def test_purge_deletes_only_that_business_and_proves_it(tmp_path: Path) -> None:
         lifecycle.purge_tenant(conn, "other")
 
 
-def test_secret_refs_without_an_integrations_table(tmp_path: Path) -> None:
-    assert lifecycle.secret_refs(sqlite3.connect(str(tmp_path / "e.db")), "acme") == []
+def test_keys_to_revoke_without_an_integrations_table(tmp_path: Path) -> None:
+    assert lifecycle.keys_to_revoke(sqlite3.connect(str(tmp_path / "e.db")), "acme") == []
 
 
 def test_delete_folder_counts_and_proves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

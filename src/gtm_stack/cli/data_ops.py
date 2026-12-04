@@ -97,11 +97,11 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
                 say(f"data: {db}: {rows} rows erased, 0 remain; receipt {_save(out, lifecycle.seal(rec))}")
             return 0
         # offboard
-        refs: list[dict[str, str]] = []
+        revoke: list[dict[str, str]] = []
         for db in dbs:
             conn = warehouse.connect(db)
             try:
-                refs += lifecycle.secret_refs(conn, args.tenant)
+                revoke += lifecycle.keys_to_revoke(conn, args.tenant)
             finally:
                 conn.close()
         crm_dirs = sorted({db.parent for db in dbs if db.parent.parent == out / "crm"})
@@ -122,12 +122,12 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             folders.append(lifecycle.delete_folder(d))
         rec = lifecycle.seal({"action": "offboard", "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                               "tenant": args.tenant, "databases": purged, "folders": folders,
-                              "revoke": refs})  # fmt: skip
+                              "revoke": revoke})  # fmt: skip
         say(f"data: {args.tenant!r} deleted; receipt {_save(out, rec)}")
-        if refs:
+        if revoke:
             say("data: now revoke these keys at each provider (the values were never stored here):")
-            for ref in refs:
-                say(f"  {ref['provider']}: {ref['secret']} ({ref['ref']})")
+            for item in revoke:
+                say(f"  {item['provider']}: {item['setting']} (kept in {item['kept_in']})")
         say("data: also revoke the CRM token (HUBSPOT_TOKEN or the Salesforce integration user) and delete backups "
             "in out/backups/")
         return 0

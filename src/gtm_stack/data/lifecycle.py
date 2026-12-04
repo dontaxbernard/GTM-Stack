@@ -120,15 +120,17 @@ def purge_tenant(conn: sqlite3.Connection, tenant: str) -> dict[str, Any]:
     return seal({"action": "purge_tenant", "at": _now(), "tenant": tenant, "deleted": deleted, "remaining": left})
 
 
-def secret_refs(conn: sqlite3.Connection, tenant: str) -> list[dict[str, str]]:
-    """The keys a business should revoke at offboarding: provider and the secret's reference name, never its value."""
+def keys_to_revoke(conn: sqlite3.Connection, tenant: str) -> list[dict[str, str]]:
+    """The keys a business should revoke at offboarding: provider, setting and where it is kept (an environment
+    variable name), never a value."""
     if "integrations" not in _tables(conn):
         return []
     out = []
-    for r in conn.execute("SELECT provider, secret_refs FROM integrations WHERE tenant = ? ORDER BY provider",
-                          (tenant,)):  # fmt: skip
-        for name, ref in sorted(json.loads(r[1]).items()):
-            out.append({"provider": r[0], "secret": name, "ref": ref})
+    for provider, refs in conn.execute(
+        "SELECT provider, secret_refs FROM integrations WHERE tenant = ? ORDER BY provider", (tenant,)
+    ):
+        for setting, where in sorted(json.loads(refs).items()):
+            out.append({"provider": provider, "setting": setting, "kept_in": where})
     return out
 
 
