@@ -18,8 +18,6 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 STANDARDS = Path("tests/standards")
 CRITERIA = range(1, 9)
@@ -90,6 +88,8 @@ def dotted(node: ast.AST) -> str:
 # ---- Criterion 1: coverage and negative tests -------------------------------------------------------------------
 
 def load_workflow(root: Path, rel: str) -> dict[Any, Any]:
+    import yaml  # here, not at the top: pr_checks.py imports this module in jobs that install nothing
+
     doc = yaml.safe_load((root / rel).read_text(encoding="utf-8"))
     return doc if isinstance(doc, dict) else {}
 
