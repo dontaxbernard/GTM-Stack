@@ -101,10 +101,11 @@ Outputs: `out/inbound_plan.json` (counts, latency, fallbacks, monitor report, le
 - One writer at a time: there is no claim row, so two workers could handle the same submission.
 - A person's yes covers an operation, not one named lead: the approval step sees the call, not which lead.
 - An offered slot is not reserved until its hold is approved; `retry_writes` re-checks it then.
-- Email arrives already parsed into the form's fields. Topic is English keyword matching, right on 17 of 30
-  held-out messages (`fixtures/inbound/topics-heldout.json`); sales intent wins over support, so no held-out
-  sales request goes to support, but 8 of 16 read as "general". The score weights and the 6 s budget are
-  hand-picked.
+- Email arrives already parsed into the form's fields. Topic is phrase matching (English, plus common Spanish,
+  German and French words). On messages it was never tuned on it is right on 26 of 30
+  (`fixtures/inbound/topics-heldout.json`, 87%) and 63 of 80 (`topics-heldout-v2.json`, written independently,
+  79%). Sales intent wins over support, so no held-out sales request goes to support. The score weights and the
+  6 s budget are hand-picked.
 - An address matches its account by exact domain, then by base domain (`jo@eu.acme.com`), unless two live
   accounts share that base domain.
 - The packet holds a topic, not the buyer's words, since message text is never stored; the rep reads the
