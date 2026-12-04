@@ -1,0 +1,886 @@
+{
+ "version": "v1",
+ "note": "Hand-written independently of the detector's code, fixtures and tests, and never used to tune it.",
+ "accounts": [
+  {
+   "account_id": "h-001",
+   "name": "Granitefold Construction",
+   "domain": "granitefold.com",
+   "source_ids": "{\"warehouse\": \"wh1691023\", \"crm\": \"00120Y3S\", \"marketing\": \"mk_450523\"}"
+  },
+  {
+   "account_id": "h-002",
+   "name": "Hallowmere Publishing",
+   "domain": "hallowmere.press",
+   "source_ids": "{\"support\": \"ZD-10994\", \"marketing\": \"mk_529649\"}"
+  },
+  {
+   "account_id": "h-003",
+   "name": "Ondrell Industrial Coatings",
+   "domain": "ondrellcoatings.com",
+   "source_ids": "{\"support\": \"ZD-42353\", \"crm\": \"001EKVQL\"}"
+  },
+  {
+   "account_id": "h-004",
+   "name": "IRONVALE MANUFACTURING",
+   "domain": "www.ironvalemfg.co.uk",
+   "source_ids": "{\"crm\": \"0017YPE2\", \"billing\": \"B-44960\"}"
+  },
+  {
+   "account_id": "h-005",
+   "name": "Saltmarsh Cafe",
+   "domain": "saltmarshcafe.ie",
+   "source_ids": "{\"crm\": \"001NLHCQ\", \"support\": \"ZD-56866\", \"billing\": \"B-41867\"}"
+  },
+  {
+   "account_id": "h-006",
+   "name": "Ashvern Biologics",
+   "domain": "ashvernbio.com",
+   "source_ids": "{\"warehouse\": \"wh8783041\", \"crm\": \"001F9DHQ\"}"
+  },
+  {
+   "account_id": "h-007",
+   "name": "Larkspur Dental Studio",
+   "domain": "larkspurdentalstudio.com",
+   "source_ids": "{\"crm\": \"001S0466\"}"
+  },
+  {
+   "account_id": "h-008",
+   "name": "Hollow Oak Bakery",
+   "domain": "hollowoakbakery.vercel.app",
+   "source_ids": "{\"crm\": \"001ESGDF\"}"
+  },
+  {
+   "account_id": "h-009",
+   "name": "Sundial Ridge Solar LLC",
+   "domain": "",
+   "source_ids": "{\"billing\": \"B-19731\", \"marketing\": \"mk_671719\", \"warehouse\": \"wh3002098\"}"
+  },
+  {
+   "account_id": "h-010",
+   "name": "Oakvessel Data",
+   "domain": "oakvesseldata.com",
+   "source_ids": "{\"warehouse\": \"wh0413881\"}"
+  },
+  {
+   "account_id": "h-011",
+   "name": "Ambergate Learning Foundation",
+   "domain": "ambergatelearning.org",
+   "source_ids": "{\"warehouse\": \"wh9554452\", \"support\": \"ZD-69382\"}"
+  },
+  {
+   "account_id": "h-012",
+   "name": "Glassfern Media",
+   "domain": "glassfernmedia.com",
+   "source_ids": "{\"crm\": \"001NCTEC\", \"support\": \"ZD-7959\"}"
+  },
+  {
+   "account_id": "h-013",
+   "name": "Juniper Kite Travel",
+   "domain": "juniperkite.travel",
+   "source_ids": "{\"marketing\": \"mk_960607\", \"crm\": \"001KYT55\", \"support\": \"ZD-52465\"}"
+  },
+  {
+   "account_id": "h-014",
+   "name": "Zellwig Präzisionstechnik GmbH",
+   "domain": "zellwig.de",
+   "source_ids": "{\"support\": \"ZD-6676\", \"marketing\": \"mk_950903\", \"warehouse\": \"wh5304270\"}"
+  },
+  {
+   "account_id": "h-015",
+   "name": "Wildthorn Candles",
+   "domain": "wildthorn-candles.myshopify.com",
+   "source_ids": "{\"crm\": \"00111DY6\"}"
+  },
+  {
+   "account_id": "h-016",
+   "name": "Kindlewood Schools",
+   "domain": "kindlewoodschools.org",
+   "source_ids": "{\"warehouse\": \"wh6234858\", \"crm\": \"001ZTCNR\"}"
+  },
+  {
+   "account_id": "h-017",
+   "name": "Pinemoor Veterinary Group",
+   "domain": "pinemoorvets.com",
+   "source_ids": "{\"warehouse\": \"wh8555270\", \"billing\": \"B-93178\"}"
+  },
+  {
+   "account_id": "h-018",
+   "name": "NFS",
+   "domain": "northgatefreight.com",
+   "source_ids": "{\"billing\": \"B-17531\", \"warehouse\": \"wh5729550\"}"
+  },
+  {
+   "account_id": "h-019",
+   "name": "Bramblecrest Foods",
+   "domain": "bramblecrestfoods.com",
+   "source_ids": "{\"crm\": \"001UCSZD\", \"billing\": \"B-60630\"}"
+  },
+  {
+   "account_id": "h-020",
+   "name": "Hartwell Ames Consulting",
+   "domain": "hartwellames.com",
+   "source_ids": "{\"crm\": \"001ESDZR\", \"warehouse\": \"wh7585089\"}"
+  },
+  {
+   "account_id": "h-021",
+   "name": "Ravensby Landscaping",
+   "domain": "ravensbylandscaping@outlook.com",
+   "source_ids": "{\"marketing\": \"mk_957281\"}"
+  },
+  {
+   "account_id": "h-022",
+   "name": "Thistledown Architects",
+   "domain": "thistledownarch.com",
+   "source_ids": "{\"marketing\": \"mk_753941\"}"
+  },
+  {
+   "account_id": "h-023",
+   "name": "rookwood dental partners",
+   "domain": "rookwooddental.com",
+   "source_ids": "{\"marketing\": \"mk_660465\", \"warehouse\": \"wh6012216\"}"
+  },
+  {
+   "account_id": "h-024",
+   "name": "Orchid Lane Health - EMEA",
+   "domain": "eu.orchidlanehealth.com",
+   "source_ids": "{\"crm\": \"001UPXZV\"}"
+  },
+  {
+   "account_id": "h-025",
+   "name": "Wexford Pine Insurance",
+   "domain": "www.wexfordpine.com",
+   "source_ids": "{\"billing\": \"B-80215\"}"
+  },
+  {
+   "account_id": "h-026",
+   "name": "Corvin Systems",
+   "domain": "corvinsystems.net",
+   "source_ids": "{\"crm\": \"00117JSK\", \"billing\": \"B-23264\"}"
+  },
+  {
+   "account_id": "h-027",
+   "name": "Kessel Bakery",
+   "domain": "kesselbakery@gmail.com",
+   "source_ids": "{\"warehouse\": \"wh0299864\", \"billing\": \"B-11842\"}"
+  },
+  {
+   "account_id": "h-028",
+   "name": "Pellucid Data Corp",
+   "domain": "",
+   "source_ids": "{\"crm\": \"001641XD\"}"
+  },
+  {
+   "account_id": "h-029",
+   "name": "Ferrowind Metals",
+   "domain": "ferrowind.com",
+   "source_ids": "{\"crm\": \"00134M2C\"}"
+  },
+  {
+   "account_id": "h-030",
+   "name": "Quaybridge Insurance Services",
+   "domain": "quaybridgeins.com",
+   "source_ids": "{\"billing\": \"B-19738\", \"support\": \"ZD-17600\", \"crm\": \"001W1JFV\"}"
+  },
+  {
+   "account_id": "h-031",
+   "name": "Ironvale Manufacturing Co.",
+   "domain": "ironvalemfg.co.uk",
+   "source_ids": "{\"billing\": \"B-47225\", \"crm\": \"00123U4Y\", \"marketing\": \"mk_100004\"}"
+  },
+  {
+   "account_id": "h-032",
+   "name": "Fernhollow Systems",
+   "domain": "fernhollow.com",
+   "source_ids": "{\"warehouse\": \"wh5494090\", \"billing\": \"B-5638\"}"
+  },
+  {
+   "account_id": "h-033",
+   "name": "Kilnhouse Studio",
+   "domain": "kilnhouse.studio",
+   "source_ids": "{\"marketing\": \"mk_419210\", \"billing\": \"B-25987\", \"warehouse\": \"wh2949756\"}"
+  },
+  {
+   "account_id": "h-034",
+   "name": "Pinemoor Vet Group",
+   "domain": "pinemoorvets.com",
+   "source_ids": "{\"support\": \"ZD-13583\", \"warehouse\": \"wh0226894\"}"
+  },
+  {
+   "account_id": "h-035",
+   "name": "Brightmoss Gardens",
+   "domain": "brightmossgardens.co.uk",
+   "source_ids": "{\"billing\": \"B-5281\", \"marketing\": \"mk_131814\"}"
+  },
+  {
+   "account_id": "h-036",
+   "name": "Taldermoor Accounting",
+   "domain": "taldermoor.com",
+   "source_ids": "{\"support\": \"ZD-74053\"}"
+  },
+  {
+   "account_id": "h-037",
+   "name": "Marrowfield Logistics GmbH",
+   "domain": "marrowfield-logistics.de",
+   "source_ids": "{\"support\": \"ZD-19335\", \"marketing\": \"mk_527974\", \"warehouse\": \"wh1787930\"}"
+  },
+  {
+   "account_id": "h-038",
+   "name": "Northgate Fire Systems",
+   "domain": "northgatefire.com",
+   "source_ids": "{\"crm\": \"001V5350\"}"
+  },
+  {
+   "account_id": "h-039",
+   "name": "Tallyfox",
+   "domain": "tallyfox.herokuapp.com",
+   "source_ids": "{\"warehouse\": \"wh5398945\", \"support\": \"ZD-44815\", \"crm\": \"0014GHHL\"}"
+  },
+  {
+   "account_id": "h-040",
+   "name": "Marrowfield Logistics",
+   "domain": "marrowfield-logistics.com",
+   "source_ids": "{\"billing\": \"B-39789\"}"
+  },
+  {
+   "account_id": "h-041",
+   "name": "Kilnhouse",
+   "domain": "hello@kilnhouse.studio",
+   "source_ids": "{\"support\": \"ZD-67157\"}"
+  },
+  {
+   "account_id": "h-042",
+   "name": "Harborline Marine Supply",
+   "domain": "harborlinemarine.com",
+   "source_ids": "{\"warehouse\": \"wh1845558\"}"
+  },
+  {
+   "account_id": "h-043",
+   "name": "Saltmarsh Coffee Roasters",
+   "domain": "shop.saltmarshcoffee.com",
+   "source_ids": "{\"crm\": \"001CACGM\"}"
+  },
+  {
+   "account_id": "h-044",
+   "name": "Cobaltine Security",
+   "domain": "cobaltinesecurity.com",
+   "source_ids": "{\"billing\": \"B-52758\"}"
+  },
+  {
+   "account_id": "h-045",
+   "name": "Tessarnie Robotics",
+   "domain": "tessarinerobotics.com",
+   "source_ids": "{\"billing\": \"B-64529\", \"marketing\": \"mk_562257\"}"
+  },
+  {
+   "account_id": "h-046",
+   "name": "Brackenholt Hotels",
+   "domain": "brackenholthotels.com",
+   "source_ids": "{\"crm\": \"001JKUNM\", \"warehouse\": \"wh7188320\"}"
+  },
+  {
+   "account_id": "h-047",
+   "name": "Kilnhouse Studios Ltd",
+   "domain": "kilnhousestudio.co.uk",
+   "source_ids": "{\"support\": \"ZD-72261\", \"marketing\": \"mk_986644\", \"billing\": \"B-32344\"}"
+  },
+  {
+   "account_id": "h-048",
+   "name": "Harbourline Marine Supply",
+   "domain": "harborlinemarine.com",
+   "source_ids": "{\"crm\": \"001TA84Z\", \"support\": \"ZD-84165\"}"
+  },
+  {
+   "account_id": "h-049",
+   "name": "Ridgeback Tools",
+   "domain": "ridgeback-tools.herokuapp.com",
+   "source_ids": "{\"crm\": \"001DYB20\", \"billing\": \"B-42167\", \"warehouse\": \"wh8899808\"}"
+  },
+  {
+   "account_id": "h-050",
+   "name": "Lumen and Loom Interiors LLC",
+   "domain": "info@lumenandloom.com",
+   "source_ids": "{\"billing\": \"B-54652\", \"marketing\": \"mk_313283\"}"
+  },
+  {
+   "account_id": "h-051",
+   "name": "Glasfern Media",
+   "domain": "glassfernmedia.com",
+   "source_ids": "{\"warehouse\": \"wh1302115\", \"billing\": \"B-89588\"}"
+  },
+  {
+   "account_id": "h-052",
+   "name": "Pellucid Data Corp",
+   "domain": "pelluciddata.com",
+   "source_ids": "{\"marketing\": \"mk_172293\"}"
+  },
+  {
+   "account_id": "h-053",
+   "name": "OIC",
+   "domain": "ondrellcoatings.com",
+   "source_ids": "{\"billing\": \"B-7129\"}"
+  },
+  {
+   "account_id": "h-054",
+   "name": "Lumen & Loom Interiors",
+   "domain": "lumenandloom.com",
+   "source_ids": "{\"support\": \"ZD-26112\", \"crm\": \"001CY354\"}"
+  },
+  {
+   "account_id": "h-055",
+   "name": "Northgate Freight Systems Inc.",
+   "domain": "billing@northgatefreight.com",
+   "source_ids": "{\"marketing\": \"mk_932046\"}"
+  },
+  {
+   "account_id": "h-056",
+   "name": "Orchid Lane Health",
+   "domain": "orchidlanehealth.com",
+   "source_ids": "{\"billing\": \"B-63552\", \"warehouse\": \"wh3653667\", \"support\": \"ZD-93381\"}"
+  },
+  {
+   "account_id": "h-057",
+   "name": "Marlow Ashby Group Ltd",
+   "domain": "marlowashby.co.uk",
+   "source_ids": "{\"billing\": \"B-29227\", \"marketing\": \"mk_881221\"}"
+  },
+  {
+   "account_id": "h-058",
+   "name": "Halvorsen and Pike",
+   "domain": "halvorsenpike.com",
+   "source_ids": "{\"warehouse\": \"wh8885274\"}"
+  },
+  {
+   "account_id": "h-059",
+   "name": "The Copperline Group",
+   "domain": "copperlinegroup.com",
+   "source_ids": "{\"billing\": \"B-71676\", \"marketing\": \"mk_745715\"}"
+  },
+  {
+   "account_id": "h-060",
+   "name": "Copper Summit Consulting",
+   "domain": "coppersummitadvisors.com",
+   "source_ids": "{\"crm\": \"001LYJGP\", \"billing\": \"B-78210\"}"
+  },
+  {
+   "account_id": "h-061",
+   "name": "Wexford Pine - Chicago Office",
+   "domain": "wexfordpine.com",
+   "source_ids": "{\"marketing\": \"mk_983832\", \"warehouse\": \"wh9040626\", \"billing\": \"B-53770\"}"
+  },
+  {
+   "account_id": "h-062",
+   "name": "Marlow Ashby Australia Pty Ltd",
+   "domain": "marlowashby.com.au",
+   "source_ids": "{\"marketing\": \"mk_767181\", \"warehouse\": \"wh2275509\", \"billing\": \"B-73437\"}"
+  },
+  {
+   "account_id": "h-063",
+   "name": "Quillstone Software",
+   "domain": "quillstone.io",
+   "source_ids": "{\"crm\": \"001VA9V4\"}"
+  },
+  {
+   "account_id": "h-064",
+   "name": "Ironvale Manufacturing Ltd",
+   "domain": "ironvalemfg.co.uk/",
+   "source_ids": "{\"crm\": \"001XLX4U\"}"
+  },
+  {
+   "account_id": "h-065",
+   "name": "Silverbirch Pediatrics",
+   "domain": "silverbirchpeds.com",
+   "source_ids": "{\"warehouse\": \"wh7407747\", \"billing\": \"B-68477\"}"
+  },
+  {
+   "account_id": "h-066",
+   "name": "Rookwood Dental Partners",
+   "domain": "RookwoodDental.com",
+   "source_ids": "{\"marketing\": \"mk_414151\"}"
+  },
+  {
+   "account_id": "h-067",
+   "name": "Verdigris Labs Inc",
+   "domain": "verdigrislabs.io",
+   "source_ids": "{\"billing\": \"B-36451\"}"
+  },
+  {
+   "account_id": "h-068",
+   "name": "Cobaltine  Security ",
+   "domain": "cobaltinesecurity.com",
+   "source_ids": "{\"support\": \"ZD-62111\"}"
+  },
+  {
+   "account_id": "h-069",
+   "name": "Mossbank Legal LLP",
+   "domain": "mossbanklegal.co.uk",
+   "source_ids": "{\"billing\": \"B-25826\", \"marketing\": \"mk_991815\"}"
+  },
+  {
+   "account_id": "h-070",
+   "name": "Peregrine Hollow Farms",
+   "domain": "peregrinehollowfarms.com",
+   "source_ids": "{\"support\": \"ZD-33209\"}"
+  },
+  {
+   "account_id": "h-071",
+   "name": "Corvid Systems",
+   "domain": "corvidsystems.com",
+   "source_ids": "{\"warehouse\": \"wh0207138\", \"support\": \"ZD-22346\"}"
+  },
+  {
+   "account_id": "h-072",
+   "name": "Copperline Group",
+   "domain": "COPPERLINEGROUP.COM",
+   "source_ids": "{\"marketing\": \"mk_408918\", \"billing\": \"B-67852\"}"
+  },
+  {
+   "account_id": "h-073",
+   "name": "Driftwood Analytics",
+   "domain": "https://driftwoodanalytics.io/pricing",
+   "source_ids": "{\"warehouse\": \"wh4559349\", \"billing\": \"B-29196\"}"
+  },
+  {
+   "account_id": "h-074",
+   "name": "Kestrel Ridge Software",
+   "domain": "fernhollow.com",
+   "source_ids": "{\"marketing\": \"mk_945277\", \"billing\": \"B-26060\"}"
+  },
+  {
+   "account_id": "h-075",
+   "name": "Hartwell-Ames Consulting",
+   "domain": "hartwellames.com",
+   "source_ids": "{\"warehouse\": \"wh0826861\"}"
+  },
+  {
+   "account_id": "h-076",
+   "name": "Bramblecrest Food Co",
+   "domain": "bramblecrestfoods.com.au",
+   "source_ids": "{\"marketing\": \"mk_270975\"}"
+  },
+  {
+   "account_id": "h-077",
+   "name": "Dunmore Plumbing",
+   "domain": "gmail.com",
+   "source_ids": "{\"billing\": \"B-62935\"}"
+  },
+  {
+   "account_id": "h-078",
+   "name": "Brightwater Analytics, Inc.",
+   "domain": "brightwateranalytics.com",
+   "source_ids": "{\"crm\": \"001AZBRF\", \"billing\": \"B-91336\"}"
+  },
+  {
+   "account_id": "h-079",
+   "name": "Alderbrook Capital Partners",
+   "domain": "alderbrookcp.com",
+   "source_ids": "{\"marketing\": \"mk_811423\", \"support\": \"ZD-16294\"}"
+  },
+  {
+   "account_id": "h-080",
+   "name": "Ambergate Learning",
+   "domain": "ambergatelearning.org",
+   "source_ids": "{\"crm\": \"001U05SE\"}"
+  },
+  {
+   "account_id": "h-081",
+   "name": "Orrin & Vale Jewelers",
+   "domain": "orrinvale.com",
+   "source_ids": "{\"crm\": \"001L53MX\"}"
+  },
+  {
+   "account_id": "h-082",
+   "name": "Copper Summit Consulting",
+   "domain": "coppersummitco.com",
+   "source_ids": "{\"support\": \"ZD-5893\"}"
+  },
+  {
+   "account_id": "h-083",
+   "name": "Zellwig Prazisionstechnik",
+   "domain": "www.zellwig.de",
+   "source_ids": "{\"marketing\": \"mk_624771\", \"warehouse\": \"wh0506859\"}"
+  },
+  {
+   "account_id": "h-084",
+   "name": "Velloran Pharma",
+   "domain": "velloran.com",
+   "source_ids": "{\"crm\": \"0014XT4F\"}"
+  },
+  {
+   "account_id": "h-085",
+   "name": "Emberlane Software",
+   "domain": "emberlane.io",
+   "source_ids": "{\"warehouse\": \"wh1030778\", \"support\": \"ZD-32626\"}"
+  },
+  {
+   "account_id": "h-086",
+   "name": "Ledgerwise Payroll Inc.",
+   "domain": "ledgerwisepayroll.com",
+   "source_ids": "{\"crm\": \"001GBLWZ\"}"
+  },
+  {
+   "account_id": "h-087",
+   "name": "Verdigris Labs",
+   "domain": "app.verdigrislabs.io",
+   "source_ids": "{\"crm\": \"001D7KMG\"}"
+  },
+  {
+   "account_id": "h-088",
+   "name": "Vantorra Energy",
+   "domain": "vantorraenergy.com",
+   "source_ids": "{\"marketing\": \"mk_426527\", \"warehouse\": \"wh4090438\", \"billing\": \"B-83516\"}"
+  },
+  {
+   "account_id": "h-089",
+   "name": "Ashcombe Tutoring",
+   "domain": "outlook.com",
+   "source_ids": "{\"marketing\": \"mk_168956\", \"crm\": \"001JSUBK\"}"
+  },
+  {
+   "account_id": "h-090",
+   "name": "Quillstone Software Ltd",
+   "domain": "quillstone.com",
+   "source_ids": "{\"support\": \"ZD-51136\", \"crm\": \"001P6NVY\", \"warehouse\": \"wh1163022\"}"
+  },
+  {
+   "account_id": "h-091",
+   "name": "Larkspur Dental",
+   "domain": "larkspurdental.com",
+   "source_ids": "{\"warehouse\": \"wh2111476\", \"marketing\": \"mk_756764\"}"
+  },
+  {
+   "account_id": "h-092",
+   "name": "Tidewell Water Tech",
+   "domain": "tidewellwater.com",
+   "source_ids": "{\"marketing\": \"mk_371916\", \"warehouse\": \"wh1957585\"}"
+  },
+  {
+   "account_id": "h-093",
+   "name": "Halvorsen & Pike LLP",
+   "domain": "halvorsenpike.com",
+   "source_ids": "{\"warehouse\": \"wh5714507\", \"support\": \"ZD-75290\"}"
+  },
+  {
+   "account_id": "h-094",
+   "name": "Wexford Pine Insurance Brokers",
+   "domain": "wexfordpine.com",
+   "source_ids": "{\"support\": \"ZD-36671\", \"billing\": \"B-28615\"}"
+  },
+  {
+   "account_id": "h-095",
+   "name": "Hollow Oak Games",
+   "domain": "hollowoak.vercel.app",
+   "source_ids": "{\"support\": \"ZD-36450\", \"billing\": \"B-50504\", \"warehouse\": \"wh4554838\"}"
+  },
+  {
+   "account_id": "h-096",
+   "name": "Nimbleleaf",
+   "domain": "nimbleleaf.github.io",
+   "source_ids": "{\"support\": \"ZD-76392\", \"billing\": \"B-54653\"}"
+  },
+  {
+   "account_id": "h-097",
+   "name": "Lanternfish Robotics",
+   "domain": "lanternfishrobotics.ai",
+   "source_ids": "{\"support\": \"ZD-25353\", \"warehouse\": \"wh1151306\"}"
+  },
+  {
+   "account_id": "h-098",
+   "name": "Thornbury Payroll",
+   "domain": "ledgerwisepayroll.com",
+   "source_ids": "{\"crm\": \"001YVBR5\", \"billing\": \"B-65434\"}"
+  },
+  {
+   "account_id": "h-099",
+   "name": "Quietwater Wellness",
+   "domain": "quietwaterwellness.com",
+   "source_ids": "{\"billing\": \"B-44456\"}"
+  },
+  {
+   "account_id": "h-100",
+   "name": "Quarrel Labs",
+   "domain": "quarrellabs.github.io",
+   "source_ids": "{\"crm\": \"001L8WN6\", \"support\": \"ZD-18445\"}"
+  },
+  {
+   "account_id": "h-101",
+   "name": "Wildthorn Apparel",
+   "domain": "wildthorn-apparel.myshopify.com",
+   "source_ids": "{\"billing\": \"B-32517\", \"marketing\": \"mk_345735\"}"
+  },
+  {
+   "account_id": "h-102",
+   "name": "Northgate Freight Systems",
+   "domain": "northgatefreight.com",
+   "source_ids": "{\"warehouse\": \"wh5103202\"}"
+  },
+  {
+   "account_id": "h-103",
+   "name": "Saltmarsh Coffee",
+   "domain": "saltmarshcoffee.com",
+   "source_ids": "{\"warehouse\": \"wh0021701\"}"
+  },
+  {
+   "account_id": "h-104",
+   "name": "Cinderpeak Outdoor",
+   "domain": "cinderpeak.com",
+   "source_ids": "{\"crm\": \"001XTGM1\", \"support\": \"ZD-83354\"}"
+  },
+  {
+   "account_id": "h-105",
+   "name": "Alderbrook Capital Partners, L.P.",
+   "domain": "http://alderbrookcp.com",
+   "source_ids": "{\"crm\": \"001RT3NE\", \"marketing\": \"mk_932254\", \"warehouse\": \"wh6935490\"}"
+  },
+  {
+   "account_id": "h-106",
+   "name": "Tessarine Robotics",
+   "domain": "tessarinerobotics.com",
+   "source_ids": "{\"billing\": \"B-40116\", \"support\": \"ZD-50211\"}"
+  },
+  {
+   "account_id": "h-107",
+   "name": "Sundial Ridge Solar",
+   "domain": "sundialridgesolar.com",
+   "source_ids": "{\"marketing\": \"mk_966003\", \"crm\": \"0012HX5E\"}"
+  },
+  {
+   "account_id": "h-108",
+   "name": "brightwater analytics",
+   "domain": "https://www.brightwateranalytics.com/",
+   "source_ids": "{\"warehouse\": \"wh2740406\"}"
+  },
+  {
+   "account_id": "h-109",
+   "name": "Driftwood Analytics Corp.",
+   "domain": "DriftwoodAnalytics.io",
+   "source_ids": "{\"marketing\": \"mk_424781\"}"
+  },
+  {
+   "account_id": "h-110",
+   "name": "Pallisade Cyber",
+   "domain": "pallisadecyber.com",
+   "source_ids": "{\"crm\": \"001Y61WE\", \"marketing\": \"mk_359336\"}"
+  }
+ ],
+ "same_company": [
+  [
+   "h-003",
+   "h-053"
+  ],
+  [
+   "h-004",
+   "h-031",
+   "h-064"
+  ],
+  [
+   "h-009",
+   "h-107"
+  ],
+  [
+   "h-011",
+   "h-080"
+  ],
+  [
+   "h-012",
+   "h-051"
+  ],
+  [
+   "h-014",
+   "h-083"
+  ],
+  [
+   "h-017",
+   "h-034"
+  ],
+  [
+   "h-018",
+   "h-055",
+   "h-102"
+  ],
+  [
+   "h-019",
+   "h-076"
+  ],
+  [
+   "h-020",
+   "h-075"
+  ],
+  [
+   "h-023",
+   "h-066"
+  ],
+  [
+   "h-024",
+   "h-056"
+  ],
+  [
+   "h-025",
+   "h-061",
+   "h-094"
+  ],
+  [
+   "h-028",
+   "h-052"
+  ],
+  [
+   "h-032",
+   "h-074"
+  ],
+  [
+   "h-033",
+   "h-041",
+   "h-047"
+  ],
+  [
+   "h-037",
+   "h-040"
+  ],
+  [
+   "h-042",
+   "h-048"
+  ],
+  [
+   "h-043",
+   "h-103"
+  ],
+  [
+   "h-044",
+   "h-068"
+  ],
+  [
+   "h-045",
+   "h-106"
+  ],
+  [
+   "h-050",
+   "h-054"
+  ],
+  [
+   "h-058",
+   "h-093"
+  ],
+  [
+   "h-059",
+   "h-072"
+  ],
+  [
+   "h-063",
+   "h-090"
+  ],
+  [
+   "h-067",
+   "h-087"
+  ],
+  [
+   "h-073",
+   "h-109"
+  ],
+  [
+   "h-078",
+   "h-108"
+  ],
+  [
+   "h-079",
+   "h-105"
+  ],
+  [
+   "h-086",
+   "h-098"
+  ]
+ ],
+ "why": {
+  "h-078|h-108": "legal form + case; domain stored as full URL with www and slash",
+  "h-058|h-093": "& vs and, legal form dropped, same domain",
+  "h-059|h-072": "leading The; upper-case domain",
+  "h-037|h-040": "same German company on .de and .com",
+  "h-063|h-090": "same company on .io and .com, legal form on one",
+  "h-045|h-106": "typo in name from manual entry, same domain",
+  "h-018|h-055|h-102": "abbreviation on same domain; billing record holds an email address",
+  "h-024|h-056": "regional division suffix and eu. subdomain of same company",
+  "h-028|h-052": "identical name, one record with empty domain",
+  "h-032|h-074": "Kestrel Ridge acquired and rebranded as Fernhollow; old name kept on the new domain",
+  "h-043|h-103": "shop. subdomain and short form of name",
+  "h-067|h-087": "app. product subdomain from a signup form",
+  "h-079|h-105": "legal form L.P.; http URL in domain field",
+  "h-004|h-031|h-064": "Co. vs Ltd vs none, upper case, trailing slash and www. on .co.uk",
+  "h-050|h-054": "& vs and, LLC, role mailbox in domain field",
+  "h-044|h-068": "double and trailing whitespace from import",
+  "h-020|h-075": "hyphen vs space",
+  "h-019|h-076": "same food company, Australian country domain, name variant",
+  "h-012|h-051": "dropped letter typo, same domain",
+  "h-003|h-053": "initials used by sales rep, same domain",
+  "h-025|h-061|h-094": "short form, www., city office suffix; one company",
+  "h-009|h-107": "empty domain, same name plus LLC; same installer",
+  "h-086|h-098": "rebrand: CRM kept old name, domain updated to new brand",
+  "h-023|h-066": "case differences in name and domain",
+  "h-011|h-080": "nonprofit with and without Foundation, same domain",
+  "h-033|h-041|h-047": "same UK design studio: new .studio domain, old .co.uk, role mailbox, short name",
+  "h-017|h-034": "abbreviated word in name, same domain",
+  "h-014|h-083": "umlaut stripped, GmbH dropped, www.",
+  "h-042|h-048": "UK spelling variant typed by rep, same domain",
+  "h-073|h-109": "Corp.; domain as URL with path from web form",
+  "h-060|h-082": "same common name, two unrelated firms in different cities, unrelated domains",
+  "h-015|h-101": "different tenants on myshopify.com",
+  "h-039|h-049": "different herokuapp.com tenants",
+  "h-096|h-100": "different github.io pages",
+  "h-027|h-077": "free webmail domain shared by unrelated small businesses",
+  "h-021|h-089": "free webmail domain shared by unrelated businesses",
+  "h-057|h-062": "separate legal entities of one group with own contracts and billing; kept separate",
+  "h-026|h-071": "one letter apart, different firms",
+  "h-007|h-091": "near-identical name, independent practices on unrelated domains",
+  "h-008|h-095": "different vercel.app tenants, different businesses",
+  "h-038|h-102": "near-identical name, freight vs fire protection, different domains",
+  "h-005|h-103": "Saltmarsh Coffee vs Saltmarsh Cafe in Ireland, unrelated"
+ },
+ "traps": [
+  [
+   "h-005",
+   "h-103"
+  ],
+  [
+   "h-007",
+   "h-091"
+  ],
+  [
+   "h-008",
+   "h-095"
+  ],
+  [
+   "h-015",
+   "h-101"
+  ],
+  [
+   "h-021",
+   "h-089"
+  ],
+  [
+   "h-026",
+   "h-071"
+  ],
+  [
+   "h-027",
+   "h-077"
+  ],
+  [
+   "h-038",
+   "h-102"
+  ],
+  [
+   "h-039",
+   "h-049"
+  ],
+  [
+   "h-057",
+   "h-062"
+  ],
+  [
+   "h-060",
+   "h-082"
+  ],
+  [
+   "h-096",
+   "h-100"
+  ]
+ ]
+}
