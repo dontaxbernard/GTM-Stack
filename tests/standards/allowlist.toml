@@ -1,0 +1,87 @@
+# Each exception to a standard, with its reason. A check fails on an entry that is no longer used.
+
+[[egress]]
+path = "src/gtm_stack/core/client.py"
+uses = ["urllib.request"]
+reason = "The one place that talks to outside systems: every call passes the guard first."
+
+[[egress]]
+path = "scripts/dep_audit.py"
+uses = ["subprocess"]
+reason = "Runs the pinned pip-audit against requirements.txt."
+
+[[egress]]
+path = "scripts/standards.py"
+uses = ["subprocess"]
+reason = "Lists tracked files with git ls-files."
+
+[[declarations]]
+path = "src/gtm_stack/connections/__init__.py"
+function = "policy"
+reason = "Builds each connector's Policy from its Provider declaration; the detector reads those literals instead."
+
+[[declarations]]
+path = "src/gtm_stack/connections/__init__.py"
+function = "access_token"
+reason = "The sign-in token call: one POST-read of 'token' on the provider's own '<name>-signin' system."
+
+[[emails]]
+path = "docs/designs/reviews/01b-scorecard-and-audits/intermediate_zoom_out_report.md"
+address = "noreply@anthropic.com"
+reason = "The commit co-author trailer, quoted in a review record."
+
+[[emails]]
+path = "tests/crm/test_crm_connectors.py"
+address = "p@acme.my.salesforce.com"
+reason = "Not an address: a URL with user info, which the Salesforce instance check must refuse."
+
+[[emails]]
+path = "tests/inbound/test_inbound.py"
+address = "x@other.com.pl"
+reason = "Tests a two-level country suffix (com.pl), which no reserved name can express."
+
+[[emails]]
+path = "tests/inbound/test_inbound.py"
+address = "x@eu.acme.com.pl"
+reason = "Tests a two-level country suffix (com.pl), which no reserved name can express."
+
+[[generated]]
+prefix = "fixtures/eval/copilot-golden-v1.json"
+script = "scripts/make_copilot_golden.py"
+test = "tests/copilot/test_copilot.py"
+
+[[generated]]
+prefix = "fixtures/eval/copilot-safety-v1.json"
+script = "scripts/make_copilot_safety.py"
+test = "tests/copilot/test_safety.py"
+
+[[generated]]
+prefix = "fixtures/engine/"
+script = "scripts/make_engine_fixtures.py"
+test = "tests/repo/test_engine_tools.py"
+
+[[scheduled]]
+path = ".github/workflows/audit.yml"
+watch = "Failure opens an issue for the owner; standards.yml fails PRs when no green run in 72 hours."
+
+[[scheduled]]
+path = ".github/workflows/security.yml"
+watch = "Weekly full-history secret scan; also runs on every PR and push, so a break shows on the next PR."
+
+[[scheduled]]
+path = ".github/workflows/scorecard.yml"
+watch = "Weekly OpenSSF Scorecard; results appear in code scanning."
+
+[[scheduled]]
+path = ".github/workflows/codeql.yml"
+watch = "Weekly CodeQL scan; also runs on every PR and push; results appear in code scanning."
+
+[[egress]]
+path = "scripts/gh_api.py"
+uses = ["subprocess"]
+reason = "Reads GitHub (run history, labels, branch rules) in CI through the runner's gh, with the run's token."
+
+[[egress]]
+path = "scripts/plant_canary.py"
+uses = ["subprocess"]
+reason = "Runs git and pytest in a temporary copy of the repo for the standards canary."

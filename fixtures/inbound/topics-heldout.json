@@ -1,4 +1,6 @@
 {
+ "synthetic": true,
+ "provenance": "Written by hand by an AI author on 2026-11-29 (commit 32880d2); fictional, with no customer, CRM or export data.",
  "note": "Held-out labeled inbound messages (fictional), written after the keywords were set. Never tune TOPICS against these: they measure the classifier honestly. The floor in tests/test_inbound.py only rises.",
  "version": 1,
  "messages": [

@@ -31,6 +31,17 @@ that caused it has been cleaned.
 4. **Fix.** The fix ships as a pull request with a test that fails without it.
 5. **Review.** Write the review within 5 business days of a Sev 1 or Sev 2.
 
+## Audit freshness alarm
+
+The `audit freshness` check on a pull request fails when the daily audit is off, its latest scheduled run failed
+with no green run since, or no audit on `main` went green in 72 hours (it warns from 48).
+
+1. Open Actions, audit. If the workflow shows as disabled, enable it.
+2. Click Run workflow on `main`. A green run clears the check; re-run the pull request's checks.
+3. If the audit is red, fix it in a pull request labelled `fixes-audit`. That pull request passes when its own
+   audit run is green.
+4. If GitHub could not be read (the check says so), re-run the check. There is no cached answer to fall back on.
+
 ## Message to the business
 
 > **What happened:** one sentence, with the time it started and stopped.

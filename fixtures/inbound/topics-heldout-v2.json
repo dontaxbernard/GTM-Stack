@@ -1,4 +1,6 @@
 {
+ "synthetic": true,
+ "provenance": "Written by hand by an AI author on 2026-12-04 (commit 6e1811d); fictional, with no customer, CRM or export data.",
  "version": "v2",
  "note": "Written independently of the classifier from general knowledge of B2B SaaS inbound traffic and never used for tuning.",
  "messages": [

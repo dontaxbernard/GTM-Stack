@@ -22,8 +22,8 @@ approval screen. Until then, start with draft mode: the person pressing Send in 
 
 - GTM Stack set up on the machine where it runs (`make setup` once; see the [README](../README.md)).
 - Your business id in GTM Stack, used as `--tenant`. The examples use `acme`.
-- One sending address, such as `sdr@acme.com`. For Gmail and Outlook it is the mailbox you sign in as.
-- Your business's postal address, and an address that receives opt-out requests (such as `optout@acme.com`).
+- One sending address, such as `sdr@acme.example`. For Gmail and Outlook it is the mailbox you sign in as.
+- Your business's postal address, and an address that receives opt-out requests (such as `optout@acme.example`).
   Both go into every draft and sent message, as US law (CAN-SPAM) requires. A web page that unsubscribes in one
   click (`unsubscribe_url`) is better still: Gmail expects one from anyone sending in bulk.
 - Your sending domain set up with SPF, DKIM and DMARC records, or mail is likely to land in spam. Google
@@ -50,7 +50,7 @@ be sent again.
 **SendGrid.** Settings > API Keys > Create API Key, with **Restricted Access** and only **Mail Send** turned on.
 Verify your sending domain under Settings > Sender Authentication first.
 
-**Mailgun.** Add and verify your sending domain (such as `mg.acme.com`). Then create an API key under API
+**Mailgun.** Add and verify your sending domain (such as `mg.acme.example`). Then create an API key under API
 Security (an account key: a domain sending key can't read the domain's status, which the test checks). Note
 whether your account is in the US or EU region.
 
@@ -62,8 +62,8 @@ Gmail, in draft mode:
 make integrations ARGS="--tenant acme connect gmail \
   --secret client_id=env:GTM_ACME_MAIL_CLIENT_ID --secret client_secret=env:GTM_ACME_MAIL_CLIENT_SECRET \
   --secret refresh_token=env:GTM_ACME_MAIL_REFRESH_TOKEN \
-  --setting from=sdr@acme.com --setting from_name=Ana --setting mode=draft \
-  --setting unsubscribe=optout@acme.com --setting 'postal_address=1 Main St, Springfield, IL 62701'"
+  --setting from=sdr@acme.example --setting from_name=Ana --setting mode=draft \
+  --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701'"
 make integrations ARGS="--tenant acme test gmail"
 make integrations ARGS="--tenant acme enable gmail"
 make integrations ARGS="--tenant acme email-test"
@@ -78,13 +78,13 @@ SendGrid, sending live:
 
 ```
 make integrations ARGS="--tenant acme connect sendgrid --secret api_key=env:GTM_ACME_SENDGRID_KEY \
-  --setting from=sdr@acme.com --setting from_name=Ana --setting mode=live \
-  --setting unsubscribe=optout@acme.com --setting 'postal_address=1 Main St, Springfield, IL 62701' \
-  --setting unsubscribe_url=https://acme.com/unsubscribe"
+  --setting from=sdr@acme.example --setting from_name=Ana --setting mode=live \
+  --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701' \
+  --setting unsubscribe_url=https://acme.example/unsubscribe"
 ```
 
 Mailgun: the same, with `connect mailgun`, `--secret api_key=env:GTM_ACME_MAILGUN_KEY`,
-`--setting domain=mg.acme.com`, and `--setting region=eu` for the EU region. Then `test` and `enable` as above.
+`--setting domain=mg.acme.example`, and `--setting region=eu` for the EU region. Then `test` and `enable` as above.
 
 | Setting | What it is | Default |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ make integrations ARGS="--tenant acme resume"
 Events dated before the resume no longer count toward the next pause.
 
 **No flood into one company.** At most `domain_daily_limit` messages (default 3) go to one company in any 24
-hours. A company is its registrable domain, so `eu.acme.com` and `acme.com` count together. Webmail addresses
+hours. A company is its registrable domain, so `eu.acme.example` and `acme.example` count together. Webmail addresses
 (such as gmail.com) belong to no company and have no per-company limit; `daily_limit` still applies.
 
 **Blocked domains.** Customers, partners and competitors should never get cold email. A block covers the domain

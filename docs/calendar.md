@@ -19,7 +19,7 @@ taken, it uses the rep's next free slot, or leaves the booking to the rep.
 ## Before you start
 
 - A Google Workspace or Microsoft 365 admin, to create the app and grant access (about 20 minutes).
-- One account that does the booking, such as `scheduling@yourcompany.com`. Use a shared account, not one
+- One account that does the booking, such as `scheduling@yourcompany.example`. Use a shared account, not one
   person's, so booking keeps working when someone leaves. Every rep's calendar is shared with this account,
   **with permission to make changes to events** (free/busy only is not enough to add a hold).
 - The machine or scheduler that runs GTM Stack, where you can add secret values (see
@@ -72,7 +72,7 @@ Add the three values where GTM Stack runs, named for your business (here `acme`)
 make integrations ARGS="--tenant acme connect google_calendar \
   --secret client_id=env:GTM_ACME_CAL_CLIENT_ID --secret client_secret=env:GTM_ACME_CAL_CLIENT_SECRET \
   --secret refresh_token=env:GTM_ACME_CAL_REFRESH_TOKEN \
-  --setting reps=sdr-01=ana@acme.com,sdr-02=ben@acme.com --setting timezone=America/New_York --setting hours=9-17"
+  --setting reps=sdr-01=ana@acme.example,sdr-02=ben@acme.example --setting timezone=America/New_York --setting hours=9-17"
 make integrations ARGS="--tenant acme test google_calendar"
 make integrations ARGS="--tenant acme enable google_calendar"
 ```

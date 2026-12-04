@@ -1,0 +1,29 @@
+# Every write and POST-read declared in src/ or scripts/, as "system.operation". The detector in scripts/standards.py
+# finds them; a new one fails until it is listed here, so each new way to change outside data shows up in review.
+
+writes = [
+    "calendar.hold_slot",
+    "clay.send_row",
+    "crm.assign_lead",
+    "crm.enroll_sequence",
+    "crm.merge_accounts",
+    "gmail.create_draft",
+    "gmail.send",
+    "google_calendar.create_event",
+    "mailgun.send",
+    "outlook.create_event",
+    "outlook_mail.create_draft",
+    "outlook_mail.send",
+    "sendgrid.send",
+]
+
+post_reads = [
+    "anthropic.messages",
+    "azure_openai.chat",
+    "gemini.generate",
+    "google_calendar.free_busy",
+    "openai.chat",
+    "outlook.get_schedule",
+    "self_hosted.chat",
+    "zoominfo.enrich_company",
+]

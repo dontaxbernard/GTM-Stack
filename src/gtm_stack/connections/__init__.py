@@ -24,6 +24,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -79,6 +80,7 @@ class Provider:
     custom_endpoint: bool = False
     oauth: OAuth | None = None  # needs client_id, client_secret and refresh_token; headers get "access_token"
     check_settings: Callable[[Mapping[str, str]], None] | None = None  # raises IntegrationError on bad settings
+
     timeout: float = 10.0  # seconds per call; a model writing an answer needs longer
     base_for: Callable[[Mapping[str, str]], str] | None = None  # the API address from settings (Mailgun's region)
 
@@ -91,6 +93,12 @@ class Provider:
         return guard.Policy(reads={self.name: frozenset(self.reads)}, writes={self.name: frozenset(self.writes)},
                             targets={f"{self.name}.{op}": base + path for op, path in ops.items()},
                             post_reads={self.name: self.post_reads})  # fmt: skip
+
+    def __post_init__(self) -> None:
+        # Read-only views: frozen=True only stops rebinding a field, not `provider.writes["x"] = ...`.
+        for name in ("reads", "writes"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+        object.__setattr__(self, "post_reads", frozenset(self.post_reads))
 
 
 REGISTRY: dict[str, Provider] = {}

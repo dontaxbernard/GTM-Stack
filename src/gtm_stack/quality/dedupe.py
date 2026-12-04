@@ -51,7 +51,7 @@ class Result:
 
 
 def _host(domain: object) -> str | None:
-    """Lower-case host from a domain, a website URL or an address ("https://www.Acme.com/x", "info@acme.com")."""
+    """Lower-case host from a domain, a website URL or an address ("https://www.Acme.com/x", "info@acme.example")."""
     if not isinstance(domain, str):
         return None
     host = domain.strip().lower()

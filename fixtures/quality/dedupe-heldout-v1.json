@@ -1,6 +1,8 @@
 {
  "version": "v1",
  "note": "Hand-written independently of the detector's code, fixtures and tests, and never used to tune it.",
+ "synthetic": true,
+ "provenance": "Invented by an AI author for this held-out test on 2026-12-04 (commit 1e5b489); no customer, CRM or export data. Five email values were relabelled to reserved or clearly synthetic names on 2026-12-04; by the owner's decision of that date the original invented values remain in git history.",
  "accounts": [
   {
    "account_id": "h-001",
@@ -107,7 +109,7 @@
   {
    "account_id": "h-018",
    "name": "NFS",
-   "domain": "northgatefreight.com",
+   "domain": "northgatefreight.example",
    "source_ids": "{\"billing\": \"B-17531\", \"warehouse\": \"wh5729550\"}"
   },
   {
@@ -125,7 +127,7 @@
   {
    "account_id": "h-021",
    "name": "Ravensby Landscaping",
-   "domain": "ravensbylandscaping@outlook.com",
+   "domain": "synthetic.ravensbylandscaping@outlook.com",
    "source_ids": "{\"marketing\": \"mk_957281\"}"
   },
   {
@@ -161,7 +163,7 @@
   {
    "account_id": "h-027",
    "name": "Kessel Bakery",
-   "domain": "kesselbakery@gmail.com",
+   "domain": "synthetic.kesselbakery@gmail.com",
    "source_ids": "{\"warehouse\": \"wh0299864\", \"billing\": \"B-11842\"}"
   },
   {
@@ -197,7 +199,7 @@
   {
    "account_id": "h-033",
    "name": "Kilnhouse Studio",
-   "domain": "kilnhouse.studio",
+   "domain": "kilnhouse.example",
    "source_ids": "{\"marketing\": \"mk_419210\", \"billing\": \"B-25987\", \"warehouse\": \"wh2949756\"}"
   },
   {
@@ -245,7 +247,7 @@
   {
    "account_id": "h-041",
    "name": "Kilnhouse",
-   "domain": "hello@kilnhouse.studio",
+   "domain": "hello@kilnhouse.example",
    "source_ids": "{\"support\": \"ZD-67157\"}"
   },
   {
@@ -299,7 +301,7 @@
   {
    "account_id": "h-050",
    "name": "Lumen and Loom Interiors LLC",
-   "domain": "info@lumenandloom.com",
+   "domain": "info@lumenandloom.example",
    "source_ids": "{\"billing\": \"B-54652\", \"marketing\": \"mk_313283\"}"
   },
   {
@@ -323,13 +325,13 @@
   {
    "account_id": "h-054",
    "name": "Lumen & Loom Interiors",
-   "domain": "lumenandloom.com",
+   "domain": "lumenandloom.example",
    "source_ids": "{\"support\": \"ZD-26112\", \"crm\": \"001CY354\"}"
   },
   {
    "account_id": "h-055",
    "name": "Northgate Freight Systems Inc.",
-   "domain": "billing@northgatefreight.com",
+   "domain": "billing@northgatefreight.example",
    "source_ids": "{\"marketing\": \"mk_932046\"}"
   },
   {
@@ -611,7 +613,7 @@
   {
    "account_id": "h-102",
    "name": "Northgate Freight Systems",
-   "domain": "northgatefreight.com",
+   "domain": "northgatefreight.example",
    "source_ids": "{\"warehouse\": \"wh5103202\"}"
   },
   {

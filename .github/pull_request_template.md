@@ -15,6 +15,8 @@
 - [ ] `make test` passes (lint, types, Bandit, pip-audit, 100% line and branch coverage with refusal-path tests)
 - [ ] `make demo` passes
 - [ ] No real company data, no plain contact emails (hashes only), no secrets
+- [ ] The standards in `CLAUDE.md` pass (`python scripts/standards.py`); a raised no-cover count has the
+      `pragma-change` label and a `Pragma change: <reason>` line
 
 ## Known limits
 

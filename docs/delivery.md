@@ -16,6 +16,10 @@ merge only when every check below is green.
 | Eval regression gate | `ci` | the accepted prompt falls below its committed result |
 | Secret scan of the full history | `security` | any secret, in any commit |
 | Code scanning (security-extended) | `codeql` | a new alert, shown on the pull request |
+| The 8 standards in `CLAUDE.md`, and the standards canary | `ci` | a standard broken, or a planted violation not caught |
+| PR body shape and banned wording; label trust | `standards` | a missing section, banned wording, a label from someone without write access |
+| The audit, run as the schedule runs it | `standards` | the audit fails on this pull request |
+| Audit freshness | `standards` | the audit workflow off, a red scheduled run with no green since, or no green run on main in 72 hours |
 
 ## On merge to main
 
@@ -40,6 +44,11 @@ merge only when every check below is green.
 A red scheduled `audit` opens an issue assigned to the code owner (or comments on the open one), so a failure
 reaches a person even when GitHub's own failure email goes to another account. GitHub also emails the account
 that last changed the schedule.
+
+Every pull request also checks that the schedule is alive (`scripts/audit_freshness.py`): it warns when no audit on
+`main` has gone green in 48 hours and fails at 72. A GitHub read is retried once, then the check fails; nothing is
+cached. To clear a false alarm, run the audit by hand: Actions, audit, Run workflow. A pull request that fixes a
+red audit carries the `fixes-audit` label and passes when its own audit run is green.
 
 ## Deploying to a business
 

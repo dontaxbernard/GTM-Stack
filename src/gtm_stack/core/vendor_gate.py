@@ -9,6 +9,7 @@ vendor, and `require_ready` then refuses to start until a real digest replaces t
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Mapping
@@ -43,6 +44,29 @@ def load_banned(env: Mapping[str, str] | None = None) -> dict[str, int]:
             raise ValueError("banned digests must be <sha256>:<length>")
         out[m.group(1)] = int(m.group(2))
     return out
+
+
+RUN = re.compile(r"[a-z0-9]+")
+
+
+def hits(text: str, banned: Mapping[str, int]) -> list[str]:
+    """Each lowercase letter-and-digit run in `text` that contains a banned name (truncated), including a name
+    inside a longer run such as a domain or an identifier. Names themselves never appear here, only digests."""
+    lengths = sorted(set(banned.values()))
+    found: list[str] = []
+    for run in RUN.findall(text.lower()):
+        for n in lengths:
+            if any(banned.get(hashlib.sha256(run[i : i + n].encode()).hexdigest()) == n
+                   for i in range(len(run) - n + 1)):  # fmt: skip
+                found.append(run[:40])
+                break
+    return found
+
+
+def waived(env: Mapping[str, str] | None = None) -> bool:
+    """CI sets GTM_VENDOR_GATE_WAIVED=fork only for a pull request from a fork that a maintainer labelled
+    fixes-vendor-digest: forks can't read the secret. The push to main after merge runs the full check."""
+    return (os.environ if env is None else env).get("GTM_VENDOR_GATE_WAIVED") == "fork"
 
 
 def status(banned: Mapping[str, int]) -> str:

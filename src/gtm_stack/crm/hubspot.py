@@ -46,7 +46,7 @@ def _list(client: Client, operation: str, max_pages: int) -> list[Mapping[str, A
         body = crm.get_json(client, operation, path, params | ({"after": cursor} if cursor else {}), where)
         results = body.get("results") if isinstance(body, dict) else None
         if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
-            raise crm.ImportFailed(f"{where}: reply has no results list")
+            raise crm.ImportFailed("no_records_list", f"{where}: reply has no results list")
         return results, crm.text(crm.dig(body, "paging", "next", "after"))
 
     return list(crm.pages(fetch, f"hubspot {obj}", max_pages))

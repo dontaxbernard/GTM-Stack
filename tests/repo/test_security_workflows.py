@@ -31,7 +31,8 @@ def steps(name: str, job: str) -> list[dict[str, Any]]:
 @pytest.mark.parametrize("name", list(ALL))
 def test_every_action_is_known_and_pinned_to_a_commit_with_its_tag(name: str) -> None:
     used = PIN.findall(ALL[name])
-    assert len(used) == ALL[name].count("uses: ")  # no uses: line without a full commit and a tag comment
+    local = ALL[name].count("uses: ./.github/workflows/")  # a reusable workflow in this repo, pinned by the PR itself
+    assert len(used) == ALL[name].count("uses: ") - local  # no uses: line without a full commit and a tag comment
     assert {action for action, _, _ in used} <= KNOWN
 
 

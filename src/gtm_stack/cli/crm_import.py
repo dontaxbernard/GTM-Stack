@@ -84,7 +84,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
     except crm.ImportFailed as err:
         say(f"crm-import: FAILED: {err}")
-        run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor, detail=str(err))
+        run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,
+                          detail=f"import failed: {err.kind}")  # fmt: skip
         return 1
     except Exception as err:
         say(f"crm-import: FAILED: unexpected {type(err).__name__} while reading {args.crm}")

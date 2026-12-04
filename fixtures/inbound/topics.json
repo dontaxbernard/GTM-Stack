@@ -1,4 +1,6 @@
 {
+ "synthetic": true,
+ "provenance": "Written by hand by an AI author on 2026-11-29 (commit 32880d2); fictional, with no customer, CRM or export data.",
  "note": "Labeled inbound messages (fictional). The classifier must keep the floor in tests/test_inbound.py; add a message here when a real one is misrouted. Tuning set only: the held-out sets are never tuned on.",
  "version": 1,
  "messages": [

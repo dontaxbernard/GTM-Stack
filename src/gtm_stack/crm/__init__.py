@@ -35,8 +35,20 @@ ERROR_CODES = {
 }
 
 
+# Why an import stopped, as a closed set: the run-health record keeps only this code, never the message.
+FAILURE_KINDS = frozenset({"no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
+                           "bad_instance_url", "cursor_repeats", "too_many_pages"})  # fmt: skip
+
+
 class ImportFailed(RuntimeError):
-    """The import stopped. The message names the CRM, object and page, never the token or a record's values."""
+    """The import stopped. The message names the CRM, object and page, never the token or a record's values;
+    `kind` is one of FAILURE_KINDS."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        if kind not in FAILURE_KINDS:
+            raise ValueError(f"unknown import failure kind: {kind!r}")
+        super().__init__(message)
+        self.kind = kind
 
 
 @dataclass
@@ -59,7 +71,7 @@ def read_only_client(
     """A Client whose policy has reads only, each bound to its URL prefix. There is no approver, so even a write
     someone declared later would be refused."""
     if not token.strip():
-        raise ImportFailed(f"{system}: no token given")
+        raise ImportFailed("no_token", f"{system}: no token given")
     policy = guard.Policy(reads={system: frozenset(operations)},
                           targets={f"{system}.{op}": base_url.rstrip("/") + path for op, path in operations.items()})
     # More patient than Client's default: HubSpot's limit is a rolling 10 s window, often with no Retry-After.
@@ -75,11 +87,12 @@ def get_json(client: Client, operation: str, path: str, params: Mapping[str, str
     except CallFailed as err:
         fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
         reason = ERROR_CODES.get(error_code(err.body) or "", fallback)
-        raise ImportFailed(f"{where}: {reason}") from None  # from None: the chained error could carry the URL
+        # from None: the chained error could carry the URL
+        raise ImportFailed("refused", f"{where}: {reason}") from None
     try:
         return resp.json()
     except ValueError:
-        raise ImportFailed(f"{where}: reply is not JSON") from None
+        raise ImportFailed("not_json", f"{where}: reply is not JSON") from None
 
 
 def error_code(body: bytes) -> str | None:
@@ -105,9 +118,9 @@ def pages(fetch: Callable[[str | None, int], tuple[list[Any], str | None]], wher
         if cursor is None:
             return
         if cursor in seen:
-            raise ImportFailed(f"{where} page {page}: the next-page cursor repeats")
+            raise ImportFailed("cursor_repeats", f"{where} page {page}: the next-page cursor repeats")
         seen.add(cursor)
-    raise ImportFailed(f"{where}: more than {max_pages} pages")
+    raise ImportFailed("too_many_pages", f"{where}: more than {max_pages} pages")
 
 
 def dig(value: Any, *keys: str) -> Any:

@@ -1,0 +1,97 @@
+# Pull request standards that need GitHub's own data (CLAUDE.md): the PR body, the daily audit's health, and the
+# branch rules. Reads only, with the run's own token. Re-runs when the body or labels change.
+name: standards
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  body:
+    name: pr body and labels
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read  # the label events, to check who added a label
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Did this PR change the pragma baseline?
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- tests/standards/pragma_baseline.json; then
+            echo "BASELINE_CHANGED=false" >> "$GITHUB_ENV"
+          else
+            echo "BASELINE_CHANGED=true" >> "$GITHUB_ENV"
+          fi
+      - name: Check the PR body (read from the event file)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GTM_BANNED_DIGESTS: ${{ secrets.GTM_BANNED_DIGESTS }}
+          PYTHONPATH: src
+        run: python scripts/pr_checks.py body
+
+  ruleset:
+    name: branch rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Main's ruleset requires the standards checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PYTHONPATH: src
+        run: python scripts/pr_checks.py ruleset
+
+  audit-parity:
+    name: audit parity
+    uses: ./.github/workflows/audit.yml
+    permissions:
+      contents: read
+      issues: write  # declared by the audit's alert step, which runs only on the schedule
+
+  freshness:
+    name: audit freshness
+    needs: audit-parity
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the audit's run history
+      issues: read  # the label events
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The daily audit ran green in the last 72 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PARITY_RESULT: ${{ needs.audit-parity.result }}
+        run: python scripts/audit_freshness.py

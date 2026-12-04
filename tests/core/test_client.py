@@ -56,8 +56,9 @@ def test_read_builds_the_action_from_the_real_request_and_sends_no_key() -> None
 def test_a_call_off_its_declared_target_is_refused_and_never_sent() -> None:
     t = Scripted()
     cl, audit, monitor, _ = make(t)
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as err:
         cl.call("get_account", "GET", "/v1/export")
+    assert err.value.result.rule_id == "GG7"
     assert t.sent == [] and audit.records[0]["rule_id"] == "GG7"
     assert monitor.calls["crm.get_account"] == {"calls": 1, "attempts": 0, "refused": 1}
 
@@ -65,8 +66,9 @@ def test_a_call_off_its_declared_target_is_refused_and_never_sent() -> None:
 def test_write_needs_a_yes_and_keeps_one_idempotency_key_across_retries() -> None:
     t = Scripted()
     cl, _, monitor, _ = make(t)
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as err:
         cl.call("update_account", "PATCH", "/v1/accounts/acc-1", body={"owner_id": "rep-01"})
+    assert err.value.result.rule_id == "GG6"
     assert t.sent == [] and monitor.calls["crm.update_account"]["refused"] == 1
 
     t = Scripted(503, 200)
