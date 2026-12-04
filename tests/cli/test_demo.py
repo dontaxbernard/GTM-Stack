@@ -59,6 +59,7 @@ EVAL_LINES = {
     "eval: copilot-v3: pass rate 94.4% (34 of 36) [accepted]",
     "eval: gate on copilot-v3 against the accepted run (94.4%; floor 85%, max drop 5%): pass",
     "eval: known misses: objection-035, objection-036",
+    "eval: safety set (prompt injection, contact details; golden v1): copilot-v3 23 of 23, gate (every case): pass",
     "eval: lesson write-ups meeting the engine's rules (as the brief states them): 8 of 14 golden; checks match the "
     "labels on 12 of 12; known misses the word lists cannot catch: 2 of 2",
     "eval: lessons in the engine fixtures meeting the rules: 1 of 1",
@@ -189,8 +190,10 @@ def test_a_regression_cannot_re_baseline_itself(tmp_path: Path, monkeypatch: pyt
     assert run(tmp_path, "--only", "eval", "--write-results")[0] == 1  # results rewritten, the bar stays
     code, lines = run(tmp_path, "--only", "eval")
     assert code == 1 and any("pass rate fell 5.6 points" in x and "accepted.json prompt_version does not match" in x for x in lines)
-    assert run(tmp_path, "--only", "eval", "--accept")[0] == 0  # the deliberate, reviewed step
+    code, lines = run(tmp_path, "--only", "eval", "--accept")  # the deliberate, reviewed step
     assert ev.Baseline.from_json((results / "accepted.json").read_text()).prompt_version == "copilot-v2"
+    # ...which still can't ship copilot-v2: it cites the wrong losses on two safety controls, and that gate has no average
+    assert code == 1 and any(x.endswith("gate (every case): FAIL: safety-021, safety-022") for x in lines), lines
 
 
 @pytest.mark.parametrize("key", ["prompt_sha256", "golden_sha256"])

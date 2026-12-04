@@ -10,6 +10,8 @@
     suppress EMAIL                                   add an address to the do-not-email list (kept as a hash)
     block-domain DOMAIN                              never email anyone at a domain (a customer, partner, competitor)
     email-sync                                       SendGrid, Mailgun: read their bounce, complaint and opt-out lists
+    opt-outs-checked                                 Gmail, Outlook: the opt-out mailbox was read and each opt-out
+                                                     recorded (live sending needs this within 24 hours)
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
     email-health                                     sends, bounce, complaint, opt-out and reply rates (7 and 30 days)
     resume                                           send again after a pause for bounces or complaints (all providers)
@@ -77,7 +79,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     ev = sub.add_parser("email-event")
     ev.add_argument("kind", choices=health.KINDS)
     ev.add_argument("address")
-    for name in ("email-sync", "email-health", "resume"):
+    for name in ("email-sync", "email-health", "resume", "opt-outs-checked"):
         sub.add_parser(name)
     sub.add_parser("sends")
     sub.add_parser("email-test")
@@ -90,7 +92,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     try:
         if args.cmd == "email-test":
             return _email_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
-        if args.cmd in ("block-domain", "email-sync", "email-event", "email-health", "resume"):
+        if args.cmd in ("block-domain", "email-sync", "email-event", "email-health", "resume", "opt-outs-checked"):
             return _protect(args, conn, transport, audit, monitor, env, say)
         return _step(args, conn, transport, audit, monitor, env, say)
     except ig.IntegrationError as err:
@@ -184,7 +186,11 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
         if not on:
             raise ig.IntegrationError("no email provider is on")
         name = on[0].provider.name
-        if args.cmd == "email-sync":
+        if args.cmd == "opt-outs-checked":
+            with conn:
+                ig._event(conn, t, name, mail.OPT_OUTS_CHECKED)
+            say(f"{name}: opt-out mailbox marked checked; live sending may run for the next 24 hours")
+        elif args.cmd == "email-sync":
             new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor,
                                                            env=env))  # fmt: skip
             say(f"{name}: " + ", ".join(f"{new[k]} new {k}" for k in health.SUPPRESS))

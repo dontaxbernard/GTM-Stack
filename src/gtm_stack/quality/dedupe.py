@@ -25,6 +25,9 @@ KINDS = {
     "spelling": "same name after case, spacing, punctuation and legal form, same domain: safe to merge once approved",
     "domain_alias": "same name, domain differs only below the base domain: safe to merge once approved",
     "subsidiary": "different name on the same base domain: may be a separate company, so it needs review",
+    "cross_domain": "same name on a different base domain (a country domain or a new one): may be a separate "
+                    "company with the same name, so it needs review",
+    "no_domain": "same name, one record has no usable domain: needs review",
 }
 
 
@@ -32,7 +35,7 @@ KINDS = {
 class Match:
     duplicate_id: str
     survivor_id: str
-    kind: str  # "spelling" | "domain_alias" | "subsidiary"
+    kind: str  # one of KINDS
     action: str  # "safe" | "needs_review"
 
     def key(self) -> str:
@@ -130,9 +133,12 @@ def same_name(a: object, b: object) -> bool:
 
 
 def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
-    # shortcut: the base domain is the only identity, so one company on two domains is never found, and parent and
-    # child accounts on one domain are matched (as `subsidiary`, needs review); add name and source-id matching next.
+    """Two passes. First by base domain. Then by name, across what the first pass left apart: one survivor per
+    domain, and records with no usable domain. A name match never merges on its own: it is always for review."""
+    # shortcut: parent and child accounts on one domain are matched (as `subsidiary`, needs review), and a renamed
+    # company on a new domain is not found; add source-id matching next.
     groups: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
+    no_domain: list[tuple[int, Mapping[str, Any]]] = []
     merged = unusable = 0
     for row in accounts:
         if row.get("merged_into"):
@@ -141,6 +147,8 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
         key, sources = base_domain(row.get("domain")), _sources(row.get("source_ids"))
         if key is None or sources is None:
             unusable += 1
+            if sources is not None and _name(row.get("name"))[0]:
+                no_domain.append((sources, row))
             continue
         groups[key].append((sources, row))
     matches = []
@@ -161,7 +169,30 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
                 kind = "domain_alias"
             matches.append(Match(dup["account_id"], survivor["account_id"], kind,
                                  "safe" if same else "needs_review"))  # fmt: skip
+    survivors = [members[0] for members in groups.values()]
+    matches += _by_name(survivors, "cross_domain") + _by_name(survivors + no_domain, "no_domain", only=no_domain)
     return Result(tuple(sorted(matches, key=lambda m: m.duplicate_id)), merged, unusable)
+
+
+def _by_name(members: list[tuple[int, Mapping[str, Any]]], kind: str,
+             only: Sequence[tuple[int, Mapping[str, Any]]] | None = None) -> list[Match]:
+    """Records with the same name (same_name), each matched to the one with the most source systems, for review.
+    With `only`, just those records are matched, and only to records outside `only`."""
+    by_name: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
+    for m in members:
+        by_name[_name(m[1].get("name"))[0]].append(m)
+    picked = {id(m[1]) for m in only} if only is not None else None
+    out = []
+    for same in by_name.values():
+        same.sort(key=lambda m: (-m[0], m[1]["account_id"]))
+        anchors = [m[1] for m in same if picked is None or id(m[1]) not in picked]
+        for _, dup in same:
+            if (picked is not None and id(dup) not in picked) or not anchors or dup is anchors[0]:
+                continue
+            survivor = next((a for a in anchors if same_name(dup.get("name"), a.get("name"))), None)
+            if survivor is not None and survivor is not dup:
+                out.append(Match(dup["account_id"], survivor["account_id"], kind, "needs_review"))
+    return out
 
 
 def score(result: Result, answer_key: Sequence[str]) -> dq.CheckResult:

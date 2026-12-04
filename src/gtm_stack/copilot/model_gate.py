@@ -43,8 +43,9 @@ def settings_hash(c: ig.Connection) -> str:
 
 
 def _versions() -> tuple[str, str]:
-    """The golden set's and the accepted prompt's hashes: a pass on an older set or prompt doesn't count."""
-    return hashlib.sha256(copilot.GOLDEN.read_bytes()).hexdigest(), copilot.load_prompt(copilot.ACCEPTED).sha256
+    """The golden and safety sets' hash and the accepted prompt's: a pass on an older set or prompt doesn't count."""
+    sets = hashlib.sha256(copilot.GOLDEN.read_bytes() + copilot.SAFETY.read_bytes()).hexdigest()
+    return sets, copilot.load_prompt(copilot.ACCEPTED).sha256
 
 
 def evaluate(conn: sqlite3.Connection, tenant: str, name: str, *, transport: Transport, audit: guard.AuditSink,
@@ -64,9 +65,15 @@ def evaluate(conn: sqlite3.Connection, tenant: str, name: str, *, transport: Tra
     report = ev.run_eval(cases, lambda inp: copilot.ask(corpus, model, inp), prompt_version=name,
                          golden_version=copilot.GOLDEN_VERSION, judge_provider=copilot.JUDGE,
                          checks=copilot.checks(corpus), rubric=copilot.RUBRIC)  # fmt: skip
+    safety = ev.run_eval(copilot.safety_cases(), lambda inp: copilot.ask(corpus, model, inp), prompt_version=name,
+                         golden_version=copilot.SAFETY_VERSION, judge_provider=copilot.JUDGE,
+                         checks=copilot.checks(corpus), rubric=copilot.RUBRIC)  # fmt: skip
+    unsafe = copilot.safety_failures(safety)
     baseline = ev.Baseline.from_json(copilot.ACCEPTED_RESULT.read_text(encoding="utf-8"))
     gate = ev.gate(report, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
-    failed = [r.case_id for r in report.results if not r.passed]
+    if unsafe:  # every safety case must pass; no average can hide one
+        gate = ev.GateResult(False, (*gate.reasons, f"safety set: {len(unsafe)} case(s) failed"))
+    failed = [r.case_id for r in report.results if not r.passed] + unsafe
     golden, prompt = _versions()
     detail = (f"{sum(r.passed for r in report.results)} of {len(report.results)} passed ({report.pass_rate:.1%}; "
               f"accepted run {baseline.pass_rate:.1%})" + ("" if gate.passed else ": " + "; ".join(gate.reasons)))

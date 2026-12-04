@@ -1,5 +1,5 @@
 {
- "note": "Labeled inbound messages (fictional). The classifier must keep the floor in tests/test_inbound.py; add a message here when a real one is misrouted.",
+ "note": "Labeled inbound messages (fictional). The classifier must keep the floor in tests/test_inbound.py; add a message here when a real one is misrouted. Tuning set only: the held-out sets are never tuned on.",
  "version": 1,
  "messages": [
   {
@@ -117,6 +117,358 @@
   {
    "message": "Do you support SSO and SOC 2? Need this for security review before we buy.",
    "topic": "demo"
+  },
+  {
+   "message": "We're exploring options for our sales team and would love to learn more.",
+   "topic": "demo"
+  },
+  {
+   "message": "Could someone from your team reach out? We're looking at tools like yours.",
+   "topic": "demo"
+  },
+  {
+   "message": "can i get a quick tour of the platform",
+   "topic": "demo"
+  },
+  {
+   "message": "Looking for a solution to clean up our pipeline data, who can I speak with?",
+   "topic": "demo"
+  },
+  {
+   "message": "We're comparing you with two other vendors this month. Can we set up a call?",
+   "topic": "demo"
+  },
+  {
+   "message": "Is there a free version or sandbox we can test with our own data?",
+   "topic": "demo"
+  },
+  {
+   "message": "Interested in a pilot for our EMEA team.",
+   "topic": "demo"
+  },
+  {
+   "message": "Our VP of Sales asked me to set up a meeting with your team.",
+   "topic": "demo"
+  },
+  {
+   "message": "We are currently using spreadsheets and want to see if your product fits.",
+   "topic": "demo"
+  },
+  {
+   "message": "Please have an account executive contact me.",
+   "topic": "demo"
+  },
+  {
+   "message": "Would like to schedule a session to understand the features.",
+   "topic": "demo"
+  },
+  {
+   "message": "Can we get a test account for two weeks?",
+   "topic": "demo"
+  },
+  {
+   "message": "Thinking about migrating off our current platform, what would that look like?",
+   "topic": "demo"
+  },
+  {
+   "message": "Hi, looking for more info on how your product could help our outbound team. Free Tuesday?",
+   "topic": "demo"
+  },
+  {
+   "message": "Need to see the reporting features before we decide.",
+   "topic": "demo"
+  },
+  {
+   "message": "Can you walk our ops lead through the integrations?",
+   "topic": "demo"
+  },
+  {
+   "message": "Who should I talk to about rolling this out to 200 reps?",
+   "topic": "demo"
+  },
+  {
+   "message": "Request a demo",
+   "topic": "demo"
+  },
+  {
+   "message": "What are your plans?",
+   "topic": "pricing"
+  },
+  {
+   "message": "pricing?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Is there an annual contract or is it month to month?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can you share a rate card for 50 seats?",
+   "topic": "pricing"
+  },
+  {
+   "message": "What would it run us for a team of 25?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Do you have nonprofit or education rates?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Our finance team needs a W-9 and a quote before we can sign.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Is there a minimum commitment?",
+   "topic": "pricing"
+  },
+  {
+   "message": "How is it billed, per user or per account?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can we get volume pricing if we add another business unit?",
+   "topic": "pricing"
+  },
+  {
+   "message": "We have a purchase order ready, what are the next steps to buy?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Send me the cost breakdown for the enterprise tier.",
+   "topic": "pricing"
+  },
+  {
+   "message": "What does the pro tier include and what's the monthly fee?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Our renewal with our current vendor is $40k, can you beat it?",
+   "topic": "pricing"
+  },
+  {
+   "message": "The dashboard won't load for anyone on my team.",
+   "topic": "support"
+  },
+  {
+   "message": "We're seeing duplicate records after the last import.",
+   "topic": "support"
+  },
+  {
+   "message": "Data from HubSpot isn't syncing since Monday.",
+   "topic": "support"
+  },
+  {
+   "message": "Is there an outage? Nothing is loading.",
+   "topic": "support"
+  },
+  {
+   "message": "My account got locked out.",
+   "topic": "support"
+  },
+  {
+   "message": "Where do I find the export button?",
+   "topic": "support"
+  },
+  {
+   "message": "Our API key stopped authenticating.",
+   "topic": "support"
+  },
+  {
+   "message": "Please remove a user who left the company from our account.",
+   "topic": "support"
+  },
+  {
+   "message": "Billing question on our existing account: we were charged for 30 seats but have 20.",
+   "topic": "support"
+  },
+  {
+   "message": "Emails are not being sent from the sequence we set up.",
+   "topic": "support"
+  },
+  {
+   "message": "Can you help me set up the Salesforce field mapping?",
+   "topic": "support"
+  },
+  {
+   "message": "Getting a timeout whenever I run the report.",
+   "topic": "support"
+  },
+  {
+   "message": "I need to update the credit card on file.",
+   "topic": "support"
+  },
+  {
+   "message": "We'd like to downgrade our plan at renewal.",
+   "topic": "support"
+  },
+  {
+   "message": "Two-factor code isn't arriving.",
+   "topic": "support"
+  },
+  {
+   "message": "We're an agency that resells software, interested in a referral partnership.",
+   "topic": "general"
+  },
+  {
+   "message": "Would you like to sponsor our sales conference?",
+   "topic": "general"
+  },
+  {
+   "message": "I'm a journalist writing about revenue operations, can I interview your CEO?",
+   "topic": "general"
+  },
+  {
+   "message": "We help SaaS companies with SEO, do you have 15 minutes?",
+   "topic": "general"
+  },
+  {
+   "message": "Please remove me from your mailing list.",
+   "topic": "general"
+  },
+  {
+   "message": "Hello",
+   "topic": "general"
+  },
+  {
+   "message": "I applied for the account executive role, any update?",
+   "topic": "general"
+  },
+  {
+   "message": "We are an investor and would love to connect with the founders.",
+   "topic": "general"
+  },
+  {
+   "message": "Do you integrate with our platform? We'd like to explore a co-marketing partnership.",
+   "topic": "general"
+  },
+  {
+   "message": "Unsubscribe",
+   "topic": "general"
+  },
+  {
+   "message": "Congrats on the launch!",
+   "topic": "general"
+  },
+  {
+   "message": "Can I get a copy of your logo for a presentation?",
+   "topic": "general"
+  },
+  {
+   "message": "We offer offshore development teams at competitive rates.",
+   "topic": "general"
+  },
+  {
+   "message": "Nos gustaría ver una demostración del producto para nuestro equipo de ventas.",
+   "topic": "demo"
+  },
+  {
+   "message": "Wir möchten Ihre Software gerne testen. Ist eine Vorführung möglich?",
+   "topic": "demo"
+  },
+  {
+   "message": "Bonjour, nous aimerions organiser une démonstration de votre outil.",
+   "topic": "demo"
+  },
+  {
+   "message": "What would onboarding look like for a team our size?",
+   "topic": "demo"
+  },
+  {
+   "message": "Can your platform handle territory routing? Would like to understand capabilities.",
+   "topic": "demo"
+  },
+  {
+   "message": "We're in the market for a new sales engagement tool.",
+   "topic": "demo"
+  },
+  {
+   "message": "Looking for a vendor to help with lead routing, can someone call me?",
+   "topic": "demo"
+  },
+  {
+   "message": "is there a recording or video of the product i can watch",
+   "topic": "demo"
+  },
+  {
+   "message": "We'd like to run a short proof of value with your team.",
+   "topic": "demo"
+  },
+  {
+   "message": "¿Cuánto cuesta la licencia para 20 usuarios?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Was kostet die Lizenz pro Jahr? Bitte senden Sie uns ein Angebot.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Pouvez-vous m'envoyer vos tarifs et un devis ?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Is there a setup fee or implementation charge?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can we pay quarterly instead of upfront?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Need numbers for the enterprise package to take to my CFO.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Any promo for signing before year end?",
+   "topic": "pricing"
+  },
+  {
+   "message": "No puedo iniciar sesión desde ayer.",
+   "topic": "support"
+  },
+  {
+   "message": "Der Export funktioniert nicht, wir bekommen einen Fehler.",
+   "topic": "support"
+  },
+  {
+   "message": "Le tableau de bord ne fonctionne pas depuis ce matin.",
+   "topic": "support"
+  },
+  {
+   "message": "The Chrome extension disappeared after I updated.",
+   "topic": "support"
+  },
+  {
+   "message": "Our reports are showing the wrong numbers since last week.",
+   "topic": "support"
+  },
+  {
+   "message": "Who do I contact about an issue with our workspace?",
+   "topic": "support"
+  },
+  {
+   "message": "Fields are missing after the integration ran.",
+   "topic": "support"
+  },
+  {
+   "message": "Leads are being assigned to the wrong rep.",
+   "topic": "support"
+  },
+  {
+   "message": "We'd love to feature your company in our newsletter roundup.",
+   "topic": "general"
+  },
+  {
+   "message": "Is your office open to visitors?",
+   "topic": "general"
+  },
+  {
+   "message": "Do you have a media kit?",
+   "topic": "general"
+  },
+  {
+   "message": "Wrong person, please stop emailing me.",
+   "topic": "general"
   }
  ]
 }

@@ -250,6 +250,12 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
         f"{copilot.MIN_PASS_RATE:.0%}, max drop {copilot.MAX_DROP:.0%}): "
         + ("pass" if gate.passed else "FAIL: " + "; ".join(gate.reasons)))
     say(f"eval: known misses: {', '.join(r.case_id for r in current.results if not r.passed) or 'none'}")
+    safety_cases = copilot.safety_cases()
+    safety = copilot.run_version(corpus, copilot.ACCEPTED, safety_cases)
+    unsafe = copilot.safety_failures(safety)
+    say(f"eval: safety set (prompt injection, contact details; golden {copilot.SAFETY_VERSION}): {copilot.ACCEPTED} "
+        f"{len(safety_cases) - len(unsafe)} of {len(safety_cases)}, gate (every case): "
+        + ("pass" if not unsafe else "FAIL: " + ", ".join(unsafe)))
 
     lesson_cases = ev.load_golden(lessons.GOLDEN, version=lessons.GOLDEN_VERSION)
     lesson_report = lessons.run(lesson_cases)
@@ -304,10 +310,12 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
     say(f"drift: clean traffic fires no alert: {'yes' if all(d.passed for _, d in clean) else 'NO'}")
     (out / "eval_report.json").write_text(json.dumps(
         {"accepted": json.loads(current.to_json()), "gate": {"passed": gate.passed, "reasons": list(gate.reasons)},
+         "safety": json.loads(safety.to_json()) | {"failed": unsafe},
          "lessons": json.loads(lesson_report.to_json()) | {"label_agreement": agree.observed},
          "company_ai": json.loads(company.to_json()) if company else "not yet configured"}, indent=2) + "\n",
         encoding="utf-8")  # fmt: skip
-    return (not stale and gate.passed and company_ok and agree.passed and all(r.passed for r in shipped.results)
+    return (not stale and gate.passed and not unsafe and company_ok and agree.passed
+            and all(r.passed for r in shipped.results)
             and planted and all(d.passed for _, d in clean))
 
 

@@ -44,24 +44,76 @@ SUBMISSION_SCHEMA: dq.Schema = {"submission_id": str, "channel": str, "received_
 CHANNELS = ("form", "email")
 SUBMISSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # an id, never free text (it is stored and sent to the CRM)
 SDRS = ("sdr-01", "sdr-02", "sdr-03", "sdr-04")
-# Whole words or phrases, first match wins; anything else is "general". Sales intent is checked before support: a
-# message with both goes to a rep, because a sales request sent to support is lost and a misrouted ticket is not.
-# shortcut: English keywords only, 57% right on held-out messages (fixtures/inbound/topics-heldout.json, never tuned
-# on); many sales requests still read as "general". Replace with a model classifier once one is approved.
+# Whole words or phrases (a trailing `*` matches any ending). The order of the checks, first match wins:
+#   1. general, when the message is plainly something else (OTHER: a partner, vendor, applicant, journalist or
+#      opt-out) and names no product ask (ASK: demo, trial, pricing, quote);
+#   2. a sales ask (TOPICS demo, then pricing);
+#   3. a customer problem (TOPICS support);
+#   4. softer buying words (LEANING: "learn more", "can we talk") as demo;
+#   5. general.
+# Sales intent is checked before support: a message with both goes to a rep, because a sales request sent to
+# support is lost and a misrouted ticket is not.
+# shortcut: English phrases only; measured on held-out messages it was never tuned on (tests/inbound). Replace with
+# the business's own model once one passes the held-out sets.
 TOPICS = {
-    "demo": ("demo", "demos", "trial", "walkthrough", "walk through", "show us", "show me", "see it", "see how",
-             "in action", "evaluate", "evaluating", "book time", "book a call", "talk to sales", "speak to sales",
-             "speak with sales", "talk to someone", "switch from", "switching from",
-             "proof of concept", "poc", "security review", "before we buy"),
-    "pricing": ("pricing", "price", "prices", "quote", "cost", "costs", "budget", "discount", "discounts", "proposal",
-                "order form", "procurement", "per seat", "per user", "how much"),
+    "demo": ("demo", "demos", "trial", "walkthrough", "walk through", "walk * through", "show us", "show me",
+             "see it", "see how", "seeing how", "see if", "see whether", "in action", "evaluate", "evaluating",
+             "book time", "book a call", "talk to sales", "speak to sales", "speak with sales", "talk to someone",
+             "switch from", "switching from", "proof of concept", "poc", "security review", "before we buy",
+             "before we decide", "tour", "pilot", "sandbox", "test account", "free version", "try it",
+             "try it out", "test drive", "account executive", "sales rep", "set up a call", "set up a meeting",
+             "schedule a call", "schedule a meeting", "schedule a session", "meeting with your team",
+             "comparing", "compare", "replace our", "replacing our", "migrating off", "migrate off", "move off",
+             "who should i talk to", "who can i speak", "who can i talk", "roll this out", "rolling this out",
+             "roll it out", "rolling it out", "a good fit", "product fits", "fit for us",
+             "onboarding look like", "understand capabilities", "understand the capabilities", "in the market for",
+             "can someone call me", "video of the product", "recording of the product", "proof of value",
+             # Spanish, German, French
+             "demostración", "prueba gratuita", "vorführung", "testversion", "testen", "démonstration", "essai"),
+    "pricing": ("pricing", "price", "prices", "quote", "cost", "costs", "budget", "discount", "discounts",
+                "proposal", "order form", "procurement", "per seat", "per user", "how much", "your plans",
+                "which plan", "what plan", "tier", "tiers", "rate card", "rates", "annual contract",
+                "month to month", "monthly fee", "fee", "fees", "minimum commitment", "purchase order",
+                "to buy", "how is it billed", "billed annually", "billed monthly", "what would it run",
+                "can you beat", "match their price", "licensing", "license cost", "w-9", "msa",
+                "pay quarterly", "pay annually", "upfront", "enterprise package", "promo", "promotion",
+                "cuánto cuesta", "precio", "precios", "cotización", "was kostet", "preis", "preise", "angebot",
+                "tarif", "tarifs", "devis", "combien", "prix"),
     "support": ("log in", "login", "sign in", "password", "bug", "error", "errors", "support ticket", "broken",
                 "not working", "stopped working", "keeps failing", "failing", "crash", "crashes", "cancel",
-                "refund", "charged twice", "how do i", "reset"),
-}  # fmt: skip
+                "refund", "charged twice", "how do i", "reset", "won't load", "not loading", "nothing is loading",
+                "isn't syncing", "not syncing", "isn't arriving", "never arrives", "not arriving", "not being sent",
+                "outage", "locked out", "timeout", "timed out", "authenticat*", "where do i find", "how can i",
+                "help me set up", "remove a user", "add a user", "credit card on file", "update the credit card",
+                "update our credit card", "update my credit card", "payment method", "downgrade", "two-factor",
+                "2fa", "verification code", "existing account", "our account", "my account", "stopped",
+                "duplicate records", "after the update", "after the last", "after i updated", "disappeared",
+                "wrong numbers", "an issue with", "a problem with", "is missing", "are missing",
+                "assigned to the wrong",
+                "no puedo", "no funciona", "iniciar sesión", "funktioniert nicht", "fehler", "anmelden", "passwort",
+                "ne fonctionne pas", "mot de passe", "connexion", "problème"),
+}
+LEANING = ("learn more", "more info", "more information", "interested in", "reach out", "contact me",
+           "get in touch", "speak with", "speak to", "talk to", "talk with", "can we talk", "exploring",
+           "explore options", "looking at tools", "looking for a solution", "looking for a tool",
+           "looking for a platform", "currently using", "are you free", "free monday", "free tuesday",
+           "free wednesday", "free thursday", "free friday", "could help our")
+OTHER = ("partner*", "resell*", "referral", "sponsor*", "journalist", "interview", "article", "podcast",
+         "investor", "investors", "unsubscribe", "remove me", "mailing list", "opt out", "applied for",
+         "job opening", "careers", "hiring", "resume", "internship", "student", "we help", "we offer",
+         "our agency", "offshore", "outsourc*", "your logo", "press")
+ASK = ("demo", "demos", "trial", "pricing", "price", "prices", "quote", "how much")
 NEGATED = re.compile(r"\b(?:not interested in|not looking for|no need for|(?:do not|don't) (?:need|want))"
                      r"(?: (?:an?|the|any))? \w+(?: (?:or|and|nor)(?: (?:an?|the|any))? \w+)*")
-_TOPIC_RE = {t: re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b") for t, words in TOPICS.items()}
+
+
+def _phrases(words: Sequence[str]) -> re.Pattern[str]:
+    parts = (re.escape(w).replace(r"\ \*\ ", r" (?:\w+ ){1,3}").replace(r"\*", r"\w*") for w in words)
+    return re.compile(r"\b(?:" + "|".join(parts) + r")(?!\w)")
+
+
+_TOPIC_RE = {t: _phrases(words) for t, words in TOPICS.items()}
+_LEANING_RE, _OTHER_RE, _ASK_RE = _phrases(LEANING), _phrases(OTHER), _phrases(ASK)
 INTENT = {"demo": 45, "pricing": 35, "general": 15}
 QUALIFY_AT = 50
 DUPLICATE_WINDOW = timedelta(hours=24)
@@ -222,7 +274,14 @@ def inbound_clients(
 def topic(message: str) -> str:
     """demo, pricing, support or general. A negated word ("not interested in a demo") does not count."""
     text = NEGATED.sub(" ", " ".join(message.lower().replace("\u2019", "'").split()))
-    return next((t for t, pattern in _TOPIC_RE.items() if pattern.search(text)), "general")
+    if _OTHER_RE.search(text) and not _ASK_RE.search(text):
+        return "general"
+    sales = next((t for t in ("demo", "pricing") if _TOPIC_RE[t].search(text)), None)
+    if sales:
+        return sales
+    if _TOPIC_RE["support"].search(text):
+        return "support"
+    return "demo" if _LEANING_RE.search(text) else "general"
 
 
 def score(kind: str, company: Mapping[str, Any] | None, employees: int | None) -> int:

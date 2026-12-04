@@ -101,8 +101,9 @@ def test_topic_matches_whole_words_and_puts_sales_first(message: str, kind: str)
 
 
 @pytest.mark.parametrize(("name", "size", "floor"), [
-    ("topics.json", 29, 27),  # the set the keywords were written against
-    ("topics-heldout.json", 30, 17),  # written afterwards and never tuned on: the honest score (57%)
+    ("topics.json", 117, 117),  # the set the phrases were written against: proves fit, not accuracy
+    ("topics-heldout.json", 30, 26),  # never tuned on: 87%
+    ("topics-heldout-v2.json", 80, 63),  # written independently of the classifier, never tuned on: 79%, under 85%
 ])  # fmt: skip
 def test_topic_keeps_its_floor_on_the_labeled_messages(name: str, size: int, floor: int) -> None:
     labeled = json.loads((Path(__file__).parents[2] / "fixtures/inbound" / name).read_text(encoding="utf-8"))

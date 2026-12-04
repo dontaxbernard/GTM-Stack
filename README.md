@@ -106,7 +106,8 @@ pull request; not real customer results):
 - Nothing is written to a CRM yet. Merges, assignments and enrollments are proposed, and a person applies them.
 - Only the first email of a sequence is sent; follow-ups need the scheduler.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
-  GTM Stack doesn't read mailboxes.
+  GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
+  mailbox checked in the last 24 hours.
 - Clay isn't live yet: it needs a public address to post rows to, which the hosted app will serve. ZoomInfo is
   experimental: its access tokens expire and its sign-in isn't built.
 - Enrichment, calendars, Outlook, SendGrid and Mailgun are built and tested against each provider's published API.

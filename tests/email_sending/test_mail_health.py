@@ -184,11 +184,23 @@ def test_live_sending_with_a_list_needs_a_read_in_the_last_day(conn: sqlite3.Con
     assert mailer(conn).send(msg(1, addr(1))).status == "sent"
 
 
-@pytest.mark.parametrize("name, settings", [("sendgrid", {}), ("gmail", LIVE)])
-def test_previews_and_providers_without_lists_need_no_read(conn: sqlite3.Connection, name: str,
-                                                           settings: dict[str, Any]) -> None:  # fmt: skip
-    on(conn, name, synced=False, **settings)
-    assert mailer(conn).send(msg(1, addr(1))).status in ("previewed", "sent")
+def test_previews_need_no_read(conn: sqlite3.Connection) -> None:
+    on(conn, "sendgrid", synced=False)
+    assert mailer(conn).send(msg(1, addr(1))).status == "previewed"
+
+
+def test_live_gmail_needs_the_opt_out_mailbox_checked_in_the_last_day(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", synced=False, **LIVE)
+    out = mailer(conn).send(msg(1, addr(1)))
+    assert out.status == "skipped" and "opt-out mailbox is not checked" in out.detail
+    with conn:
+        conn.execute("INSERT INTO integration_events (event_id, at, tenant, provider, event, detail) VALUES "
+                     "('old', ?, 'acme', 'gmail', 'opt-outs checked', '')",
+                     (health._stamp(datetime.now(UTC) - timedelta(hours=25)),))  # fmt: skip
+    assert mailer(conn).send(msg(1, addr(1))).status == "skipped"  # a day-old check is too old
+    with conn:
+        ig._event(conn, "acme", "gmail", mail.OPT_OUTS_CHECKED)
+    assert mailer(conn).send(msg(1, addr(1))).status == "sent"
 
 
 # --- events: bounces, complaints, opt-outs, replies -------------------------------------------------------------
@@ -485,6 +497,8 @@ def test_command_line_protection(tmp_path: Any) -> None:
     fake = Fake({**EMPTY, "/v3/suppression/bounces": [(200, [{"email": "d@x.com", "created": stamp(1)}])]})
     assert run("email-sync", fake=fake) == 0
     assert out[-1] == "sendgrid: 1 new bounce_hard, 0 new complaint, 0 new unsubscribe"
+    assert run("opt-outs-checked") == 0
+    assert out[-1] == "sendgrid: opt-out mailbox marked checked; live sending may run for the next 24 hours"
     with pytest.raises(SystemExit):
         run("email-event", "opened", "a@example.com")
 
