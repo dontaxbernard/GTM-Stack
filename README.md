@@ -7,7 +7,9 @@ CRM, calendar or inbox waits for a person's yes.
 
 Architecture, each module's metric and the quality gates: [OVERVIEW.md](OVERVIEW.md). Day-to-day operation:
 [docs/runbook.md](docs/runbook.md). What runs on a pull request, on merge and on a schedule:
-[docs/delivery.md](docs/delivery.md).
+[docs/delivery.md](docs/delivery.md). Going live at a business: [implementation](docs/implementation.md),
+[security and data handling](docs/security.md), [service levels](docs/slos.md), [incidents](docs/incidents.md) and
+[support](docs/support.md).
 
 ## The problems it solves
 

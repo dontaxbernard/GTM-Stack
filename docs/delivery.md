@@ -23,7 +23,8 @@ merge only when every check below is green.
 2. When `ci` passes, `release` publishes that exact commit as a GitHub Release: a source archive and its
    SHA-256 in `SHA256SUMS`, tagged `v<version>+<commit date>.<commit>`. A commit that failed `ci` is never
    released. `security` and `codeql` run beside it and report on the same commit; a red one there is fixed in the
-   next pull request. A re-run of the same commit publishes nothing new. When two merges land minutes apart, `ci`
+   next pull request. The release notes list the pull requests merged since the previous release. A re-run of
+   the same commit publishes nothing new. When two merges land minutes apart, `ci`
    on the first is cancelled, so only the second is released.
 3. `scorecard` scores the repository's supply-chain practices and publishes the result.
 
@@ -36,7 +37,9 @@ merge only when every check below is green.
 | Mondays 07:23 | `codeql` | Code scanning with the newest queries |
 | Mondays 06:00 | Dependabot | One grouped pull request each for Python packages and Actions, through the same checks |
 
-A red scheduled run emails the repository owner.
+A red scheduled `audit` opens an issue assigned to the code owner (or comments on the open one), so a failure
+reaches a person even when GitHub's own failure email goes to another account. GitHub also emails the account
+that last changed the schedule.
 
 ## Deploying to a business
 
@@ -54,6 +57,10 @@ Or download the archive from the release and check it first: `sha256sum -c SHA25
 the previous tag and run `make setup` again. Migrations only add, so an older version still reads the warehouse,
 but it also lacks the newer version's checks: an older tag doesn't know about domain blocks or the sending pause.
 `make setup` installs the GTM Engine from GitHub at its pinned commit.
+
+Rehearsed on a clean machine (Dec 3, 2026): fresh clone, `make setup` and `make demo` in 20 seconds; rollback to
+the previous release tag, `make setup` and `make demo` in 9 seconds; its archive passed `sha256sum -c SHA256SUMS`;
+then forward again with every demo step correct.
 
 Scheduled jobs on the business's side (the CRM import, `email-sync` before each sending run) run from the
 business's scheduler (cron, launchd or its own CI) with secrets in that scheduler's secret store. This repository

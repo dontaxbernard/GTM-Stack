@@ -56,5 +56,22 @@ jobs:
             echo "This commit is already released as $TAG."
             exit 0
           fi
-          gh release create "$TAG" "gtm-stack-$TAG.tar.gz" SHA256SUMS --target "$SHA" --title "$TAG" \
-            --notes "Commit ${SHA}. Every ci gate passed on this commit. Verify the archive with: sha256sum -c SHA256SUMS"
+          # What changed: the merged pull requests since the previous release, by title, read through the API.
+          # The previous release is the released commit closest behind this one.
+          prev="" best=""
+          for c in $(gh api "repos/$GH_REPO/releases?per_page=30" --jq '.[].target_commitish'); do
+            n="$(gh api "repos/$GH_REPO/compare/$c...$SHA" --jq 'select(.status == "ahead") | .ahead_by')"
+            if [ -n "$n" ] && { [ -z "$best" ] || [ "$n" -lt "$best" ]; }; then prev="$c" best="$n"; fi
+          done
+          {
+            echo "Commit ${SHA}. Every ci gate passed on this commit. Verify the archive with: sha256sum -c SHA256SUMS"
+            echo
+            echo "## What changed"
+            if [ -n "$prev" ]; then
+              gh api "repos/$GH_REPO/compare/$prev...$SHA" \
+                --jq '.commits[] | select(.parents | length > 1) | "- " + (.commit.message | split("\n\n")[1:] | join(" ") | split("\n")[0])'
+            else
+              echo "- First release"
+            fi
+          } > notes.md
+          gh release create "$TAG" "gtm-stack-$TAG.tar.gz" SHA256SUMS --target "$SHA" --title "$TAG" --notes-file notes.md
