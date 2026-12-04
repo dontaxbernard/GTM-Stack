@@ -17,6 +17,9 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write  # only the last step uses it: open or comment on the failure issue
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,13 +28,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      # The data audit is standard library only: no engine or token needed.
+      # Installed first: the audit imports the inbound module, which needs the pinned email-validator. No engine
+      # or token is needed.
+      - name: Install pinned dependencies (hash-checked)
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
       - name: Audit fresh sample data (today's date is the seed)
         run: make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"
       # PRs stop a vulnerable dependency coming in; this catches advisories published since for ones already pinned.
-      - name: Install pinned dependencies (hash-checked) for the dependency audit
-        if: always()
-        run: python -m pip install --require-hashes --no-deps -r requirements.txt
       - name: Audit dependencies for known vulnerabilities (pinned pip-audit, PyPI advisories)
         if: always()
         run: make deps-audit PY=python
@@ -40,3 +43,21 @@ jobs:
       - name: Put the name-checked scorecard on the run's summary page
         if: always()
         run: python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"
+      # A red scheduled run must reach a person: open an issue for the code owner (or comment on the open one), so
+      # it is seen even when GitHub's own failure email goes to another account. Only on the schedule, from main.
+      - name: Tell the owner when the scheduled audit fails
+        if: failure() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Scheduled audit failed"
+          open="$(gh api "repos/$REPO/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ -n "$open" ]; then
+            gh api "repos/$REPO/issues/$open/comments" -f body="Failed again: $RUN"
+          else
+            gh api "repos/$REPO/issues" -f title="$title" -f body="The daily audit failed: $RUN" \
+              -f "assignees[]=dontabernard-crypto"
+          fi

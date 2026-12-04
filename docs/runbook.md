@@ -82,7 +82,8 @@ The scorecard gives counts, not the records behind them; a list of the affected 
 ## Your data on disk
 
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that
-ran the import. Each run replaces it. Delete the folder when you are done with it; nothing else keeps a copy.
+ran the import. Each run replaces it. To delete it with proof, use `make data ARGS="offboard ..."` (section 10);
+backups (section 8) are the only other copy.
 
 ## 4. When it fails
 
@@ -114,3 +115,43 @@ Setup, once: **Settings > Environments > New environment** named `crm-live`, lim
 Make the new token, replace the secret or environment variable, run an import to confirm, then delete the old
 token in the CRM (HubSpot: open the service key, click **Rotate**, then **Rotate and expire later**, which keeps the old key
 working for 7 days; or turn on **Automatic rotation** every 3, 6 or 12 months).
+
+## 7. Run health
+
+Each `make crm-import` writes a health record, success or failure: `out/health/crm-import-<crm>-latest.json` (the
+last run) and a line in `out/health/runs.jsonl` (the history). Each holds `ok`, the call counts, refusals and the
+alerts that fired, never a URL, token or record. Have the scheduler alert when `ok` is false, or when the latest file
+is older than the schedule (a run that never started).
+
+## 8. Back up and restore
+
+```
+make data ARGS=backup                               # every warehouse in out/, into out/backups/, with SHA-256
+make data ARGS="restore out/backups/out/warehouse-<time>.db"
+```
+
+Backups use SQLite's online backup, so they are safe while a run is going. The newest 14 are kept
+(`--keep N`). Run a backup daily from the scheduler, after the import, and copy `out/backups/` to the business's own
+encrypted storage. A restore checks the file's SHA-256 and SQLite's integrity check, asks you to type `restore`, and
+keeps the replaced database as `warehouse.db.before-restore`.
+
+## 9. Erase one person
+
+```
+make data ARGS="erase --tenant <business>"
+```
+
+Type the address at the prompt (it is hashed at once and never stored, printed or kept in shell history). It
+removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
+the do-not-email list so they are never emailed again, and writes a receipt to `out/receipts/`. Also delete them
+in the CRM itself: GTM Stack only reads it.
+
+## 10. Offboard a business
+
+```
+make data ARGS="offboard --tenant <business>"
+```
+
+It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
+imported CRM folders, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
+Then revoke the listed keys and the CRM token at each provider, and delete `out/backups/`.

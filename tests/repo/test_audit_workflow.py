@@ -21,12 +21,19 @@ def test_parses_as_yaml_with_both_triggers_and_one_job() -> None:
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert triggers["schedule"] == [{"cron": "17 14 * * *"}]
     assert doc["permissions"] == {"contents": "read"} and list(doc["jobs"]) == ["audit"]
-    runs = [step["run"] for step in doc["jobs"]["audit"]["steps"] if "run" in step]
-    assert runs[0] == 'make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"'
-    assert runs[1:3] == ["python -m pip install --require-hashes --no-deps -r requirements.txt",
-                         "make deps-audit PY=python"]  # fmt: skip
+    job = doc["jobs"]["audit"]
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    runs = [step["run"] for step in job["steps"] if "run" in step]
+    # Dependencies first: the audit imports inbound, which needs email-validator (the audit was red without it).
+    assert runs[0] == "python -m pip install --require-hashes --no-deps -r requirements.txt"
+    assert runs[1] == 'make audit PY=python AUDIT_ARGS="--seed $(date -u +%Y%m%d)"'
+    assert runs[2] == "make deps-audit PY=python"
     assert runs[3] == 'python scripts/summary_gate.py out/scorecard.md >> "$GITHUB_STEP_SUMMARY"'
-    assert all(s.get("if") == "always()" for s in doc["jobs"]["audit"]["steps"][3:])  # a red step hides no other
+    assert all(s.get("if") == "always()" for s in job["steps"][4:6])  # a red step hides no other
+    alert = job["steps"][6]
+    assert alert["if"] == "failure() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
+    assert "assignees[]=dontabernard-crypto" in alert["run"] and "Failed again" in alert["run"]
+    assert alert["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert isinstance(yaml.safe_load(CI)[True], dict)  # the same check on the workflow that already works
 
 
@@ -37,8 +44,9 @@ def test_runs_daily_and_by_hand() -> None:
 
 def test_is_read_only_with_no_secrets() -> None:
     block = AUDIT.split("permissions:", 1)[1].split("\n\n", 1)[0]
-    assert block.strip() == "contents: read" and AUDIT.count("permissions:") == 1
-    assert "secrets." not in AUDIT and "token:" not in AUDIT
+    assert block.strip() == "contents: read" and AUDIT.count("permissions:") == 2
+    # The run's own token, only to open the failure issue; no stored secrets.
+    assert "secrets." not in AUDIT and AUDIT.count("${{ github.token }}") == 1
     assert "persist-credentials: false" in AUDIT
     assert "pull_request" not in AUDIT and "inputs:" not in AUDIT  # nothing outside can steer it
 

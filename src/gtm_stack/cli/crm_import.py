@@ -4,7 +4,8 @@ Read-only: the connector's policy has no writes, so nothing in the CRM can chang
 environment, never the command line (a token on the command line ends up in shell history):
   HUBSPOT_TOKEN                                         a HubSpot service key (read scopes only)
   SALESFORCE_INSTANCE_URL, SALESFORCE_ACCESS_TOKEN      a Salesforce org URL and access token
-Writes `out/crm/<crm>/warehouse.db` and the scorecard (`scorecard.md`, `.json`, `.html`). The out folder is
+Writes `out/crm/<crm>/warehouse.db` and the scorecard (`scorecard.md`, `.json`, `.html`), and a run-health record
+in `out/health/` (see `run_health`). The out folder is
 gitignored: it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
 findings, shown on the scorecard, not a failed run.
 """
@@ -20,6 +21,7 @@ from typing import Any
 
 from gtm_stack import core as guard
 from gtm_stack import crm
+from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import hubspot, salesforce
 from gtm_stack.data import warehouse
@@ -82,9 +84,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
     except crm.ImportFailed as err:
         say(f"crm-import: FAILED: {err}")
+        run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor, detail=str(err))
         return 1
     except Exception as err:
         say(f"crm-import: FAILED: unexpected {type(err).__name__} while reading {args.crm}")
+        run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,
+                          detail=f"unexpected {type(err).__name__}")  # fmt: skip
         return 1
     out.mkdir(parents=True, exist_ok=True)
     db = out / "warehouse.db"
@@ -102,7 +107,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
     (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
     calls = sum(c["calls"] for c in monitor.calls.values())
-    say(f"crm-import: {args.crm}: {calls} read calls, {sum(r['decision'] != 'allow' for r in audit.records)} refused")
+    refused = sum(r["decision"] != "allow" for r in audit.records)
+    run_health.record(args.out, f"crm-import-{args.crm}", ok=True, monitor=monitor, refused=refused,
+                      detail=f"{met} of {len(report.results)} data-quality checks meet target")  # fmt: skip
+    say(f"crm-import: {args.crm}: {calls} read calls, {refused} refused")
     for o in OBJECTS:
         say(f"  {o}: {imp.counts[o + ':loaded']} loaded of {imp.returned(o)} returned")
     for r in report.results:

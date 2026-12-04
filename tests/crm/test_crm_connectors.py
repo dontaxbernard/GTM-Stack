@@ -358,6 +358,10 @@ def test_import_cli_scores_a_hubspot_pull_and_its_card_passes_the_summary_gate(t
     assert "hubspot: 4 read calls, 0 refused" in text and "accounts: 3 loaded of 4 returned" in text
     assert "FAIL  referential:account_id->account_id: 1 of 2 rows point at a missing account_id" in text
     assert TOKEN not in text + card
+    health = json.loads((tmp_path / "health" / "crm-import-hubspot-latest.json").read_text())
+    assert health["ok"] is True and health["refused"] == 0 and health["detail"] == "4 of 8 data-quality checks meet target"
+    assert sum(c["calls"] for c in health["calls"].values()) == 4 and health["alerts"] == []
+    assert TOKEN not in (tmp_path / "health" / "runs.jsonl").read_text()
 
 
 def test_import_cli_reads_salesforce_settings_from_the_environment_and_a_rerun_starts_fresh(tmp_path: Path) -> None:
@@ -375,6 +379,8 @@ def test_import_cli_fails_with_a_clear_message_and_writes_nothing(tmp_path: Path
     assert crm_import.main(["--crm", "hubspot", "--out", str(tmp_path)], env={}, transport=hubspot_crm(),
                            say=said.append) == 1  # fmt: skip
     assert said == ["crm-import: FAILED: hubspot: no token given"] and not (tmp_path / "crm").exists()
+    health = json.loads((tmp_path / "health" / "crm-import-hubspot-latest.json").read_text())
+    assert health["ok"] is False and health["detail"] == "hubspot: no token given"  # a failed run is recorded too
 
 
 def test_a_clean_crm_passes_every_check() -> None:
@@ -411,3 +417,5 @@ def test_import_cli_never_prints_record_text_on_an_unexpected_error(tmp_path: Pa
     assert crm_import.main(["--crm", "hubspot", "--out", str(tmp_path)], env={"HUBSPOT_TOKEN": TOKEN},
                            say=said.append) == 1  # fmt: skip
     assert said == ["crm-import: FAILED: unexpected ValueError while reading hubspot"]
+    runs = (tmp_path / "health" / "runs.jsonl").read_text()
+    assert '"ok": false' in runs and "unexpected ValueError" in runs and "Birch" not in runs

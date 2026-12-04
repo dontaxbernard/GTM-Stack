@@ -33,6 +33,12 @@ def test_release_builds_the_tested_commit_without_running_it_and_writes_only_rel
     assert "secrets." not in TEXT and "pull_request" not in TEXT
 
 
+def test_release_notes_list_the_merged_pull_requests_since_the_previous_release() -> None:
+    run = "\n".join(s["run"] for s in DOC["jobs"]["release"]["steps"])
+    assert 'compare/$c...$SHA' in run and 'select(.status == "ahead")' in run  # the closest earlier release
+    assert "select(.parents | length > 1)" in run and "## What changed" in run and "--notes-file notes.md" in run
+
+
 def test_nothing_is_checked_out_or_run_from_the_commit() -> None:
     assert "uses:" not in TEXT and "checkout" not in TEXT.replace("checked out", "")
 

@@ -6,7 +6,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import integrations
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import integrations data
 
 setup:
 	python3 -m venv .venv
@@ -70,3 +70,8 @@ crm-import:
 # Keys stay in the environment; see src/gtm_stack/cli/connect.py. Example: make integrations ARGS=list
 integrations:
 	$(PY) -m gtm_stack.cli.connect $(ARGS)
+
+# Back up, restore, erase one person, offboard a business with a deletion receipt. See src/gtm_stack/cli/data_ops.py.
+# Example: make data ARGS=backup
+data:
+	$(PY) -m gtm_stack.cli.data_ops $(ARGS)
