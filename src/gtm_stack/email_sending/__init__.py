@@ -322,6 +322,9 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
         return f"sending is paused: {paused['reason']}"
     if mode(c) == "live" and c.provider.name in LISTS and not _fresh(conn, c):
         return "the bounce lists are not read in the last 24 hours: run email-sync first"
+    if mode(c) == "live" and c.provider.name not in LISTS and not _fresh(conn, c, OPT_OUTS_CHECKED):
+        return ("the opt-out mailbox is not checked in the last 24 hours: record each opt-out (email-event "
+                "unsubscribe), then run opt-outs-checked")
     day = datetime.now(UTC).strftime("%Y-%m-%d")
     used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
                         "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
@@ -341,10 +344,16 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
 LISTS = ("sendgrid", "mailgun")  # providers that keep bounce, complaint and opt-out lists GTM Stack can read
 
 
-def _fresh(conn: sqlite3.Connection, c: ig.Connection) -> bool:
+# Gmail and Outlook opt-outs land in the business's own opt-out mailbox, which GTM Stack doesn't read. A person
+# records them, then marks the mailbox checked; a live sender needs that within 24 hours, inside Gmail's and Yahoo's
+# two-day rule for honoring an opt-out.
+OPT_OUTS_CHECKED = "opt-outs checked"
+
+
+def _fresh(conn: sqlite3.Connection, c: ig.Connection, event: str = "email synced") -> bool:
     since = (datetime.now(UTC) - LISTS_FRESH).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return conn.execute("SELECT 1 FROM integration_events WHERE tenant = ? AND provider = ? AND event = "
-                        "'email synced' AND at >= ?", (c.tenant, c.provider.name, since)).fetchone() is not None
+    return conn.execute("SELECT 1 FROM integration_events WHERE tenant = ? AND provider = ? AND event = ? AND at >= ?",
+                        (c.tenant, c.provider.name, event, since)).fetchone() is not None  # fmt: skip
 
 
 # A message id is spent once it may have reached the provider. A preview, a "no" from the approver, or a call the

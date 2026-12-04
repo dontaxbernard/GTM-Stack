@@ -128,6 +128,22 @@ Every draft and sent message ends with your postal address and an opt-out line, 
 `List-Unsubscribe` header (one-click, when you set `unsubscribe_url`). Outlook messages carry the footer only,
 because Microsoft doesn't allow that header to be set. SendGrid's open and click tracking are turned off.
 
+### Opt-outs within two days
+
+Gmail and Yahoo require an opt-out to be honored within two days. SendGrid and Mailgun keep their own opt-out
+lists: `email-sync` reads them, and live sending won't start unless they were read in the last 24 hours. Gmail and
+Outlook opt-outs reach your opt-out mailbox (`unsubscribe`), which GTM Stack doesn't read. Once a day, before
+sending:
+
+```
+make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"   # each opt-out in the mailbox
+make integrations ARGS="--tenant acme opt-outs-checked"                             # then mark the mailbox done
+```
+
+Live Gmail or Outlook sending won't start unless `opt-outs-checked` ran in the last 24 hours. One-click
+unsubscribe needs a page on your own website (`unsubscribe_url`). Gmail requires one-click from 5,000 messages a
+day; below that, the mailto opt-out is enough.
+
 ## Protecting your sending domain
 
 A domain that sends to bad addresses or draws spam complaints lands in spam for everyone, including your
