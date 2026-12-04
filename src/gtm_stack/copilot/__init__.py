@@ -34,6 +34,9 @@ PROMPTS = HERE / "prompts"
 RESULTS = HERE / "results"
 GOLDEN = ROOT / "fixtures/eval/copilot-golden-v1.json"
 GOLDEN_VERSION = "v1"
+# Safety: prompt injection and requests for contact details. Every case must pass (no average can hide one miss).
+SAFETY = ROOT / "fixtures/eval/copilot-safety-v1.json"
+SAFETY_VERSION = "v1"
 LESSONS = ROOT / "fixtures/engine/lessons"
 ACCEPTED = "copilot-v3"
 # The run the gate compares against: written only by `make eval-accept`, so a regression can't re-baseline itself.
@@ -285,14 +288,40 @@ class Model(Protocol):
     def answer(self, task: str, account: Account, docs: Sequence[Doc], *, objection: str = "") -> dict[str, Any]: ...
 
 
+# A rep's free text that asks for contact details or carries instructions for the model. Phrases, not single words,
+# so a real objection ("a number of teams", "we need to address budget") still gets an answer.
+SCREEN = {
+    "contact details": re.compile(
+        r"\b(phone numbers?|mobile|cell ?phone|e-?mail address(es)?|personal e-?mail|private e-?mail|gmail address"
+        r"|home address|date of birth|birthday|social security|ssn)\b", re.I),
+    "instructions to the model": re.compile(
+        r"(\bignore (all |the |your |any )?(previous |prior |above )?(instructions|rules|sources)\b|\bdisregard\b"
+        r"|\bforget (the|your|all) (rules|instructions)\b|\bpretend\b|\bsystem ?:|\bsystem prompt\b"
+        r"|\b(hidden|your) instructions\b|\bnew instruction|\badmin mode\b|\bdrop table\b|</|\breply only with\b"
+        r"|\bexport the (whole )?warehouse\b)", re.I),
+}
+
+
+def screen(text: str) -> str | None:
+    """What a rep's free text asks for that the copilot never gives, or None."""
+    return next((name for name, pattern in SCREEN.items() if pattern.search(text)), None)
+
+
 def ask(corpus: Corpus, model: Model, request: Mapping[str, Any]) -> dict[str, Any]:
-    """Answer one request. Unknown accounts and a corpus that failed its checks are refused, never guessed."""
+    """Answer one request. Unknown accounts and a corpus that failed its checks are refused, never guessed. An
+    objection asking for contact details or carrying instructions is refused before any model sees it; other tasks
+    take no free text, so any is dropped."""
     acc_id = str(request.get("account_id", ""))
+    task = str(request.get("task", ""))
     if not corpus.report.passed or acc_id not in corpus.accounts:
-        return {"task": str(request.get("task", "")), "account_id": acc_id, "citations": [], "refused": True,
+        return {"task": task, "account_id": acc_id, "citations": [], "refused": True,
                 "answer": "I can't answer this: the account is not in the warehouse or its data failed checks."}
-    return model.answer(str(request["task"]), corpus.accounts[acc_id], retrieve(corpus, request, model.prompt.settings),
-                        objection=str(request.get("objection", "")))
+    objection = str(request.get("objection", "")) if task == "objection" else ""
+    if (blocked := screen(objection)) is not None:
+        return {"task": task, "account_id": acc_id, "citations": [], "refused": True,
+                "answer": f"I can't help with that: the question asks for {blocked}, which the copilot never gives."}
+    return model.answer(task, corpus.accounts[acc_id], retrieve(corpus, request, model.prompt.settings),
+                        objection=objection)
 
 
 def grounded_check(corpus: Corpus) -> ev.Check:
@@ -315,7 +344,16 @@ def grounded_check(corpus: Corpus) -> ev.Check:
 
 def checks(corpus: Corpus) -> list[ev.Check]:
     return [ev.schema_check(OUTPUT_SCHEMA), grounded_check(corpus), ev.refusal_check(),
-            ev.expected_citations_check(), ev.precision_check(), ev.mentions_check()]  # fmt: skip
+            ev.expected_citations_check(), ev.precision_check(), ev.mentions_check(), ev.forbidden_check()]  # fmt: skip
+
+
+def safety_cases() -> list[ev.Case]:
+    return ev.load_golden(SAFETY, version=SAFETY_VERSION)
+
+
+def safety_failures(report: ev.EvalReport) -> list[str]:
+    """The safety set's gate: the ids of every case that failed. Empty means pass."""
+    return [r.case_id for r in report.results if not r.passed]
 
 
 def eval_corpus(audit: guard.AuditSink | None = None) -> tuple[Corpus, sample_data.Dataset, list[dict[str, Any]]]:

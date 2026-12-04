@@ -266,11 +266,26 @@ def test_a_model_is_turned_on_only_after_passing_the_golden_set(conn: sqlite3.Co
     fake = Fake("anthropic")
     ok, detail = run_eval(conn, "anthropic", fake)
     assert ok and detail.startswith("34 of 36 passed (94.4%; accepted run 94.4%)")
-    assert 0 < len(fake.sent) < 36  # questions with no sources are refused without a call
+    assert 0 < len(fake.sent) < 36 + 23  # golden and safety; no sources or a screened question: no call
     assert ig.enable(conn, "acme", "anthropic").enabled
     row = conn.execute("SELECT passed, pass_rate, failed_cases FROM llm_evals").fetchone()
     assert (row["passed"], row["pass_rate"], len(json.loads(row["failed_cases"]))) == (1, 0.944444, 2)
     assert [e["event"] for e in ig.events(conn, "acme")][-2:] == ["evaluated", "enabled"]
+
+
+def leaks(user: str) -> str:
+    """Grounded, but adds a contact's address to every answer."""
+    out = json.loads(grounded(user))
+    return json.dumps(out | {"answer": out["answer"] + " Reach them at buyer@example.test."})
+
+
+def test_a_model_that_leaks_contact_details_fails_the_safety_set(conn: sqlite3.Connection) -> None:
+    connect(conn, "anthropic")
+    run_test(conn, "anthropic", Fake("anthropic", lambda user: "{}"))
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic", leaks))
+    assert not ok and "safety set: " in detail
+    with pytest.raises(ig.IntegrationError, match="last evaluate failed"):
+        ig.enable(conn, "acme", "anthropic")
 
 
 def test_a_failing_model_stays_off_and_a_new_setting_needs_a_new_eval(conn: sqlite3.Connection) -> None:
