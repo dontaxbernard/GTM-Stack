@@ -1,0 +1,326 @@
+{
+ "version": "v2",
+ "note": "Written independently of the classifier from general knowledge of B2B SaaS inbound traffic and never used for tuning.",
+ "messages": [
+  {
+   "message": "Interested in becoming a reseller partner in the APAC region. Who handles your channel program?",
+   "topic": "general"
+  },
+  {
+   "message": "Can we get a demo next week? We're a 40-person sales team currently living in spreadsheets.",
+   "topic": "demo"
+  },
+  {
+   "message": "I can't log in, it keeps saying my password is invalid even after I reset it twice.",
+   "topic": "support"
+  },
+  {
+   "message": "Is there a month-to-month option or only annual contracts?",
+   "topic": "pricing"
+  },
+  {
+   "message": "are you hiring interns for summer",
+   "topic": "general"
+  },
+  {
+   "message": "We're on the Pro plan and the round-robin rules aren't respecting reps' out-of-office status. Is that a known bug?",
+   "topic": "support"
+  },
+  {
+   "message": "Do you offer nonprofit or startup discounts?",
+   "topic": "pricing"
+  },
+  {
+   "message": "is the free tier actually free forever or does it expire? and what does the next tier up run",
+   "topic": "pricing"
+  },
+  {
+   "message": "Does your platform support EU data residency? We'd need to verify that in a trial workspace before we could seriously consider it.",
+   "topic": "demo"
+  },
+  {
+   "message": "Please cancel our subscription effective at the end of this billing period.",
+   "topic": "support"
+  },
+  {
+   "message": "Do you support Dynamics 365? If so I'd like to set up time with someone to go through our use case.",
+   "topic": "demo"
+  },
+  {
+   "message": "Re: Ticket #58213 - still happening. Duplicate records get created every time the webhook fires.",
+   "topic": "support"
+  },
+  {
+   "message": "We need a W-9 and your MSA before a purchase order can be raised for the 30 seat package.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Hi! We're an SEO agency that helps SaaS companies rank for high-intent keywords. Would you be open to a quick chat about growing your organic traffic?",
+   "topic": "general"
+  },
+  {
+   "message": "CONGRATULATIONS your domain is eligible for a premium business listing!!! click here to claim before it expires",
+   "topic": "general"
+  },
+  {
+   "message": "We're a current customer and want to add 10 more seats. How much would that be prorated for the rest of our term?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Exploring alternatives to our sales engagement platform, contract renews in March. Would like a side-by-side of what you do differently.",
+   "topic": "demo"
+  },
+  {
+   "message": "We build apps for CRM marketplaces and think a joint integration could benefit both our customer bases. Open to a partnership conversation?",
+   "topic": "general"
+  },
+  {
+   "message": "Saw your webinar on intent data. Could I get 20 minutes with someone to see if it fits our ABM motion?",
+   "topic": "demo"
+  },
+  {
+   "message": "is it possible to get sandbox access to test the API before we sign anything",
+   "topic": "demo"
+  },
+  {
+   "message": "Can you send a formal quote to our procurement team? Needs to include payment terms of net 60.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Hey, a friend recommended you guys. Mind showing me around the product? I run a small team of 6 reps.",
+   "topic": "demo"
+  },
+  {
+   "message": "Hola, somos una agencia de marketing en Monterrey y nos interesa ver una demostración de la plataforma para nuestro equipo comercial. ¿Tienen disponibilidad la próxima semana?",
+   "topic": "demo"
+  },
+  {
+   "message": "Our budget for this is around 15k/year. What can we get for that?",
+   "topic": "pricing"
+  },
+  {
+   "message": "the chrome extension stopped showing up in gmail after the latest update",
+   "topic": "support"
+  },
+  {
+   "message": "would love to see how this works for outbound sequencing before our Q1 planning",
+   "topic": "demo"
+  },
+  {
+   "message": "Our trial ends friday and I can't figure out how to export my contacts. Also which plan would we need for 8 people and what would that cost?",
+   "topic": "pricing"
+  },
+  {
+   "message": "We were charged twice this month on our card. Please refund the duplicate charge.",
+   "topic": "support"
+  },
+  {
+   "message": "Is there a recorded overview or something I can watch? Not ready for a sales call yet, just want to see the UI.",
+   "topic": "demo"
+  },
+  {
+   "message": "We're on the starter plan today but the enterprise tier seems to have the territory management features we need. Could someone show us that module?",
+   "topic": "demo"
+  },
+  {
+   "message": "Getting a 500 error every time I try to export a list to CSV.",
+   "topic": "support"
+  },
+  {
+   "message": "Could you show us the product first, and if it's a fit send over numbers for roughly 50 seats?",
+   "topic": "demo"
+  },
+  {
+   "message": "test",
+   "topic": "general"
+  },
+  {
+   "message": "Need extra engineering capacity? We provide dedicated offshore developers, 200+ engineers, competitive rates. Can I send a deck?",
+   "topic": "general"
+  },
+  {
+   "message": "hello",
+   "topic": "general"
+  },
+  {
+   "message": "Contacts haven't synced from Salesforce since yesterday morning. Is there an outage?",
+   "topic": "support"
+  },
+  {
+   "message": "Saw your booth at the conference last month, great swag. Just wanted to say hi!",
+   "topic": "general"
+  },
+  {
+   "message": "stop emailing me",
+   "topic": "general"
+  },
+  {
+   "message": "Dashboard is just spinning forever. Tried 2 browsers and cleared cache.",
+   "topic": "support"
+  },
+  {
+   "message": "do you charge per user or per contact record? trying to figure out if this blows up as our database grows",
+   "topic": "pricing"
+  },
+  {
+   "message": "Do you sponsor student hackathons? We're organizing one for 200 students in March.",
+   "topic": "general"
+  },
+  {
+   "message": "How much for 25 users on annual billing?",
+   "topic": "pricing"
+  },
+  {
+   "message": "our hubspot sync has been flaky for weeks tbh, but leadership is still considering expanding to your full platform. can we get a session with a solutions engineer to see the whole suite before we decide?",
+   "topic": "demo"
+  },
+  {
+   "message": "We run a fund focused on vertical SaaS and would love to connect with your founders.",
+   "topic": "general"
+  },
+  {
+   "message": "where can i find last year's invoices for our accountant",
+   "topic": "support"
+  },
+  {
+   "message": "We're exploring options for our RevOps stack and would love to learn more about what you offer.",
+   "topic": "demo"
+  },
+  {
+   "message": "I'm a journalist writing about AI in sales tools. Could someone from your team comment for a piece running next week?",
+   "topic": "general"
+  },
+  {
+   "message": "Your API is returning 429s even though we're well under the documented rate limit. Integration ID ends in 4471.",
+   "topic": "support"
+  },
+  {
+   "message": "pricing?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Lead scores all reset to zero overnight??? nobody touched the model",
+   "topic": "support"
+  },
+  {
+   "message": "We need a full export of our data before we close the account, what's the process?",
+   "topic": "support"
+  },
+  {
+   "message": "Can you remove 2FA from my account, I lost my phone",
+   "topic": "support"
+  },
+  {
+   "message": "Had a call with your rep last week and the team loved it. What would the numbers look like if we committed to 2 years?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Bei uns funktioniert die Anmeldung über SSO seit heute Morgen nicht mehr. Fehlermeldung: SAML response invalid. Bitte dringend prüfen.",
+   "topic": "support"
+  },
+  {
+   "message": "Can we pay by invoice/bank transfer instead of credit card? Looking to buy for the whole marketing dept.",
+   "topic": "pricing"
+  },
+  {
+   "message": "---------- Forwarded message ----------\nSubject: lead scoring tools\n\ncan you get one of these vendors on a call w/ us next week?\n\n-- passing this along from my manager. We'd like to see your lead scoring in action with our own data if possible.",
+   "topic": "demo"
+  },
+  {
+   "message": "Invitation: speak on our RevOps Summit panel in Austin this spring. Travel covered.",
+   "topic": "general"
+  },
+  {
+   "message": "Hi, I'm putting together a business case for my CFO. Could you share list rates and any multi-year incentives?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Emails sent from sequences are landing in spam since we connected our new sending domain. Help?",
+   "topic": "support"
+  },
+  {
+   "message": "Hi, is there a free trial? Want to kick the tires with my SDRs before committing to anything.",
+   "topic": "demo"
+  },
+  {
+   "message": "I'm a grad student researching how B2B companies qualify leads. Would anyone on your team be willing to do a 15 min interview?",
+   "topic": "general"
+  },
+  {
+   "message": "Bonjour, quelle est la tarification pour une équipe de 15 commerciaux ? Est-ce que la facturation en euros est possible ?",
+   "topic": "pricing"
+  },
+  {
+   "message": "We currently use another tool for lead routing and it's a mess. How do you compare? Happy to jump on a call.",
+   "topic": "demo"
+  },
+  {
+   "message": "What's the difference between the Growth and Scale plans? Mostly need to know which one includes API access and what each runs per seat.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Before we can move forward our infosec team needs to review your SOC 2 report and have you fill out our vendor security questionnaire. Who should we coordinate with?",
+   "topic": "demo"
+  },
+  {
+   "message": "Hi, our November invoice shows 45 seats but we only have 38 active users. Can you correct it?",
+   "topic": "support"
+  },
+  {
+   "message": "How do I set up a custom field mapping for lead source? The docs page seems outdated.",
+   "topic": "support"
+  },
+  {
+   "message": "Looking to replace our current enrichment provider. Can you walk me through your data coverage for EMEA mid-market accounts?",
+   "topic": "demo"
+  },
+  {
+   "message": "Our VP of Sales asked me to set up a 30 min walkthrough with someone on your team. Any time Thursday afternoon works.",
+   "topic": "demo"
+  },
+  {
+   "message": "What would it cost us to roll this out to roughly 120 reps? Need a ballpark for budget planning next FY.",
+   "topic": "pricing"
+  },
+  {
+   "message": "I'd like to apply for the Account Executive role posted on your careers page. My resume is attached.",
+   "topic": "general"
+  },
+  {
+   "message": "demo pls",
+   "topic": "demo"
+  },
+  {
+   "message": "how do i add a new user to our workspace",
+   "topic": "support"
+  },
+  {
+   "message": "Hi team, I lead growth at Brightwell Logistics. We're hitting the limits of our current CRM workflows and want to understand whether your platform could plug in. Who's the right person to talk to?",
+   "topic": "demo"
+  },
+  {
+   "message": "Please remove me from your mailing list.",
+   "topic": "general"
+  },
+  {
+   "message": "We'd like to run a 2-week POC with a subset of our AEs. What does that usually look like on your end?",
+   "topic": "demo"
+  },
+  {
+   "message": "Can someone show me how the Salesforce integration actually handles custom objects? We're evaluating 3 vendors this quarter.",
+   "topic": "demo"
+  },
+  {
+   "message": "Our admin left the company and we need to transfer account ownership to me. How do we do that?",
+   "topic": "support"
+  },
+  {
+   "message": "Need to see how your tool handles round robin assignment across 3 regions with different working hours. Got time this week?",
+   "topic": "demo"
+  },
+  {
+   "message": "Do you have a pricing page somewhere? Couldn't find it on the site.",
+   "topic": "pricing"
+  }
+ ]
+}
