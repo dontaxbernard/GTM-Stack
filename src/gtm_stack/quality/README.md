@@ -15,6 +15,11 @@ The projected row is worked out from the merge plan; no merge has been written. 
 purpose: the sample plants 60 accounts with no owner and 80 duplicates, and 26 of
 those duplicates need a person to decide. On clean sample data both meet their targets.
 
+On a held-out answer key written independently of the detector (`fixtures/quality/dedupe-heldout-v1.json`:
+110 accounts, 34 duplicates, 12 lookalike traps), it finds 31 of 34 (91%) with 0 false merges. One trap, two
+companies with one name, is flagged for review. The 3 it misses are one company on a second domain whose name also
+differs there (a variant such as "Food Co", or a "GmbH" kept by design).
+
 ## The problem
 
 Sales, CS and finance can only use the CRM if they trust it. Two things break that trust: accounts with
@@ -31,6 +36,7 @@ sample data (planted problems + answer key)
   -> audit: completeness, duplicate rates, 6 more checks -> scorecard (HTML, JSON, Markdown)
             and a check that it found exactly the planted problems, and nothing in clean data
   -> dedupe: group by base domain -> safe merges (same name, ignoring case, punctuation and a missing legal form) and needs-review (different name or legal form)
+           then by name across domains and for records with no domain -> needs-review only
            -> each safe merge sent to the CRM through core (refused without a person's yes)
            -> out/merge_plan.json (applied: false)
 ```

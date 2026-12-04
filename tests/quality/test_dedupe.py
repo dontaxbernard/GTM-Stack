@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -26,6 +27,23 @@ def test_finds_exactly_the_planted_duplicates() -> None:
     assert {m.action for m in result.matches if m.kind == "subsidiary"} == {"needs_review"}
     assert {m.action for m in result.matches if m.kind != "subsidiary"} == {"safe"}
     assert (result.already_merged, result.unusable) == (0, 0)
+
+
+def test_a_name_match_across_domains_or_without_one_is_for_review() -> None:
+    rows = [
+        acc("acc-1", "alder.com", sources={"crm": 1, "billing": 2}), acc("acc-2", "alder.de", "Alder Labs GmbH"),
+        acc("acc-3", "alder.io", "Alder Labs Inc"), acc("acc-4", "", "alder labs"), acc("acc-5", None, "Rowan"),
+        acc("acc-6", "", "Rowan"), acc("acc-7", "", "Alder Labs", sources="not json"), acc("acc-8", "", "  "),
+        acc("acc-9", "rowan.test", "Rowan Ltd"), acc("acc-10", "", "Rowan Inc"), acc("acc-11", "", "Yew"),
+        acc("acc-12", "", "Yew"),
+    ]  # fmt: skip
+    got = {(m.duplicate_id, m.survivor_id, m.kind, m.action) for m in dedupe.find_duplicates(rows).matches}
+    assert got == {
+        ("acc-3", "acc-1", "cross_domain", "needs_review"),  # GmbH (acc-2) is a separate legal form: not matched
+        ("acc-4", "acc-1", "no_domain", "needs_review"),
+        ("acc-5", "acc-9", "no_domain", "needs_review"), ("acc-6", "acc-9", "no_domain", "needs_review"),
+    }  # Rowan Inc and Rowan Ltd are two forms; two records with no domain (Yew) have nothing to anchor to
+    assert set(dedupe.KINDS) >= {m[2] for m in got}
 
 
 def test_clean_data_has_no_duplicates() -> None:
@@ -63,7 +81,8 @@ def test_a_shared_domain_with_another_name_needs_review() -> None:
 def test_merged_and_unusable_rows_are_counted_not_matched() -> None:
     rows = [
         acc("acc-a", "alder.test"), acc("acc-m", "alder.test", merged="acc-a"),
-        acc("acc-1", ""), acc("acc-2", None), acc("acc-3", 42), acc("acc-4", "localhost"),
+        acc("acc-1", "", "Birch"), acc("acc-2", None, "Cedar"), acc("acc-3", 42, "Elm"),
+        acc("acc-4", "localhost", "Fir"),
         acc("acc-5", "alder.test", sources="not json"), acc("acc-6", "alder.test", sources="[1, 2]"),
         acc("acc-7", "alder.test"),
     ]  # fmt: skip
@@ -183,7 +202,7 @@ def test_tenants_of_a_hosting_platform_are_separate_companies() -> None:
     assert dedupe.base_domain("shop.acme.com.pl") == "acme.com.pl" and dedupe.base_domain("x.foo.co.ke") == "foo.co.ke"
     assert dedupe.base_domain("acme.pl") == "acme.pl" and dedupe.base_domain("my.co") == "my.co"
     rows = [acc("acc-a", "blue.myshopify.com"), acc("acc-b", "red.myshopify.com", name="Red Kettle"),
-            acc("acc-c", "alpha.github.io"), acc("acc-d", "beta.github.io", name="Beta Labs")]  # fmt: skip
+            acc("acc-c", "alpha.github.io", name="Alpha"), acc("acc-d", "beta.github.io", name="Beta Labs")]  # fmt: skip
     assert not dedupe.find_duplicates(rows).matches
 
 
@@ -204,3 +223,28 @@ def test_a_name_that_may_be_another_company_still_needs_review(a: str, b: str) -
     rows = [acc("acc-a", "alder.test", name=a, sources={"crm": 1, "billing": 2}), acc("acc-b", "alder.test", name=b)]
     (m,) = dedupe.find_duplicates(rows).matches
     assert (m.kind, m.action) == ("subsidiary", "needs_review")
+
+
+def test_held_out_key_finds_85_percent_and_merges_no_strangers() -> None:
+    """Written independently of the detector and never tuned on: the honest score. Found = a duplicate linked to
+    its company; a false merge = a safe match between two companies. Review flags on strangers are counted too."""
+    key = json.loads((Path(__file__).parents[2] / "fixtures/quality/dedupe-heldout-v1.json").read_text("utf-8"))
+    company = {i: n for n, ids in enumerate(key["same_company"]) for i in ids}
+    root: dict[str, str] = {}
+
+    def top(x: str) -> str:
+        while root.setdefault(x, x) != x:
+            x = root[x]
+        return x
+
+    found = false_merges = false_flags = 0
+    for m in dedupe.find_duplicates(key["accounts"]).matches:
+        if m.duplicate_id in company and company[m.duplicate_id] == company.get(m.survivor_id):
+            a, b = top(m.duplicate_id), top(m.survivor_id)
+            found, root[a] = found + (a != b), b
+        elif m.action == "safe":
+            false_merges += 1
+        else:
+            false_flags += 1
+    planted = sum(len(ids) - 1 for ids in key["same_company"])
+    assert (planted, found, false_merges, false_flags) == (34, 31, 0, 1)  # 91%; the bar is 85% and 0 false merges
