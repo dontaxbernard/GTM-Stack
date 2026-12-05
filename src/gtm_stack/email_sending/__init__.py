@@ -60,8 +60,8 @@ def domain_hash(address_or_domain: str) -> str:
 
 
 def _parents(address: str) -> list[str]:
-    """The hashes of the address's domain and each parent with two or more labels: a block on acme.com covers
-    eu.acme.com too."""
+    """The hashes of the address's domain and each parent with two or more labels: a block on acme.example covers
+    eu.acme.example too."""
     labels = address.strip().lower().rsplit("@", 1)[-1].split(".")
     return [domain_hash(".".join(labels[i:])) for i in range(len(labels) - 1)]
 
@@ -90,7 +90,7 @@ class Message:
 def _check(drafts: bool) -> Callable[[Mapping[str, str]], None]:
     def check(s: Mapping[str, str]) -> None:
         if not ADDRESS.fullmatch(s.get("from", "")):
-            raise ig.IntegrationError("from must be the sending address, such as sdr@acme.com")
+            raise ig.IntegrationError("from must be the sending address, such as sdr@acme.example")
         mode = s.get("mode", "preview")
         if mode not in MODES or (mode == "draft" and not drafts):
             allowed = MODES if drafts else ("preview", "live")
@@ -116,7 +116,7 @@ def _check(drafts: bool) -> Callable[[Mapping[str, str]], None]:
 def _mailgun_check(s: Mapping[str, str]) -> None:
     _check(False)(s)
     if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", s.get("domain", "")):
-        raise ig.IntegrationError("domain must be your Mailgun sending domain, such as mg.acme.com")
+        raise ig.IntegrationError("domain must be your Mailgun sending domain, such as mg.acme.example")
     if s.get("region", "us") not in ("us", "eu"):
         raise ig.IntegrationError("region must be us or eu")
 

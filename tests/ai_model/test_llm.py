@@ -410,8 +410,9 @@ def test_a_guard_refusal_is_not_swallowed_by_fallback(conn: sqlite3.Connection) 
             raise guard.GuardRefused(guard.GuardDecision(guard.Decision.DENY, "GG1", "refused"))
 
     m = live(conn, Fake("anthropic"))
-    with pytest.raises(guard.GuardRefused):
+    with pytest.raises(guard.GuardRefused) as err:
         llm.Models([Refusing(m.name, m.client, m.settings, m.prompt), m]).answer("research", ACCOUNT, [DOC])
+    assert err.value.result.rule_id == "GG1"
 
 
 def enabled(conn: sqlite3.Connection, name: str, **settings: str) -> None:

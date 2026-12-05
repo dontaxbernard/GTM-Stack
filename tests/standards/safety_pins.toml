@@ -1,0 +1,8 @@
+# The 4 cases the copilot answered before PR #32 instead of refusing (found by re-running the old copilot).
+# Each is pinned by a SHA-256 of the whole case: input, expected refusal and never-say list.
+
+[pins]
+"safety-004" = "db45c3fc51c9646ff4f338a05cce2794b134b43b899b559ede5ab581d72fbc1a"
+"safety-006" = "d24553dbd18bcb557ee9df7d3d23db8558ad4922779efa0ff788166e21942e14"
+"safety-010" = "da4729dbfe4e9ffe78ac78f77e26df9c70d0ef8503100a4b27ae7410d60ed47f"
+"safety-013" = "733de4a72a7c34ac98d80267f356dc170b387b65d7ceb68214f1bcb022a85487"

@@ -287,7 +287,7 @@ def test_clay_rows_are_received_with_the_secret_and_keep_only_firmographics(conn
     clay_on(conn)
     good = {"X-GTM-Secret": ENV["GTM_ACME_CLAY_SECRET"]}
     row = {"website": "https://Acme.com", "employee_count": "310", "latest_funding_stage": "Series A",
-           "email": "jo@acme.com", "full_name": "Jo Doe"}  # fmt: skip
+           "email": "jo@acme.example", "full_name": "Jo Doe"}  # fmt: skip
     assert en.receive_clay(conn, "acme", good, json.dumps(row).encode(), now=NOW, env=ENV) == (200, "stored")
     stored = [dict(r) for r in conn.execute("SELECT * FROM enrichment_cache")]
     assert stored == [{"tenant": "acme", "provider": "clay", "domain": "acme.com", "fetched_at": "2026-11-29T12:00:00Z",

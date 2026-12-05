@@ -14,15 +14,12 @@ Every lowercase alphanumeric run in a path or file is checked, including names e
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
-import pytest
-
-from gtm_stack.core.vendor_gate import load_banned, status
+from gtm_stack.core.vendor_gate import hits, load_banned
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -43,13 +40,7 @@ def tracked_files() -> list[Path]:
 
 def banned_hits(text: str) -> Iterator[str]:
     """Positions-free report: yields the matching run (truncated) for each banned name found in `text`."""
-    lengths = sorted(set(BANNED.values()))
-    for run in RUN.findall(text.lower()):
-        for n in lengths:
-            for i in range(len(run) - n + 1):
-                if BANNED.get(hashlib.sha256(run[i : i + n].encode()).hexdigest()) == n:
-                    yield run[:40]
-                    break
+    yield from hits(text, BANNED)
 
 
 def test_gate_detects_a_banned_name() -> None:
@@ -64,24 +55,4 @@ def test_gate_detects_a_banned_name() -> None:
         del BANNED[hashlib.sha256(fake.encode()).hexdigest()]
 
 
-def test_no_tracked_path_or_file_names_a_banned_vendor() -> None:
-    if not BANNED:
-        if os.environ.get("CI"):
-            pytest.fail("the vendor-name gate has no digests: set the GTM_BANNED_DIGESTS secret for CI")
-        pytest.skip("no banned digests configured locally (GTM_BANNED_DIGESTS or ~/.config/gtm/banned-digests)")
-    if status(BANNED) == "placeholder":
-        # Shown as a skip, never a pass: a placeholder digest matches nothing real.
-        pytest.skip("vendor-name gate not yet configured: placeholder digest only, so this checks nothing real")
-    offenders: list[str] = []
-    for path in tracked_files():
-        rel = path.relative_to(REPO).as_posix()
-        if any(banned_hits(rel)):
-            offenders.append(f"path: {rel}")
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            text = path.read_bytes().decode("latin-1")
-        if any(banned_hits(text)):
-            offenders.append(f"content: {rel}")
-    assert offenders == [], "vendor-neutral repo: remove the vendor name from " + ", ".join(offenders)
+# The full scan of every tracked path and file lives in tests/standards/test_c7_vendor.py (criterion 7).

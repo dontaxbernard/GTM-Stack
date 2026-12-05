@@ -106,7 +106,7 @@ Outputs: `out/inbound_plan.json` (counts, latency, fallbacks, monitor report, le
   (`fixtures/inbound/topics-heldout.json`, 87%) and 63 of 80 (`topics-heldout-v2.json`, written independently,
   79%). Sales intent wins over support, so no held-out sales request goes to support. The score weights and the
   6 s budget are hand-picked.
-- An address matches its account by exact domain, then by base domain (`jo@eu.acme.com`), unless two live
+- An address matches its account by exact domain, then by base domain (`jo@eu.acme.example`), unless two live
   accounts share that base domain.
 - The packet holds a topic, not the buyer's words, since message text is never stored; the rep reads the
   message in the form or email tool, which also keeps the address.

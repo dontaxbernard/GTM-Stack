@@ -16,6 +16,10 @@ jobs:
   test:
     name: test (py${{ matrix.python }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read  # the label events, for the fork waiver
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +45,14 @@ jobs:
         run: |
           python -m pip install --require-hashes --no-deps -r requirements.txt
           python -m pip install --no-deps ./.engine
+      # Forks can't read the vendor digest; a writer's fixes-vendor-digest label waives it for a fork PR only.
+      - name: Vendor-gate waiver for a labelled fork pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PYTHONPATH: src
+        run: python scripts/pr_checks.py waiver >> "$GITHUB_ENV"
       - name: Lint and type-check
         run: make lint PY=python
       - name: Tests with 100% coverage
@@ -69,3 +81,32 @@ jobs:
           fi
       - name: Demo runs cold and gives the expected answers
         run: make demo PY=python
+
+  # Plants one real violation per criterion into fresh, git-ignored files in a copy of the repo, checks each one
+  # landed, and passes only if the standards suite then fails on all 8 criteria. A green suite here is a broken check.
+  canary:
+    name: standards canary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the engine at the pinned commit (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dontaxbernard/gtm-platform
+          ref: 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
+          path: .engine
+          persist-credentials: false
+          token: ${{ secrets.ENGINE_READ_TOKEN || github.token }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install pinned dependencies (hash-checked) and the engine
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements.txt
+          python -m pip install --no-deps ./.engine
+      - name: Plant a violation per criterion; the standards suite must fail on all 8
+        run: python scripts/plant_canary.py

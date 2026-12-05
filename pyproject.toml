@@ -11,6 +11,8 @@ classifiers = ["License :: Other/Proprietary License", "Private :: Do Not Upload
 testpaths = ["tests"]
 pythonpath = ["src", "scripts", "tests"]
 addopts = "-q --strict-markers"
+xfail_strict = true
+markers = ["planted(criterion): a planted-violation test for a standard (tests/standards/planted.toml)"]
 
 [tool.coverage.run]
 source = ["src", "scripts"]
@@ -36,7 +38,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-mypy_path = "src:scripts"
+mypy_path = "src:scripts:tests/standards"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]

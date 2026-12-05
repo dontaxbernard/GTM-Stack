@@ -33,3 +33,6 @@ out/
 .vscode/
 .hypothesis/
 .engine/
+
+# Standards canary plants (scripts/plant_canary.py): never committed
+*canary_c[1-8]*

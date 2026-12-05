@@ -495,7 +495,7 @@ def process(
     # first with an insert once a live webhook handler runs more than one worker.
     tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities", "inbound_leads")}
     accounts = {a["account_id"]: a for a in tables["accounts"]}
-    # An address matches its account by exact domain first, then by base domain (jo@eu.acme.com -> acme.com), both
+    # An address matches its account by exact domain first, then by base domain (jo@eu.acme.example -> acme.com), both
     # lower-cased. Exact duplicates are `dedupe`'s job: the oldest id wins, and a merged account points one hop on.
     # A base domain shared by two live accounts may be two companies (data quality sends that pair to review), so it
     # matches nothing here.

@@ -10,6 +10,8 @@ on:
   schedule:
     - cron: "17 14 * * *"  # 06:17 Pacific in winter, 07:17 in summer
   workflow_dispatch:
+  # Every pull request runs this same file (standards.yml), so a change that breaks the scheduled audit fails there.
+  workflow_call:
 
 permissions:
   contents: read

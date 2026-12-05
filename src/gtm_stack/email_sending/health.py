@@ -144,7 +144,7 @@ def block_domain(conn: sqlite3.Connection, tenant: str, domain: str, reason: str
     """Never email anyone at this domain or its subdomains (a customer, partner or competitor). Kept as a hash."""
     domain = domain.strip().lower()
     if not mail.ADDRESS.fullmatch(f"x@{domain}"):
-        raise mail.MailError("not a domain, such as acme.com")
+        raise mail.MailError("not a domain, such as acme.example")
     with conn:
         conn.execute("DELETE FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
                      (tenant, mail.domain_hash(domain)))  # fmt: skip

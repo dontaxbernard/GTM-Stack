@@ -1,7 +1,7 @@
 """Bring-your-own calendar: real free/busy and booked holds on the reps' own Google or Outlook calendars.
 
 The business connects its own OAuth app (client id and secret) and a refresh token from one consent, and maps each
-rep id to that rep's calendar (`reps`: "sdr-01=ana@acme.com,sdr-02=..."). Free slots are 30 minutes long, on
+rep id to that rep's calendar (`reps`: "sdr-01=ana@acme.example,sdr-02=..."). Free slots are 30 minutes long, on
 weekdays, inside the business's working hours in its own time zone, and clear of every busy block.
 
 Reading free/busy changes nothing. A hold is an event on the rep's calendar: a write, so it waits for a person's yes
@@ -40,12 +40,12 @@ class CalendarError(ig.IntegrationError):
 
 
 def reps(settings: Mapping[str, str]) -> dict[str, str]:
-    """rep id -> calendar id, from "sdr-01=ana@acme.com,sdr-02=ben@acme.com"."""
+    """rep id -> calendar id, from "sdr-01=ana@acme.example,sdr-02=ben@acme.example"."""
     out: dict[str, str] = {}
     for pair in settings.get("reps", "").split(","):
         rep, sep, cal = (part.strip() for part in pair.partition("="))
         if not sep or not ig.NAME.fullmatch(rep) or not cal or len(cal) > 254 or any(ch in cal for ch in "/?#\\ "):
-            raise ig.IntegrationError("reps must look like sdr-01=ana@acme.com,sdr-02=ben@acme.com")
+            raise ig.IntegrationError("reps must look like sdr-01=ana@acme.example,sdr-02=ben@acme.example")
         if rep in out:
             raise ig.IntegrationError(f"reps names {rep} twice")
         out[rep] = cal

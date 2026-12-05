@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, ParamSpec, Protocol, TypeVar
 from urllib.parse import urlsplit
 
@@ -62,6 +63,13 @@ class Policy:
     targets: Mapping[str, str] = field(default_factory=dict)
     # Reads (each also in `reads`) that the outside API only accepts as POST, such as a search or free/busy query.
     post_reads: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Read-only views: frozen=True only stops rebinding a field, not `policy.writes["crm"] = ...`.
+        for name in ("reads", "writes", "post_reads"):
+            ops = {system: frozenset(found) for system, found in getattr(self, name).items()}
+            object.__setattr__(self, name, MappingProxyType(ops))
+        object.__setattr__(self, "targets", MappingProxyType(dict(self.targets)))
 
 
 @dataclass(frozen=True)
@@ -126,7 +134,17 @@ def decide(action: Action, policy: Policy) -> GuardDecision:
         return GuardDecision(Decision.DENY, "GG0", f"guard error: {type(exc).__name__}")
 
 
-def audit_record(action: Action, result: GuardDecision) -> dict[str, str]:
+OUTCOMES = frozenset({"allowed", "denied", "not_approved", "approver_error"})
+
+
+def outcome_of(record: Mapping[str, str]) -> str:
+    """A record's outcome. Records written before the field existed have none: they read as "unknown", never as
+    allowed, so an old log can't be mistaken for an approval."""
+    value = record.get("outcome")
+    return value if value in OUTCOMES else "unknown"
+
+
+def audit_record(action: Action, result: GuardDecision, outcome: str | None = None) -> dict[str, str]:
     try:
         parts = urlsplit(str(action.target))
         target = f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}{parts.path}" if parts.scheme else parts.path
@@ -134,7 +152,8 @@ def audit_record(action: Action, result: GuardDecision) -> dict[str, str]:
         target = "<unparsable>"
     return {"ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "system": str(action.system),
             "operation": str(action.operation), "method": str(action.method), "target": target,
-            "decision": result.decision.value, "rule_id": result.rule_id}  # fmt: skip
+            "decision": result.decision.value, "rule_id": result.rule_id,
+            "outcome": outcome or ("allowed" if result.decision is Decision.ALLOW else "denied")}  # fmt: skip
 
 
 def guarded(
@@ -152,14 +171,15 @@ def guarded(
                 audit.write(audit_record(Action("?", "?", "?", "?"), result))
                 raise GuardRefused(result)
             result = decide(action, policy)
+            outcome = None
             if result.decision is Decision.ASK:
                 try:
                     yes = approve is not None and approve(action) is True
-                    reason = "approved by a person" if yes else "not approved"
-                except Exception as exc:  # a broken approval step is a no, and is still audited
-                    yes, reason = False, f"approval error: {type(exc).__name__}"
+                    reason, outcome = ("approved by a person", "allowed") if yes else ("not approved", "not_approved")
+                except Exception as exc:  # a broken approval step is a no, and is audited as its own outcome
+                    yes, reason, outcome = False, f"approval error: {type(exc).__name__}", "approver_error"
                 result = GuardDecision(Decision.ALLOW if yes else Decision.DENY, result.rule_id, reason)
-            audit.write(audit_record(action, result))
+            audit.write(audit_record(action, result, outcome))
             if result.decision is not Decision.ALLOW:
                 raise GuardRefused(result)
             return fn(*args, **kwargs)

@@ -50,14 +50,16 @@ def test_every_deny_path(action: g.Action, rule: str) -> None:
 def test_every_deny_path_through_guarded_is_audited_and_never_runs(action: g.Action, rule: str) -> None:
     audit = g.ListAudit()
     ran: list[g.Action] = []
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as err:
         g.guarded(POLICY, audit=audit, approve=lambda a: True)(ran.append)(action)
+    assert err.value.result.rule_id == rule
     assert ran == []
     assert [(r["decision"], r["rule_id"]) for r in audit.records] == [("deny", rule)]
 
 
 def test_internal_error_denies() -> None:
-    broken = g.Policy(reads=None)  # type: ignore[arg-type]
+    broken = g.Policy(reads={})
+    object.__setattr__(broken, "reads", None)  # a policy damaged after it was built
     assert g.decide(READ, broken) == g.GuardDecision(g.Decision.DENY, "GG0", "guard error: TypeError")
     assert g.decide(g.Action("crm", "get_account", None, "/a"), POLICY).rule_id == "GG0"  # type: ignore[arg-type]
 
@@ -94,12 +96,14 @@ def test_guarded_write_needs_a_yes() -> None:
 
     with pytest.raises(g.GuardRefused) as no_approver:
         g.guarded(POLICY, audit=audit)(client)(WRITE)
-    assert no_approver.value.result.reason == "not approved"
-    with pytest.raises(g.GuardRefused):
+    assert (no_approver.value.result.rule_id, no_approver.value.result.reason) == ("GG6", "not approved")
+    with pytest.raises(g.GuardRefused) as said_no:
         g.guarded(POLICY, audit=audit, approve=lambda a: False)(client)(WRITE)
+    assert said_no.value.result.rule_id == "GG6"
     # Only a literal True approves: a truthy string is not a yes.
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as truthy:
         g.guarded(POLICY, audit=audit, approve=lambda a: "yes")(client)(WRITE)  # type: ignore[arg-type,return-value]
+    assert truthy.value.result.rule_id == "GG6"
     assert ran == []
 
 
@@ -108,7 +112,8 @@ def test_guarded_write_needs_a_yes() -> None:
 
     with pytest.raises(g.GuardRefused) as crashed:
         g.guarded(POLICY, audit=audit, approve=broken)(client)(WRITE)
-    assert crashed.value.result.reason == "approval error: RuntimeError"
+    assert (crashed.value.result.rule_id, crashed.value.result.reason) == ("GG6", "approval error: RuntimeError")
+    assert [r["outcome"] for r in audit.records] == ["not_approved", "not_approved", "not_approved", "approver_error"]
     assert ran == []
     g.guarded(POLICY, audit=audit, approve=lambda a: True)(client)(WRITE)
     assert ran == [WRITE]
@@ -118,13 +123,15 @@ def test_guarded_write_needs_a_yes() -> None:
 def test_guarded_refuses_calls_without_an_action() -> None:
     audit = g.ListAudit()
     wrapped = g.guarded(POLICY, audit=audit)(lambda *a: "ran")
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as empty:
         wrapped()
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as wrong:
         wrapped("not an action")
+    assert (empty.value.result.rule_id, wrong.value.result.rule_id) == ("GG1", "GG1")
     assert [(r["decision"], r["rule_id"]) for r in audit.records] == [("deny", "GG1"), ("deny", "GG1")]
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as unknown:
         g.guarded(POLICY, audit=audit)(lambda a: "ran")(g.Action("crm", "nope", "GET", "/"))
+    assert unknown.value.result.rule_id == "GG3"
 
 
 def test_audit_target_handles_paths_and_unparsable_urls() -> None:
@@ -170,8 +177,9 @@ def test_retry_never_retries_unlisted_errors_or_guard_refusals() -> None:
         raise g.GuardRefused(g.GuardDecision(g.Decision.DENY, "GG2", "x"))
 
     # GuardRefused is a PermissionError (an OSError); retrying OSError must still not retry a refusal.
-    with pytest.raises(g.GuardRefused):
+    with pytest.raises(g.GuardRefused) as err:
         g.with_retry(refused, attempts=5, backoff=g.Backoff(), retry_on=(OSError,), sleep=lambda s: None)
+    assert err.value.result.rule_id == "GG2"
     assert count[0] == 2
     with pytest.raises(ValueError):
         g.with_retry(lambda: None, attempts=0, backoff=g.Backoff(), retry_on=(OSError,))

@@ -29,7 +29,7 @@ starting `GTM_<BUSINESS>_`, here `GTM_ACME_`, so one business can never point at
    (see the cost above). A failed test turns the provider off and says why, for example
    `HTTP 401 (check the key)`.
 4. Turn it on: `make integrations ARGS="--tenant acme enable apollo"`. This only works after a passing test.
-5. Try a company: `make integrations ARGS="--tenant acme enrich acme.com"`.
+5. Try a company: `make integrations ARGS="--tenant acme enrich acme.example"`.
 
 Running `connect` again with the same secrets and settings only changes the priority, so the provider stays on
 and is not tested (or charged) again. Changing a secret or setting turns it off until it passes a new test.

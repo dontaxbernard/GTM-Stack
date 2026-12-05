@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from gtm_stack import core as guard
@@ -128,6 +128,9 @@ words = st.lists(st.text("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
 
 @given(a=label, b=label, parts=words)
 def test_recased_name_and_www_prefix_always_match_as_safe_alias(a: str, b: str, parts: list[str]) -> None:
+    # A whole domain that is itself a public suffix ("co.ke", "com.pl") is no company's domain.
+    assume(not (a in dedupe.GENERIC_SECOND_LEVEL and len(b) == 2)
+           and f"{a}.{b}" not in dedupe.TWO_LABEL_SUFFIXES | dedupe.PLATFORM_SUFFIXES)
     name, variant = " ".join(parts), "  ".join(parts).upper()  # ASCII only: casefold is not a round trip for all text
     rows = [acc("acc-a", f"{a}.{b}", name=name, sources={"crm": 1, "product": 2}),
             acc("acc-b", f"www.{a}.{b}", name=variant)]  # fmt: skip
@@ -192,8 +195,8 @@ def test_a_crm_that_says_no_is_failed_and_any_other_error_stops_the_run() -> Non
 
 
 def test_hosts_come_out_of_urls_addresses_and_ports() -> None:
-    for raw in ("https://www.Acme.com/about?x=1", "info@acme.com", "acme.com:443", "HTTP://acme.com#top"):
-        assert dedupe.base_domain(raw) == "acme.com", raw
+    for raw in ("https://www.Acme.example/about?x=1", "info@acme.example", "acme.example:443", "HTTP://acme.example#top"):
+        assert dedupe.base_domain(raw) == "acme.example", raw
 
 
 def test_tenants_of_a_hosting_platform_are_separate_companies() -> None:

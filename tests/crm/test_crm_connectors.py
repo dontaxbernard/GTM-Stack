@@ -203,9 +203,9 @@ def test_the_connector_can_only_read() -> None:
                                    ("list_companies", "PATCH", "/crm/v3/objects/companies/1", "GG4"),
                                    ("list_companies", "GET", "/crm/v3/objects/contacts", "GG7"),
                                    ("list_companies", "GET", "/crm/v3/objects/companies/../contacts", "GG7")]:
-        with pytest.raises(g.GuardRefused):
+        with pytest.raises(g.GuardRefused) as err:
             cl.call(op, method, path, body={"name": "x"} if method != "GET" else None)
-        assert audit.records[-1]["rule_id"] == rule
+        assert err.value.result.rule_id == audit.records[-1]["rule_id"] == rule
     assert fake.sent == []
     with pytest.raises(crm.ImportFailed, match="hubspot: no token given"):
         hubspot.pull("  ", transport=fake, audit=audit, monitor=c.Monitor())
@@ -380,7 +380,7 @@ def test_import_cli_fails_with_a_clear_message_and_writes_nothing(tmp_path: Path
                            say=said.append) == 1  # fmt: skip
     assert said == ["crm-import: FAILED: hubspot: no token given"] and not (tmp_path / "crm").exists()
     health = json.loads((tmp_path / "health" / "crm-import-hubspot-latest.json").read_text())
-    assert health["ok"] is False and health["detail"] == "hubspot: no token given"  # a failed run is recorded too
+    assert health["ok"] is False and health["detail"] == "import failed: no_token"  # recorded too, as a code
 
 
 def test_a_clean_crm_passes_every_check() -> None:

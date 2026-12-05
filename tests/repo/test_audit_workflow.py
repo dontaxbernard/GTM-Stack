@@ -18,7 +18,7 @@ def pins(text: str) -> set[str]:
 def test_parses_as_yaml_with_both_triggers_and_one_job() -> None:
     doc = yaml.safe_load(AUDIT)
     triggers = doc[True]  # YAML 1.1 reads the bare key `on` as True
-    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert set(triggers) == {"schedule", "workflow_dispatch", "workflow_call"}  # call: the PR parity run
     assert triggers["schedule"] == [{"cron": "17 14 * * *"}]
     assert doc["permissions"] == {"contents": "read"} and list(doc["jobs"]) == ["audit"]
     job = doc["jobs"]["audit"]

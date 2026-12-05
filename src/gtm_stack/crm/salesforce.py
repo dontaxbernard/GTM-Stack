@@ -38,18 +38,19 @@ def _query(client: Client, obj: str, max_pages: int) -> list[Mapping[str, Any]]:
         body = crm.get_json(client, "query", path, params, where)
         records = body.get("records") if isinstance(body, dict) else None
         if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
-            raise crm.ImportFailed(f"{where}: reply has no records list")
+            raise crm.ImportFailed("no_records_list", f"{where}: reply has no records list")
         if page == 1:
             total.append(body.get("totalSize"))
         nxt = None if body.get("done") is True else crm.text(body.get("nextRecordsUrl"))
         if nxt is not None and not nxt.startswith(API + "/"):
-            raise crm.ImportFailed(f"{where}: next-page link is not a query page")
+            raise crm.ImportFailed("bad_next_page", f"{where}: next-page link is not a query page")
         return records, nxt
 
     records = list(crm.pages(fetch, f"salesforce {obj}", max_pages))
     # Salesforce says how many records the query matched: a page lost on the way fails here, not silently.
     if isinstance(total[0], int) and total[0] != len(records):
-        raise crm.ImportFailed(f"salesforce {obj}: got {len(records)} records, the query matched {total[0]}")
+        raise crm.ImportFailed("count_mismatch",
+                               f"salesforce {obj}: got {len(records)} records, the query matched {total[0]}")
     return records
 
 
@@ -60,7 +61,7 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
     host = parts.hostname or ""
     if (parts.scheme != "https" or not host.endswith(HOSTS) or parts.netloc.lower() != host or parts.path.strip("/")
             or parts.query):
-        raise crm.ImportFailed("salesforce: the instance URL must be https://<org>.my.salesforce.com")
+        raise crm.ImportFailed("bad_instance_url", "salesforce: the instance URL must be https://<org>.my.salesforce.com")
     client = crm.read_only_client("salesforce", f"https://{host}", {"query": API}, token,
                                   transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
     imp = crm.Import("salesforce")

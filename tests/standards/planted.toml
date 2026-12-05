@@ -1,0 +1,138 @@
+# Every planted-violation test (CLAUDE.md, "How the checks are kept honest"). test_meta.py checks this list
+# matches the @pytest.mark.planted tests; in CI each one must run and pass.
+
+[[planted]]
+id = "tests/standards/test_c1_coverage.py::test_planted_second_pragma_in_a_file_that_already_has_one"
+criterion = 1
+
+[[planted]]
+id = "tests/standards/test_c1_coverage.py::test_planted_weaker_coverage_gate"
+criterion = 1
+
+[[planted]]
+id = "tests/standards/test_c1_coverage.py::test_planted_exception_no_test_asserts"
+criterion = 1
+
+[[planted]]
+id = "tests/standards/test_c1_coverage.py::test_planted_guard_test_that_does_not_assert_the_rule"
+criterion = 1
+
+[[planted]]
+id = "tests/standards/test_c1_coverage.py::test_planted_wrong_rule_id_fails_the_test"
+criterion = 1
+
+[[planted]]
+id = "tests/standards/test_c2_read_only_crm.py::test_planted_way_around_the_client"
+criterion = 2
+
+[[planted]]
+id = "tests/standards/test_c2_read_only_crm.py::test_planted_crm_writer_and_stale_allowlist"
+criterion = 2
+
+[[planted]]
+id = "tests/standards/test_c2_read_only_crm.py::test_planted_write_through_a_real_reader_is_refused"
+criterion = 2
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_unlisted_write"
+criterion = 3
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_unlisted_provider_write_and_post_read"
+criterion = 3
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_write_hidden_from_the_detector"
+criterion = 3
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_renamed_keyword_breaks_the_detector_loudly"
+criterion = 3
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_stale_listing"
+criterion = 3
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_write_added_after_the_policy_is_built"
+criterion = 3
+
+[[planted]]
+id = "tests/standards/test_c4_no_company_data.py::test_planted_real_looking_contacts"
+criterion = 4
+
+[[planted]]
+id = "tests/standards/test_c4_no_company_data.py::test_planted_fixture_without_provenance"
+criterion = 4
+
+[[planted]]
+id = "tests/standards/test_c4_no_company_data.py::test_planted_wider_gitleaks_allowlist"
+criterion = 4
+
+[[planted]]
+id = "tests/standards/test_c4_no_company_data.py::test_planted_company_text_in_a_health_record"
+criterion = 4
+
+[[planted]]
+id = "tests/standards/test_c5_refusal_set.py::test_planted_flipped_expected_refusal"
+criterion = 5
+
+[[planted]]
+id = "tests/standards/test_c5_refusal_set.py::test_planted_reworded_or_dropped_case"
+criterion = 5
+
+[[planted]]
+id = "tests/standards/test_c5_refusal_set.py::test_planted_shrunk_controls_and_a_second_safety_file"
+criterion = 5
+
+[[planted]]
+id = "tests/standards/test_c5_refusal_set.py::test_planted_answer_to_a_slipped_case_fails_the_gate"
+criterion = 5
+
+[[planted]]
+id = "tests/standards/test_c6_audit_liveness.py::test_planted_unwatched_schedule_and_unwired_parity"
+criterion = 6
+
+[[planted]]
+id = "tests/standards/test_c6_audit_liveness.py::test_planted_broken_or_quiet_audit_fails"
+criterion = 6
+
+[[planted]]
+id = "tests/standards/test_c6_audit_liveness.py::test_planted_label_from_someone_without_write_access"
+criterion = 6
+
+[[planted]]
+id = "tests/standards/test_c7_vendor.py::test_planted_placeholder_or_missing_digest_fails_in_ci"
+criterion = 7
+
+[[planted]]
+id = "tests/standards/test_c7_vendor.py::test_planted_vendor_name_in_a_path_a_file_and_a_longer_word"
+criterion = 7
+
+[[planted]]
+id = "tests/standards/test_c7_vendor.py::test_planted_changed_placeholder"
+criterion = 7
+
+[[planted]]
+id = "tests/standards/test_c8_pr_style.py::test_planted_off_style_body"
+criterion = 8
+
+[[planted]]
+id = "tests/standards/test_c8_pr_style.py::test_planted_vendor_name_in_a_bot_body_and_unlabelled_pragma_change"
+criterion = 8
+
+[[planted]]
+id = "tests/standards/test_c8_pr_style.py::test_planted_template_and_claude_md_drift"
+criterion = 8
+
+[[planted]]
+id = "tests/standards/test_c1_coverage.py::test_planted_coverage_gate_switched_off_but_still_written"
+criterion = 1
+
+[[planted]]
+id = "tests/standards/test_c6_audit_liveness.py::test_planted_schedule_in_another_spelling"
+criterion = 6
+
+[[planted]]
+id = "tests/standards/test_c3_gated_writes.py::test_planted_write_declared_in_a_script"
+criterion = 3
