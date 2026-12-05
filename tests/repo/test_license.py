@@ -26,7 +26,8 @@ def test_license_reserves_all_rights() -> None:
 def test_pyproject_marks_the_project_proprietary() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["license"] == "LicenseRef-Proprietary" and project["license-files"] == ["LICENSE"]
-    assert "License :: Other/Proprietary License" in project["classifiers"]
+    # A license classifier next to an SPDX `license` makes current setuptools refuse to install (PEP 639).
+    assert not any(c.startswith("License ::") for c in project["classifiers"])
     assert "Private :: Do Not Upload" in project["classifiers"]  # PyPI refuses an accidental upload
 
 
