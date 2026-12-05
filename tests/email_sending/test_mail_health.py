@@ -206,8 +206,8 @@ def test_live_gmail_needs_the_opt_out_mailbox_checked_in_the_last_day(conn: sqli
 # --- events: bounces, complaints, opt-outs, replies -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind, reason", [("bounce_hard", "bounced"), ("complaint", "complained"),
-                                          ("unsubscribe", "unsubscribed")])  # fmt: skip
+@pytest.mark.parametrize("kind, reason", [("bounce_hard", "hard_bounce"), ("complaint", "complaint"),
+                                          ("unsubscribe", "unsubscribe")])  # fmt: skip
 def test_a_hard_bounce_complaint_or_opt_out_suppresses_at_once(conn: sqlite3.Connection, kind: str,
                                                                reason: str) -> None:  # fmt: skip
     on(conn, "sendgrid", **LIVE)
@@ -233,7 +233,7 @@ def test_three_soft_bounces_in_thirty_days_suppress(conn: sqlite3.Connection) ->
         health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com", at=now - timedelta(days=days))
     assert conn.execute("SELECT COUNT(*) FROM email_suppressions").fetchone()[0] == 0  # the old one doesn't count
     health.record(conn, "acme", "sendgrid", "bounce_soft", address="a@example.com")
-    assert conn.execute("SELECT reason FROM email_suppressions").fetchone()[0] == "bounced (soft, repeated)"
+    assert conn.execute("SELECT reason FROM email_suppressions").fetchone()[0] == "soft_bounce"
 
 
 def test_rates_count_addresses_gtm_emailed_once_each(conn: sqlite3.Connection) -> None:

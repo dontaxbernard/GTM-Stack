@@ -46,7 +46,7 @@ def test_erase_removes_the_person_everywhere_and_keeps_the_opt_out(tmp_path: Pat
     rec = lifecycle.erase_person(conn, "acme", ANN.upper())
     assert rec["deleted"] == {"touches": 2, "contacts": 1, "inbound_leads": 1, "email_sends": 2, "email_events": 2}
     assert set(rec["remaining"].values()) == {0} and rec["suppression_added"] and rec["person_sha256"] == ANN
-    assert _count(conn, "SELECT COUNT(*) FROM email_suppressions WHERE email_sha256 = ? AND reason = 'erasure'",
+    assert _count(conn, "SELECT COUNT(*) FROM email_suppressions WHERE email_sha256 = ? AND source = 'erasure'",
                   ANN) == 1  # fmt: skip
     assert _count(conn, "SELECT COUNT(*) FROM contacts") == 1 and _count(conn, "SELECT COUNT(*) FROM touches") == 1
     assert _count(conn, "SELECT COUNT(*) FROM inbound_leads WHERE duplicate_of IS NULL") == 1  # Bob's link is cleared

@@ -19,12 +19,18 @@ months old, and some accounts have no owner, so even a good signal could go nowh
 ```text
 signals -> valid? -> fresh? -> strongest for its account? -> account usable? -> not a customer or open deal?
         -> can reach 60? -> enrich (mock, via core) -> score >= 60? -> a contact not emailed in 30 days?
-        -> owner (CRM, or round robin) -> 3-step sequence -> copy checks -> CRM sync (via core) -> plan
+        -> list checks (stale contacts, one company's share) -> owner (CRM, or round robin) -> 3-step sequence
+        -> copy checks -> CRM sync (via core) -> plan
 ```
 
 Every signal that stops is counted under the stage where it stopped, so the counts add up. The full rules,
 with every threshold, are in the spec: [docs/designs/02-signal-outbound.md](../../../docs/designs/02-signal-outbound.md).
 
+- **List checks** (`lists.py`): a contact whose `last_verified_at` is more than 90 days old is a warning; more
+  than 180 days, or never verified, refuses the whole run (`lists.StaleList`) unless `allow_stale=True`. Ages are
+  whole days, so day 90 and day 180 are still inside. A company (registrable domain) over 10% of the list is a
+  warning; over 20%, its lowest-scored leads are dropped back to 20% and counted as `crowded`. Shares are taken
+  over at least 20 leads. Warnings name contacts and accounts by id.
 - **Score**: intent `round(60 × strength)`, plus 25 for a headcount of 50 to 1,000, plus 15 for a Series A or
   B company. Qualified at 60.
 - **Enrichment**: a mock shaped like a Clay "enrich company" column (domain in, headcount and funding stage

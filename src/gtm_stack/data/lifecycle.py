@@ -90,7 +90,8 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
         kept = 0
         if "email_suppressions" in tables:
             kept = conn.execute(
-                "INSERT INTO email_suppressions (tenant, email_sha256, at, reason) VALUES (?, ?, ?, 'erasure') "
+                "INSERT INTO email_suppressions (tenant, email_sha256, at, reason, source) VALUES (?, ?, ?, 'manual', "
+                "'erasure') "
                 "ON CONFLICT DO NOTHING", (tenant, h, _now())
             ).rowcount
     left = {

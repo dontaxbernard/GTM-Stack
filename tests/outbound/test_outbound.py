@@ -32,7 +32,8 @@ def acc(aid: str = "a1", owner: Any = "rep-01", merged: Any = None) -> dict[str,
 
 
 def con(cid: str, aid: str = "a1", seniority: Any = "vp", role: Any = "CFO") -> dict[str, Any]:
-    return {"contact_id": cid, "account_id": aid, "seniority": seniority, "role": role, "email_hash": "0" * 64}
+    return {"contact_id": cid, "account_id": aid, "seniority": seniority, "role": role, "email_hash": "0" * 64,
+            "last_verified_at": ts(10)}
 
 
 def tables(**kw: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -63,7 +64,7 @@ def test_planted_sample_gives_the_expected_answers() -> None:
     assert set(r.stale) == set(ds.answer_key["stale_signals"]) and r.checks[0].observed == len(r.stale)
     assert dict(r.counts) == {"signals": 2000, "invalid_signal": 0, "stale": 100, "superseded": 0,
                               "unknown_account": 0, "merged": 0, "suppressed": 760, "below_threshold": 878,
-                              "not_enriched": 37, "bad_enrichment": 0, "recently_touched": 2, "no_contact": 0,
+                              "not_enriched": 37, "bad_enrichment": 0, "recently_touched": 2, "no_contact": 0, "crowded": 0,
                               "qualified": 223}
     assert sum(v for k, v in r.counts.items() if k != "signals") == r.counts["signals"]
     assert r.lookups == 1140 and r.checks[1].passed

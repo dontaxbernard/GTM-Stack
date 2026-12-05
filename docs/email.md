@@ -163,7 +163,19 @@ suppresses the address at once; three soft bounces (a full mailbox, a server dow
   (Settings > API Keys > edit the key); an existing key needs this added. Each list is read up to 10,000 entries a
   run, and `email-sync` warns when a list is longer.
 - Gmail and Outlook have no such list: bounces arrive as emails in the sending mailbox. Someone checks the sending
-  mailbox at least weekly and records each one:
+  mailbox at least weekly, saves each bounce (and any spam-complaint report a mailbox provider forwards) as an
+  .eml file (Gmail: open it, More > Download message; Outlook: drag it to a folder), and records them all:
+
+  ```
+  make integrations ARGS="--tenant acme email-file ~/bounces/*.eml"
+  ```
+
+  Each failed recipient is read from the bounce's status code. **Hard** (suppressed at once): 5.0.x, 5.1.x (no
+  such mailbox or domain), 5.2.1 (mailbox disabled), 5.4.4 (no route to the domain). **Soft**: every 4.x.x, and
+  every other 5.x.x, such as 5.2.2 (mailbox full) or 5.7.x (blocked by policy). A delay notice is not a bounce. A
+  complaint report (ARF) counts as a complaint unless it is "not-spam" or "auth-failure". Many providers remove
+  the recipient from complaint reports; GTM Stack then says so and records nothing. The same file recorded twice
+  counts once. A bounce that isn't a standard report can still be entered by hand:
 
   ```
   make integrations ARGS="--tenant acme email-event bounce_hard person@example.com"
@@ -179,6 +191,31 @@ suppresses the address at once; three soft bounces (a full mailbox, a server dow
 
 The kinds are `bounce_hard`, `bounce_soft`, `complaint`, `unsubscribe` and `reply`. The same address and kind is
 recorded once a day, however many times it is entered. `suppress EMAIL` still adds an address by hand.
+
+### Suppression list
+
+Each entry has a reason (`hard_bounce`, `soft_bounce`, `complaint`, `unsubscribe` or `manual`), a scope
+(`global`, `list:<id>` or `campaign:<id>`), an optional expiry, its source (the provider, or `manual`) and a small
+detail blob (such as the bounce code). **Opt-outs, complaints and hard bounces are always global and never
+expire**, because an opt-out covers every email you send. Soft bounces and manual entries can be scoped or dated:
+
+```
+make integrations ARGS="--tenant acme suppress person@example.com --reason manual --scope campaign:q1 --expires 2027-03-31T00:00:00Z"
+```
+
+Addresses are matched lowercased and without a `+tag`, so an opt-out from `jane+news@` also covers `jane@`.
+
+Move the list between systems, or keep a copy, as JSON lines (one entry per line, hashes only, never an address):
+
+```
+make integrations ARGS="--tenant acme suppress-export out/suppressions.jsonl"
+make integrations ARGS="--tenant acme suppress-import other-tool.jsonl"
+```
+
+An import may give plain `email` and `domain` in place of `email_sha256` and `domain_sha256`; they are hashed on
+arrival. Every line is checked first, and one bad line refuses the whole file, naming its line number. An import
+never weakens an entry: a permanent reason replaces a soft one, never the other way, and the later expiry wins.
+Exporting, importing into an empty list and exporting again gives a byte-identical file.
 
 US law requires opt-outs to be honoured within 10 business days. Nothing is sent to an address on the list again.
 
@@ -235,7 +272,8 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 
 - Only the first sequence step is sent. Follow-ups need the scheduler, which comes with scheduled runs.
 - Replies, opt-outs that reach your own inbox or page, and Gmail and Outlook bounces are recorded by a person
-  (see above); GTM Stack doesn't read the mailbox.
+  (see above; bounces and complaint reports from saved .eml files); GTM Stack doesn't read the mailbox.
+- A complaint report with the recipient removed can't be matched to an address, so it is not recorded or counted.
 - Recipients and domains are stored as hashes. A hash of a known address or domain can be matched, so treat them
   as personal data.
 - The CRM isn't told a message went out yet; `sends` is the record.
