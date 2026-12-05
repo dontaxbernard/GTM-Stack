@@ -68,7 +68,7 @@ def test_planted_crm_writer_and_stale_allowlist(copy: Path) -> None:
     assert "allowlist.toml: scripts/dep_audit.py no longer uses ['subprocess']" in s.check_egress(copy)
 
 
-READERS = [("hubspot", hubspot.BASE_URL, {op: path for op, (path, _) in hubspot.OBJECTS.items()}),
+READERS = [("hubspot", hubspot.BASE_URL, dict(hubspot.OPERATIONS)),
            ("salesforce", "https://acme.my.salesforce.com", {"query": salesforce.API})]
 
 

@@ -142,7 +142,7 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | CRM | Settings (environment variables) | Token needs |
 | --- | --- | --- |
 | HubSpot | `HUBSPOT_TOKEN` | A service key with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
-| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
+| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (an External Client App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
 ```
 make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ only, no `make setup` needed
@@ -150,6 +150,11 @@ make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ on
 
 It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
+
+To keep the warehouse current, schedule `make crm-sync PY=python3 CRM=hubspot` (hourly, say): it reads only what
+changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes
+`status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
+fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
 
 ## Connect your own accounts
 

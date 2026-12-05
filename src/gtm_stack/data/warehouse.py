@@ -64,6 +64,25 @@ def load(
     return conn.total_changes - before if skip_existing else len(rows)
 
 
+def upsert(conn: sqlite3.Connection, table: str, rows: Iterable[Mapping[str, Any]], *, key: str,
+           keep: Iterable[str] = ()) -> int:  # fmt: skip
+    """Insert rows, or update the row with the same `key`, all or nothing (`ON CONFLICT (key) DO UPDATE`, on SQLite
+    and Postgres). Columns in `keep` are written on insert but never overwritten, such as a merge set by a person."""
+    rows = list(rows)
+    if not rows:
+        return 0
+    cols, keep = list(rows[0]), set(keep)
+    if not table.isidentifier() or not all(c.isidentifier() for c in [*cols, key, *keep]) or key not in cols:
+        raise ValueError(f"bad table, column or key name in {table}")
+    sets = ", ".join(f"{c} = excluded.{c}" for c in cols if c != key and c not in keep)
+    # Names are checked as identifiers just above; values are bound with ?.
+    sql = (f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)}) "  # nosec B608
+           f"ON CONFLICT ({key}) DO " + (f"UPDATE SET {sets}" if sets else "NOTHING"))  # nosec B608
+    with conn:
+        conn.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
+    return len(rows)
+
+
 def rows(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
     if not table.isidentifier():
         raise ValueError(f"bad table name {table}")

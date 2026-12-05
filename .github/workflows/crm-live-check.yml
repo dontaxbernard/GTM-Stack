@@ -35,8 +35,22 @@ jobs:
           CRM: ${{ inputs.crm }}
           HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
           SALESFORCE_INSTANCE_URL: ${{ secrets.SALESFORCE_INSTANCE_URL }}
+          SALESFORCE_CLIENT_ID: ${{ secrets.SALESFORCE_CLIENT_ID }}
+          SALESFORCE_CLIENT_SECRET: ${{ secrets.SALESFORCE_CLIENT_SECRET }}
           SALESFORCE_ACCESS_TOKEN: ${{ secrets.SALESFORCE_ACCESS_TOKEN }}
         run: make crm-import PY=python CRM="$CRM"
+      # Proves the sync's own reads (HubSpot search and associations, Salesforce incremental queries) on the live API.
+      - name: Sync the same CRM twice, full then incremental (read-only)
+        env:
+          CRM: ${{ inputs.crm }}
+          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
+          SALESFORCE_INSTANCE_URL: ${{ secrets.SALESFORCE_INSTANCE_URL }}
+          SALESFORCE_CLIENT_ID: ${{ secrets.SALESFORCE_CLIENT_ID }}
+          SALESFORCE_CLIENT_SECRET: ${{ secrets.SALESFORCE_CLIENT_SECRET }}
+          SALESFORCE_ACCESS_TOKEN: ${{ secrets.SALESFORCE_ACCESS_TOKEN }}
+        run: |
+          make crm-sync PY=python CRM="$CRM" SYNC_ARGS="--out out/sync --mode full"
+          make crm-sync PY=python CRM="$CRM" SYNC_ARGS="--out out/sync --mode incremental"
       - name: Put the name-checked scorecard on the run's summary page
         if: always()
         env:

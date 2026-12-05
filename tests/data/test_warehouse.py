@@ -29,7 +29,7 @@ def test_real_migrations_create_the_tables() -> None:
     conn = warehouse.connect(":memory:")
     assert warehouse.migrate(conn) == ["001_core.sql", "002_webhook_events.sql", "003_inbound_leads.sql",
                                       "004_integrations.sql", "005_llm_evals.sql", "006_email.sql",
-                                      "008_email_protection.sql", "009_deliverability.sql"]
+                                      "007_crm_sync.sql", "008_email_protection.sql", "009_deliverability.sql"]
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert names >= {"segments", "accounts", "contacts", "signals", "touches", "opportunities", "usage_daily",
                      "billing", "engine_link", "webhook_events", "inbound_leads"}
