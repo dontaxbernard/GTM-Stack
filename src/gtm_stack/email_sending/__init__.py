@@ -34,6 +34,7 @@ from typing import Any
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack.core.client import CallFailed, Client
+from gtm_stack.email_sending import suppression as sup
 from gtm_stack.quality.dedupe import base_domain
 
 MODES = ("preview", "draft", "live")
@@ -82,6 +83,8 @@ class Message:
     to: str
     subject: str
     body: str
+    campaign: str = ""  # a do-not-email entry scoped to this campaign or list stops the message too
+    list_id: str = ""
 
 
 # --- settings -------------------------------------------------------------------------------------------------
@@ -287,19 +290,23 @@ for _p in (
 # --- sending ----------------------------------------------------------------------------------------------------
 
 
-def suppress(conn: sqlite3.Connection, tenant: str, address: str, reason: str = "unsubscribed") -> None:
-    """Put an address on the business's do-not-email list (kept as a hash). Nothing is ever sent to it again."""
+def suppress(conn: sqlite3.Connection, tenant: str, address: str, reason: str = "unsubscribe", *,
+             scope: str = "global", expires_at: str | None = None, source: str = "manual") -> None:  # fmt: skip
+    """Put an address on the business's do-not-email list (kept as a hash). See `suppression` for reasons and scopes."""
     if not ADDRESS.fullmatch(address.strip()):
         raise MailError("not an email address")
+    e = sup.entry(reason=reason, address=address, scope=scope, expires_at=expires_at, source=source)
     with conn:
-        suppress_hash(conn, tenant, email_hash(address), reason)
+        sup.put(conn, tenant, e)
 
 
-def suppress_hash(conn: sqlite3.Connection, tenant: str, digest: str, reason: str) -> None:
-    """The same, from the address's hash. The caller commits."""
-    conn.execute("DELETE FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?", (tenant, digest))
-    conn.execute("INSERT INTO email_suppressions (tenant, email_sha256, at, reason) VALUES (?, ?, ?, ?)",
-                 (tenant, digest, ig._now(), reason[:40]))  # fmt: skip
+def suppress_hash(conn: sqlite3.Connection, tenant: str, digest: str, reason: str, *, source: str = "manual",
+                  address: str | None = None, metadata: Mapping[str, Any] | None = None) -> None:  # fmt: skip
+    """The same, from the address's hash (or the address itself, when it is known). The caller commits."""
+    if address is not None:
+        sup.put(conn, tenant, sup.entry(reason=reason, address=address, source=source, metadata=metadata))
+    else:
+        sup.put(conn, tenant, sup.entry(reason=reason, digest=digest, source=source, metadata=metadata))
 
 
 def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | None:
@@ -311,8 +318,7 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
         return "the subject must be one line of 1 to 200 characters"
     if not m.body.strip() or len(m.body) > MAX_BODY:
         return "the body must be 1 to 20,000 characters"
-    if conn.execute("SELECT 1 FROM email_suppressions WHERE tenant = ? AND email_sha256 = ?",
-                    (c.tenant, email_hash(m.to))).fetchone():  # fmt: skip
+    if sup.blocked(conn, c.tenant, m.to, campaign=m.campaign, list_id=m.list_id):
         return "the recipient is on the do-not-email list"
     if any(conn.execute("SELECT 1 FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
                         (c.tenant, d)).fetchone() for d in _parents(m.to)):  # fmt: skip

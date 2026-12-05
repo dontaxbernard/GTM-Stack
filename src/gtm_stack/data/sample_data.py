@@ -99,6 +99,8 @@ def generate(n_accounts: int = 2000, *, seed: int = SEED, plants: bool = True, u
                 "contact_id": f"con-{acc['account_id'][4:]}-{k}", "account_id": acc["account_id"],
                 "role": rng.choice(ROLES), "seniority": rng.choice(SENIORITY),
                 "email_hash": email_hash(f"{first}.{k}@{acc['domain']}"),
+                # Verified within the last 60 days, so no sample list is stale (outbound.lists).
+                "last_verified_at": _ts(AS_OF - timedelta(days=(len(contacts) * 7) % 60)),
             })  # fmt: skip
     touches: list[dict[str, Any]] = []
     for n, c in enumerate(contacts[::2]):

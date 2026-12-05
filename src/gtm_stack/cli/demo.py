@@ -394,6 +394,8 @@ def step_outbound(out: Path, n_accounts: int, say: Callable[[str], None]) -> boo
     say(f"outbound: {c['below_threshold']} scored under 60, {len(result.leads)} leads, {rr} routed by round robin "
         f"(no CRM owner), every lead has an owner: {yes['owned']}")
     say(f"outbound: every sequence passes the copy checks: {yes['copy']}")
+    say(f"outbound: list checks: {len(result.warnings)} warnings (contacts verified over 90 days ago, a company over "
+        f"10% of the list), {c['crowded']} leads dropped for a company over 20%")
     say(f"outbound: CRM sync without a person's yes: {synced.written} written, {synced.refused} refused and "
         f"audited: {yes['crm']}")
     say("outbound: plan written to outbound_plan.json (nothing applied)")

@@ -25,6 +25,8 @@ lint:
 	$(PY) -m mypy src scripts tests
 	$(PY) -m bandit -q -r src scripts
 	$(PY) scripts/dep_audit.py
+	$(PY) scripts/lint_workflows.py
+	$(PY) scripts/lint_readme.py
 
 deps-audit:
 	$(PY) scripts/dep_audit.py

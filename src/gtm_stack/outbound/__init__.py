@@ -21,7 +21,9 @@ from gtm_stack import core as guard
 from gtm_stack import enrichment, scoring
 from gtm_stack import evals as ev
 from gtm_stack.data import sample_data
+from gtm_stack.outbound import lists
 from gtm_stack.quality import checks as dq
+from gtm_stack.quality.dedupe import base_domain
 
 POLICY = guard.Policy(reads={"enrichment": frozenset({"company_lookup"})},
                       writes={"crm": frozenset({"enroll_sequence"})})  # fmt: skip
@@ -29,7 +31,7 @@ QUALIFY_AT = 60
 TOUCH_COOLDOWN = timedelta(days=30)
 SENIORITY = {"vp": 0, "director": 1, "manager": 2}
 COUNTS = ("invalid_signal", "stale", "superseded", "unknown_account", "merged", "suppressed", "below_threshold",
-          "not_enriched", "bad_enrichment", "recently_touched", "no_contact", "qualified")  # fmt: skip
+          "not_enriched", "bad_enrichment", "recently_touched", "no_contact", "crowded", "qualified")  # fmt: skip
 
 OPENERS = {
     "funding": ("{account}: congrats on the round",
@@ -74,6 +76,7 @@ class Result:
     counts: Mapping[str, int]
     checks: tuple[dq.CheckResult, ...]  # (freshness over all valid signals, null rate over lookups)
     lookups: int
+    warnings: tuple[str, ...] = ()  # stale contacts and crowded companies, by id (see `lists`)
 
 
 @dataclass(frozen=True)
@@ -189,6 +192,7 @@ def build_leads(
     enrich: Callable[[guard.Action, str], Mapping[str, Any] | None],
     *,
     now: datetime,
+    allow_stale: bool = False,
 ) -> Result:
     counts = dict.fromkeys(("signals", *COUNTS), 0)
     counts["signals"] = len(tables["signals"])
@@ -224,7 +228,7 @@ def build_leads(
                and (_recent(t, "at", TOUCH_COOLDOWN, now) or not _recent(t, "at", readable, now))}  # fmt: skip
 
     lookups: list[dict[str, Any]] = []
-    picked: list[tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], int]] = []
+    picked: Picked = []
     for account_id in sorted(best):
         sig, acc = best[account_id], accounts.get(account_id)
         if acc is None:
@@ -259,6 +263,13 @@ def build_leads(
 
     # shortcut: round robin ignores rep load and territory, and an unowned account can get a different rep another
     # day; route by territory and capacity, and save the owner, once those exist.
+    # Before any lead is made: a stale contact refuses the list (lists.StaleList), and a crowded company keeps only
+    # its best-scored leads.
+    fresh = lists.check_staleness([c for _, _, c, _ in picked], now=now, allow_stale=allow_stale)
+    warnings = [f"contact {i} verified more than {lists.WARN_DAYS} days ago" for i in fresh.warned]
+    warnings += [f"contact {i} not verified in {lists.REFUSE_DAYS} days, sent by override" for i in fresh.stale]
+    picked, crowded = _uncrowd(picked, warnings)
+    counts["crowded"] = crowded
     reps = sorted({a["owner_id"] for a in tables["accounts"] if a.get("owner_id") and not a.get("merged_into")})
     leads, turn = [], 0
     for sig, acc, contact, points in picked:
@@ -271,7 +282,26 @@ def build_leads(
                           sig["signal_id"], sig["kind"], tuple(seq["steps"])))  # fmt: skip
     counts["qualified"] = len(leads)
     null_rate = dq.null_rate(lookups, "headcount", max_rate=0.10)
-    return Result(tuple(leads), tuple(stale), counts, (freshness, null_rate), len(lookups))
+    return Result(tuple(leads), tuple(stale), counts, (freshness, null_rate), len(lookups), tuple(warnings))
+
+
+Picked = list[tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], int]]
+
+
+def _uncrowd(picked: Picked, warnings: list[str]) -> tuple[Picked, int]:
+    """Drop the lowest-scored leads at any company over the limit; warn for each company over the warning share."""
+    domains = [str(acc.get("domain") or "") for _, acc, _, _ in picked]
+    crowd = lists.check_domain_concentration(domains)
+    company = [base_domain(d.strip().lower()) for d in domains]
+    for name in crowd.warned:
+        ids = sorted(str(acc["account_id"]) for (_, acc, _, _), b in zip(picked, company, strict=True) if b == name)
+        warnings.append(f"accounts {', '.join(ids)}: one company, over {lists.WARN_PCT}% of the list")
+    drop: set[int] = set()
+    for name in crowd.over:
+        at = sorted((n for n, b in enumerate(company) if b == name),
+                    key=lambda n: (-picked[n][3], str(picked[n][1]["account_id"])))  # fmt: skip
+        drop |= set(at[crowd.cap:])
+    return [p for n, p in enumerate(picked) if n not in drop], len(drop)
 
 
 def sync(leads: Sequence[Lead], enroll: Callable[[guard.Action, Mapping[str, Any]], bool]) -> Synced:

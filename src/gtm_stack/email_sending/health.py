@@ -31,7 +31,7 @@ from gtm_stack import email_sending as mail
 from gtm_stack.core.client import CallFailed, Client
 
 KINDS = ("bounce_hard", "bounce_soft", "complaint", "unsubscribe", "reply")
-SUPPRESS = {"bounce_hard": "bounced", "complaint": "complained", "unsubscribe": "unsubscribed"}
+SUPPRESS = {"bounce_hard": "hard_bounce", "complaint": "complaint", "unsubscribe": "unsubscribe"}
 SOFT_BOUNCES, SOFT_DAYS = 3, 30
 WINDOW_DAYS, FLOOR, MIN_EVENTS = 7, 50, 2  # the rate is over max(sends, FLOOR); a pause needs MIN_EVENTS addresses
 BOUNCE_RATE, COMPLAINT_RATE = 0.02, 0.001
@@ -46,9 +46,10 @@ def _stamp(at: datetime) -> str:
 
 def record(conn: sqlite3.Connection, tenant: str, provider: str, kind: str, *, address: str | None = None,
            digest: str | None = None, event_id: str | None = None, at: datetime | None = None,
-           cleared: bool = False) -> bool:  # fmt: skip
+           cleared: bool = False, code: str = "") -> bool:  # fmt: skip
     """Take one event; False when it was already taken. Suppresses the address and pauses sending as above.
-    Without an `event_id`, one event per address, kind and day: recording the same bounce twice counts once."""
+    Without an `event_id`, one event per address, kind and day: recording the same bounce twice counts once.
+    `code` is the bounce's status code (such as 5.1.1), kept with the do-not-email entry."""
     if kind not in KINDS:
         raise mail.MailError(f"kind must be one of {', '.join(KINDS)}")
     if address is not None:
@@ -66,14 +67,16 @@ def record(conn: sqlite3.Connection, tenant: str, provider: str, kind: str, *, a
                          (tenant, provider, event_id, when, kind, digest, int(cleared)))  # fmt: skip
         except sqlite3.IntegrityError:
             return False
+        meta = {"event": kind, **({"code": code} if code else {})}
         if kind in SUPPRESS:
-            mail.suppress_hash(conn, tenant, digest, SUPPRESS[kind])
+            mail.suppress_hash(conn, tenant, digest, SUPPRESS[kind], source=provider, address=address, metadata=meta)
         elif kind == "bounce_soft":
             since = _stamp(datetime.now(UTC) - timedelta(days=SOFT_DAYS))
             soft = conn.execute("SELECT COUNT(*) AS n FROM email_events WHERE tenant = ? AND to_sha256 = ? AND "
                                 "kind = 'bounce_soft' AND at >= ?", (tenant, digest, since)).fetchone()  # fmt: skip
             if soft["n"] >= SOFT_BOUNCES:
-                mail.suppress_hash(conn, tenant, digest, "bounced (soft, repeated)")
+                mail.suppress_hash(conn, tenant, digest, "soft_bounce", source=provider, address=address,
+                                   metadata={**meta, "soft_bounces": soft["n"]})  # fmt: skip
     check(conn, tenant, provider)
     return True
 

@@ -7,12 +7,18 @@
     disconnect PROVIDER                              offboarding: off, references, cached answers and evals deleted
     evaluate PROVIDER                                an AI model: run the copilot's golden set (needed to turn it on)
     email-test                                       draft mode only: one test draft to the sender's own mailbox
-    suppress EMAIL                                   add an address to the do-not-email list (kept as a hash)
+    suppress EMAIL [--reason R] [--scope S] [--expires T]
+                                                     add an address to the do-not-email list (kept as a hash);
+                                                     reason unsubscribe (default), manual or a bounce or complaint
+    suppress-export FILE                             the do-not-email list as JSON lines (hashes only)
+    suppress-import FILE                             add JSON lines (plain addresses are hashed); all or nothing
     block-domain DOMAIN                              never email anyone at a domain (a customer, partner, competitor)
     email-sync                                       SendGrid, Mailgun: read their bounce, complaint and opt-out lists
     opt-outs-checked                                 Gmail, Outlook: the opt-out mailbox was read and each opt-out
                                                      recorded (live sending needs this within 24 hours)
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
+    email-file FILE ...                              Gmail, Outlook: record the bounces and spam complaints in reports
+                                                     saved from the mailbox as .eml files
     email-health                                     sends, bounce, complaint, opt-out and reply rates (7 and 30 days)
     resume                                           send again after a pause for bounces or complaints (all providers)
     sends                                            every email handled, by message id (recipients as hashes)
@@ -43,7 +49,8 @@ from gtm_stack import enrichment
 from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.data import warehouse
-from gtm_stack.email_sending import health
+from gtm_stack.email_sending import feedback, health
+from gtm_stack.email_sending import suppression as sup
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -74,7 +81,14 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     for name in ("test", "evaluate", "enable", "disable", "disconnect"):
         sub.add_parser(name).add_argument("provider")
     sub.add_parser("enrich").add_argument("domains", nargs="+")
-    sub.add_parser("suppress").add_argument("address")
+    sp = sub.add_parser("suppress")
+    sp.add_argument("address")
+    sp.add_argument("--reason", default="unsubscribe", choices=sup.REASONS)
+    sp.add_argument("--scope", default="global")
+    sp.add_argument("--expires", default=None)
+    sub.add_parser("suppress-export").add_argument("file")
+    sub.add_parser("suppress-import").add_argument("file")
+    sub.add_parser("email-file").add_argument("files", nargs="+")
     sub.add_parser("block-domain").add_argument("domain")
     ev = sub.add_parser("email-event")
     ev.add_argument("kind", choices=health.KINDS)
@@ -92,7 +106,10 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     try:
         if args.cmd == "email-test":
             return _email_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
-        if args.cmd in ("block-domain", "email-sync", "email-event", "email-health", "resume", "opt-outs-checked"):
+        if args.cmd in ("suppress", "suppress-export", "suppress-import"):
+            return _suppression(args, conn, say)
+        if args.cmd in ("block-domain", "email-sync", "email-event", "email-file", "email-health", "resume",
+                        "opt-outs-checked"):  # fmt: skip
             return _protect(args, conn, transport, audit, monitor, env, say)
         return _step(args, conn, transport, audit, monitor, env, say)
     except ig.IntegrationError as err:
@@ -126,10 +143,6 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
         ok, detail = ig.test(conn, t, args.provider, transport=transport, audit=audit, monitor=monitor, env=env)
         say(("passed: " if ok else "failed: ") + detail)
         return 0 if ok else 1
-    if args.cmd == "suppress":
-        mail.suppress(conn, t, args.address)
-        say("added to the do-not-email list")
-        return 0
     if args.cmd == "sends":
         for row in mail.sends(conn, t):
             say(f"{row['at']}  {row['message_id']:<24} {row['provider']:<12} {row['mode']:<8} {row['status']} "
@@ -196,6 +209,8 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
             say(f"{name}: " + ", ".join(f"{new[k]} new {k}" for k in health.SUPPRESS))
             if new["cut_short"]:
                 say(f"warning: {new['cut_short']} list(s) over 10,000 entries; only the first 10,000 were read")
+        elif args.cmd == "email-file":
+            _email_files(conn, t, name, args.files, say)
         else:
             taken = health.record(conn, t, name, args.kind, address=args.address)
             say(f"{args.kind} recorded" if taken else f"{args.kind} was already recorded today")
@@ -203,6 +218,40 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
     if reason:
         say(f"sending is paused: {reason}")
     return 0
+
+
+def _suppression(args: Any, conn: Any, say: Callable[[str], None]) -> int:
+    t = args.tenant
+    if args.cmd == "suppress":
+        mail.suppress(conn, t, args.address, args.reason, scope=args.scope, expires_at=args.expires)
+        say("added to the do-not-email list")
+    elif args.cmd == "suppress-export":
+        text = sup.export(conn, t)
+        Path(args.file).write_text(text, encoding="utf-8")
+        say(f"{text.count(chr(10))} entries written to {args.file}")
+    else:
+        counts = sup.load(conn, t, Path(args.file).read_text(encoding="utf-8"))
+        say(", ".join(f"{n} {k}" for k, n in counts.items()))
+    return 0
+
+
+def _email_files(conn: Any, t: str, provider: str, files: Sequence[str], say: Callable[[str], None]) -> None:
+    """Record each report's bounces and complaints; a file that is not one is named and skipped."""
+    for f in files:
+        try:
+            found = feedback.read(Path(f).read_bytes())
+        except feedback.FeedbackError as err:
+            say(f"{f}: skipped: {err}")
+            continue
+        if not found:
+            say(f"{f}: no bounce or complaint in it (a delay or a not-spam report)")
+        for fb in found:
+            if fb.address is None:
+                say(f"{f}: a {fb.kind} ({fb.code}) with the recipient removed by the mailbox provider: not recorded")
+                continue
+            taken = health.record(conn, t, provider, fb.kind, address=fb.address, event_id=fb.event_id, at=fb.at,
+                                  code=fb.code)  # fmt: skip
+            say(f"{f}: {fb.kind} ({fb.code}) " + ("recorded" if taken else "was already recorded"))
 
 
 def _email_test(t: str, conn: Any, transport: Transport, audit: guard.AuditSink, monitor: Monitor,

@@ -168,7 +168,7 @@ def test_malformed_messages_are_skipped(conn: sqlite3.Connection, message: mail.
 def test_suppressed_recipients_are_never_sent(conn: sqlite3.Connection) -> None:
     on(conn, "sendgrid", mode="live", **{k: v for k, v in LIVE.items() if k != "mode"})
     mail.suppress(conn, "acme", "prospect@example.com")
-    mail.suppress(conn, "acme", "PROSPECT@example.com", "bounced")  # idempotent
+    mail.suppress(conn, "acme", "PROSPECT@example.com", "hard_bounce")  # idempotent
     fake = Fake()
     assert mailer(conn, fake).send(MSG).detail == "the recipient is on the do-not-email list" and not fake.sent
     with pytest.raises(mail.MailError):

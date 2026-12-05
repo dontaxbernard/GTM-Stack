@@ -64,7 +64,11 @@ This repository is public, so its scheduled and pull-request Actions run only on
 
 - **Do-not-email list.** Hard bounces, spam complaints and opt-outs suppress the address at once; three soft
   bounces in 30 days do too. SendGrid's and Mailgun's own lists are read by
-  `email-sync`, and live sending through them won't start unless the lists were read in the last 24 hours.
+  `email-sync`, and live sending through them won't start unless the lists were read in the last 24 hours. Gmail
+  and Outlook bounces and complaint reports are read from saved .eml files. The list exports and imports as JSON
+  lines (hashes only), with scopes and expiry for soft entries.
+- **List checks.** Outbound refuses a list with a contact whose address wasn't verified in 180 days (warns after
+  90), unless a person overrides it, and drops the lowest-scored leads at any company over 20% of the list.
 - **Automatic pause.** Sending stops for the whole business when hard bounces pass 2% or complaints pass 0.1% of
   the last 7 days' sends (at least 2 addresses either way; under 50 sends, the rate is taken over 50), and stays stopped until a person resumes it.
 - **Per-company limit.** At most 3 messages to one company in 24 hours (configurable), and a daily cap per sender (50 by default).
