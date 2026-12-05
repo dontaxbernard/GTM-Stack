@@ -61,9 +61,11 @@ def test_planted_way_around_the_client(copy: Path, code: str, name: str) -> None
 @pytest.mark.planted(criterion=2)
 def test_planted_crm_writer_and_stale_allowlist(copy: Path) -> None:
     write(copy, "src/gtm_stack/crm/writer.py", "from gtm_stack.core.client import Client\n\n"
-          "c = Client('hubspot', 'https://api.hubapi.com', None)\nx = dict(writes={'hubspot': 1})\n")  # fmt: skip
+          "c = Client('hubspot', 'https://api.hubapi.com', None)\nx = dict(writes={'hubspot': 1})\n"
+          "y = dict(post_reads={'hubspot': 1})\n")  # fmt: skip
     assert [v.split(": ", 1)[1] for v in s.check_crm_read_only(copy)] == [
-        "build CRM clients only through read_only_client", "a CRM reader declares no writes"]
+        "build CRM clients only through read_only_client", "a CRM reader declares no writes",
+        "a CRM reader declares POST reads only on a Policy"]
     (copy / "scripts/dep_audit.py").write_text("X = 1\n", encoding="utf-8")
     assert "allowlist.toml: scripts/dep_audit.py no longer uses ['subprocess']" in s.check_egress(copy)
 

@@ -19,7 +19,7 @@ with (ROOT / "tests/standards/writes.toml").open("rb") as f:
 
 def test_the_repo_meets_criterion_3() -> None:
     assert s.check_declarations(ROOT) == []
-    assert len(LISTED["writes"]) == 13 and len(LISTED["post_reads"]) == 8
+    assert len(LISTED["writes"]) == 13 and len(LISTED["post_reads"]) == 14
 
 
 def found(repo: Path) -> list[str]:

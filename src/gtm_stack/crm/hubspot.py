@@ -157,7 +157,7 @@ def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: M
     """Every record (`since` None), or those modified since each table's time in `since` (an incremental sync;
     a table missing from `since` is read whole)."""
     client = crm.read_only_client("hubspot", base_url, OPERATIONS, token, transport=transport, audit=audit,
-                                  monitor=monitor, sleep=sleep, post_reads=POST_READS)  # fmt: skip
+                                  monitor=monitor, sleep=sleep)  # fmt: skip
     imp = crm.Import("hubspot", mapping, sink, flush_every)
     m = imp.fields
     for obj in OBJECTS:

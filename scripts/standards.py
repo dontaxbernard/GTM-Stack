@@ -204,6 +204,10 @@ def guard_rules(root: Path) -> list[str]:
 
 # ---- Criterion 2: read-only CRM and no way around the client ----------------------------------------------------
 
+# The functions in src/gtm_stack/crm/ that may build a Client: the read-only reader, and the token sign-in.
+CRM_CLIENT_BUILDERS = frozenset({"read_only_client", "sign_in_client"})
+
+
 def check_crm_read_only(root: Path) -> list[str]:
     out: list[str] = []
     for rel in py_sources(root):
@@ -213,10 +217,14 @@ def check_crm_read_only(root: Path) -> list[str]:
         owner = _enclosing(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                if dotted(node.func).rsplit(".", 1)[-1] == "Client" and owner.get(id(node)) != "read_only_client":
+                name = dotted(node.func).rsplit(".", 1)[-1]
+                if name == "Client" and owner.get(id(node)) not in CRM_CLIENT_BUILDERS:
                     out.append(f"{rel}:{node.lineno}: build CRM clients only through read_only_client")
-                if any(k.arg in ("writes", "post_reads") for k in node.keywords):
+                if any(k.arg == "writes" for k in node.keywords):
                     out.append(f"{rel}:{node.lineno}: a CRM reader declares no writes")
+                # POST reads (a search, a sign-in) are allowed only on a Policy, so criterion 3 sees and lists them.
+                if name != "Policy" and any(k.arg == "post_reads" for k in node.keywords):
+                    out.append(f"{rel}:{node.lineno}: a CRM reader declares POST reads only on a Policy")
     return out
 
 

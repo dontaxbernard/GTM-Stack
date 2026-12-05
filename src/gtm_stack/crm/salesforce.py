@@ -91,11 +91,7 @@ def sign_in(instance_url: str, client_id: str, client_secret: str, *, transport:
     if not client_id.strip() or not client_secret.strip():
         raise crm.ImportFailed("no_token", "salesforce: no client id or secret given")
     base = instance(instance_url)
-    system = "salesforce-signin"
-    policy = guard.Policy(reads={system: frozenset({"token"})}, targets={f"{system}.token": base + TOKEN_PATH},
-                          post_reads={system: frozenset({"token"})})  # fmt: skip
-    client = Client(system, base, policy, transport=transport, audit=audit, monitor=monitor, attempts=3,
-                    sleep=sleep, headers={"Accept": "application/json"})  # fmt: skip
+    client = crm.sign_in_client(base, TOKEN_PATH, transport=transport, audit=audit, monitor=monitor, sleep=sleep)
     form = {"grant_type": "client_credentials", "client_id": client_id.strip(), "client_secret": client_secret.strip()}
     try:
         body = client.call("token", "POST", TOKEN_PATH, form=form).json()

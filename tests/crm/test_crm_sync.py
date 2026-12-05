@@ -220,8 +220,8 @@ def test_hubspot_incremental_rejects_an_unreadable_start_and_tolerates_odd_assoc
 
 def test_hubspot_searches_are_the_only_reads_allowed_as_post() -> None:
     cl = crm.read_only_client("hubspot", hubspot.BASE_URL, hubspot.OPERATIONS, TOKEN,
-                              transport=Fake(lambda m, p, q, b: page([])), audit=g.ListAudit(), monitor=c.Monitor(),
-                              post_reads=hubspot.POST_READS)  # fmt: skip
+                              transport=Fake(lambda m, p, q, b: page([])), audit=g.ListAudit(), monitor=c.Monitor())
+    assert cl.policy.post_reads["hubspot"] == hubspot.POST_READS  # the literal in read_only_client matches
     with pytest.raises(g.GuardRefused) as err:
         cl.call("list_companies", "POST", "/crm/v3/objects/companies", body={})
     assert err.value.result.rule_id == "GG4"
