@@ -23,7 +23,10 @@ from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
 
-TABLES = ("segments", "accounts", "contacts", "opportunities")
+TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
+# shortcut: every mapped signal counts at one strength (with a good fit it qualifies, see outbound.QUALIFY_AT);
+# take a strength per kind from the mapping file once a company asks to weigh them.
+SIGNAL_STRENGTH = 0.8
 # A backstop only (10M records at HubSpot's 100 a page); a repeating cursor is the real loop guard.
 MAX_PAGES = 100_000
 # Vendor error codes worth a clear message. The reply body is read for its code only and never repeated.
@@ -274,7 +277,9 @@ def _first(imp: Import, table: str, key: str) -> bool:
 
 
 def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any, employees: Any, region: Any,
-                owner: Any) -> None:  # fmt: skip
+                owner: Any, signals: Mapping[str, Any] | None = None) -> None:  # fmt: skip
+    """`signals`: each signal kind's date from the mapped fields (`Mapping_.signals`). A date that can't be read is
+    counted as `signals:skipped:bad_date`, never guessed."""
     if (key := text(rid)) is None:
         imp.counts["accounts:skipped:no_id"] += 1
         return
@@ -288,11 +293,23 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
         "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None, "deleted_in_crm_at": None,
     })  # fmt: skip
     imp.counts["accounts:loaded"] += 1
+    for kind, value in (signals or {}).items():
+        if value is None:
+            continue
+        if (seen := timestamp(value)) is None:
+            imp.counts["signals:skipped:bad_date"] += 1
+            continue
+        imp.tables["signals"].append({"signal_id": f"{imp.crm}:{key}:{kind}", "account_id": f"{imp.crm}:{key}",
+                                      "kind": kind, "strength": SIGNAL_STRENGTH, "seen_at": seen,
+                                      "source": f"{imp.crm}:{fieldmap.SIGNALS[kind]}"})  # fmt: skip
+        imp.counts["signals:loaded"] += 1
     imp.added()
 
 
-def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any) -> None:
-    """A contact with no usable email is skipped: the warehouse keeps contacts only as an email hash."""
+def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any, verified: Any = None) -> None:
+    """A contact with no usable email is skipped: the warehouse keeps contacts only as an email hash. `verified`
+    (the mapped `verified_at`) fills `last_verified_at`; unreadable or missing, it stays empty, which outbound's
+    list check treats as never verified."""
     key, digest, acc = text(rid), hashed_email(email), text(account)
     if key is None or digest is None:
         imp.counts[f"contacts:skipped:{'no_id' if key is None else 'no_email'}"] += 1
@@ -302,7 +319,7 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any) -
     # An unlinked contact keeps an empty account_id, so the referential check counts it instead of it vanishing.
     imp.tables["contacts"].append({"contact_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
                                    "role": text(role), "seniority": None, "email_hash": digest,
-                                   "deleted_in_crm_at": None})  # fmt: skip
+                                   "last_verified_at": timestamp(verified), "deleted_in_crm_at": None})  # fmt: skip
     imp.counts["contacts:loaded"] += 1
     imp.added()
 

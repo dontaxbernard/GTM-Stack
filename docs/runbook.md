@@ -190,8 +190,9 @@ COMPUTER_SOFTWARE = "saas"
 loss_reason = ["Loss_Reason__c"]
 ```
 
-Fields you can map: `name`, `domain`, `industry`, `employees`, `region`, `owner` (accounts); `email`, `role`
-(contacts); `stage`, `amount`, `loss_reason` (deals). Up to 5 properties each. A mapping replaces the standard
+Fields you can map: `name`, `domain`, `industry`, `employees`, `region`, `owner` and the signal dates below
+(accounts); `email`, `role`, `verified_at` (contacts); `stage`, `amount`, `loss_reason` (deals). Up to 5 properties
+each. A mapping replaces the standard
 list for that field, so list the standard property first if it should win. The token needs read access to every
 property you name. The first non-empty value wins, so a Clay text value such as `51-200` in a number field wins
 over an empty standard field and then reads as no number.
@@ -203,6 +204,31 @@ over an empty standard field and then reads as no number.
   prints `mapping: <field> property <name> gave no value in any record` and lists it in `status.json`; check the
   name, or that the property has values yet. Salesforce fails the run instead (`a field is misspelled or hidden`).
 - **After a change** the next sync runs full, so every row is read under the new mapping.
+
+### Outbound on your CRM
+
+Outbound needs two things no CRM has as a standard field, so it finds no leads until the mapping names them:
+
+```toml
+[hubspot.fields]
+funding_at = ["clay_last_funding_date"]   # a date or time: when the company last raised
+hiring_at = ["clay_hiring_signal_date"]   # likewise usage_at, onchain_at
+verified_at = ["clay_email_verified_at"]  # on contacts: when the email was last verified
+```
+
+Each signal field gives an account one signal of that kind, seen on that date (90 days later it is stale). A
+value that isn't a date is skipped and counted (`signals: ... skipped` in the sync's output). Then, after a good
+sync and with an enrichment provider on (`make integrations`):
+
+```sh
+make outbound-run PY=python3 CRM=hubspot                     # cached enrichment answers only: no cost
+make outbound-run PY=python3 CRM=hubspot ARGS=--paid-lookups # also look up companies not in the cache (paid)
+```
+
+It writes `out/outbound/<crm>/plan.json`: each lead's account and contact ids, owner, score and three-email
+sequence. Nothing is enrolled, sent or written to the CRM. It refuses to run on a sync older than 24 hours, and
+refuses the whole list when a chosen contact has no verified date in 180 days; `ARGS=--allow-stale` lets those
+through, each named as a warning.
 
 ## Your data on disk
 

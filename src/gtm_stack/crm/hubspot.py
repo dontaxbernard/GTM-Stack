@@ -171,11 +171,12 @@ def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: M
             if obj == "companies":
                 crm.add_account(imp, r.get("id"), name=m.pick(p, "name"), website=m.pick(p, "domain"),
                                 industry=m.pick(p, "industry"), employees=m.pick(p, "employees"),
-                                region=m.pick(p, "region"), owner=m.pick(p, "owner"))  # fmt: skip
+                                region=m.pick(p, "region"), owner=m.pick(p, "owner"), signals=m.signals(p))  # fmt: skip
             elif obj == "contacts":
                 # A contact's primary company is its own property; the association is the fallback.
                 crm.add_contact(imp, r.get("id"), account=crm.text(p.get("associatedcompanyid")) or r.get("_company"),
-                                email=m.pick(p, "email"), role=m.pick(p, "role"))  # fmt: skip
+                                email=m.pick(p, "email"), role=m.pick(p, "role"),
+                                verified=m.pick(p, "verified_at"))  # fmt: skip
             else:
                 crm.add_deal(imp, r.get("id"), account=r.get("_company"), stage=m.pick(p, "stage"),
                              amount=m.pick(p, "amount"), created=p.get("createdate"), closed=p.get("closedate"),

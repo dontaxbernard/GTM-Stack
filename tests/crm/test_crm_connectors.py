@@ -327,7 +327,7 @@ def test_an_import_loads_into_the_warehouse_and_never_stores_an_email(tmp_path: 
     imp, _, _ = pull_hs(hubspot_crm())
     conn = warehouse.connect(tmp_path / "w.db")
     warehouse.migrate(conn)
-    assert crm.load(conn, imp) == {"segments": 1, "accounts": 3, "contacts": 2, "opportunities": 3}
+    assert crm.load(conn, imp) == {"segments": 1, "accounts": 3, "contacts": 2, "opportunities": 3, "signals": 0}
     conn.close()
     raw = (tmp_path / "w.db").read_bytes().lower()
     assert b"ana.fern" not in raw and b"kit@" not in raw and b"@birch" not in raw

@@ -15,6 +15,15 @@ Optional, one TOML file per company (`make crm-sync CRM=hubspot MAPPING=crm-mapp
     [salesforce.fields]
     loss_reason = ["Loss_Reason__c"]
 
+Outbound reads two kinds of field no CRM has as standard, so both are empty until a mapping names them:
+
+    [hubspot.fields]
+    funding_at = ["clay_last_funding_date"]   # a date: when the company last raised (a funding signal)
+    hiring_at = ["clay_hiring_signal_date"]   # likewise hiring, usage and onchain (`usage_at`, `onchain_at`)
+    verified_at = ["clay_email_verified_at"]  # a contact: when its email was last verified
+
+A signal field's value must be a date or time; the account gets one signal of that kind, seen at that time.
+
 Property names are checked against each CRM's naming rules before they reach a request, so a mapping file can
 never change what a query does, only which fields it reads. Names are not checked against the CRM's schema:
 HubSpot leaves a property it doesn't know out of its reply, so `hits` counts the records that gave each property a
@@ -33,24 +42,28 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+# Outbound's signal kinds, each read from a date field on the account (see the module docstring).
+SIGNALS = {"funding": "funding_at", "hiring": "hiring_at", "usage": "usage_at", "onchain": "onchain_at"}
+EMPTY: dict[str, tuple[str, ...]] = {**dict.fromkeys(SIGNALS.values(), ()), "verified_at": ()}
 # Warehouse field -> each CRM's standard property. A mapping replaces the list for a field, so a company that
 # wants its standard field first lists it first.
 DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
     "hubspot": {
         "name": ("name",), "domain": ("domain",), "industry": ("industry",), "employees": ("numberofemployees",),
         "region": ("country",), "owner": ("hubspot_owner_id",), "email": ("email",), "role": ("jobtitle",),
-        "stage": ("dealstage",), "amount": ("amount",), "loss_reason": ("closed_lost_reason",),
+        "stage": ("dealstage",), "amount": ("amount",), "loss_reason": ("closed_lost_reason",), **EMPTY,
     },
     "salesforce": {
         "name": ("Name",), "domain": ("Website",), "industry": ("Industry",), "employees": ("NumberOfEmployees",),
         "region": ("BillingCountry",), "owner": ("OwnerId",), "email": ("Email",), "role": ("Title",),
-        "stage": ("StageName",), "amount": ("Amount",), "loss_reason": (),
+        "stage": ("StageName",), "amount": ("Amount",), "loss_reason": (), **EMPTY,
     },
 }  # fmt: skip
 # Which object each mappable field is read from.
 OBJECT = {"name": "accounts", "domain": "accounts", "industry": "accounts", "employees": "accounts",
           "region": "accounts", "owner": "accounts", "email": "contacts", "role": "contacts",
-          "stage": "opportunities", "amount": "opportunities", "loss_reason": "opportunities"}  # fmt: skip
+          "stage": "opportunities", "amount": "opportunities", "loss_reason": "opportunities",
+          **dict.fromkeys(SIGNALS.values(), "accounts"), "verified_at": "contacts"}  # fmt: skip
 # HubSpot internal names are lower case; Salesforce API names may end in __c (custom) and are case-insensitive.
 NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")}
 SEGMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -94,6 +107,10 @@ class Mapping_:
                 self.hits[prop] += 1
                 found = value if found is None else found
         return found
+
+    def signals(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        """Each signal kind's date from an account record (None where the mapping names no field, or it's empty)."""
+        return {kind: self.pick(record, name) for kind, name in SIGNALS.items()}
 
     def digest(self) -> str:
         """Changes whenever the mapping does; a sync runs full after a change."""
