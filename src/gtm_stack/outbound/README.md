@@ -1,6 +1,7 @@
 # Signal-based outbound
 
-A demo on generated data (no real companies, no keys). A **lead** is an account with a fresh buying signal, a
+Runs on generated data (`make outbound`) or on a company's synced CRM (`make outbound-run`, see
+[docs/runbook.md](../../../docs/runbook.md) section 3b). A **lead** is an account with a fresh buying signal, a
 good enough score, a rep who owns it, a contact we may email, and a ready three-email sequence.
 
 **Primary metric: leads, meaning qualified accounts routed to a rep with a ready sequence, from fresh signals.**

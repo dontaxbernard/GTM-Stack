@@ -34,7 +34,8 @@ OVERLAP = timedelta(minutes=10)
 # Marks come from this computer's clock and are compared with the CRM's times; past this drift the overlap no
 # longer covers it, so the run stops before moving a mark.
 MAX_SKEW = timedelta(minutes=5)
-KEYS = {"segments": "segment_id", "accounts": "account_id", "contacts": "contact_id", "opportunities": "opp_id"}
+KEYS = {"segments": "segment_id", "accounts": "account_id", "contacts": "contact_id", "opportunities": "opp_id",
+        "signals": "signal_id"}  # fmt: skip
 # Columns other parts of GTM Stack fill (a merge a person approved, attribution, enrichment): written when a row is
 # new, never overwritten by a re-read.
 KEEP = {"accounts": ("merged_into",), "contacts": ("seniority",), "opportunities": ("first_touch_id",)}
@@ -101,10 +102,15 @@ def choose_mode(conn: sqlite3.Connection, name: str, mode: str, *, now: datetime
 
 def writer(conn: sqlite3.Connection) -> Callable[[crm.Import], None]:
     """Write the import's waiting rows: segments first (accounts point at them), each table's batch all or
-    nothing."""
+    nothing. A re-read account's signals are replaced by what it holds now, so a date cleared in the CRM drops
+    its signal."""
 
     def sink(imp: crm.Import) -> None:
-        for table, rows in imp.take().items():
+        batch = imp.take()
+        for table, rows in batch.items():
+            if table == "signals":  # no commit here: the upsert below commits both, or rolls both back
+                conn.executemany("DELETE FROM signals WHERE account_id = ?",
+                                 [(a["account_id"],) for a in batch["accounts"]])  # fmt: skip
             warehouse.upsert(conn, table, rows, key=KEYS[table], keep=KEEP.get(table, ()))
 
     return sink

@@ -104,6 +104,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     for o in OBJECTS:
         say(f"  {o}: {result.imp.counts[o + ':loaded']} loaded of {result.imp.returned(o)} returned, "
             f"{result.deleted.get(o, 0)} marked deleted")  # fmt: skip
+    if result.imp.returned("signals"):
+        say(f"  signals: {result.imp.counts['signals:loaded']} loaded, "
+            f"{result.imp.counts['signals:skipped:bad_date']} skipped (not a date, or a future one)")  # fmt: skip
     silent = fields.silent({o: result.imp.returned(o) for o in OBJECTS})
     for f, p in silent:
         say(f"  mapping: {f} property {p} gave no value in any record; check its name and the token's access")

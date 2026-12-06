@@ -756,3 +756,39 @@ def test_the_mapping_digest_changes_with_the_mapping() -> None:
     a = fieldmap.default("hubspot")
     assert a.digest() == fieldmap.default("hubspot").digest()
     assert a.digest() != fieldmap.parse({"hubspot": {"stages": {"x": "Y"}}}, "hubspot").digest()
+
+
+def test_mapped_signal_and_verified_dates_reach_the_warehouse_and_a_cleared_date_drops_its_signal(
+        tmp_path: Path) -> None:  # fmt: skip
+    path = tmp_path / "crm-mapping.toml"
+    path.write_text('[hubspot.fields]\nfunding_at = ["clay_funding_date"]\nhiring_at = ["clay_hiring_date"]\n'
+                    'verified_at = ["clay_verified_at"]\n', encoding="utf-8")  # fmt: skip
+    companies = [co("1") | {"properties": co("1")["properties"] | {"clay_funding_date": "2026-11-20",
+                                                                  "clay_hiring_date": "2026-11-25T08:00:00Z"}},
+                 co("2") | {"properties": co("2")["properties"] | {"clay_funding_date": "soon",
+                                                                  "clay_hiring_date": "2099-01-01"}}]  # fmt: skip
+    contacts = [rec("11", email="a@b1.test", associatedcompanyid="1", clay_verified_at="2026-11-01"),
+                rec("12", email="k@b2.test", associatedcompanyid="2", clay_verified_at="never")]
+    code, lines = run_cli(tmp_path, hubspot_full(companies, contacts), "--mapping", str(path))
+    conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")
+    signals = {r["signal_id"]: (r["kind"], r["strength"], r["seen_at"], r["source"])
+               for r in warehouse.rows(conn, "signals")}  # fmt: skip
+    assert code == 0 and signals == {
+        "hubspot:1:funding": ("funding", crm.SIGNAL_STRENGTH, "2026-11-20T00:00:00Z", "hubspot:funding_at"),
+        "hubspot:1:hiring": ("hiring", crm.SIGNAL_STRENGTH, "2026-11-25T08:00:00Z", "hubspot:hiring_at")}
+    assert "  signals: 2 loaded, 2 skipped (not a date, or a future one)" in lines
+    assert {r["contact_id"]: r["last_verified_at"] for r in warehouse.rows(conn, "contacts")} == {
+        "hubspot:11": "2026-11-01T00:00:00Z", "hubspot:12": None}
+    # The funding date is cleared in the CRM: the re-read account keeps only the signal it still has.
+    companies[0]["properties"]["clay_funding_date"] = ""
+    assert run_cli(tmp_path, hubspot_full(companies, contacts), "--mapping", str(path), "--mode", "full",
+                   at=T0 + timedelta(hours=1))[0] == 0  # fmt: skip
+    assert [r["signal_id"] for r in warehouse.rows(conn, "signals")] == ["hubspot:1:hiring"]
+    conn.close()
+
+
+def test_signal_and_verified_fields_are_empty_until_a_mapping_names_them() -> None:
+    m = fieldmap.default("hubspot")
+    assert m.signals({"clay_funding_date": "2026-11-20"}) == dict.fromkeys(fieldmap.SIGNALS)
+    assert m.pick({"clay_verified_at": "2026-11-01"}, "verified_at") is None
+    assert "clay_funding_date" not in m.properties("accounts")

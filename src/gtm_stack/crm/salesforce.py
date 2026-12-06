@@ -135,10 +135,10 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
             if obj == "accounts":
                 crm.add_account(imp, r.get("Id"), name=m.pick(r, "name"), website=m.pick(r, "domain"),
                                 industry=m.pick(r, "industry"), employees=m.pick(r, "employees"),
-                                region=m.pick(r, "region"), owner=m.pick(r, "owner"))  # fmt: skip
+                                region=m.pick(r, "region"), owner=m.pick(r, "owner"), signals=m.signals(r))  # fmt: skip
             elif obj == "contacts":
                 crm.add_contact(imp, r.get("Id"), account=r.get("AccountId"), email=m.pick(r, "email"),
-                                role=m.pick(r, "role"))  # fmt: skip
+                                role=m.pick(r, "role"), verified=m.pick(r, "verified_at"))  # fmt: skip
             else:
                 crm.add_deal(imp, r.get("Id"), account=r.get("AccountId"), stage=m.pick(r, "stage"),
                              amount=m.pick(r, "amount"), created=r.get("CreatedDate"), closed=r.get("CloseDate"),
