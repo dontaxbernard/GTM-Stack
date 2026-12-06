@@ -6,7 +6,10 @@
     enable PROVIDER | disable PROVIDER               turn on (needs a passing test) or off
     disconnect PROVIDER                              offboarding: off, references, cached answers and evals deleted
     evaluate PROVIDER                                an AI model: run the copilot's golden set (needed to turn it on)
-    email-test                                       draft mode only: one test draft to the sender's own mailbox
+    email-test                                       one test message to the sender's own mailbox: a draft in
+                                                     draft mode, a real send in live mode (each after a typed yes)
+    calendar-test                                    one 30-minute hold on the first rep's calendar, then removed
+                                                     (each after a typed yes)
     suppress EMAIL [--reason R] [--scope S] [--expires T]
                                                      add an address to the do-not-email list (kept as a hash);
                                                      reason unsubscribe (default), manual or a bounce or complaint
@@ -43,13 +46,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gtm_stack import calendar_booking as _calendar  # noqa: F401 (registers the calendar providers)
+from gtm_stack import calendar_booking, enrichment  # importing calendar_booking registers its providers
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
-from gtm_stack import enrichment
 from gtm_stack.copilot import model_gate
-from gtm_stack.core.client import Monitor, Transport, UrllibTransport
+from gtm_stack.core.client import CallFailed, Monitor, Transport, UrllibTransport
 from gtm_stack.data import warehouse
 from gtm_stack.email_sending import dns, feedback, health
 from gtm_stack.email_sending import suppression as sup
@@ -103,6 +105,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
         sub.add_parser(name)
     sub.add_parser("sends")
     sub.add_parser("email-test")
+    sub.add_parser("calendar-test")
     args = ap.parse_args(argv)
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     conn = warehouse.connect(args.db)
@@ -114,6 +117,8 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
             return _dns_check(args, say)
         if args.cmd == "email-test":
             return _email_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
+        if args.cmd == "calendar-test":
+            return _calendar_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
         if args.cmd in ("suppress", "suppress-export", "suppress-import"):
             return _suppression(args, conn, say)
         if args.cmd in ("block-domain", "email-sync", "email-event", "email-file", "email-health", "resume",
@@ -278,26 +283,53 @@ def _email_files(conn: Any, t: str, provider: str, files: Sequence[str], say: Ca
 def _email_test(t: str, conn: Any, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
                 env: Mapping[str, str] | None, say: Callable[[str], None],
                 ask: Callable[[str], str]) -> int:  # fmt: skip
-    """The first real call to a mail provider: one draft, addressed to the sender itself, after a yes typed here."""
+    """The first real call to a mail provider: one message addressed to the sender itself, after a yes typed here.
+    In draft mode it lands in the sender's Drafts; in live mode it is sent, to the sender only."""
     mailer = mail.Mailer(conn, t, lambda c, **kw: ig.client(c, transport=transport, audit=audit, monitor=monitor,
-                                                            env=env, **kw))  # fmt: skip
-    if mailer.mode != "draft":
-        say(f"refused: email-test only makes a draft; {mailer.connection.provider.name} is in {mailer.mode} mode")
+                                                            env=env, **kw), env=env)  # fmt: skip
+    how, name = mailer.mode, mailer.connection.provider.name
+    if how == "preview":
+        why = mailer.held() or f"{name} is in preview mode"
+        say(f"refused: email-test makes a draft or sends one message, and {why}")
         return 1
     sender = mailer.connection.settings["from"]
+    verb = "Put this draft in the Drafts folder of" if how == "draft" else "Send this message, live, to"
 
     def approve(action: guard.Action) -> bool:
         say(mailer.pending)
-        return ask(f"Put this draft in the Drafts folder of {sender}? Type yes: ").strip().lower() in ("y", "yes")
+        return ask(f"{verb} {sender}? Type yes: ").strip().lower() in ("y", "yes")
 
     mailer.approve = approve
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    out = mailer.send(mail.Message(f"email-test.{stamp}", sender, "GTM Stack test draft",
-                                   "This draft checks that GTM Stack can reach this mailbox. Delete it any time."))
-    if out.status != "drafted":
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    out = mailer.send(mail.Message(f"email-test.{stamp}", sender, "GTM Stack test message",
+                                   "This message checks that GTM Stack can reach this mailbox. Delete it any time."))
+    if out.status not in ("drafted", "sent"):
         say(f"not sent: {out.detail}")
         return 1
-    say(f"drafted: {out.detail}. Check the Drafts folder of {sender}.")
+    where = f"Check the Drafts folder of {sender}." if out.status == "drafted" else f"Check the inbox of {sender}."
+    say(f"{out.status}: {out.detail}. {where}")
+    return 0
+
+
+def _calendar_test(t: str, conn: Any, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
+                   env: Mapping[str, str] | None, say: Callable[[str], None],
+                   ask: Callable[[str], str]) -> int:  # fmt: skip
+    """The first real write to a calendar: one 30-minute hold, then its removal, each after a yes typed here."""
+
+    def approve(action: guard.Action) -> bool:
+        what = "Put this test hold on the calendar" if action.operation == "create_event" else "Remove it now"
+        return ask(f"{what}? Type yes: ").strip().lower() in ("y", "yes")
+
+    try:
+        rep, slot = calendar_booking.trial_hold(conn, t, transport=transport, audit=audit, monitor=monitor,
+                                                approve=approve, env=env, say=say)  # fmt: skip
+    except guard.GuardRefused:
+        say("not held: you said no, so nothing was written")
+        return 1
+    except CallFailed as err:
+        say(f"not held: the calendar answered HTTP {err.status}; run `test` on the calendar again to see why")
+        return 1
+    say(f"held and removed: {rep}'s calendar, {slot} (UTC). `events` lists it.")
     return 0
 
 

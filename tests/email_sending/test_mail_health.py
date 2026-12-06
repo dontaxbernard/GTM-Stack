@@ -17,7 +17,8 @@ from gtm_stack.core.client import Client, Monitor, Request, Response
 from gtm_stack.data import warehouse
 from gtm_stack.email_sending import health
 
-ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value"}
+ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value",
+       "GTM_SENDING_MODE": "live", "GTM_BANNED_DIGESTS": f"{'a' * 64}:9"}
 OAUTH = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_SECRET", "refresh_token": "env:GTM_ACME_REFRESH"}
 KEY = {"api_key": "env:GTM_ACME_KEY"}
 BASE = {"gmail": {"from": "sdr@acme.example"}, "sendgrid": {"from": "sdr@acme.example"},
@@ -80,7 +81,7 @@ def factory(fake: Fake) -> Any:
 
 
 def mailer(conn: sqlite3.Connection, fake: Fake | None = None) -> mail.Mailer:
-    return mail.Mailer(conn, "acme", factory(fake or Fake()), approve=lambda a: True)
+    return mail.Mailer(conn, "acme", factory(fake or Fake()), approve=lambda a: True, env=ENV)
 
 
 def addr(i: int) -> str:

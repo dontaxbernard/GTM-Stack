@@ -17,7 +17,7 @@ What to do when something goes wrong in production. The first rule: stop the har
 | Email going out that shouldn't | `make integrations ARGS="--tenant <business> disable <provider>"` | That mailbox stops sending at once, for every run |
 | A key may have leaked | Revoke it at the provider first, then `disable <provider>` | The key stops working everywhere |
 | Bad data from an import | `make data ARGS="restore out/backups/..."` | The warehouse goes back to the last good backup |
-| Any doubt about live sending | Set `GTM_SENDING_MODE=mock` in the scheduler | Nothing leaves; previews only |
+| Any doubt about live sending | Set `GTM_SENDING_MODE=mock` (or remove it) where the runs start | Every email provider acts as if in preview mode: nothing is drafted or sent. Calendar holds aren't covered: `disable` the calendar |
 
 Sending stays paused after a bounce or complaint pause until a person runs `resume`. Don't resume until the list
 that caused it has been cleaned.

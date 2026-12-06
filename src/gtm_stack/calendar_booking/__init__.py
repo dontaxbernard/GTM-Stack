@@ -30,6 +30,7 @@ from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response
 SLOT = timedelta(minutes=30)
 MAX_WINDOW = timedelta(days=14)
 MAX_REPS = 200
+TRIAL = "calendar-test-"  # submission ids of `trial_hold`, which never come from inbound
 
 
 class CalendarError(ig.IntegrationError):
@@ -129,9 +130,13 @@ def _google_events(calendar_id: str) -> str:
     return f"/calendar/v3/calendars/{quote(calendar_id, safe='')}/events"
 
 
-def _google_hold(c: Client, calendar_id: str, submission_id: str, slot: datetime) -> None:
+def _title(submission_id: str) -> str:
+    return "GTM Stack test hold (removed at once)" if submission_id.startswith(TRIAL) else "Hold: inbound lead"
+
+
+def _google_hold(c: Client, calendar_id: str, submission_id: str, slot: datetime) -> str:
     event_id = _hold_id(calendar_id, submission_id)
-    body = {"id": event_id, "summary": "Hold: inbound lead", "transparency": "opaque",
+    body = {"id": event_id, "summary": _title(submission_id), "transparency": "opaque",
             "description": f"Held by GTM Stack for inbound submission {submission_id}.",
             "start": {"dateTime": _utc(slot)}, "end": {"dateTime": _utc(slot + SLOT)}}  # fmt: skip
     try:
@@ -144,6 +149,11 @@ def _google_hold(c: Client, calendar_id: str, submission_id: str, slot: datetime
         when = (held.get("start") or {}).get("dateTime") if isinstance(held, Mapping) else None
         if _when(when) != slot:
             raise CalendarError("google: this lead already has a hold at another time") from None
+    return event_id
+
+
+def _google_release(c: Client, calendar_id: str, event_id: str) -> None:
+    c.call("delete_event", "DELETE", f"{_google_events(calendar_id)}/{quote(event_id, safe='')}")
 
 
 def _google_can_book(c: Client, calendar_id: str) -> bool:
@@ -165,14 +175,22 @@ def _outlook_busy(c: Client, calendar_id: str, start: datetime, end: datetime) -
             if isinstance(i, Mapping) and i.get("status") not in ("free", "workingElsewhere")]  # fmt: skip
 
 
-def _outlook_hold(c: Client, calendar_id: str, submission_id: str, slot: datetime) -> None:
-    body = {"subject": "Hold: inbound lead", "showAs": "busy",
+def _outlook_hold(c: Client, calendar_id: str, submission_id: str, slot: datetime) -> str:
+    body = {"subject": _title(submission_id), "showAs": "busy",
             "body": {"contentType": "text", "content": f"Held by GTM Stack for inbound submission {submission_id}."},
             "start": {"dateTime": slot.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"},
             "end": {"dateTime": (slot + SLOT).strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"},
             # Graph keeps one event per transactionId, so a hold sent again is not booked twice.
             "transactionId": _hold_id(calendar_id, submission_id)[:36]}  # fmt: skip
-    c.call("create_event", "POST", f"/v1.0/users/{quote(calendar_id, safe='')}/events", body=body)
+    got = c.call("create_event", "POST", f"/v1.0/users/{quote(calendar_id, safe='')}/events", body=body).json()
+    event_id = got.get("id") if isinstance(got, Mapping) else None
+    if not isinstance(event_id, str) or not event_id:
+        raise CalendarError("outlook: the hold was made but its event id was not returned")
+    return event_id
+
+
+def _outlook_release(c: Client, calendar_id: str, event_id: str) -> None:
+    c.call("delete_event", "DELETE", f"/v1.0/users/{quote(calendar_id, safe='')}/events/{quote(event_id, safe='')}")
 
 
 def _outlook_can_book(c: Client, calendar_id: str) -> bool:
@@ -182,8 +200,13 @@ def _outlook_can_book(c: Client, calendar_id: str) -> bool:
 
 BUSY: dict[str, Callable[[Client, str, datetime, datetime], Busy]] = {
     "google_calendar": _google_busy, "outlook": _outlook_busy}  # fmt: skip
-HOLD: dict[str, Callable[[Client, str, str, datetime], None]] = {
+HOLD: dict[str, Callable[[Client, str, str, datetime], str]] = {
     "google_calendar": _google_hold, "outlook": _outlook_hold}  # fmt: skip
+# shortcut: delete_event is declared for the whole events path; only `trial_hold` calls it, and its approver lets
+# through just the hold that run made. Inbound's approver allows create_event only. Narrow the path if another
+# caller ever needs deletes.
+RELEASE: dict[str, Callable[[Client, str, str], None]] = {
+    "google_calendar": _google_release, "outlook": _outlook_release}  # fmt: skip
 CAN_BOOK: dict[str, Callable[[Client, str], bool]] = {
     "google_calendar": _google_can_book, "outlook": _outlook_can_book}  # fmt: skip
 
@@ -217,20 +240,63 @@ ig.register(ig.Provider(
     "google_calendar", "calendar", "Google Calendar", "https://www.googleapis.com", ig.OAUTH_NEEDS,
     reads={"free_busy": "/calendar/v3/freeBusy", "calendar_access": "/calendar/v3/users/me/calendarList",
            "get_event": "/calendar/v3/calendars"},
-    writes={"create_event": "/calendar/v3/calendars"}, post_reads=frozenset({"free_busy"}),
+    writes={"create_event": "/calendar/v3/calendars", "delete_event": "/calendar/v3/calendars"},
+    post_reads=frozenset({"free_busy"}),
     settings=("reps", "timezone", "hours"), test=_test("google_calendar"),
     headers=lambda s: {"Authorization": f"Bearer {s['access_token']}"},
     oauth=ig.OAuth("https://oauth2.googleapis.com/token"), check_settings=check))  # fmt: skip
 ig.register(ig.Provider(
     "outlook", "calendar", "Outlook (Microsoft 365)", "https://graph.microsoft.com", ig.OAUTH_NEEDS,
     reads={"get_schedule": "/v1.0/me/calendar/getSchedule", "calendar_info": "/v1.0/users"},
-    writes={"create_event": "/v1.0/users"}, post_reads=frozenset({"get_schedule"}),
+    writes={"create_event": "/v1.0/users", "delete_event": "/v1.0/users"}, post_reads=frozenset({"get_schedule"}),
     settings=("reps", "timezone", "hours", "directory_id"), test=_test("outlook"),
     headers=lambda s: {"Authorization": f"Bearer {s['access_token']}"},
     oauth=ig.OAuth("https://login.microsoftonline.com/{directory_id}/oauth2/v2.0/token",
                    "https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Calendars.ReadWrite.Shared"
                    " offline_access"),
     check_settings=check))  # fmt: skip
+
+
+def trial_hold(conn: sqlite3.Connection, tenant: str, *, transport: Transport, audit: guard.AuditSink,
+               monitor: Monitor, approve: Callable[[guard.Action], bool], env: Mapping[str, str] | None = None,
+               say: Callable[[str], None] = lambda line: None,
+               now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> tuple[str, str]:  # fmt: skip
+    """The first real write to a calendar: one hold in the first mapped rep's first free slot from tomorrow on,
+    then its removal. Each is a write, so each waits for `approve`; `say` names the rep and the time first. Both
+    outcomes go in the connection's events. Returns the rep and the slot that was held."""
+    on = ig.connections(conn, tenant, "calendar", enabled_only=True)
+    if not on:
+        raise ig.IntegrationError("no calendar is on")
+    c, name = on[0], on[0].provider.name
+    rep, cal_id = next(iter(reps(c.settings).items()))
+    only: list[str] = []  # the one event this run may delete: the hold it just made
+
+    def gate(action: guard.Action) -> bool:
+        if action.operation == "delete_event" and not (only and action.target.endswith(only[0])):
+            return False  # never another event, whatever the person answers
+        return approve(action)
+
+    client = ig.client(c, transport=transport, audit=audit, monitor=monitor, approve=gate, env=env)
+    start = now().replace(second=0, microsecond=0) + timedelta(days=1)
+    end = start + timedelta(days=7)
+    slots = free_slots(BUSY[name](client, cal_id, start, end), start, end, zone(c.settings), hours(c.settings))
+    if not slots:
+        raise CalendarError(f"{name}: {rep} has no free slot in the week from tomorrow")
+    local = _when(slots[0]).astimezone(zone(c.settings)).strftime("%a %b %d, %H:%M %Z")
+    say(f"{name}: test hold for {rep} ({cal_id}) at {local}, 30 minutes, removed right after")
+    # The id carries the time of the run, so a second run never meets the first one's deleted event.
+    event_id = HOLD[name](client, cal_id, f"{TRIAL}{now().strftime('%Y%m%dT%H%M%S%f')}", _when(slots[0]))
+    only.append(f"/events/{quote(event_id, safe='')}")
+    try:
+        RELEASE[name](client, cal_id, event_id)
+    except (CallFailed, guard.GuardRefused) as err:
+        with conn:
+            ig._event(conn, tenant, name, "calendar test hold left", f"{rep} at {slots[0]}")
+        raise CalendarError(f"{name}: the test hold at {local} is still on {rep}'s calendar; remove it by hand "
+                            f"({type(err).__name__})") from err  # fmt: skip
+    with conn:
+        ig._event(conn, tenant, name, "calendar test hold made and removed", f"{rep} at {slots[0]}")
+    return rep, slots[0]
 
 
 # --- Inbound's calendar -----------------------------------------------------------------------------------------

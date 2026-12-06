@@ -84,11 +84,12 @@ Details: [docs/email.md](docs/email.md).
 
 ## Results
 
-**Live API runs (as of Dec 1, 2026):**
+**Live API runs (as of Dec 5, 2026):**
 
 | What | Result |
 | --- | --- |
 | HubSpot, read-only import | Ran against a live HubSpot account: 1 company, 2 contacts, 0 deals. 6 of 8 data-quality checks passed. The 2 that failed flagged real gaps in that data: the company had no owner, and key fields were empty. |
+| HubSpot, scheduled sync | Ran against the same live account: a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
 | Gmail | 1 test draft created in the sender's own mailbox, not sent |
 | Outbound email | 0 sent. Live sending hasn't been turned on, so there are no reply, bounce or meeting numbers yet. `email-health` reports them once it is. |
 
@@ -112,14 +113,15 @@ pull request; not real customer results):
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.
-- Clay isn't live yet: it needs a public address to post rows to, which the hosted app will serve. ZoomInfo is
-  experimental: its access tokens expire and its sign-in isn't built.
+- Clay reaches GTM Stack through the CRM: map the fields Clay fills with `MAPPING=` (runbook, section 3b). Clay's
+  webhook, which posts rows straight in, needs a public address the hosted app will serve. Neither path has run
+  live yet. ZoomInfo is experimental: its access tokens expire and its sign-in isn't built.
 - Enrichment, calendars, Outlook, SendGrid and Mailgun are built and tested against each provider's published API.
   Of the bring-your-own connections, only a Gmail draft has run on a live account so far.
 - The copilot's sample score measures retrieval and prompts with a stand-in model. A business's own model is
   measured on the same golden set before it can be turned on.
-- Vendor-name gate: not yet configured. The `GTM_BANNED_DIGESTS` secret holds a placeholder, so the demo runs in
-  mock mode and `GTM_SENDING_MODE=live` refuses to start until a real digest replaces it.
+- Email is drafted or sent only with `GTM_SENDING_MODE=live` and the vendor-name digest on the machine that sends
+  ([docs/email.md](docs/email.md)).
 - Billing data is still a mock, and inbound latencies are simulated from fixed timings.
 - It runs from the command line on the business's machine; there is no hosted app yet.
 

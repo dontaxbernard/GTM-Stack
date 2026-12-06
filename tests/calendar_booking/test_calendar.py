@@ -281,7 +281,7 @@ def test_the_transport_books_on_outlook_with_a_transaction_id(conn: sqlite3.Conn
               "end": {"dateTime": "2026-11-30T14:30:00.0000000"}},
              {"status": "free", "start": {"dateTime": "2026-11-30T14:30:00.0000000"},
               "end": {"dateTime": "2026-11-30T15:00:00.0000000"}}]  # fmt: skip
-    fake = Fake({**MS_TOKEN, **outlook_ok(items), "/v1.0/users/ana%40acme.test/events": (201, {})})
+    fake = Fake({**MS_TOKEN, **outlook_ok(items), "/v1.0/users/ana%40acme.test/events": (201, {"id": "evt-1"})})
     on(conn, "outlook", {**OUTLOOK, "timezone": "UTC", "hours": "14-16"}, Fake({**MS_TOKEN, **outlook_ok()}))
     t = transport(conn, fake)
     assert t.send(free_request("sdr-01", MON, MON + timedelta(hours=1)), 2.0).json() == ["2026-11-30T14:30:00Z"]
@@ -360,3 +360,124 @@ def test_a_client_sends_a_body_or_a_form_never_both() -> None:
         c.call("r", "POST", "/", body={"a": 1}, form={"b": "2"})
     with pytest.raises(CallFailed):
         c.call("r", "GET", "/missing")
+
+
+# --- the first real write: a test hold, then its removal --------------------------------------------------------
+
+
+class Deletes(Fake):
+    """Also answers a DELETE of any event under a calendar's events path (the event id isn't known in advance)."""
+
+    def __init__(self, routes: Mapping[str, Any], delete: tuple[int, Any] = (204, None)) -> None:
+        super().__init__(routes)
+        self.delete = delete
+
+    def send(self, request: Request, timeout: float) -> Response:
+        if request.method != "DELETE":
+            return super().send(request, timeout)
+        self.sent.append(request)
+        return Response(self.delete[0], {}, json.dumps(self.delete[1]).encode())
+
+
+def trial(conn: sqlite3.Connection, fake: Fake, approve: Any) -> tuple[tuple[str, str], list[Any]]:
+    audit = guard.ListAudit()
+    got = cal.trial_hold(conn, "acme", transport=fake, audit=audit, monitor=Monitor(), approve=approve, env=ENV,
+                         now=lambda: MON)  # fmt: skip
+    return got, audit.records
+
+
+def test_a_trial_hold_books_the_first_free_slot_from_tomorrow_then_removes_it(conn: sqlite3.Connection) -> None:
+    fake = Deletes({**TOKEN, **google_free([{"start": "2026-12-01T14:00:00Z", "end": "2026-12-01T15:00:00Z"}]),
+                    ANA_EVENTS: (200, {})})  # fmt: skip
+    on(conn, "google_calendar", GOOGLE, Fake({**TOKEN, **google_free()}))
+    asked: list[str] = []
+
+    def approve(action: guard.Action) -> bool:
+        asked.append(action.operation)
+        return True
+
+    (rep, slot), records = trial(conn, fake, approve)
+    assert (rep, slot) == ("sdr-01", "2026-12-01T15:00:00Z")  # Tuesday 10:00 in New York: 9:00 to 10:00 is busy
+    assert asked == ["create_event", "delete_event"]
+    made, gone = [r for r in fake.sent if r.method in ("POST", "DELETE") and "/events" in r.url]
+    event_id = json.loads(made.body or b"")["id"]
+    assert gone.url.endswith(f"{ANA_EVENTS}/{event_id}") and json.loads(made.body or b"")["start"] == {
+        "dateTime": "2026-12-01T15:00:00Z"}
+    assert json.loads(made.body or b"")["summary"] == "GTM Stack test hold (removed at once)"
+    assert [e["event"] for e in ig.events(conn, "acme")][-1] == "calendar test hold made and removed"
+    assert [(r["operation"], r["outcome"]) for r in records if r["rule_id"] == "GG6"] == [
+        ("create_event", "allowed"), ("delete_event", "allowed")]
+
+
+def test_a_trial_hold_on_outlook_removes_the_event_by_the_id_graph_returns(conn: sqlite3.Connection) -> None:
+    fake = Deletes({**MS_TOKEN, **outlook_ok(), "/v1.0/users/ana%40acme.test/events": (201, {"id": "AAMk=1"})})
+    on(conn, "outlook", OUTLOOK, Fake({**MS_TOKEN, **outlook_ok()}))
+    (rep, slot), _ = trial(conn, fake, lambda a: True)
+    assert (rep, slot) == ("sdr-01", "2026-12-01T14:00:00Z")  # UTC by default, 9 to 17: tomorrow from Monday 14:00
+    assert fake.sent[-1].method == "DELETE" and fake.sent[-1].url.endswith("/v1.0/users/ana%40acme.test/events/AAMk%3D1")
+    fake.routes["/v1.0/users/ana%40acme.test/events"] = (201, {})
+    with pytest.raises(cal.CalendarError, match="event id was not returned"):
+        trial(conn, fake, lambda a: True)
+
+
+def test_a_trial_hold_waits_for_a_yes_and_says_when_one_is_left_behind(conn: sqlite3.Connection) -> None:
+    fake = Deletes({**TOKEN, **google_free(), ANA_EVENTS: (200, {})})
+    on(conn, "google_calendar", GOOGLE, Fake({**TOKEN, **google_free()}))
+    with pytest.raises(guard.GuardRefused) as err:
+        trial(conn, fake, lambda a: False)
+    assert err.value.result.rule_id == "GG6" and not [r for r in fake.sent if r.method in ("POST", "DELETE")
+                                                       and "/events" in r.url]  # fmt: skip
+    with pytest.raises(cal.CalendarError, match=r"at Tue Dec 01, 09:00 EST is still on sdr-01's calendar; remove it by "
+                                                 r"hand \(GuardRefused\)"):  # fmt: skip
+        trial(conn, fake, lambda a: a.operation == "create_event")
+    assert [e["event"] for e in ig.events(conn, "acme")][-1] == "calendar test hold left"
+    fake.delete = (500, {"error": "down"})
+    with pytest.raises(cal.CalendarError, match=r"remove it by hand \(CallFailed\)"):
+        trial(conn, fake, lambda a: True)
+
+
+def test_a_trial_hold_deletes_only_the_event_it_made(conn: sqlite3.Connection,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    fake = Deletes({**TOKEN, **google_free(), ANA_EVENTS: (200, {})})
+    on(conn, "google_calendar", GOOGLE, Fake({**TOKEN, **google_free()}))
+    monkeypatch.setitem(cal.RELEASE, "google_calendar",
+                        lambda c, cal_id, event_id: cal._google_release(c, cal_id, "someone-elses-meeting"))
+    with pytest.raises(cal.CalendarError, match=r"remove it by hand \(GuardRefused\)"):
+        trial(conn, fake, lambda a: True)  # the person said yes to everything; the other event is still refused
+    assert not [r for r in fake.sent if r.method == "DELETE"]
+
+
+def test_a_trial_hold_needs_a_calendar_on_and_a_free_slot(conn: sqlite3.Connection) -> None:
+    with pytest.raises(ig.IntegrationError, match="no calendar is on"):
+        trial(conn, Fake(), lambda a: True)
+    on(conn, "google_calendar", GOOGLE, Fake({**TOKEN, **google_free()}))
+    week = [{"start": "2026-12-01T00:00:00Z", "end": "2026-12-09T00:00:00Z"}]
+    with pytest.raises(cal.CalendarError, match="sdr-01 has no free slot in the week from tomorrow"):
+        trial(conn, Fake({**TOKEN, **google_free(week)}), lambda a: True)
+
+
+def test_command_line_calendar_test_holds_and_removes_after_each_yes(tmp_path: Any) -> None:
+    from gtm_stack.cli import connect as cli
+
+    db, out = str(tmp_path / "w.db"), list[str]()
+    c = warehouse.connect(db)
+    warehouse.migrate(c)
+    on(c, "google_calendar", {**GOOGLE, "timezone": "UTC", "hours": "0-24"}, Fake({**TOKEN, **google_free()}))
+    c.close()
+    fake, prompts = Deletes({**TOKEN, **google_free(), ANA_EVENTS: (200, {})}), list[str]()
+
+    def run(answers: list[str]) -> int:
+        def ask(prompt: str) -> str:
+            prompts.append(prompt)
+            return answers.pop(0)
+
+        return cli.run(["--db", db, "--tenant", "acme", "calendar-test"], transport=fake, env=ENV, say=out.append,
+                       ask=ask)  # fmt: skip
+
+    assert run(["no"]) == 1 and out[-1] == "not held: you said no, so nothing was written"
+    assert out[-2].startswith("google_calendar: test hold for sdr-01 (ana@acme.test) at ")
+    assert run(["yes", "yes"]) == 0 and out[-1].startswith("held and removed: sdr-01's calendar, ")
+    assert prompts[1:3] == ["Put this test hold on the calendar? Type yes: ", "Remove it now? Type yes: "]
+    assert run(["yes", "no"]) == 1 and "still on sdr-01's calendar; remove it by hand" in out[-1]
+    fake.routes[ANA_EVENTS] = (403, {"error": "forbidden"})
+    assert run(["yes"]) == 1 and out[-1].startswith("not held: the calendar answered HTTP 403")
