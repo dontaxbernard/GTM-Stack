@@ -92,6 +92,10 @@ def test_real_sign_ups_are_routed_against_the_synced_crm_and_nothing_is_written(
     assert acme["slot"] and newco["slot"] and acme["crm_status"] == "pending_approval"
     text = (tmp_path / "inbound" / "hubspot" / "plan.json").read_text(encoding="utf-8")
     assert "@" not in text and "demo next week" not in text
+    packets = json.loads((tmp_path / "inbound" / "hubspot" / "packets.json").read_text(encoding="utf-8"))
+    assert {p["submission_id"]: p["email"] for p in packets} == {"hubspot-form:c-4": "rep@acme.test",
+                                                                 "hubspot-form:c-3": "jo@newco.test"}
+    assert not any("@" in line for line in lines)
     # Only reads left the machine: the form API, the enrichment lookups and the calendar's free/busy.
     assert all(r.method == "GET" or r.url.endswith(("/token", "/freeBusy")) for r in fake.sent)
     conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")

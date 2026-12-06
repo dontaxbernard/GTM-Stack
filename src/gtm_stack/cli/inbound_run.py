@@ -9,8 +9,9 @@ on that rep's connected calendar, and a context packet. Reps are named as the ca
 owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@example.com`).
 
 Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (outcomes, counts and timings; no email or message),
-`packets.json` (the rep's context, which holds the company's own CRM facts) and `audit.json` (every call the guard
-decided); `plan.json` and `packets.json` beside `runs/` are the latest run's. Nothing is assigned in the CRM and no calendar hold is
+`packets.json` (the rep's context: who signed up, by email address, and the company's own CRM facts) and
+`audit.json` (every call the guard decided); `plan.json` and `packets.json` beside `runs/` are the latest run's.
+Nothing is assigned in the CRM and no calendar hold is
 made: both are writes that wait for a person's yes, counted as refused. Each sign-up is recorded once in the
 warehouse (`inbound_leads`, by id), so a re-run skips what it has seen, and a known contact's sign-up is saved as
 a touch, so outbound won't cold-email someone who just wrote in.
@@ -181,7 +182,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that holds
     # it. plan.json and packets.json beside them are the latest run's.
     report = inbound.report(result, monitor, len(dlq.list()))
-    packets = [{"submission_id": lead.submission_id, **lead.packet} for lead in result.leads]
+    # The address is in the brief so the rep knows who to call (the owner's choice, Dec 6 2026); only packets.json
+    # holds it, on the business's own machine. The plan, the warehouse and every printed line keep only its hash.
+    emails = {str(x.get("submission_id")): str(x.get("email", "")).strip() for x in subs}
+    packets = [{"submission_id": lead.submission_id, "email": emails.get(lead.submission_id, ""), **lead.packet}
+               for lead in result.leads]  # fmt: skip
     run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
     run_dir.mkdir(parents=True, exist_ok=True)
     for folder_ in (run_dir, out):

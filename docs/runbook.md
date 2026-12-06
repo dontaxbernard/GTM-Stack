@@ -272,7 +272,7 @@ number in the URL), so owner 77 is `hubspot-owner-77`, and the calendar connecti
 connected, reps book by hand.
 
 Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (who, which topic, rep and slot, timings; no email
-or message), `packets.json` (each rep's call brief, from your CRM) and `audit.json`. `plan.json` and
+or message), `packets.json` (each rep's call brief: who signed up, by email address, and what your CRM knows) and `audit.json`. `plan.json` and
 `packets.json` in `out/inbound/<crm>/` are the latest run's. In the plan's counts, `nurture` means not ready for a
 rep, `support` a customer problem, `duplicate` the same person again within a day, `redelivered` a sign-up an
 earlier run already handled, and `bad_shape` one that couldn't be read. Nothing is assigned in the CRM and no
