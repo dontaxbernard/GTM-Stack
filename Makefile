@@ -6,7 +6,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync integrations data
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync integrations data dns-check
 
 setup:
 	python3 -m venv .venv
@@ -82,3 +82,16 @@ integrations:
 # Example: make data ARGS=backup
 data:
 	$(PY) -m gtm_stack.cli.data_ops $(ARGS)
+
+# Check a sending domain before any live send: reads its public MX, SPF, DKIM and DMARC records with dig (on this
+# computer) into out/dns/$(DOMAIN).txt, then checks them. Example: make dns-check DOMAIN=example.com SENDER=gmail
+dns-check:
+	@case "$(DOMAIN)" in ""|*[!a-zA-Z0-9.-]*) echo "DOMAIN must be a domain name, e.g. DOMAIN=example.com"; exit 2;; esac
+	@mkdir -p out/dns
+	@for q in "$(DOMAIN) MX" "$(DOMAIN) TXT" "_dmarc.$(DOMAIN) TXT" \
+	  google._domainkey.$(DOMAIN)\ TXT selector1._domainkey.$(DOMAIN)\ CNAME selector2._domainkey.$(DOMAIN)\ CNAME \
+	  s1._domainkey.$(DOMAIN)\ CNAME s2._domainkey.$(DOMAIN)\ CNAME k1._domainkey.$(DOMAIN)\ TXT \
+	  mx._domainkey.$(DOMAIN)\ TXT smtp._domainkey.$(DOMAIN)\ TXT pic._domainkey.$(DOMAIN)\ TXT \
+	  krs._domainkey.$(DOMAIN)\ TXT; do \
+	  set -- $$q; dig +short "$$1" "$$2" | sed "s|^|$$1 $$2 |"; done > out/dns/$(DOMAIN).txt
+	$(PY) -m gtm_stack.cli.connect dns-check $(DOMAIN) --records out/dns/$(DOMAIN).txt --sender $(SENDER)

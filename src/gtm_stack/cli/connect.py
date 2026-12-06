@@ -19,6 +19,8 @@
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
     email-file FILE ...                              Gmail, Outlook: record the bounces and spam complaints in reports
                                                      saved from the mailbox as .eml files
+    dns-check DOMAIN --records FILE --sender S       the sending domain's MX, SPF, DKIM and DMARC, from records
+                                                     saved by `make dns-check` (S: gmail, outlook, sendgrid, mailgun)
     email-health                                     sends, bounce, complaint, opt-out and reply rates (7 and 30 days)
     resume                                           send again after a pause for bounces or complaints (all providers)
     sends                                            every email handled, by message id (recipients as hashes)
@@ -49,7 +51,7 @@ from gtm_stack import enrichment
 from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.data import warehouse
-from gtm_stack.email_sending import feedback, health
+from gtm_stack.email_sending import dns, feedback, health
 from gtm_stack.email_sending import suppression as sup
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -90,6 +92,10 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     sub.add_parser("suppress-import").add_argument("file")
     sub.add_parser("email-file").add_argument("files", nargs="+")
     sub.add_parser("block-domain").add_argument("domain")
+    dc = sub.add_parser("dns-check")
+    dc.add_argument("domain")
+    dc.add_argument("--records", required=True)
+    dc.add_argument("--sender", required=True, choices=sorted(dns.SENDERS))
     ev = sub.add_parser("email-event")
     ev.add_argument("kind", choices=health.KINDS)
     ev.add_argument("address")
@@ -104,6 +110,8 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     transport = transport or UrllibTransport()
     audit, monitor = guard.ListAudit(), Monitor()
     try:
+        if args.cmd == "dns-check":
+            return _dns_check(args, say)
         if args.cmd == "email-test":
             return _email_test(args.tenant, conn, transport, audit, monitor, env, say, ask)
         if args.cmd in ("suppress", "suppress-export", "suppress-import"):
@@ -117,6 +125,19 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
         return 1
     finally:
         conn.close()
+
+
+def _dns_check(args: Any, say: Callable[[str], None]) -> int:
+    try:
+        text = Path(args.records).read_text(encoding="utf-8")
+    except OSError as err:
+        raise mail.MailError(f"records file {args.records} can't be read; run make dns-check first") from err
+    checks = dns.check(args.domain, dns.parse(text), args.sender)
+    for c in checks:
+        say(f"{c.status:4}  {c.name}: {c.detail}")
+    ok = dns.passed(checks)
+    say(f"{args.domain}: {'ready to send' if ok else 'not ready to send'} through {args.sender}")
+    return 0 if ok else 1
 
 
 def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, monitor: Monitor,

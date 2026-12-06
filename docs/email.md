@@ -149,6 +149,18 @@ day; below that, the mailto opt-out is enough.
 A domain that sends to bad addresses or draws spam complaints lands in spam for everyone, including your
 customers. GTM Stack guards it in four ways.
 
+**Check the domain's DNS before the first live send.** Mail that fails SPF, DKIM or DMARC lands in spam or is
+refused. On the computer that runs GTM Stack:
+
+```
+make dns-check DOMAIN=example.com SENDER=gmail     # or outlook, sendgrid, mailgun
+```
+
+It reads the domain's public MX, SPF, DKIM and DMARC records with `dig`, saves them to `out/dns/`, and prints each
+check with its fix. It exits 1 until the domain is ready: one SPF record that includes the sending platform and ends in
+`~all` or `-all`, a DKIM key at the platform's selector, and one DMARC record. DMARC at `p=none` passes with a warning:
+move it to `p=quarantine` after two weeks of clean reports.
+
 **Bounces, complaints and opt-outs go on the do-not-email list.** A hard bounce, a spam complaint or an opt-out
 suppresses the address at once; three soft bounces (a full mailbox, a server down) in 30 days do too.
 
