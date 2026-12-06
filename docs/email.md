@@ -69,8 +69,32 @@ make integrations ARGS="--tenant acme enable gmail"
 make integrations ARGS="--tenant acme email-test"
 ```
 
-`email-test` shows a test message addressed to the sending mailbox itself, asks you to type `yes`, and puts it in
-that mailbox's Drafts. It is the safest first real call: nothing goes to anyone else.
+`email-test` shows a test message addressed to the sending mailbox itself and asks you to type `yes`. In draft
+mode it lands in that mailbox's Drafts; in live mode it is sent, to that mailbox only. Either way nothing goes to
+anyone else. Run it in draft mode first.
+
+Nothing is drafted or sent unless two settings are in place where GTM Stack runs:
+
+- `GTM_SENDING_MODE=live`. Unset or `mock` (the incident runbook's kill switch), every provider acts as if it were
+  in preview mode.
+- The vendor-name digest, in `GTM_BANNED_DIGESTS` or the file `~/.config/gtm/banned-digests`. Your GTM Stack
+  contact gives you this line. Without it, drafts and sends are refused with "the vendor-name gate is unset".
+
+The first live send, to the sending mailbox only (Gmail here; Outlook is the same with `outlook_mail`):
+
+```
+export GTM_SENDING_MODE=live
+make integrations ARGS="--tenant acme connect gmail \
+  --secret client_id=env:GTM_ACME_MAIL_CLIENT_ID --secret client_secret=env:GTM_ACME_MAIL_CLIENT_SECRET \
+  --secret refresh_token=env:GTM_ACME_MAIL_REFRESH_TOKEN \
+  --setting from=sdr@acme.example --setting from_name=Ana --setting mode=live \
+  --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701'"
+make integrations ARGS="--tenant acme test gmail"
+make integrations ARGS="--tenant acme enable gmail"
+make integrations ARGS="--tenant acme opt-outs-checked"   # live Gmail and Outlook need this within 24 hours
+make integrations ARGS="--tenant acme email-test"
+make integrations ARGS="--tenant acme sends"              # one row: mode live, status sent
+```
 
 Outlook: the same, with `connect outlook_mail` and `--setting directory_id=<Directory (tenant) ID>`.
 

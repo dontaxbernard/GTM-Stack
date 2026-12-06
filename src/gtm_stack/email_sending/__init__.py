@@ -14,6 +14,10 @@ before (so a retry can never send twice). Bounces, complaints and opt-outs come 
 address on the do-not-email list. Live mode also needs the business's postal
 address and an unsubscribe address, which go into every message's footer and its List-Unsubscribe header.
 
+The switch over all of it: drafts and sends leave only while `GTM_SENDING_MODE=live` and the vendor-name gate holds
+a real digest (`core.vendor_gate.require_ready`). Unset or `mock` (the incident runbook's kill switch), every
+provider acts as if it were in preview mode, whatever its own mode says.
+
 Recipient addresses are used only in memory, for the one call that sends: GTM Stack records a hash of each.
 """
 
@@ -22,6 +26,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -33,6 +38,7 @@ from typing import Any
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
+from gtm_stack.core import vendor_gate
 from gtm_stack.core.client import CallFailed, Client
 from gtm_stack.email_sending import suppression as sup
 from gtm_stack.quality.dedupe import base_domain
@@ -407,20 +413,32 @@ class Outcome:
 class Mailer:
     """Sends through the business's enabled email provider (the best priority one; one sender at a time).
     `approve` is the person's yes for each draft or send; with no approver, nothing leaves in draft or live mode.
-    While it waits, `pending` holds the message exactly as the recipient will see it, for the approver to show."""
+    While it waits, `pending` holds the message exactly as the recipient will see it, for the approver to show.
+    `env` (default: the process environment) is read for `GTM_SENDING_MODE` on every send."""
 
     def __init__(self, conn: sqlite3.Connection, tenant: str, client: Callable[..., Client], *,
-                 approve: Callable[[guard.Action], bool] | None = None) -> None:  # fmt: skip
+                 approve: Callable[[guard.Action], bool] | None = None,
+                 env: Mapping[str, str] | None = None) -> None:  # fmt: skip
         on = ig.connections(conn, tenant, "email", enabled_only=True)
         if not on:
             raise ig.IntegrationError("no email provider is on")
         self.conn, self.connection, self._client_for, self.approve = conn, on[0], client, approve
+        self.env = os.environ if env is None else env
         self._client: Client | None = None
         self.pending = ""
 
+    def held(self) -> str | None:
+        """Why nothing may be drafted or sent right now (the switch over all providers), or None."""
+        try:
+            if vendor_gate.require_ready(self.env) == "live":
+                return None
+        except vendor_gate.VendorNotConfigured as err:
+            return str(err)
+        return "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"
+
     @property
     def mode(self) -> str:
-        return mode(self.connection)
+        return "preview" if self.held() else mode(self.connection)
 
     def send(self, m: Message) -> Outcome:
         c = self.connection
@@ -431,7 +449,9 @@ class Mailer:
         if how == "preview":
             if not _claim(self.conn, c, m, how, "previewed"):
                 return Outcome(m.message_id, "skipped", "this message id was already handled")
-            return Outcome(m.message_id, "previewed", f"{len(m.body)} characters, nothing sent")
+            why = self.held() if mode(c) != "preview" else None
+            return Outcome(m.message_id, "previewed",
+                           f"{len(m.body)} characters, nothing sent" + (f" ({why})" if why else ""))
         # Claimed before the call: if the reply is lost, the id stays spent and the message is never sent twice.
         if not _claim(self.conn, c, m, how, "sending"):
             return Outcome(m.message_id, "skipped", "this message id was already handled")

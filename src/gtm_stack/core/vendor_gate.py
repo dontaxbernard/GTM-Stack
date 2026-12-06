@@ -2,9 +2,9 @@
 
 The gate's banned names are SHA-256 digests kept outside the repo: `GTM_BANNED_DIGESTS` (a GitHub Actions secret in
 CI) or the file named by `GTM_BANNED_DIGESTS_FILE` (default `~/.config/gtm/banned-digests`), one `<sha256>:<length>`
-per line or comma-separated. No email vendor is onboarded yet, so the CI secret holds only a placeholder digest:
-the gate is "not yet configured", and every outside system is a mock. Setting `GTM_SENDING_MODE=live` claims a real
-vendor, and `require_ready` then refuses to start until a real digest replaces the placeholder.
+per line or comma-separated. It checks the repository and pull request bodies. `require_ready` is the switch for
+live runs: the demo and email sending (`email_sending.Mailer`) call it, and it refuses `GTM_SENDING_MODE=live`
+while the gate holds only the placeholder digest.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 PLACEHOLDER = "d73961cb9e817517dafc14e424b8823f0eeae0d22204a4543894dd536242a825"
 DIGEST_RE = re.compile(r"^([0-9a-f]{64}):([1-9][0-9]?)$")
 MODES = ("mock", "live")
-# shortcut: only cli/demo.py calls require_ready, because nothing sends yet; a real sender must call it too.
+# shortcut: a business's own machine needs the digest line too before it can send; the hosted app will carry it.
 # shortcut: any well-formed digest other than the placeholder counts as configured (it cannot be checked against a
 # name the repo never holds); the neutrality test in CI is what proves the digest matches nothing in the repo.
 

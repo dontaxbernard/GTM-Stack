@@ -97,6 +97,19 @@ events. It is free and writes nothing. Common failures:
 
 A business books on one calendar system at a time: turn one off before turning the other on.
 
+Then prove a real booking works, once:
+
+```
+make integrations ARGS="--tenant acme calendar-test"
+```
+
+It names the first rep in `reps`, their calendar and the first free 30-minute slot from tomorrow on, in your time
+zone. Then it asks you to type `yes` to put a hold titled "GTM Stack test hold (removed at once)" there, and `yes`
+again to remove it. If you say no to the removal, or it fails, it tells you to remove the hold by hand. Either way
+`make integrations ARGS="--tenant acme events"` lists the result.
+
+`GTM_SENDING_MODE` doesn't stop calendar holds. To stop them, `disable` the calendar.
+
 ## How slots are chosen
 
 - 30 minutes long, on weekdays, inside `hours` in `timezone`, at least 15 minutes from now, and clear of every

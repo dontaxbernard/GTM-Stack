@@ -13,10 +13,12 @@ from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
 from gtm_stack import outbound
 from gtm_stack.cli import connect as cli
+from gtm_stack.core import vendor_gate
 from gtm_stack.core.client import Client, Monitor, Request, Response
 from gtm_stack.data import warehouse
 
-ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value"}
+ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value",
+       "GTM_SENDING_MODE": "live", "GTM_BANNED_DIGESTS": f"{'a' * 64}:9"}  # a real-looking digest: the gate is set
 OAUTH = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_SECRET", "refresh_token": "env:GTM_ACME_REFRESH"}
 KEY = {"api_key": "env:GTM_ACME_KEY"}
 FOOT = {"unsubscribe": "optout@acme.example", "postal_address": "1 Main St, Springfield, IL 62701"}
@@ -75,7 +77,7 @@ def mailer(conn: sqlite3.Connection, fake: Fake, *, yes: bool = True) -> mail.Ma
         return ig.client(c, transport=fake, audit=guard.ListAudit(), monitor=Monitor(), env=ENV,
                          sleep=lambda s: None, **kw)  # fmt: skip
 
-    return mail.Mailer(conn, "acme", client, approve=(lambda a: True) if yes else None)
+    return mail.Mailer(conn, "acme", client, approve=(lambda a: True) if yes else None, env=ENV)
 
 
 # --- connect and test -------------------------------------------------------------------------------------------
@@ -211,6 +213,28 @@ def test_each_message_id_is_sent_at_most_once(conn: sqlite3.Connection) -> None:
     assert m.send(MSG).detail == "this message id was already handled" and len(fake.writes()) == 1
     assert m.send(mail.Message("m2", "b@example.com", "s", "b")).status == "sent" and len(fake.writes()) == 2
     assert sum(r.url.endswith("/token") for r in fake.sent) == 1  # one sign-in per run, reused
+
+
+UNSET = {k: v for k, v in ENV.items() if k != "GTM_SENDING_MODE"}
+PLACEHOLDER = {**ENV, "GTM_BANNED_DIGESTS": f"{vendor_gate.PLACEHOLDER}:10", "GTM_BANNED_DIGESTS_FILE": "/none"}
+
+
+@pytest.mark.parametrize(("env", "why"), [
+    (UNSET, "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"),
+    ({**ENV, "GTM_SENDING_MODE": "mock"}, "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"),
+    ({**ENV, "GTM_SENDING_MODE": "off"}, "GTM_SENDING_MODE must be mock or live, not 'off'"),
+    (PLACEHOLDER, "live sending refused: the vendor-name gate is placeholder (not yet configured)"),
+])  # fmt: skip
+def test_nothing_leaves_unless_sending_mode_is_live_and_the_vendor_gate_is_set(
+        conn: sqlite3.Connection, env: dict[str, str], why: str) -> None:  # fmt: skip
+    on(conn, "gmail", **LIVE)
+    fake = Fake()
+    m = mailer(conn, fake)
+    m.env = env
+    out = m.send(MSG)
+    assert m.mode == "preview" and out.status == "previewed" and why in out.detail and not fake.writes()
+    m.env = ENV
+    assert m.mode == "live" and m.held() is None and m.send(MSG).status == "sent"  # the preview didn't spend the id
 
 
 def test_a_preview_does_not_spend_the_id(conn: sqlite3.Connection) -> None:
@@ -363,7 +387,10 @@ def test_one_click_unsubscribe_when_the_business_has_a_web_address(conn: sqlite3
         ig.connect(conn, "acme", "gmail", OAUTH, settings={**BASE["gmail"], "unsubscribe_url": "http://x y"})
 
 
-def test_the_approver_sees_the_message_before_saying_yes(conn: sqlite3.Connection) -> None:
+def test_the_approver_sees_the_message_before_saying_yes(conn: sqlite3.Connection,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    for key in ("GTM_SENDING_MODE", "GTM_BANNED_DIGESTS"):  # with no env given, the process environment is read
+        monkeypatch.setenv(key, ENV[key])
     on(conn, "outlook_mail", **LIVE, from_name="Ana")
     fake, seen = Fake(), list[str]()
 
@@ -399,7 +426,7 @@ def test_build_2_counts_previews_as_not_enrolled_and_a_no_as_refused(conn: sqlit
     assert (synced.written, synced.refused) == (0, 1)
 
 
-def test_command_line_email_test_makes_one_draft_to_the_sender(tmp_path: Any) -> None:
+def test_command_line_email_test_drafts_or_sends_one_message_to_the_sender(tmp_path: Any) -> None:
     db, out = str(tmp_path / "w.db"), list[str]()
     c = warehouse.connect(db)
     warehouse.migrate(c)
@@ -407,8 +434,8 @@ def test_command_line_email_test_makes_one_draft_to_the_sender(tmp_path: Any) ->
     c.close()
     fake = Fake()
 
-    def run(answer: str) -> int:
-        return cli.run(["--db", db, "--tenant", "acme", "email-test"], transport=fake, env=ENV, say=out.append,
+    def run(answer: str, env: dict[str, str] = ENV) -> int:
+        return cli.run(["--db", db, "--tenant", "acme", "email-test"], transport=fake, env=env, say=out.append,
                        ask=lambda prompt: answer)  # fmt: skip
 
     assert run("n") == 1 and not fake.writes() and out[-1] == "not sent: not approved by a person"
@@ -418,4 +445,14 @@ def test_command_line_email_test_makes_one_draft_to_the_sender(tmp_path: Any) ->
     c = warehouse.connect(db)
     on(c, "gmail", **LIVE)
     c.close()
-    assert run("y") == 1 and "only makes a draft" in out[-1]
+    assert run("y", {**ENV, "GTM_SENDING_MODE": "mock"}) == 1
+    assert out[-1] == ("refused: email-test makes a draft or sends one message, and GTM_SENDING_MODE is not live "
+                       "(unset or mock: the kill switch)")
+    assert run("y") == 0 and out[-1] == "sent: g-1. Check the inbox of sdr@acme.example."
+    raw = json.loads(fake.writes()[-1].body or b"{}")["raw"]
+    assert fake.writes()[-1].url.endswith("/messages/send")
+    assert email.message_from_bytes(base64.urlsafe_b64decode(raw))["To"] == "sdr@acme.example"
+    c = warehouse.connect(db)
+    on(c, "gmail", mode="preview")
+    c.close()
+    assert run("y") == 1 and out[-1] == "refused: email-test makes a draft or sends one message, and gmail is in preview mode"

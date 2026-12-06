@@ -63,6 +63,7 @@ def test_the_demo_refuses_to_start_live_on_the_placeholder(tmp_path: Path, monke
     assert not (tmp_path / "out").exists()  # refused before anything ran
 
 
-def test_the_readme_says_the_gate_is_not_yet_configured() -> None:
-    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
-    assert "not yet configured" in readme and "GTM_SENDING_MODE=live" in readme
+def test_the_docs_name_the_sending_kill_switch_that_email_sending_reads() -> None:
+    docs = Path(__file__).resolve().parents[2] / "docs"
+    assert "Set `GTM_SENDING_MODE=mock`" in (docs / "incidents.md").read_text(encoding="utf-8")
+    assert "- `GTM_SENDING_MODE=live`. Unset or `mock`" in (docs / "email.md").read_text(encoding="utf-8")
