@@ -6,7 +6,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import integrations data
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync integrations data
 
 setup:
 	python3 -m venv .venv
@@ -67,6 +67,11 @@ inbound:
 # Read a real CRM (read-only) into out/crm/$(CRM)/ and score it. Tokens come from the environment: see src/gtm_stack/cli/crm_import.py.
 crm-import:
 	$(PY) -m gtm_stack.cli.crm_import --crm $(CRM)
+
+# Keep out/crm/$(CRM)/warehouse.db current, read-only: run it from a scheduler (docs/runbook.md, section 2b).
+# Optional: MAPPING=crm-mapping.toml (the company's own and Clay-filled fields), SYNC_ARGS="--mode full".
+crm-sync:
+	$(PY) -m gtm_stack.cli.crm_sync --crm $(CRM) $(if $(MAPPING),--mapping $(MAPPING)) $(SYNC_ARGS)
 
 # Connect, test, turn on or off, and disconnect the business's own accounts: enrichment, calendars, email and AI models.
 # Keys stay in the environment; see src/gtm_stack/cli/connect.py. Example: make integrations ARGS=list

@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from gtm_stack import core as guard
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
+from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
 
@@ -30,14 +31,15 @@ ERROR_CODES = {
     "MISSING_SCOPES": "the token is missing a read scope",
     "REQUEST_LIMIT_EXCEEDED": "the CRM's daily API limit is used up",
     "INVALID_SESSION_ID": "token expired or invalid",
-    "INVALID_FIELD": "a field is hidden from this user (field-level security)",
+    "INVALID_FIELD": "a field is misspelled or hidden from this user (field-level security)",
     "INVALID_TYPE": "an object is hidden from this user",
 }
 
 
 # Why an import stopped, as a closed set: the run-health record keeps only this code, never the message.
 FAILURE_KINDS = frozenset({"no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
-                           "bad_instance_url", "cursor_repeats", "too_many_pages"})  # fmt: skip
+                           "bad_instance_url", "cursor_repeats", "too_many_pages", "bad_sync_time",
+                           "sign_in_failed"})  # fmt: skip
 
 
 class ImportFailed(RuntimeError):
@@ -54,14 +56,44 @@ class ImportFailed(RuntimeError):
 @dataclass
 class Import:
     crm: str
+    mapping: fieldmap.Mapping_ | None = None  # None: each CRM's standard fields
+    # Called with the import once `flush_every` rows are waiting; it writes them and empties `tables` (`take`), so
+    # a large CRM streams into the warehouse page by page instead of being held in memory.
+    sink: Callable[[Import], None] | None = None
+    flush_every: int = 5_000
     tables: dict[str, list[dict[str, Any]]] = field(default_factory=lambda: {t: [] for t in TABLES})
     # "<object>:loaded" or "<object>:skipped:<reason>"; per object, the counts add up to what the CRM returned.
     counts: Counter[str] = field(default_factory=Counter)
     # Every loaded id per table, so a record sent twice is counted, not a crash.
     ids: set[tuple[str, str]] = field(default_factory=set)
+    # Per object, the newest last-modified time read (ISO-8601 UTC): where the next incremental sync starts.
+    newest: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.mapping is None:
+            self.mapping = fieldmap.default(self.crm)
+
+    @property
+    def fields(self) -> fieldmap.Mapping_:
+        return self.mapping or fieldmap.default(self.crm)  # set in __post_init__
 
     def returned(self, obj: str) -> int:
         return sum(n for k, n in self.counts.items() if k.split(":", 1)[0] == obj)
+
+    def saw(self, obj: str, modified: Any) -> None:
+        """Note a record's last-modified time. ISO-8601 UTC text compares correctly as text."""
+        ts = timestamp(modified)
+        if ts is not None and ts > self.newest.get(obj, ""):
+            self.newest[obj] = ts
+
+    def take(self) -> dict[str, list[dict[str, Any]]]:
+        """The rows waiting to be written, leaving none behind. Counts, ids and `newest` are kept."""
+        out, self.tables = self.tables, {t: [] for t in TABLES}
+        return out
+
+    def added(self) -> None:
+        if self.sink is not None and sum(map(len, self.tables.values())) >= self.flush_every:
+            self.sink(self)
 
 
 def read_only_client(
@@ -69,21 +101,44 @@ def read_only_client(
     audit: guard.AuditSink, monitor: Monitor, sleep: Callable[[float], None] = time.sleep,
 ) -> Client:
     """A Client whose policy has reads only, each bound to its URL prefix. There is no approver, so even a write
-    someone declared later would be refused."""
+    someone declared later would be refused. The only reads that may go as POST are HubSpot's searches and
+    association lookups, which its API takes only as POST (GG8, listed in writes.toml); every other read sent as
+    POST is denied (GG4)."""
     if not token.strip():
         raise ImportFailed("no_token", f"{system}: no token given")
     policy = guard.Policy(reads={system: frozenset(operations)},
-                          targets={f"{system}.{op}": base_url.rstrip("/") + path for op, path in operations.items()})
+                          targets={f"{system}.{op}": base_url.rstrip("/") + path for op, path in operations.items()},
+                          post_reads={"hubspot": frozenset({"search_companies", "search_contacts", "search_deals",
+                                                            "links_contacts", "links_deals"})})  # fmt: skip
     # More patient than Client's default: HubSpot's limit is a rolling 10 s window, often with no Retry-After.
     return Client(system, base_url, policy, transport=transport, audit=audit, monitor=monitor, sleep=sleep,
                   attempts=6, backoff=guard.Backoff(base=2.0, max_delay=30.0),
                   headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})  # fmt: skip
 
 
-def get_json(client: Client, operation: str, path: str, params: Mapping[str, str] | None, where: str) -> Any:
-    """One page. A refused token or a reply that isn't JSON ends the run with a message that names only `where`."""
+def sign_in_client(base_url: str, token_path: str, *, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
+                   sleep: Callable[[float], None] = time.sleep) -> Client:  # fmt: skip
+    """A Client for one thing: asking the CRM's own token endpoint for an access token. That endpoint takes only
+    POST and changes nothing, so it is a declared POST read (GG8, listed in writes.toml). Nothing else is declared."""
+    policy = guard.Policy(reads={"salesforce-signin": frozenset({"token"})},
+                          targets={"salesforce-signin.token": base_url + token_path},
+                          post_reads={"salesforce-signin": frozenset({"token"})})  # fmt: skip
+    return Client("salesforce-signin", base_url, policy, transport=transport, audit=audit, monitor=monitor,
+                  attempts=3, sleep=sleep, headers={"Accept": "application/json"})  # fmt: skip
+
+
+def get_json(client: Client, operation: str, path: str, params: Mapping[str, str] | None, where: str, *,
+             body: Mapping[str, Any] | None = None, reauth: Callable[[], bool] | None = None) -> Any:  # fmt: skip
+    """One page (GET, or POST with `body` for a search). A refused token or a reply that isn't JSON ends the run
+    with a message that names only `where`. On an expired token, `reauth` may sign in again once (it returns True
+    when it did) and the page is asked for again."""
     try:
-        resp = client.call(operation, "GET", path, params=params)
+        try:
+            resp = client.call(operation, "POST" if body is not None else "GET", path, params=params, body=body)
+        except CallFailed as err:
+            if reauth is None or not expired(err) or not reauth():
+                raise
+            resp = client.call(operation, "POST" if body is not None else "GET", path, params=params, body=body)
     except CallFailed as err:
         fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
         reason = ERROR_CODES.get(error_code(err.body) or "", fallback)
@@ -93,6 +148,10 @@ def get_json(client: Client, operation: str, path: str, params: Mapping[str, str
         return resp.json()
     except ValueError:
         raise ImportFailed("not_json", f"{where}: reply is not JSON") from None
+
+
+def expired(err: CallFailed) -> bool:
+    return err.status == 401 or error_code(err.body) == "INVALID_SESSION_ID"
 
 
 def error_code(body: bytes) -> str | None:
@@ -183,14 +242,17 @@ def hashed_email(value: Any) -> str | None:
 
 
 def segment(imp: Import, industry: Any) -> str | None:
-    """`industry=<value>`, adding the segment row the first time it is seen (accounts.segment_id is a foreign key)."""
-    name = text(industry)
-    if name is None:
+    """`vertical=<name>` when the mapping names the industry's segment, else `industry=<value>`; the segment row is
+    added the first time it is seen (accounts.segment_id is a foreign key)."""
+    raw = text(industry)
+    if raw is None:
         return None
-    sid = f"industry={name.lower()}"
-    if all(s["segment_id"] != sid for s in imp.tables["segments"]):
-        imp.tables["segments"].append({"segment_id": sid, "name": name, "rules": json.dumps({"industry": name}),
-                                       "version": 1})  # fmt: skip
+    vertical = imp.fields.segments.get(raw)
+    sid, name, rules = ((f"vertical={vertical}", vertical, {"vertical": vertical}) if vertical
+                        else (f"industry={raw.lower()}", raw, {"industry": raw}))  # fmt: skip
+    if ("segments", sid) not in imp.ids:
+        imp.ids.add(("segments", sid))
+        imp.tables["segments"].append({"segment_id": sid, "name": name, "rules": json.dumps(rules), "version": 1})
     return sid
 
 
@@ -223,9 +285,10 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
         "account_id": f"{imp.crm}:{key}", "domain": domain(website), "name": text(name) or "",
         "segment_id": segment(imp, industry), "employees": whole(employees), "region": text(region),
         "owner_id": f"{imp.crm}:owner:{owner_id}" if owner_id else None,
-        "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None,
+        "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None, "deleted_in_crm_at": None,
     })  # fmt: skip
     imp.counts["accounts:loaded"] += 1
+    imp.added()
 
 
 def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any) -> None:
@@ -238,8 +301,10 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any) -
         return
     # An unlinked contact keeps an empty account_id, so the referential check counts it instead of it vanishing.
     imp.tables["contacts"].append({"contact_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
-                                   "role": text(role), "seniority": None, "email_hash": digest})  # fmt: skip
+                                   "role": text(role), "seniority": None, "email_hash": digest,
+                                   "deleted_in_crm_at": None})  # fmt: skip
     imp.counts["contacts:loaded"] += 1
+    imp.added()
 
 
 def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, created: Any, closed: Any,
@@ -255,11 +320,13 @@ def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, cr
     # closed_at only for closed deals: on an open one, both CRMs' close date is the forecast.
     imp.tables["opportunities"].append({
         "opp_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
-        "stage": "closed" if result else (text(stage) or ""),
+        "stage": "closed" if result else imp.fields.stages.get(text(stage) or "", text(stage) or ""),
         "amount": whole(amount), "created_at": created_at, "closed_at": timestamp(closed) if result else None,
         "outcome": result, "loss_reason": text(loss_reason) if result == "lost" else None, "first_touch_id": None,
+        "deleted_in_crm_at": None,
     })  # fmt: skip
     imp.counts["opportunities:loaded"] += 1
+    imp.added()
 
 
 def load(conn: Any, imp: Import) -> dict[str, int]:

@@ -45,8 +45,10 @@ Enforced by: `tests/standards/test_c1_coverage.py`
 
 Enforced by: `tests/standards/test_c2_read_only_crm.py`
 
-- CRM readers in `src/gtm_stack/crm/` build clients only through `read_only_client` and declare no writes. A write
-  sent through a real HubSpot or Salesforce reader is refused (GG4 or GG3), audited, and never sent.
+- CRM readers in `src/gtm_stack/crm/` build clients only through `read_only_client` (or `sign_in_client`, for a
+  token) and declare no writes. Reads the CRM's API takes only as POST (HubSpot search and association lookups,
+  Salesforce sign-in) are declared on a `Policy` and listed in `writes.toml`. A write sent through a real HubSpot or
+  Salesforce reader is refused (GG4 or GG3), audited, and never sent.
 - Only `core/client.py` reaches outside. Denied elsewhere in `src/` and `scripts/`: network modules (`urllib.request`,
   `urllib3`, `http.client`, `socket`, `ssl`, `smtplib`, `requests`, `httpx`, `aiohttp`, `pycurl`, websockets and
   similar), `subprocess`, `ctypes`, `pty`, `multiprocessing`, `runpy`, `os.system`/`popen`/`exec*`/`spawn*`,

@@ -5,7 +5,7 @@ description = "The GTM stack around the GTM Engine: shared data model, data-qual
 requires-python = ">=3.11"
 license = "LicenseRef-Proprietary"
 license-files = ["LICENSE"]
-classifiers = ["License :: Other/Proprietary License", "Private :: Do Not Upload"]
+classifiers = ["Private :: Do Not Upload"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
