@@ -256,17 +256,18 @@ def inbound_clients(
     clock: SimClock, outages: Outages, *, audit: guard.AuditSink, monitor: Monitor, crm: MockCRM,
     approve: Callable[[guard.Action], bool] | None = None, attempts: int = 2, timeout: float = 2.0,
     backoff: guard.Backoff = guard.Backoff(0.25, 2.0, 1.0),  # noqa: B008 (frozen, so sharing the default is safe)
-    calendar: Any = None,
+    calendar: Any = None, enrichment: Any = None,
 ) -> dict[str, Client]:  # fmt: skip
     """One client per system. The defaults are the inbound settings: 2 tries, 2 s timeout, waits of at most 1 s.
     With no `approve`, the CRM assignment and the calendar hold are refused and audited. `calendar` is the
-    business's own calendar (`integrations.calendar.CalendarTransport`); without it, the sample calendar."""
+    business's own calendar (`calendar_booking.CalendarTransport`) and `enrichment` its own providers
+    (`enrichment.EnrichmentTransport`); without them, the sample ones."""
 
     def client(system: str, base: str, transport: Any) -> Client:
         return Client(system, base, POLICY, transport=transport, audit=audit, monitor=monitor, approve=approve,
                       attempts=attempts, backoff=backoff, sleep=clock.sleep, timeout=timeout)  # fmt: skip
 
-    return {"enrichment": client("enrichment", ENRICH_BASE, MockEnrichment(clock, outages)),
+    return {"enrichment": client("enrichment", ENRICH_BASE, enrichment or MockEnrichment(clock, outages)),
             "calendar": client("calendar", CALENDAR_BASE, calendar or MockCalendar(clock, outages)),
             "crm": client("crm", CRM_BASE, crm)}  # fmt: skip
 
@@ -291,10 +292,12 @@ def score(kind: str, company: Mapping[str, Any] | None, employees: int | None) -
     return INTENT[kind] + scoring.fit_timing(headcount, company.get("funding_stage") if company else None)
 
 
-def sdr_for(email_hash: str, skip: Sequence[str] = ()) -> str | None:
+def sdr_for(email_hash: str, skip: Sequence[str] = (), sdrs: Sequence[str] = SDRS) -> str | None:
     """The same person always gets the same SDR (no state to lose); `skip` moves on to the next one in order."""
-    start = int(email_hash[:8], 16) % len(SDRS)
-    order = SDRS[start:] + SDRS[:start]
+    if not sdrs:
+        return None
+    start = int(email_hash[:8], 16) % len(sdrs)
+    order = [*sdrs[start:], *sdrs[:start]]
     return next((s for s in order if s not in skip), None)
 
 
@@ -332,7 +335,8 @@ def _first_slot(client: Client, rep: str, received: datetime, taken: set[tuple[s
 
 
 def _book(calendar: Client, clock: SimClock, budget: float | None, rep: str, route: str, email_hash: str,
-          received: datetime, taken: set[tuple[str, str]]) -> tuple[str, str | None, list[str]]:  # fmt: skip
+          received: datetime, taken: set[tuple[str, str]],
+          sdrs: Sequence[str] = SDRS) -> tuple[str, str | None, list[str]]:  # fmt: skip
     """The rep and slot: the rep's calendar, then (for an SDR lead) the next SDR in order. With no slot, the lead
     stays with its first rep, who books by hand."""
     first, tried, fallbacks = rep, [rep], list[str]()
@@ -342,7 +346,7 @@ def _book(calendar: Client, clock: SimClock, budget: float | None, rep: str, rou
             return first, None, [*fallbacks, "calendar skipped: no time left in the budget"]
         if (slot := _first_slot(client, rep, received, taken)) is not None:
             return rep, slot, fallbacks
-        nxt = sdr_for(email_hash, tried) if route == "sdr" else None
+        nxt = sdr_for(email_hash, tried, sdrs) if route == "sdr" else None
         if nxt is None:
             return first, None, [*fallbacks, "no slot found: the rep books by hand"]
         fallbacks.append(f"no slot from {rep}: moved to {nxt}")
@@ -487,13 +491,18 @@ def process(
     dlq: guard.DeadLetterQueue,
     monitor: Monitor,
     budget: float | None = BUDGET_S,
+    sdrs: Sequence[str] = SDRS,
+    tables: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> Result:
     """Handle each submission once, oldest first. Every outcome is saved in `inbound_leads`, so a redelivery is
     recognised and a re-run changes nothing. A known contact's submission is saved as a touch, which keeps
-    outbound from cold-emailing someone who just wrote in."""
+    outbound from cold-emailing someone who just wrote in. `sdrs`: who gets a lead whose account has no owner.
+    `tables`: the accounts, contacts and opportunities to match against, when not every row in `conn` counts (a
+    synced CRM's rows deleted in the CRM)."""
     # shortcut: one writer at a time (check, then call, then save, with no claim row); claim each submission
     # first with an insert once a live webhook handler runs more than one worker.
-    tables = {t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities", "inbound_leads")}
+    tables = {**{t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities")}, **(tables or {}),
+              "inbound_leads": warehouse.rows(conn, "inbound_leads")}
     accounts = {a["account_id"]: a for a in tables["accounts"]}
     # An address matches its account by exact domain first, then by base domain (jo@eu.acme.example -> acme.com), both
     # lower-cased. Exact duplicates are `dedupe`'s job: the oldest id wins, and a merged account points one hop on.
@@ -558,7 +567,10 @@ def process(
 
         clock.t, fallbacks = 0.0, []
         client = within(clients["enrichment"], budget)
-        company = _enrich(client, domain) if client is not None else UNAVAILABLE
+        if domain in dedupe.SHARED_DOMAINS:
+            company = None  # a webmail address names no company: never look up (or pay for) gmail.com
+        else:
+            company = _enrich(client, domain) if client is not None else UNAVAILABLE
         if company is UNAVAILABLE:
             fallbacks.append("enrichment unavailable")
             dlq.put({"kind": "enrichment", "submission_id": sid}, "enrichment unavailable")
@@ -577,8 +589,8 @@ def process(
         packet, partial = _packet(corpus, model, account_id, None if company is UNAVAILABLE else company, kind,
                                   likely)  # fmt: skip
         context_s = clock.t
-        rep, slot, booked = _book(clients["calendar"], clock, budget, str(owner or sdr_for(email_hash)), route,
-                                  email_hash, datetime.fromisoformat(received), taken)  # fmt: skip
+        rep, slot, booked = _book(clients["calendar"], clock, budget, str(owner or sdr_for(email_hash, (), sdrs)),
+                                  route, email_hash, datetime.fromisoformat(received), taken, sdrs)  # fmt: skip
         route_s = clock.t
         if slot is not None:
             taken.add((rep, slot))

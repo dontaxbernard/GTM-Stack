@@ -44,8 +44,10 @@ class Refused(RuntimeError):
     """The run stopped before making a plan; the message says what to do."""
 
 
-def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta) -> dict[str, list[dict[str, Any]]]:
-    """This CRM's rows outbound reads, from a synced warehouse, without records deleted in the CRM."""
+def live_tables(path: Path, crm: str, extra: Sequence[str], *, now: datetime,
+                max_age: timedelta) -> dict[str, list[dict[str, Any]]]:  # fmt: skip
+    """Accounts, contacts, opportunities and the `extra` tables from a synced warehouse, opened read-only, without
+    records deleted in the CRM. Refused when no good sync is newer than `max_age`. Inbound reads the same way."""
     if not sync.has_history(path, crm):
         raise Refused(f"no {crm} sync yet: run `make crm-sync CRM={crm} MAPPING=<your mapping file>` first")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -57,11 +59,17 @@ def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta) -> dict[s
             raise Refused(f"the last good {crm} sync is older than {max_age.total_seconds() / 3600:g} hours "
                           f"(or there is none): run `make crm-sync CRM={crm} MAPPING=<your mapping file>` and check "
                           "it passes")  # fmt: skip
-        out = {t: warehouse.rows(conn, t) for t in (*DELETABLE, "signals", "touches")}
+        out = {t: warehouse.rows(conn, t) for t in (*DELETABLE, *extra)}
     finally:
         conn.close()
     for t in DELETABLE:
         out[t] = [r for r in out[t] if not r["deleted_in_crm_at"]]
+    return out
+
+
+def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta) -> dict[str, list[dict[str, Any]]]:
+    """This CRM's rows outbound reads; refused when it holds no signals (none mapped)."""
+    out = live_tables(path, crm, ("signals", "touches"), now=now, max_age=max_age)
     live = {a["account_id"] for a in out["accounts"]}
     out["signals"] = [s for s in out["signals"] if s["account_id"] in live]
     if not out["signals"]:

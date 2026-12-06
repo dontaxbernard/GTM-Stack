@@ -1,6 +1,7 @@
 # Inbound qualification and routing
 
-A demo on generated data (no real companies, no keys). An inbound form or email is qualified, given a rep and a
+Runs on generated data (`make inbound`) or on a company's own form sign-ups against its synced CRM
+(`make inbound-run`, see [docs/runbook.md](../../../docs/runbook.md) section 3c). An inbound form or email is qualified, given a rep and a
 meeting slot, and handed over with a **context packet** (account brief, prior touchpoints, likely objection)
 ready before the first call. The CRM assignment and calendar hold are proposed, then sent only after a
 person's yes; in the demo nobody says yes, so nothing is written.
