@@ -442,11 +442,29 @@ def test_the_first_run_is_full_the_next_incremental_and_a_day_later_full_again(t
     second = sync.run(conn, "hubspot", script, clock=at(1))
     assert second.mode == "incremental"
     assert script.since[1] == {o: "2026-11-30T11:50:00Z" for o in sync.OBJECTS}  # the mark minus 10 minutes
-    assert marks(conn)["accounts"] == "2026-11-30T12:30:00Z"  # newest read, still before this run's start
-    assert marks(conn)["contacts"] == "2026-11-30T13:00:00Z"  # nothing changed: this run's start
+    # The newest read (12:30) is older than this run's start minus the overlap: the mark moves on to 12:50.
+    assert marks(conn)["accounts"] == "2026-11-30T12:50:00Z"
+    assert marks(conn)["contacts"] == "2026-11-30T12:50:00Z"  # nothing read: this run's start minus the overlap
     assert sync.run(conn, "hubspot", script, clock=at(25)).mode == "full"
     assert [r["status"] for r in sync.runs(conn, "hubspot")] == ["ok", "ok", "ok"]
     assert sync.runs(conn, "hubspot")[0]["loaded"] == 3
+
+
+def test_a_quiet_incremental_run_searches_past_every_record_it_already_read(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co("1", modified="2026-11-30T12:30:00Z")])
+    sync.run(conn, "hubspot", script, clock=at(0))
+    sync.run(conn, "hubspot", script, mode="incremental", clock=at(1))  # reads the 12:30 record again
+    sync.run(conn, "hubspot", script, mode="incremental", clock=at(2))
+    # The third run searches from 12:40, after the record's 12:30, so with no new edits the CRM returns nothing.
+    assert script.since[2] == {o: "2026-11-30T12:40:00Z" for o in sync.OBJECTS}
+
+
+def test_a_record_newer_than_the_floor_still_sets_the_mark(tmp_path: Path) -> None:
+    conn, script = db(tmp_path), Script([co("1")])
+    sync.run(conn, "hubspot", script, clock=at(0))
+    script.companies = [co("1", modified="2026-11-30T12:55:00Z")]
+    sync.run(conn, "hubspot", script, mode="incremental", clock=at(1))
+    assert marks(conn)["accounts"] == "2026-11-30T12:55:00Z"  # newer than 12:50, before the 13:00 start
 
 
 def test_an_incremental_run_updates_rows_keeps_what_others_filled_and_never_moves_the_mark_back(tmp_path: Path) -> None:
@@ -457,7 +475,7 @@ def test_an_incremental_run_updates_rows_keeps_what_others_filled_and_never_move
     conn.execute("UPDATE opportunities SET first_touch_id = 'touch-1'")  # attribution from another build
     conn.commit()
     script.companies = [co("1", name="Birch Renamed", modified="2026-11-30T10:00:00Z")]
-    sync.run(conn, "hubspot", script, mode="incremental", clock=at(1))
+    sync.run(conn, "hubspot", script, mode="incremental", clock=at(0.1))  # 12:06: its floor 11:56 is behind the mark
     row = warehouse.rows(conn, "accounts")[0]
     assert (row["name"], row["merged_into"]) == ("Birch Renamed", "hubspot:1")  # updated; the merge kept
     assert warehouse.rows(conn, "opportunities")[0]["first_touch_id"] == "touch-1"

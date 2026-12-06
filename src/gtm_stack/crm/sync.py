@@ -195,8 +195,10 @@ def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto"
     skipped = sum(imp.counts.values()) - loaded
     with conn:
         for obj in OBJECTS:
-            # Never past this run's start: a change made while this run read is read again by the next one.
-            newest = iso(started) if mode == "full" else min(imp.newest.get(obj, iso(started)), iso(started))
+            # Never past this run's start: a change made while this run read is read again by the next one. Never
+            # behind the start minus the overlap either, so a quiet run moves the mark on and the next one reads 0.
+            floor = iso(started - OVERLAP)
+            newest = iso(started) if mode == "full" else min(max(imp.newest.get(obj, floor), floor), iso(started))
             conn.execute("INSERT INTO crm_sync_state (crm, object, since) VALUES (?, ?, ?) "
                          "ON CONFLICT (crm, object) DO UPDATE SET since = excluded.since "
                          "WHERE excluded.since > crm_sync_state.since", (name, obj, newest))  # fmt: skip
