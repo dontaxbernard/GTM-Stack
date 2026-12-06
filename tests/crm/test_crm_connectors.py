@@ -309,7 +309,7 @@ def test_whole(value: Any, want: int | None) -> None:
 @pytest.mark.parametrize(("value", "want"), [
     ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z"), ("2026-01-02T03:04:05", "2026-01-02T03:04:05Z"),
     ("2026-01-02", "2026-01-02T00:00:00Z"), ("2026-01-02T03:04:05-05:00", "2026-01-02T08:04:05Z"),
-    ("soon", None), (None, None), ({"a": 1}, None),
+    ("soon", None), (None, None), ({"a": 1}, None), ("1732060800000", None), (1732060800000, None),
 ])  # fmt: skip
 def test_timestamp(value: Any, want: str | None) -> None:
     assert crm.timestamp(value) == want

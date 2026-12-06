@@ -765,7 +765,8 @@ def test_mapped_signal_and_verified_dates_reach_the_warehouse_and_a_cleared_date
                     'verified_at = ["clay_verified_at"]\n', encoding="utf-8")  # fmt: skip
     companies = [co("1") | {"properties": co("1")["properties"] | {"clay_funding_date": "2026-11-20",
                                                                   "clay_hiring_date": "2026-11-25T08:00:00Z"}},
-                 co("2") | {"properties": co("2")["properties"] | {"clay_funding_date": "soon"}}]  # fmt: skip
+                 co("2") | {"properties": co("2")["properties"] | {"clay_funding_date": "soon",
+                                                                  "clay_hiring_date": "2099-01-01"}}]  # fmt: skip
     contacts = [rec("11", email="a@b1.test", associatedcompanyid="1", clay_verified_at="2026-11-01"),
                 rec("12", email="k@b2.test", associatedcompanyid="2", clay_verified_at="never")]
     code, lines = run_cli(tmp_path, hubspot_full(companies, contacts), "--mapping", str(path))
@@ -775,7 +776,7 @@ def test_mapped_signal_and_verified_dates_reach_the_warehouse_and_a_cleared_date
     assert code == 0 and signals == {
         "hubspot:1:funding": ("funding", crm.SIGNAL_STRENGTH, "2026-11-20T00:00:00Z", "hubspot:funding_at"),
         "hubspot:1:hiring": ("hiring", crm.SIGNAL_STRENGTH, "2026-11-25T08:00:00Z", "hubspot:hiring_at")}
-    assert "  signals: 2 loaded, 1 skipped (the field is not a date)" in lines
+    assert "  signals: 2 loaded, 2 skipped (not a date, or a future one)" in lines
     assert {r["contact_id"]: r["last_verified_at"] for r in warehouse.rows(conn, "contacts")} == {
         "hubspot:11": "2026-11-01T00:00:00Z", "hubspot:12": None}
     # The funding date is cleared in the CRM: the re-read account keeps only the signal it still has.

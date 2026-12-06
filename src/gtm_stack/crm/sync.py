@@ -108,10 +108,9 @@ def writer(conn: sqlite3.Connection) -> Callable[[crm.Import], None]:
     def sink(imp: crm.Import) -> None:
         batch = imp.take()
         for table, rows in batch.items():
-            if table == "signals":
-                with conn:
-                    conn.executemany("DELETE FROM signals WHERE account_id = ?",
-                                     [(a["account_id"],) for a in batch["accounts"]])  # fmt: skip
+            if table == "signals":  # no commit here: the upsert below commits both, or rolls both back
+                conn.executemany("DELETE FROM signals WHERE account_id = ?",
+                                 [(a["account_id"],) for a in batch["accounts"]])  # fmt: skip
             warehouse.upsert(conn, table, rows, key=KEYS[table], keep=KEEP.get(table, ()))
 
     return sink

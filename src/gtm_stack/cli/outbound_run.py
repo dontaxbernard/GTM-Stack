@@ -8,10 +8,11 @@ headcount and funding stage from the business's own enrichment providers (`make 
 Writes `out/outbound/<crm>/plan.json`: ids, scores and the sequence copy, never an email; a lead whose copy fails
 the checks is left out and named. Nothing is enrolled,
 sent or written to the CRM. Companies the enrichment cache doesn't hold are looked up (paid) only with
-`--paid-lookups`; without it, cached answers only, and the run says how many companies that left out.
+`--paid-lookups`, and only those that would become a lead if they fit; without it, cached answers only.
 
-Exits 1, writing no plan, when no good sync exists or the last one is older than `--max-age-hours`, no enrichment
-provider is on, or the list check refuses contacts not verified in 180 days (`--allow-stale` overrides it). Every
+Exits 1, writing no plan and paying for nothing, when no good sync exists or the last one is older than
+`--max-age-hours`, the synced data holds no signals (none mapped), no enrichment provider is on, or the list check
+refuses contacts not verified in 180 days (`--allow-stale` overrides it). Every
 printed line is a fixed template plus counts and CRM ids, so no record text reaches a log.
 """
 
@@ -36,6 +37,7 @@ from gtm_stack.outbound import lists
 
 ROOT = Path(__file__).resolve().parents[3]
 DELETABLE = ("accounts", "contacts", "opportunities")
+FITS = {"headcount": 100, "funding_stage": "series_a"}  # the best fit there is (see scoring.fit_timing)
 
 
 class Refused(RuntimeError):
@@ -45,7 +47,7 @@ class Refused(RuntimeError):
 def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta) -> dict[str, list[dict[str, Any]]]:
     """This CRM's rows outbound reads, from a synced warehouse, without records deleted in the CRM."""
     if not sync.has_history(path, crm):
-        raise Refused(f"no {crm} sync yet: run `make crm-sync CRM={crm}` first")
+        raise Refused(f"no {crm} sync yet: run `make crm-sync CRM={crm} MAPPING=<your mapping file>` first")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
@@ -53,12 +55,19 @@ def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta) -> dict[s
         ok = [str(r["finished_at"]) for r in last if r["status"] == "ok"]
         if not ok or now - sync.when(max(ok)) > max_age:
             raise Refused(f"the last good {crm} sync is older than {max_age.total_seconds() / 3600:g} hours "
-                          "(or there is none): run `make crm-sync` and check it passes")  # fmt: skip
+                          f"(or there is none): run `make crm-sync CRM={crm} MAPPING=<your mapping file>` and check "
+                          "it passes")  # fmt: skip
         out = {t: warehouse.rows(conn, t) for t in (*DELETABLE, "signals", "touches")}
     finally:
         conn.close()
     for t in DELETABLE:
         out[t] = [r for r in out[t] if not r["deleted_in_crm_at"]]
+    live = {a["account_id"] for a in out["accounts"]}
+    out["signals"] = [s for s in out["signals"] if s["account_id"] in live]
+    if not out["signals"]:
+        raise Refused(f"no buying signals in the synced {crm} data: name your signal date fields (funding_at, "
+                      "hiring_at, usage_at, onchain_at) in the mapping file, then run `make crm-sync "
+                      f"CRM={crm} MAPPING=<your mapping file>` (runbook section 3b)")  # fmt: skip
     return out
 
 
@@ -70,7 +79,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     ap.add_argument("--db", type=Path, help="the integrations database (default: <out>/warehouse.db)")
     ap.add_argument("--tenant", default="default")
-    ap.add_argument("--max-age-hours", type=float, default=24.0)
+    ap.add_argument("--max-age-hours", type=float, default=24.0, help="refuse a sync older than this")
     ap.add_argument("--paid-lookups", action="store_true",
                     help="look up companies the enrichment cache doesn't hold (paid, up to each daily limit)")
     ap.add_argument("--allow-stale", action="store_true",
@@ -88,16 +97,22 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         if not enricher.order:
             raise Refused("no enrichment provider is on: connect one with `make integrations`")
 
+        try:
+            # Before anything is paid for: the leads there would be if every company fit. A stale contact among
+            # them refuses the run here, and only their companies are worth a paid lookup.
+            maybe = outbound.build_leads(data, lambda action, domain: FITS, now=now, allow_stale=args.allow_stale)
+        except lists.StaleList as err:
+            raise Refused(str(err).rpartition(": verify")[0] + ": name the field holding each contact's verified "
+                          "date (verified_at) in the mapping file, or add ARGS=--allow-stale") from None  # fmt: skip
+        worth = {a["domain"] for a in data["accounts"] if a["account_id"] in {m.account_id for m in maybe.leads}}
+
         def enrich(action: guard.Action, domain: str) -> dict[str, Any] | None:
             try:  # a budget of 0 starts no paid lookup: cached answers only
-                return enricher.company(domain, budget=None if args.paid_lookups else 0)
+                return enricher.company(domain, budget=None if args.paid_lookups and domain in worth else 0)
             except enrichment.Unavailable:
                 return None
 
-        try:
-            result = outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
-        except lists.StaleList as err:
-            raise Refused(f"{err} (map `verified_at` in the mapping file, or pass --allow-stale)") from None
+        result = outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
     except Refused as err:
         say(f"outbound-run: refused: {err}")
         run_health.record(args.out, job, ok=False, monitor=monitor)
@@ -108,20 +123,22 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     names = {a["account_id"]: a["name"] for a in data["accounts"]}
     bad = [lead.account_id for lead in result.leads
            if not all(c.passed for c in outbound.check_copy(lead, names[lead.account_id]))]  # fmt: skip
+    seen = {s["signal_id"]: s["seen_at"] for s in data["signals"]}
     plan = outbound.plan(result, outbound.Synced(0, 0))
-    plan["leads"] = [p for p in plan["leads"] if p["account_id"] not in bad]
+    plan["leads"] = [p | {"signal_seen_at": seen[p["signal_id"]]} for p in plan["leads"] if p["account_id"] not in bad]
+    plan["counts"] |= {"qualified": len(plan["leads"]), "copy_failed": len(bad)}
     plan |= {"crm": args.crm, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "copy_failed": bad}
     folder = args.out / "outbound" / args.crm
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     c = result.counts
     say(f"outbound-run: {args.crm}: {c['signals']} signals, {len(plan['leads'])} leads, nothing enrolled or sent")
-    say("  " + ", ".join(f"{k} {c[k]}" for k in outbound.COUNTS if c[k] and k != "qualified"))
-    skipped = sum(enricher.skipped.values())
-    if skipped and not args.paid_lookups:
-        say(f"  {skipped} companies not in the enrichment cache were left out; --paid-lookups looks them up")
-    elif skipped or enricher.failures:
-        say(f"  enrichment: {skipped} lookups not sent (daily limit), {sum(enricher.failures.values())} failed")
+    if stops := ", ".join(f"{k} {c[k]}" for k in outbound.COUNTS if c[k] and k != "qualified"):
+        say(f"  stopped at: {stops}")
+    skipped, failed = sum(enricher.skipped.values()), sum(enricher.failures.values())
+    if skipped or failed:
+        say(f"  enrichment: {skipped} lookups not sent, {failed} failed"
+            + ("" if args.paid_lookups else "; cached answers only, ARGS=--paid-lookups sends them (paid)"))
     for w in result.warnings:
         say(f"  warning: {w}")
     for a in bad:

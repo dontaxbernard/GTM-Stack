@@ -9,11 +9,12 @@ before a row exists; the token never leaves the request headers.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,6 +28,7 @@ TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
 # shortcut: every mapped signal counts at one strength (with a good fit it qualifies, see outbound.QUALIFY_AT);
 # take a strength per kind from the mapping file once a company asks to weigh them.
 SIGNAL_STRENGTH = 0.8
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # A backstop only (10M records at HubSpot's 100 a page); a repeating cursor is the real loop guard.
 MAX_PAGES = 100_000
 # Vendor error codes worth a clear message. The reply body is read for its code only and never repeated.
@@ -229,7 +231,7 @@ def timestamp(value: Any) -> str | None:
     """ISO-8601 UTC text (`2026-11-29T12:00:00Z`) from an ISO timestamp or a bare date; None if unreadable.
     A timestamp with no zone is taken as UTC, as both CRMs document their API times."""
     raw = text(value)
-    if raw is None:
+    if raw is None or not ISO_DATE.match(raw):  # a bare number (epoch milliseconds) would read as a year
         return None
     try:
         ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
@@ -296,7 +298,8 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
     for kind, value in (signals or {}).items():
         if value is None:
             continue
-        if (seen := timestamp(value)) is None:
+        seen = timestamp(value)
+        if seen is None or seen > (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"):
             imp.counts["signals:skipped:bad_date"] += 1
             continue
         imp.tables["signals"].append({"signal_id": f"{imp.crm}:{key}:{kind}", "account_id": f"{imp.crm}:{key}",

@@ -157,7 +157,7 @@ To keep the warehouse current, schedule `make crm-sync PY=python3 CRM=hubspot` (
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes
 `status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
 fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
-`make outbound-run CRM=hubspot` then plans today's outbound leads from the synced CRM, sending nothing.
+`make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, sending nothing.
 
 ## Connect your own accounts
 

@@ -207,28 +207,39 @@ over an empty standard field and then reads as no number.
 
 ### Outbound on your CRM
 
-Outbound needs two things no CRM has as a standard field, so it finds no leads until the mapping names them:
+Outbound needs two things no CRM has as a standard field, so it refuses to run until the mapping names them.
+The names below are placeholders: use the internal names of your own properties (HubSpot: **Settings >
+Properties**, the property's **Internal name**; Salesforce: the field's **API Name**, often ending in `__c`).
 
 ```toml
 [hubspot.fields]
-funding_at = ["clay_last_funding_date"]   # a date or time: when the company last raised
-hiring_at = ["clay_hiring_signal_date"]   # likewise usage_at, onchain_at
-verified_at = ["clay_email_verified_at"]  # on contacts: when the email was last verified
+funding_at = ["your_funding_date_property"]   # a date: when the company last raised
+hiring_at = ["your_hiring_date_property"]     # likewise usage_at, onchain_at
+verified_at = ["your_email_verified_property"]  # on contacts: when the email was last verified
 ```
 
-Each signal field gives an account one signal of that kind, seen on that date (90 days later it is stale). A
-value that isn't a date is skipped and counted (`signals: ... skipped` in the sync's output). Then, after a good
-sync and with an enrichment provider on (`make integrations`):
+Each signal field gives an account one signal of that kind, seen on that date; after 90 days it no longer counts.
+A value that isn't a `YYYY-MM-DD` date (or date and time), or is in the future, is skipped and counted. Then:
+
+1. Turn on an enrichment provider: `make integrations ARGS="connect apollo ..."`, then `test` and `enable`
+   ([integrations.md](integrations.md)).
+2. Sync with the mapping: `make crm-sync PY=python3 CRM=hubspot MAPPING=crm-mapping.toml`. Check the line
+   `signals: N loaded`; a mapped property that gave nothing is named under `mapping:`.
+3. Plan the leads:
 
 ```sh
-make outbound-run PY=python3 CRM=hubspot                     # cached enrichment answers only: no cost
-make outbound-run PY=python3 CRM=hubspot ARGS=--paid-lookups # also look up companies not in the cache (paid)
+make outbound-run PY=python3 CRM=hubspot                        # cached enrichment answers only: no cost
+make outbound-run PY=python3 CRM=hubspot ARGS=--paid-lookups    # also look up companies not yet cached (paid)
 ```
 
-It writes `out/outbound/<crm>/plan.json`: each lead's account and contact ids, owner, score and three-email
-sequence. Nothing is enrolled, sent or written to the CRM. It refuses to run on a sync older than 24 hours, and
-refuses the whole list when a chosen contact has no verified date in 180 days; `ARGS=--allow-stale` lets those
-through, each named as a warning.
+The first run without `--paid-lookups` usually finds no leads, because nothing is cached yet. Paid lookups go only
+to companies that would become a lead if they fit, and none is made when the run is refused.
+
+It writes `out/outbound/<crm>/plan.json`: for each lead the account and contact ids, owner, score, the signal and
+its date, and the three-email sequence; account ids are the CRM's own record ids, so a rep can open each one.
+Nothing is enrolled, sent or written to the CRM. It refuses a sync older than 24 hours, and refuses the whole list
+when a chosen contact has no verified date in 180 days, because one stale address can hurt the sending domain for
+every list. `ARGS="--paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
 
 ## Your data on disk
 
