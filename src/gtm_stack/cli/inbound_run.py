@@ -6,21 +6,24 @@ tool's CSV export (`--csv` with its column names). Then runs inbound against the
 (`out/crm/<crm>/warehouse.db`), without records deleted in the CRM: each sign-up is matched to its account, scored,
 given its account's owner (or one of the reps named with `--sdr`; by default every owner in the CRM), a free slot
 on that rep's connected calendar, and a context packet. Reps are named as the calendar settings name them: the CRM
-owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@company.com`).
+owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@example.com`).
 
-Writes `out/inbound/<crm>/plan.json` (outcomes, counts and timings; no email or message) and `packets.json` (the
-rep's context, which holds the company's own CRM facts). Nothing is assigned in the CRM and no calendar hold is
+Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (outcomes, counts and timings; no email or message),
+`packets.json` (the rep's context, which holds the company's own CRM facts) and `audit.json` (every call the guard
+decided); `plan.json` and `packets.json` beside `runs/` are the latest run's. Nothing is assigned in the CRM and no calendar hold is
 made: both are writes that wait for a person's yes, counted as refused. Each sign-up is recorded once in the
 warehouse (`inbound_leads`, by id), so a re-run skips what it has seen, and a known contact's sign-up is saved as
 a touch, so outbound won't cold-email someone who just wrote in.
 
-Companies the enrichment cache doesn't hold are looked up (paid) only with `--paid-lookups`. Exits 1 with no plan
+Companies the enrichment cache doesn't hold are looked up (paid) only with `--paid-lookups`; a webmail address
+(gmail.com and the like) is never looked up. Exits 1 with no plan
 when no good sync is newer than `--max-age-hours`, no source is named or one can't be read, or there are no reps.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -29,6 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from gtm_stack import calendar_booking, copilot, crm, enrichment, inbound
 from gtm_stack import connections as ig
@@ -43,8 +47,10 @@ Refused = outbound_run.Refused
 
 
 def rep_id(owner: str) -> str:
-    """A CRM owner id as a rep name the calendar settings take (`hubspot:owner:77` -> `hubspot-owner-77`)."""
-    return re.sub(r"[^a-z0-9_-]", "-", owner.lower())[:64]
+    """A CRM owner id as a rep name the calendar settings take (`hubspot:owner:77` -> `hubspot-owner-77`). An id
+    with capitals (Salesforce's are case-sensitive) gets a short hash, so two owners can't become one name."""
+    name = re.sub(r"[^a-z0-9_-]", "-", owner.lower())
+    return name[:64] if owner == owner.lower() else f"{name[:57]}-{hashlib.sha256(owner.encode()).hexdigest()[:6]}"
 
 
 class RealClock(inbound.SimClock):
@@ -74,18 +80,22 @@ class NoCalendar:
 
 
 def submissions(args: argparse.Namespace, env: Mapping[str, str], transport: Transport, monitor: Monitor,
-                now: datetime) -> list[dict[str, Any]]:  # fmt: skip
+                now: datetime, audit: guard.AuditSink) -> list[dict[str, Any]]:  # fmt: skip
     if not args.form and not args.csv:
         raise Refused("name a source: --form <HubSpot form id> (repeat for each form), or --csv <export file>")
     got: list[dict[str, Any]] = []
     try:
         if args.form:
             got += sources.hubspot_forms(env.get("HUBSPOT_TOKEN", ""), args.form, since=now - timedelta(days=args.days),
-                                         transport=transport, audit=guard.ListAudit(), monitor=monitor,
+                                         transport=transport, audit=audit, monitor=monitor,
                                          email_field=args.email_field, message_fields=args.message_field)  # fmt: skip
         for path in args.csv:
             got += sources.from_csv(path, id_column=args.id_column, time_column=args.time_column,
-                                    email_column=args.email_column, message_columns=args.message_column)  # fmt: skip
+                                    email_column=args.email_column, message_columns=args.message_column,
+                                    honeypot_column=args.honeypot_column, time_format=args.time_format,
+                                    zone=ZoneInfo(args.time_zone))  # fmt: skip
+    except ZoneInfoNotFoundError:
+        raise Refused(f"unknown time zone {args.time_zone[:40]!r}: use a name such as America/Los_Angeles") from None
     except (sources.SourceError, crm.ImportFailed) as err:
         raise Refused(str(err)) from None
     return got
@@ -106,10 +116,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--email-field", default="email", help="the HubSpot form field holding the address")
     ap.add_argument("--message-field", action="append", help="HubSpot form fields read as the message (repeat)")
     ap.add_argument("--csv", action="append", type=Path, default=[], help="another form tool's CSV export")
-    ap.add_argument("--id-column", default="id")
+    ap.add_argument("--id-column", help="the CSV's response id column (without one, a row's id is its hash)")
     ap.add_argument("--time-column", default="submitted_at")
+    ap.add_argument("--time-format", help="the CSV's time format if not ISO-8601, such as '%%m/%%d/%%Y %%H:%%M:%%S'")
+    ap.add_argument("--time-zone", default="UTC", help="the zone of CSV times that name none (America/New_York)")
     ap.add_argument("--email-column", default="email")
     ap.add_argument("--message-column", action="append", help="CSV columns read as the message (repeat)")
+    ap.add_argument("--honeypot-column", help="the CSV's hidden spam-trap field, if the form has one")
     ap.add_argument("--sdr", action="append", help="a rep for sign-ups whose account has no owner, named as in the "
                     "calendar settings, such as hubspot-owner-77 (repeat; default: every owner in the CRM)")
     ap.add_argument("--paid-lookups", action="store_true",
@@ -122,18 +135,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     monitor, job, now = Monitor(), f"inbound-run-{args.crm}", clock()
     folder = args.out / "crm" / args.crm
     integrations = warehouse.connect(args.db or args.out / "warehouse.db")
+    out, audit = args.out / "inbound" / args.crm, guard.ListAudit()
     try:
-        data = outbound_run.live_tables(folder / "warehouse.db", args.crm, ("signals", "touches"), now=now,
-                                        max_age=timedelta(hours=args.max_age_hours))  # fmt: skip
-        # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
-        data["accounts"] = [a | {"owner_id": rep_id(a["owner_id"]) if a["owner_id"] else None}
-                            for a in data["accounts"]]  # fmt: skip
-        sdrs = args.sdr or sorted({a["owner_id"] for a in data["accounts"] if a["owner_id"]})
-        if not sdrs:
-            raise Refused("no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr")
-        subs = submissions(args, environ, wire, monitor, now)
+        subs = submissions(args, environ, wire, monitor, now, audit)
         warehouse.migrate(integrations)
-        audit = guard.ListAudit()
         enricher = enrichment.Enricher(integrations, args.tenant, lambda c: ig.client(
             c, transport=wire, audit=audit, monitor=monitor, env=environ), now=clock)  # fmt: skip
         try:
@@ -145,11 +150,21 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         clients = inbound.inbound_clients(timer, inbound.Outages(), audit=audit, monitor=monitor,
                                           crm=inbound.MockCRM(), calendar=calendar,
                                           enrichment=enricher.transport(paid=args.paid_lookups))  # fmt: skip
-        out = args.out / "inbound" / args.crm
         out.mkdir(parents=True, exist_ok=True)
         dlq = guard.DeadLetterQueue(out / "dlq.json")
         model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+        # Under the sync's lock from the read on, so the rows matched are the rows the sign-ups are saved beside.
+        folder.mkdir(parents=True, exist_ok=True)
         with sync.lock(folder / "sync.lock"):
+            data = outbound_run.live_tables(folder / "warehouse.db", args.crm, ("signals", "touches"), now=now,
+                                            max_age=timedelta(hours=args.max_age_hours))  # fmt: skip
+            # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
+            data["accounts"] = [a | {"owner_id": rep_id(a["owner_id"]) if a["owner_id"] else None}
+                                for a in data["accounts"]]  # fmt: skip
+            sdrs = [rep_id(r) for r in args.sdr or []] or sorted({a["owner_id"] for a in data["accounts"]
+                                                                  if a["owner_id"]})  # fmt: skip
+            if not sdrs:
+                raise Refused("no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr")
             conn = warehouse.connect(folder / "warehouse.db")
             try:
                 result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
@@ -163,10 +178,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return 1
     finally:
         integrations.close()
+    # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that holds
+    # it. plan.json and packets.json beside them are the latest run's.
     report = inbound.report(result, monitor, len(dlq.list()))
-    (out / "plan.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     packets = [{"submission_id": lead.submission_id, **lead.packet} for lead in result.leads]
-    (out / "packets.json").write_text(json.dumps(packets, indent=2) + "\n", encoding="utf-8")
+    run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for folder_ in (run_dir, out):
+        (folder_ / "plan.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        (folder_ / "packets.json").write_text(json.dumps(packets, indent=2) + "\n", encoding="utf-8")
+    (run_dir / "audit.json").write_text(json.dumps(audit.records, indent=2) + "\n", encoding="utf-8")
     c = result.counts
     say(f"inbound-run: {args.crm}: {c['submissions']} sign-ups read, {c['routed']} routed to a rep")
     if stops := ", ".join(f"{k} {c[k]}" for k in inbound.COUNTS if c[k] and k != "routed"):
@@ -177,7 +198,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if not isinstance(calendar, calendar_booking.CalendarTransport):
         say("  no calendar is connected, so reps book by hand (see docs/calendar.md)")
     run_health.record(args.out, job, ok=True, monitor=monitor)
-    say(f"inbound-run: plan written to {out / 'plan.json'}, rep context to {out / 'packets.json'}")
+    say(f"inbound-run: plan and rep context written to {run_dir} (and {out / 'plan.json'})")
     return 0
 
 

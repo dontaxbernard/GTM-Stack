@@ -158,7 +158,8 @@ changed since the last good run, marks deleted records once a day (it never remo
 `status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
 fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
 `make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, and
-`make inbound-run` routes your website sign-ups against it; neither sends or writes anything.
+`make inbound-run CRM=hubspot ARGS="--form <form id>"` routes your website sign-ups against it (runbook section
+3c); neither sends or writes anything.
 
 ## Connect your own accounts
 

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -114,12 +115,29 @@ def test_a_csv_export_from_any_form_tool_is_read_with_its_own_column_names(tmp_p
     got = sources.from_csv(write(tmp_path, CSV), id_column="Response ID", time_column="Submitted At",
                            email_column="Work email", message_columns=["What do you need?", "Team size"],
                            honeypot_column="company_url")  # fmt: skip
-    assert got[0] == {"submission_id": "file:r1", "channel": "form", "received_at": "2026-12-05T14:03:00Z",
+    assert got[0] == {"submission_id": "typeform:r1", "channel": "form", "received_at": "2026-12-05T14:03:00Z",
                       "email": "ana@example.com", "message": "A demo please 50", "website": ""}  # fmt: skip
     assert got[1]["website"] == "http://spam.example" and got[2]["received_at"] == ""
     plain = sources.from_csv(write(tmp_path, CSV), id_column="Response ID", time_column="Submitted At",
                              email_column="Work email", message_columns=["What do you need?"])  # fmt: skip
     assert plain[1]["website"] == ""
+
+
+def test_a_csv_with_no_id_local_times_and_short_rows_is_still_read(tmp_path: Path) -> None:
+    path = tmp_path / "Google Form (responses).csv"
+    path.write_text("Timestamp,Email,Message\n12/06/2026 9:00:00,ana@example.com,Hi\n12/06/2026 9:05:00\n",
+                    encoding="utf-8")  # fmt: skip
+    got = sources.from_csv(path, time_column="Timestamp", email_column="Email", message_columns=["Message"],
+                           time_format="%m/%d/%Y %H:%M:%S", zone=ZoneInfo("America/Los_Angeles"))  # fmt: skip
+    assert got[0]["received_at"] == "2026-12-06T17:00:00Z" and got[1]["email"] == ""
+    assert got[0]["submission_id"].startswith("Google-Form--responses-:") and len(got[0]["submission_id"]) == 40
+    assert got[0]["submission_id"] != got[1]["submission_id"]
+    again = sources.from_csv(path, time_column="Timestamp", email_column="Email", message_columns=["Message"])
+    assert again[0]["submission_id"] == got[0]["submission_id"] and again[0]["received_at"] == ""
+    empty_id = tmp_path / "x.csv"
+    empty_id.write_text("id,t,e,m\n,2026-12-06T09:00:00+02:00,a@example.com,Hi\n", encoding="utf-8")
+    (row,) = sources.from_csv(empty_id, id_column="id", time_column="t", email_column="e", message_columns=["m"])
+    assert row["submission_id"] == "" and row["received_at"] == "2026-12-06T07:00:00Z"
 
 
 @pytest.mark.parametrize(("text", "email", "message"), [

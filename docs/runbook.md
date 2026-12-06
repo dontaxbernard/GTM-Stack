@@ -14,11 +14,11 @@ once, in about 5 minutes:
 3. Click **Add new scope**. Use **Find a scope** to tick only `crm.objects.companies.read`,
    `crm.objects.contacts.read` and `crm.objects.deals.read`, then click **Update**. Leave every `write` scope
    off. To route website sign-ups from HubSpot Forms (section 3c), also tick `forms`, which reads form
-   submissions.
+   submissions. A key made earlier can take it later: open the key, **Add new scope**, tick `forms`, **Update**.
 4. Click **Create**, then confirm.
 5. Open the key's name, click **Show**, then **Copy**. This is `HUBSPOT_TOKEN`.
 
-Accounts that still offer **Private Apps** can use a private app with the same three scopes instead; its
+Accounts that still offer **Private Apps** can use a private app with the same scopes instead; its
 access token works the same way.
 
 **Salesforce** (an admin does this once; sandboxes work the same way):
@@ -245,33 +245,42 @@ every list. `ARGS="--paid-lookups --allow-stale"` lets those contacts through, e
 ## 3c. Route your website sign-ups (inbound)
 
 `make inbound-run` reads the sign-ups from your form tools, matches each to its account in the synced CRM, and
-proposes a rep, a free slot and a call brief. It needs a good sync from the last 24 hours. More than one form tool
-can feed the same run.
+proposes a rep, a free slot and a call brief. It needs a good sync from the last 24 hours, and works the same with
+`CRM=salesforce`. More than one form tool can feed the same run.
 
-- **HubSpot Forms:** the HubSpot key needs the `forms` scope (section 1). Each form's id is the long code in its
-  URL (**Marketing > Forms**, open the form). Name each form with `--form`. The form's email field is `email` and
-  its message field is `message` unless you say otherwise with `--email-field` and `--message-field`.
-- **Any other form tool** (Typeform, Webflow, Google Forms, Jotform): download its responses as CSV, then name
-  the file with `--csv` and its column names with `--id-column`, `--time-column`, `--email-column` and
-  `--message-column`. Times are read as UTC.
+- **HubSpot Forms:** the HubSpot key needs the `forms` scope (section 1; without it the run stops with `the token
+  is missing a read scope`). Each form's id is the long code in its URL (**Marketing > Forms**, open the form).
+  Name each form with `--form`. Its email field is `email` and its message field is `message` unless you say
+  otherwise with `--email-field` and `--message-field`. Sign-ups from the last 7 days are read (`--days`).
+- **Any other form tool** (Typeform, Webflow, Google Forms, Jotform): download its responses as CSV and name the
+  file with `--csv`, and its columns with `--time-column`, `--email-column`, `--message-column` and, if it has
+  one, `--id-column` (without one, a row's id is a hash of the row). Times are ISO-8601 unless you give
+  `--time-format` (Google Forms: `'%m/%d/%Y %H:%M:%S'`); a time with no zone is in `--time-zone` (default UTC).
+  A hidden spam-trap field, if the form has one, is `--honeypot-column`.
 
 ```sh
 make inbound-run PY=python3 CRM=hubspot ARGS="--form 0a1b2c3d-1111-2222-3333-444455556666"
-make inbound-run PY=python3 CRM=hubspot ARGS="--csv typeform.csv --id-column 'Response ID' \
-  --time-column 'Submitted At' --email-column 'Work email' --message-column 'What do you need?'"
+make inbound-run PY=python3 CRM=hubspot ARGS="--csv responses.csv --time-column Timestamp \
+  --time-format '%m/%d/%Y %H:%M:%S' --time-zone America/Los_Angeles --email-column Email --message-column Message"
 ```
 
 A sign-up from a company with an owner in the CRM goes to that owner. Any other goes to one of the reps you name
 with `--sdr` (by default, every owner in the CRM). Reps are named the way the calendar settings name them: the CRM
-owner id with `:` replaced by `-`, so `hubspot:owner:77` is `hubspot-owner-77`, and the calendar connection's
-setting is `reps=hubspot-owner-77=ana@yourcompany.com` ([calendar.md](calendar.md)). With no calendar
+owner id with `:` replaced by `-`. A HubSpot owner's id is in **Settings > Users & Teams** (open the user; the
+number in the URL), so owner 77 is `hubspot-owner-77`, and the calendar connection's setting is
+`reps=hubspot-owner-77=ana@example.com` (that rep's calendar address; [calendar.md](calendar.md)). With no calendar
 connected, reps book by hand.
 
-It writes `out/inbound/<crm>/plan.json` (who, what topic, which rep and slot, timings; no email or message) and
-`packets.json` (each rep's call brief, from your CRM). Nothing is assigned in the CRM and no calendar hold is
-made: both wait for a person's yes. Each sign-up is handled once, so running it again only picks up new ones. A
-sign-up from a known contact is recorded as a touch, so outbound won't cold-email someone who just wrote in.
-Companies not yet in the enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`.
+Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (who, which topic, rep and slot, timings; no email
+or message), `packets.json` (each rep's call brief, from your CRM) and `audit.json`. `plan.json` and
+`packets.json` in `out/inbound/<crm>/` are the latest run's. In the plan's counts, `nurture` means not ready for a
+rep, `support` a customer problem, `duplicate` the same person again within a day, `redelivered` a sign-up an
+earlier run already handled, and `bad_shape` one that couldn't be read. Nothing is assigned in the CRM and no
+calendar hold is made: this version proposes them, and the rep acts from the plan. A sign-up from a known contact
+is recorded as a touch, so outbound won't cold-email someone who just wrote in. Companies not yet in the
+enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`; webmail addresses never are.
+
+Running it right after each scheduled `crm-sync` is safe: each sign-up is handled once.
 
 ## Your data on disk
 
@@ -300,7 +309,7 @@ The command exits 1 and prints one line. It never prints the token or a record's
 | `mapping file ...` / `[hubspot.fields] ...` | The mapping file can't be read or a key is wrong; the message names the key |
 | `next-page link is not a query page` | Salesforce's API changed shape; open an issue with the message |
 | `unexpected <Type> while reading <crm>` | A bug or an odd reply; run again, and open an issue with the message if it repeats |
-| `token refused` / `the token is missing a read scope` | Add the three read scopes (HubSpot) or Read access (Salesforce) |
+| `token refused` / `the token is missing a read scope` | Add the three read scopes, plus `forms` for HubSpot Forms (HubSpot), or Read access (Salesforce) |
 | `the CRM's daily API limit is used up` | Wait for the limit to reset, or run off-peak |
 | `a field is misspelled or hidden from this user (field-level security)` | Check the mapping file's Salesforce names, and give the integration user read access to them and to the fields in section 1 |
 | `an object is hidden from this user` | Give the integration user Read on Account, Contact and Opportunity |

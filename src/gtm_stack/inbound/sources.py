@@ -4,7 +4,7 @@
   (`GET /form-integrations/v1/submissions/forms/<form id>`, newest first, 50 a page), back to `since`. The
   HubSpot key needs the `forms` read scope. HubSpot filters spam itself, so the honeypot field is empty.
 - **Any other form tool** (`from_csv`): its CSV export (Typeform, Webflow, Google Forms, Jotform and the like),
-  with the export's column names given for the id, time, email and message.
+  with the export's column names given for the time, email, message and (if it has one) id.
 
 Each submission comes out in inbound's shape (`inbound.SUBMISSION_SCHEMA`), its id prefixed with where it came
 from so two tools can't collide. A submission that can't be read keeps its id and an empty time, so inbound's
@@ -15,10 +15,11 @@ address's hash and the message's topic.
 from __future__ import annotations
 
 import csv
+import hashlib
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -89,11 +90,15 @@ def hubspot_forms(token: str, forms: Sequence[str], *, since: datetime, transpor
                    "message": _message(values, message_fields), "website": ""}  # fmt: skip
 
 
-def from_csv(path: Path, *, id_column: str, time_column: str, email_column: str,
-             message_columns: Sequence[str], honeypot_column: str | None = None) -> list[dict[str, Any]]:  # fmt: skip
-    """A form tool's CSV export. The time column takes ISO-8601 (`2026-12-06T14:03:00Z` or `2026-12-06 14:03:00`,
-    read as UTC). Every named column must be in the header, so a renamed export fails loudly."""
-    names = [id_column, time_column, email_column, *message_columns, *([honeypot_column] if honeypot_column else [])]
+def from_csv(path: Path, *, time_column: str, email_column: str, message_columns: Sequence[str],
+             id_column: str | None = None, honeypot_column: str | None = None, time_format: str | None = None,
+             zone: tzinfo = UTC) -> list[dict[str, Any]]:  # fmt: skip
+    """A form tool's CSV export. Ids are prefixed with the file's name, so two tools' exports can't collide; with no
+    id column (Webflow, Google Forms), a row's id is a hash of the row, so the same row is the same sign-up. Times
+    are ISO-8601 (`2026-12-06T14:03:00Z`, `2026-12-06 14:03:00`) or `time_format` (strptime, such as
+    `%m/%d/%Y %H:%M:%S`); a time with no zone is in `zone`. Every named column must be in the header, so a renamed
+    export fails loudly; a short row reads as empty cells."""
+    names = [time_column, email_column, *message_columns, *(c for c in (id_column, honeypot_column) if c)]
     if not all(FIELD.fullmatch(n) for n in names):
         raise SourceError("column names must be 1 to 100 characters on one line")
     try:
@@ -102,15 +107,29 @@ def from_csv(path: Path, *, id_column: str, time_column: str, email_column: str,
             missing = [n for n in names if n not in (reader.fieldnames or [])]
             if missing:
                 raise SourceError(f"{path.name} has no column {missing[0]!r}")
-            rows = list(reader)
+            rows = [{k: v or "" for k, v in r.items() if isinstance(k, str)} for r in reader]
     except OSError:
         raise SourceError(f"{path.name} can't be read") from None
     except (UnicodeDecodeError, csv.Error):
         raise SourceError(f"{path.name} is not a UTF-8 CSV file") from None
+    tool = re.sub(r"[^A-Za-z0-9._-]", "-", path.stem)[:40] or "file"
     out = []
     for row in rows:
-        when = crm.timestamp(row[time_column].replace(" ", "T", 1))
-        out.append({"submission_id": f"file:{row[id_column].strip()}", "channel": "form", "received_at": when or "",
-                    "email": row[email_column], "message": _message(row, message_columns),
+        whole = hashlib.sha256(repr(sorted(row.items())).encode()).hexdigest()[:16]
+        rid = row[id_column].strip() if id_column else whole
+        out.append({"submission_id": f"{tool}:{rid}" if rid else "", "channel": "form",
+                    "received_at": _when(row[time_column], time_format, zone), "email": row[email_column],
+                    "message": _message(row, message_columns),
                     "website": row[honeypot_column] if honeypot_column else ""})  # fmt: skip
     return out
+
+
+def _when(raw: str, time_format: str | None, zone: tzinfo) -> str:
+    """ISO-8601 UTC text, or "" (inbound counts the submission as bad)."""
+    try:
+        ts = datetime.strptime(raw.strip(), time_format) if time_format else datetime.fromisoformat(
+            raw.strip().replace("Z", "+00:00"))  # fmt: skip
+    except ValueError:
+        return ""
+    ts = ts.replace(tzinfo=zone) if ts.tzinfo is None else ts
+    return ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

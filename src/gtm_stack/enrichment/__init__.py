@@ -397,6 +397,8 @@ class EnrichmentTransport:
             # Inbound's timeout is the time budget: no new paid lookup starts once it is spent.
             company = self.enricher.company(domain, budget=timeout if self.paid else 0)
         except Unavailable:
+            if not self.paid:  # nothing cached and no lookup allowed: not found, not an outage
+                return Response(200, {"Content-Type": "application/json"}, b"null")
             return Response(503, {}, b"")
         if company is not None:
             company = {k: company[k] for k in ("headcount", "funding_stage")}

@@ -567,7 +567,10 @@ def process(
 
         clock.t, fallbacks = 0.0, []
         client = within(clients["enrichment"], budget)
-        company = _enrich(client, domain) if client is not None else UNAVAILABLE
+        if domain in dedupe.SHARED_DOMAINS:
+            company = None  # a webmail address names no company: never look up (or pay for) gmail.com
+        else:
+            company = _enrich(client, domain) if client is not None else UNAVAILABLE
         if company is UNAVAILABLE:
             fallbacks.append("enrichment unavailable")
             dlq.put({"kind": "enrichment", "submission_id": sid}, "enrichment unavailable")

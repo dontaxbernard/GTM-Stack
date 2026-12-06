@@ -21,6 +21,7 @@ from tests.connections.test_integrations import APOLLO_OK, ENV, REFS, Fake
 FORM = "0a1b2c3d-1111-2222-3333-444455556666"
 SUBMISSIONS = f"/form-integrations/v1/submissions/forms/{FORM}"
 ANA = "/calendar/v3/users/me/calendarList/ana%40example.com"
+RUN = "{}/inbound/hubspot/runs/20261206T120000000000Z"
 
 
 def ms(days_ago: float) -> int:
@@ -79,8 +80,11 @@ def test_real_sign_ups_are_routed_against_the_synced_crm_and_nothing_is_written(
         "  also: bad_shape 1, support 1",
         "  2 with a free slot found; 2 CRM assignments wait for a person's yes, and each calendar hold follows its "
         "assignment (nothing written)",
-        f"inbound-run: plan written to {tmp_path / 'inbound' / 'hubspot' / 'plan.json'}, rep context to "
-        f"{tmp_path / 'inbound' / 'hubspot' / 'packets.json'}"]
+        f"inbound-run: plan and rep context written to {RUN.format(tmp_path)} (and "
+        f"{tmp_path / 'inbound' / 'hubspot' / 'plan.json'})"]
+    assert json.loads(Path(RUN.format(tmp_path), "plan.json").read_text(encoding="utf-8")) == plan(tmp_path)
+    audit = json.loads(Path(RUN.format(tmp_path), "audit.json").read_text(encoding="utf-8"))
+    assert {r["rule_id"] for r in audit if r["decision"] != "allow"} == {"GG6"}  # the refused assignments
     leads = {lead["submission_id"]: lead for lead in plan(tmp_path)["leads"]}
     acme, newco = leads["hubspot-form:c-4"], leads["hubspot-form:c-3"]
     assert (acme["account_id"], acme["route"], acme["owner_id"]) == ("hubspot:acme", "owner", "hubspot-owner-7")
@@ -98,20 +102,38 @@ def test_real_sign_ups_are_routed_against_the_synced_crm_and_nothing_is_written(
     code, lines = run(tmp_path, fake, "--form", FORM)
     assert code == 0 and lines[:2] == ["inbound-run: hubspot: 4 sign-ups read, 0 routed to a rep",
                                        "  also: bad_shape 1, redelivered 3"]
+    assert (tmp_path / "inbound" / "hubspot" / "runs").is_dir()
 
 
 def test_with_no_calendar_reps_book_by_hand_and_a_csv_export_is_a_source(tmp_path: Path) -> None:
     fake = setup(tmp_path, calendar=False)
     export = tmp_path / "webflow.csv"
-    export.write_text("id,submitted_at,email,message\nw1,2026-12-06 09:00:00,jo@newco.test,Pricing please\n",
+    export.write_text("Date,Email,Message,trap\n12/06/2026 04:00:00,jo@newco.test,Pricing please,\n"
+                      "12/06/2026 04:01:00,kim@gmail.com,Can we see a demo?,\n"
+                      "12/06/2026 04:02:00,bot@spam.test,Buy now,http://x.test\n", encoding="utf-8")  # fmt: skip
+    before = len(fake.sent)
+    code, lines = run(tmp_path, fake, "--csv", str(export), "--sdr", "hubspot:owner:9", "--time-column", "Date",
+                      "--time-format", "%m/%d/%Y %H:%M:%S", "--time-zone", "America/New_York", "--email-column",
+                      "Email", "--message-column", "Message", "--honeypot-column", "trap")  # fmt: skip
+    assert code == 0 and lines[:2] == ["inbound-run: hubspot: 3 sign-ups read, 2 routed to a rep", "  also: spam 1"]
+    assert "  no calendar is connected, so reps book by hand (see docs/calendar.md)" in lines
+    leads = plan(tmp_path)["leads"]
+    assert {lead["owner_id"] for lead in leads} == {"hubspot-owner-9"} and not any(lead["slot"] for lead in leads)
+    assert all(lead["submission_id"].startswith("webflow:") for lead in leads)
+    assert fake.sent[before:] == []  # cached answers only: no paid lookup, and no calendar to ask
+    # Nothing cached reads as "not found", never as an outage: no dead letters, no fallbacks.
+    assert not (tmp_path / "inbound" / "hubspot" / "dlq.json").exists()
+    assert plan(tmp_path)["fallbacks"] == {"no slot found": 2}  # no calendar: the rep books by hand
+
+
+def test_a_webmail_address_is_never_looked_up(tmp_path: Path) -> None:
+    fake = setup(tmp_path, calendar=False)
+    export = tmp_path / "form.csv"
+    export.write_text("submitted_at,email,message\n2026-12-06T09:00:00Z,kim@gmail.com,Can we see a demo?\n",
                       encoding="utf-8")  # fmt: skip
     before = len(fake.sent)
-    code, lines = run(tmp_path, fake, "--csv", str(export), "--sdr", "hubspot-owner-9")
-    assert code == 0 and lines[0] == "inbound-run: hubspot: 1 sign-ups read, 1 routed to a rep"
-    assert "  no calendar is connected, so reps book by hand (see docs/calendar.md)" in lines
-    (lead,) = plan(tmp_path)["leads"]
-    assert (lead["submission_id"], lead["owner_id"], lead["slot"]) == ("file:w1", "hubspot-owner-9", None)
-    assert fake.sent[before:] == []  # cached answers only: no paid lookup, and no calendar to ask
+    assert run(tmp_path, fake, "--csv", str(export), "--paid-lookups")[0] == 0
+    assert fake.sent[before:] == [] and plan(tmp_path)["counts"]["routed"] == 1
 
 
 def no_owners(out: Path) -> None:
@@ -127,6 +149,7 @@ def no_owners(out: Path) -> None:
     (synced, [], "name a source: --form <HubSpot form id> (repeat for each form), or --csv <export file>"),
     (synced, ["--form", "contact-us"], "not a HubSpot form id: 'contact-us'"),
     (synced, ["--csv", "gone.csv"], "gone.csv can't be read"),
+    (synced, ["--csv", "gone.csv", "--time-zone", "Mars/Base"], "unknown time zone 'Mars/Base'"),
     (no_owners, ["--form", FORM], "no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr"),
 ])  # fmt: skip
 def test_the_run_is_refused_with_what_to_do(tmp_path: Path, prepare: Any, args: list[str], message: str) -> None:
@@ -157,6 +180,7 @@ def test_the_real_clock_counts_seconds_per_lead_and_really_waits() -> None:
 
 def test_owner_ids_become_calendar_rep_names() -> None:
     assert inbound_run.rep_id("hubspot:owner:77") == "hubspot-owner-77"
-    assert inbound_run.rep_id("salesforce:owner:005Ab") == "salesforce-owner-005ab"
+    assert inbound_run.rep_id("salesforce:owner:005Ab") != inbound_run.rep_id("salesforce:owner:005aB")
+    assert inbound_run.rep_id("salesforce:owner:005Ab").startswith("salesforce-owner-005ab-")
     assert inbound.sdr_for("0" * 64, sdrs=()) is None
     assert day(0) == "2026-12-06T12:00:00Z"
