@@ -6,7 +6,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync outbound-run integrations data dns-check
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync outbound-run inbound-run integrations data dns-check
 
 setup:
 	python3 -m venv .venv
@@ -77,6 +77,11 @@ crm-sync:
 # src/gtm_stack/cli/outbound_run.py. Example: make outbound-run CRM=hubspot ARGS=--paid-lookups
 outbound-run:
 	$(PY) -m gtm_stack.cli.outbound_run --crm $(CRM) $(ARGS)
+
+# Route the company's real website sign-ups against the synced CRM, as a plan in out/inbound/<crm>/ (nothing
+# assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id>"
+inbound-run:
+	$(PY) -m gtm_stack.cli.inbound_run --crm $(CRM) $(ARGS)
 
 # Connect, test, turn on or off, and disconnect the business's own accounts: enrichment, calendars, email and AI models.
 # Keys stay in the environment; see src/gtm_stack/cli/connect.py. Example: make integrations ARGS=list

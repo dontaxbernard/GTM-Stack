@@ -379,22 +379,23 @@ class Enricher:
         except Unavailable:
             return None
 
-    def transport(self) -> EnrichmentTransport:
-        return EnrichmentTransport(self)
+    def transport(self, *, paid: bool = True) -> EnrichmentTransport:
+        return EnrichmentTransport(self, paid=paid)
 
 
 class EnrichmentTransport:
     """Inbound's enrichment Client sends `GET /v1/companies?domain=...`; this answers it from the waterfall: the
-    company as JSON, `null` when not found, and 503 when every provider is down (so inbound uses its fallback)."""
+    company as JSON, `null` when not found, and 503 when every provider is down (so inbound uses its fallback).
+    With `paid` off, no paid lookup starts: cached answers only."""
 
-    def __init__(self, enricher: Enricher) -> None:
-        self.enricher = enricher
+    def __init__(self, enricher: Enricher, *, paid: bool = True) -> None:
+        self.enricher, self.paid = enricher, paid
 
     def send(self, request: Request, timeout: float) -> Response:
         domain = (parse_qs(urlsplit(request.url).query).get("domain") or [""])[0]
         try:
             # Inbound's timeout is the time budget: no new paid lookup starts once it is spent.
-            company = self.enricher.company(domain, budget=timeout)
+            company = self.enricher.company(domain, budget=timeout if self.paid else 0)
         except Unavailable:
             return Response(503, {}, b"")
         if company is not None:

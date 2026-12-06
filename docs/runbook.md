@@ -13,7 +13,8 @@ once, in about 5 minutes:
 2. Name it `GTM Stack (read-only)`.
 3. Click **Add new scope**. Use **Find a scope** to tick only `crm.objects.companies.read`,
    `crm.objects.contacts.read` and `crm.objects.deals.read`, then click **Update**. Leave every `write` scope
-   off.
+   off. To route website sign-ups from HubSpot Forms (section 3c), also tick `forms`, which reads form
+   submissions.
 4. Click **Create**, then confirm.
 5. Open the key's name, click **Show**, then **Copy**. This is `HUBSPOT_TOKEN`.
 
@@ -240,6 +241,37 @@ its date, and the three-email sequence; account ids are the CRM's own record ids
 Nothing is enrolled, sent or written to the CRM. It refuses a sync older than 24 hours, and refuses the whole list
 when a chosen contact has no verified date in 180 days, because one stale address can hurt the sending domain for
 every list. `ARGS="--paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
+
+## 3c. Route your website sign-ups (inbound)
+
+`make inbound-run` reads the sign-ups from your form tools, matches each to its account in the synced CRM, and
+proposes a rep, a free slot and a call brief. It needs a good sync from the last 24 hours. More than one form tool
+can feed the same run.
+
+- **HubSpot Forms:** the HubSpot key needs the `forms` scope (section 1). Each form's id is the long code in its
+  URL (**Marketing > Forms**, open the form). Name each form with `--form`. The form's email field is `email` and
+  its message field is `message` unless you say otherwise with `--email-field` and `--message-field`.
+- **Any other form tool** (Typeform, Webflow, Google Forms, Jotform): download its responses as CSV, then name
+  the file with `--csv` and its column names with `--id-column`, `--time-column`, `--email-column` and
+  `--message-column`. Times are read as UTC.
+
+```sh
+make inbound-run PY=python3 CRM=hubspot ARGS="--form 0a1b2c3d-1111-2222-3333-444455556666"
+make inbound-run PY=python3 CRM=hubspot ARGS="--csv typeform.csv --id-column 'Response ID' \
+  --time-column 'Submitted At' --email-column 'Work email' --message-column 'What do you need?'"
+```
+
+A sign-up from a company with an owner in the CRM goes to that owner. Any other goes to one of the reps you name
+with `--sdr` (by default, every owner in the CRM). Reps are named the way the calendar settings name them: the CRM
+owner id with `:` replaced by `-`, so `hubspot:owner:77` is `hubspot-owner-77`, and the calendar connection's
+setting is `reps=hubspot-owner-77=ana@yourcompany.com` ([calendar.md](calendar.md)). With no calendar
+connected, reps book by hand.
+
+It writes `out/inbound/<crm>/plan.json` (who, what topic, which rep and slot, timings; no email or message) and
+`packets.json` (each rep's call brief, from your CRM). Nothing is assigned in the CRM and no calendar hold is
+made: both wait for a person's yes. Each sign-up is handled once, so running it again only picks up new ones. A
+sign-up from a known contact is recorded as a touch, so outbound won't cold-email someone who just wrote in.
+Companies not yet in the enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`.
 
 ## Your data on disk
 

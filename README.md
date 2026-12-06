@@ -106,8 +106,8 @@ pull request; not real customer results):
 
 ## Known limitations
 
-- Inbound routing and the copilot still run on the sample warehouse. Outbound runs on the synced CRM
-  (`make outbound-run`, runbook section 3b) once the mapping names its signal and verified-date fields.
+- Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b
+  and 3c). The copilot's own commands still run on the sample warehouse.
 - Nothing is written to a CRM yet. Merges, assignments and enrollments are proposed, and a person applies them.
 - Only the first email of a sequence is sent; follow-ups need the scheduler.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
@@ -157,7 +157,8 @@ To keep the warehouse current, schedule `make crm-sync PY=python3 CRM=hubspot` (
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes
 `status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
 fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
-`make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, sending nothing.
+`make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, and
+`make inbound-run` routes your website sign-ups against it; neither sends or writes anything.
 
 ## Connect your own accounts
 
