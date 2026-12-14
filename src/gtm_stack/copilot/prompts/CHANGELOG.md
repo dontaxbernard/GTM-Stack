@@ -5,7 +5,7 @@ send) with its result on the golden set committed in [../results](../results). A
 changes without its result changing too (the result records the file's SHA-256), or if a version has no entry
 here. To change a prompt, add a new version, run `make eval-results`, and commit the result with this entry.
 
-The accepted version is `ACCEPTED` in [../copilot.py](../copilot.py). The CI gate compares its fresh run with
+The accepted version is `ACCEPTED` in [../__init__.py](../__init__.py). The CI gate compares its fresh run with
 the accepted run, [../results/accepted.json](../results/accepted.json): it fails under an 85% pass rate or more
 than 5 points below that run. `make eval-results` never touches `accepted.json`, so a change that makes the
 copilot worse cannot lower its own bar; only `make eval-accept`, in a reviewed PR that accepts a new version,
