@@ -49,8 +49,8 @@ def scrub(root: Path, digest: str) -> dict[str, int]:
     write(root / "erased.json", sorted(erased(root) | {digest}))
     checked = changed = 0
     for path in (root / "inbound").rglob("packets.*"):
-        if path.suffix == ".partial":
-            path.unlink()
+        if path.name == "packets.partial":
+            path.unlink(missing_ok=True)
             continue
         if path.name != "packets.json":
             continue

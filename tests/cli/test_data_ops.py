@@ -6,6 +6,8 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 from gtm_stack.cli import data_ops
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
@@ -148,3 +150,20 @@ def test_pre_export_schema_and_next_import_respect_erasure(tmp_path: Path) -> No
     assert imp.counts["contacts:skipped:erased"] == imp.counts["contacts:loaded"] == 1
     assert [row["email_hash"] for row in warehouse.rows(conn, "contacts")] == [email_hash("jo@acme.test")]
     conn.close()
+
+
+def test_packet_cleanup_when_json_precedes_old_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm_stack.data import briefs
+
+    folder = tmp_path / "inbound/hubspot"
+    folder.mkdir(parents=True)
+    packet = folder / "packets.json"
+    packet.write_text(json.dumps([{"email": "ann@acme.test"}]))
+    partial = folder / "packets.partial"
+    partial.write_text("unfinished")
+    # Simulate a filesystem enumerating the destination before its stale staging file.
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rglob", lambda *_: iter((packet, partial)))
+        assert briefs.scrub(tmp_path, ANN) == {"checked": 1, "changed": 1}
+    assert not partial.exists()
+    assert json.loads(packet.read_text()) == []
