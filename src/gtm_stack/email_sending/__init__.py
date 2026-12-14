@@ -24,6 +24,7 @@ Recipient addresses are used only in memory, for the one call that sends: GTM St
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -374,11 +375,19 @@ SPENT = ("sending", "unknown", "drafted", "sent")
 FREE = ("previewed", "refused", "failed")
 
 
+class _Skipped(Exception):
+    """A final check stopped this message after approval but before transport."""
+
+
 def _claim(conn: sqlite3.Connection, c: ig.Connection, m: Message, how: str, status: str) -> bool:
     """Take the message id, or return False when it is already spent. The primary key makes this safe across
     workers: two runs racing for one id cannot both insert it."""
     try:
         with conn:
+            if status == "sending":
+                conn.execute("BEGIN IMMEDIATE")
+                if why := _checks(conn, c, m):
+                    raise _Skipped(why)
             conn.execute("DELETE FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN (?, ?, ?)",
                          (c.tenant, m.message_id, *FREE))  # fmt: skip
             row = (c.tenant, m.message_id, c.provider.name, ig._now(), how, email_hash(m.to), company_hash(m.to),
@@ -452,21 +461,38 @@ class Mailer:
             why = self.held() if mode(c) != "preview" else None
             return Outcome(m.message_id, "previewed",
                            f"{len(m.body)} characters, nothing sent" + (f" ({why})" if why else ""))
-        # Claimed before the call: if the reply is lost, the id stays spent and the message is never sent twice.
-        if not _claim(self.conn, c, m, how, "sending"):
-            return Outcome(m.message_id, "skipped", "this message id was already handled")
+        claimed = False
+
+        def reserve() -> None:
+            nonlocal claimed
+            if self.mode != how:
+                raise _Skipped("sending mode changed during approval")
+            try:
+                claimed = _claim(self.conn, c, m, how, "sending")
+            except sqlite3.OperationalError as exc:
+                raise _Skipped("reservation unavailable, retry after checking the warehouse") from exc
+            if not claimed:
+                raise _Skipped("this message id was already handled")
+
         self.pending = preview_text(m, c.settings)
         try:
             if self._client is None:
                 self._client = self._client_for(c, approve=self.approve, attempts=1)
-            provider_id = SEND[c.provider.name](self._client, m, c.settings, how == "draft")
+            client = copy.copy(self._client)
+            client.before_dispatch = reserve
+            provider_id = SEND[c.provider.name](client, m, c.settings, how == "draft")
+        except _Skipped as exc:
+            return Outcome(m.message_id, "skipped", str(exc))
         except guard.GuardRefused:
-            _update(self.conn, c, m, "refused", "not approved")
+            _claim(self.conn, c, m, how, "refused")
             return Outcome(m.message_id, "refused", "not approved by a person")
         except (CallFailed, ig.IntegrationError, OSError) as err:
             detail = f"HTTP {err.status}" if isinstance(err, CallFailed) else type(err).__name__
             status = "failed" if _definite(err) else "unknown"
-            _update(self.conn, c, m, status, detail + ("" if status == "failed" else ": may have been sent"))
+            if claimed:
+                _update(self.conn, c, m, status, detail + ("" if status == "failed" else ": may have been sent"))
+            else:
+                _claim(self.conn, c, m, how, "failed")
             return Outcome(m.message_id, status, detail)
         finally:
             self.pending = ""

@@ -41,7 +41,8 @@ from gtm_stack import core as guard
 from gtm_stack.cli import outbound_run, run_health
 from gtm_stack.core.client import Monitor, Request, Response, Transport, UrllibTransport
 from gtm_stack.crm import sync
-from gtm_stack.data import warehouse
+from gtm_stack.data import briefs, lifecycle, warehouse
+from gtm_stack.data.sample_data import email_hash
 from gtm_stack.inbound import sources
 
 Refused = outbound_run.Refused
@@ -156,7 +157,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
         # Under the sync's lock from the read on, so the rows matched are the rows the sign-ups are saved beside.
         folder.mkdir(parents=True, exist_ok=True)
-        with sync.lock(folder / "sync.lock"):
+        with sync.lock(folder / "sync.lock"), sync.lock(args.out / "exports.lock"):
+            briefs.ready(args.out)
+            briefs.bind(args.out, args.tenant)
+            excluded = briefs.erased(args.out)
+            subs = [s for s in subs if email_hash(str(s.get("email", ""))) not in excluded]
             data = outbound_run.live_tables(folder / "warehouse.db", args.crm, ("signals", "touches"), now=now,
                                             max_age=timedelta(hours=args.max_age_hours))  # fmt: skip
             # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
@@ -168,31 +173,38 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 raise Refused("no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr")
             conn = warehouse.connect(folder / "warehouse.db")
             try:
-                result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
-                                         corpus=copilot.build_corpus(data, [], now=now), monitor=monitor,
-                                         sdrs=sdrs, tables=data)  # fmt: skip
+                warehouse.migrate(conn)
+                if conn.execute("SELECT 1 FROM pending_briefs").fetchone():
+                    recovered = briefs.publish(conn, out, args.tenant, subs)
+                    say(f"inbound-run: recovered {recovered}, run again to process new submissions")
+                    run_health.record(args.out, job, ok=True, monitor=monitor)
+                    return 0
+                run = now.strftime("%Y%m%dT%H%M%S%fZ")
+                if (out / "runs" / run).exists():
+                    run += "-" + str(time.time_ns())
+                with conn:
+                    conn.execute("BEGIN")
+                    result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
+                                             corpus=copilot.build_corpus(data, [], now=now), monitor=monitor,
+                                             sdrs=sdrs, tables=data)
+                    report = inbound.report(result, monitor, len(dlq.list()))
+                    packets = []
+                    for lead in result.leads:
+                        digest = conn.execute("SELECT email_hash FROM inbound_leads WHERE submission_id = ?",
+                                              (lead.submission_id,)).fetchone()[0]
+                        packets.append({"submission_id": lead.submission_id, "digest": digest, **lead.packet})
+                    payload = json.dumps({"plan": report, "packets": packets, "audit": audit.records})
+                    conn.execute("INSERT INTO pending_briefs VALUES (1, ?, ?, ?)", (run, args.tenant, payload))
+                run_dir = briefs.publish(conn, out, args.tenant, subs)
             finally:
                 conn.close()
-    except (Refused, sync.Busy) as err:
-        say(f"inbound-run: refused: {err}")
+    except (Refused, sync.Busy, lifecycle.LifecycleError, OSError, json.JSONDecodeError) as err:
+        why = str(err) if isinstance(err, (Refused, sync.Busy, lifecycle.LifecycleError)) else "check files and retry"
+        say(f"inbound-run: refused: {why}")
         run_health.record(args.out, job, ok=False, monitor=monitor)
         return 1
     finally:
         integrations.close()
-    # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that holds
-    # it. plan.json and packets.json beside them are the latest run's.
-    report = inbound.report(result, monitor, len(dlq.list()))
-    # The address is in the brief so the rep knows who to call (the owner's choice, Dec 6 2026); only packets.json
-    # holds it, on the business's own machine. The plan, the warehouse and every printed line keep only its hash.
-    emails = {str(x.get("submission_id")): str(x.get("email", "")).strip() for x in subs}
-    packets = [{"submission_id": lead.submission_id, "email": emails.get(lead.submission_id, ""), **lead.packet}
-               for lead in result.leads]  # fmt: skip
-    run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    for folder_ in (run_dir, out):
-        (folder_ / "plan.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        (folder_ / "packets.json").write_text(json.dumps(packets, indent=2) + "\n", encoding="utf-8")
-    (run_dir / "audit.json").write_text(json.dumps(audit.records, indent=2) + "\n", encoding="utf-8")
     c = result.counts
     say(f"inbound-run: {args.crm}: {c['submissions']} sign-ups read, {c['routed']} routed to a rep")
     if stops := ", ".join(f"{k} {c[k]}" for k in inbound.COUNTS if c[k] and k != "routed"):

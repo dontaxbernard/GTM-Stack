@@ -9,7 +9,7 @@ import make_engine_fixtures
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = "8fc6f40c121d7807ae898aa724de9aa790b7e1eb"
+PIN = "24a7846e8ded52fd899b21538a342d63f212af11"
 
 
 def test_every_copy_of_the_engine_pin_agrees() -> None:

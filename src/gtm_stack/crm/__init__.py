@@ -91,6 +91,15 @@ class Import:
         if ts is not None and ts > self.newest.get(obj, ""):
             self.newest[obj] = ts
 
+    def exclude_contacts(self, excluded: set[str] | frozenset[str]) -> None:
+        """Apply local erasures before loading each page, keeping the import totals accurate."""
+        contacts = self.tables["contacts"]
+        kept = [r for r in contacts if r["email_hash"] not in excluded]
+        if removed := len(contacts) - len(kept):
+            self.tables["contacts"] = kept
+            self.counts["contacts:loaded"] -= removed
+            self.counts["contacts:skipped:erased"] += removed
+
     def take(self) -> dict[str, list[dict[str, Any]]]:
         """The rows waiting to be written, leaving none behind. Counts, ids and `newest` are kept."""
         out, self.tables = self.tables, {t: [] for t in TABLES}

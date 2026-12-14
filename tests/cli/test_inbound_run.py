@@ -188,3 +188,80 @@ def test_owner_ids_become_calendar_rep_names() -> None:
     assert inbound_run.rep_id("salesforce:owner:005Ab").startswith("salesforce-owner-005ab-")
     assert inbound.sdr_for("0" * 64, sdrs=()) is None
     assert day(0) == "2026-12-06T12:00:00Z"
+
+
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4, 5])
+def test_export_retry_preserves_assignments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: int) -> None:
+    from gtm_stack.data import briefs
+
+    fake = setup(tmp_path)
+    briefs.bind(tmp_path, "acme")
+    write = briefs.write
+    calls = 0
+
+    def fail(path: Path, value: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == fail_at:
+            raise OSError("disk full")
+        write(path, value)
+
+    monkeypatch.setattr(briefs, "write", fail)
+    args = ("--form", FORM, "--paid-lookups")
+    assert run(tmp_path, fake, *args)[0] == 1
+    conn = warehouse.connect(tmp_path / "crm/hubspot/warehouse.db")
+    pending = warehouse.rows(conn, "pending_briefs")[0]
+    assert "rep@acme.test" not in pending["payload"]
+    before = warehouse.rows(conn, "inbound_leads")
+    if fail_at == 1:
+        empty = tmp_path / "empty.csv"
+        empty.write_text("submitted_at,email,message\n")
+        assert "original submissions" in run(tmp_path, fake, "--csv", str(empty))[1][0]
+        with conn:
+            conn.execute("UPDATE pending_briefs SET tenant='wrong'")
+        assert "another business" in run(tmp_path, fake, *args)[1][0]
+        with conn:
+            conn.execute("UPDATE pending_briefs SET tenant='acme'")
+    assert run(tmp_path, fake, *args)[0] == 0
+    assert warehouse.rows(conn, "inbound_leads") == before
+    assert not warehouse.rows(conn, "pending_briefs")
+    assert plan(tmp_path)["leads"] == json.loads(pending["payload"])["plan"]["leads"]
+    assert len(json.loads((tmp_path / "inbound/hubspot/packets.json").read_text())) == 2
+    conn.close()
+
+
+def test_erasure_cancels_pending_export_and_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm_stack.cli import data_ops
+    from gtm_stack.data import briefs
+
+    fake = setup(tmp_path)
+    original = briefs.publish
+
+    def interrupt(*args: Any) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(briefs, "publish", interrupt)
+    assert run(tmp_path, fake, "--form", FORM, "--paid-lookups")[0] == 1
+    assert data_ops.run(["--out", str(tmp_path), "erase", "--tenant", "acme"], ask=lambda _: "Rep@Acme.Test ") == 0
+    monkeypatch.setattr(briefs, "publish", original)
+    assert run(tmp_path, fake, "--form", FORM)[0] == 0
+    assert len(plan(tmp_path)["leads"]) == 1
+    assert run(tmp_path, fake, "--form", FORM)[0] == 0
+    for path in (tmp_path / "inbound").rglob("packets.json"):
+        assert "rep@acme.test" not in path.read_text()
+
+
+def test_partial_sync_stops_both_planners(tmp_path: Path) -> None:
+    from tests.cli import test_outbound_run as outbound
+
+    fake = setup(tmp_path)
+    folder = tmp_path / "crm/hubspot"
+    conn = warehouse.connect(folder / "warehouse.db")
+    with conn:
+        conn.execute("INSERT INTO crm_sync_runs (run_id, crm, mode, started_at, status) "
+                     "VALUES ('partial','hubspot','incremental','2026-12-06T12:00:00Z','running')")
+    conn.close()
+    assert "incomplete" in run(tmp_path, fake, "--form", FORM)[1][0]
+    assert "incomplete" in outbound.run(tmp_path, fake)[1][0]
+    with sync.lock(folder / "sync.lock"):
+        assert "another run" in outbound.run(tmp_path, fake)[1][0]

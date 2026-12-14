@@ -28,7 +28,7 @@ from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
-from gtm_stack.data import warehouse
+from gtm_stack.data import briefs, warehouse
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe
 
@@ -101,12 +101,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     db = out / "warehouse.db"
     audit, monitor = guard.ListAudit(), Monitor()
     try:
-        with sync.lock(out / "sync.lock"):
+        with sync.lock(out / "sync.lock"), sync.lock(args.out / "exports.lock"):
             if sync.has_history(db, args.crm):
                 say(f"crm-import: FAILED: {db.name} is kept by crm-sync (its run history and approved merges); "
                     "use crm-sync --mode full, or another --out")  # fmt: skip
                 return 1
             imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
+            imp.exclude_contacts(briefs.erased(args.out))
             db.unlink(missing_ok=True)
             conn = warehouse.connect(db)
             warehouse.migrate(conn)

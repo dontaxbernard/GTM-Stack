@@ -168,6 +168,8 @@ class Client:
         self.transport, self.audit, self.monitor, self.approve = transport, audit, monitor, approve
         self.attempts, self.backoff, self.sleep, self.timeout = attempts, backoff, sleep, timeout
         self.headers = dict(headers or {})
+        # Optional, per-call copy of the client. Runs once after approval, outside the transport retry loop.
+        self.before_dispatch: Callable[[], None] | None = None
 
     def call(
         self,
@@ -209,6 +211,8 @@ class Client:
             return resp
 
         def send(_: guard.Action) -> Response:
+            if self.before_dispatch is not None:
+                self.before_dispatch()
             return guard.with_retry(attempt, attempts=self.attempts, backoff=self.backoff,
                                     retry_on=(TransientError,), sleep=self.sleep)  # fmt: skip
 

@@ -489,14 +489,17 @@ def test_a_changed_mapping_or_a_missing_mark_makes_the_run_full(tmp_path: Path) 
     assert sync.run(conn, "hubspot", script, mapping_id="a", clock=at(2)).mode == "incremental"
 
 
-def test_a_refused_full_run_backs_off_to_incremental_runs_for_a_quarter_day(tmp_path: Path) -> None:
+def test_a_refused_full_run_requires_reconciliation(tmp_path: Path) -> None:
     conn, script = db(tmp_path), Script([co(str(i)) for i in range(1, 11)])
     sync.run(conn, "hubspot", script, clock=at(0))
     script.companies = [co("1")]
     with pytest.raises(sync.SyncRefused):
         sync.run(conn, "hubspot", script, clock=at(25))
-    assert sync.run(conn, "hubspot", script, clock=at(26)).mode == "incremental"
-    assert sync.choose_mode(conn, "hubspot", "auto", now=T0 + timedelta(hours=31), full_every=timedelta(hours=24)) \
+    assert sync.needs_recovery(conn, "hubspot")
+    script.companies = [co(str(i)) for i in range(1, 11)]
+    assert sync.run(conn, "hubspot", script, mode="incremental", clock=at(26)).mode == "full"
+    assert not sync.needs_recovery(conn, "hubspot")
+    assert sync.choose_mode(conn, "hubspot", "auto", now=T0 + timedelta(hours=51), full_every=timedelta(hours=24)) \
         == "full"
 
 

@@ -17,6 +17,9 @@ subprocessors beyond those.
 | Contact and lead email addresses | Warehouse | SHA-256 hash only, never the address | Erasure or offboarding |
 | Do-not-email list | Warehouse | SHA-256 hash | Kept after erasure, so the opt-out holds; deleted at offboarding |
 | Email sends and events | Warehouse | Recipient as SHA-256 hash, status, time | Offboarding |
+| Rep briefs | `out/inbound/<crm>/`, including staging, archives and latest copies | Readable contact email and account context | Erase, offboard or remove after the approved retention period |
+| Pending publication | CRM warehouse | Routing decisions, packet content, audit and address hashes | Removed at publication or scrubbed on erasure |
+| Erasure markers | `out/erased.json` | SHA-256 address hashes | Retain while imports, retries or restores can replay contacts |
 | Inbound submissions | Warehouse | Address hash, domain, topic; never the message text | Erasure or offboarding |
 | Provider keys | The scheduler's secret store or Keychain | Never in GTM Stack; settings keep only a reference such as `env:GTM_ACME_APOLLO_KEY` | Revoked by the business |
 | Backups | `out/backups/` | Copies of the warehouse, with SHA-256 | Newest 14, or deleted at offboarding |

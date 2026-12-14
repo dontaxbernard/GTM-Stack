@@ -91,3 +91,60 @@ def test_offboard_a_business_with_no_keys(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "offboard", "--tenant", "other", "--db", str(out / "warehouse.db"), answers=("other",))
     assert code == 0 and not any("now revoke these keys" in s for s in said)
+
+
+def test_clean_legacy_exports_retry_and_offboard(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    folder = out / "inbound/hubspot"
+    archive = folder / "runs/1"
+    archive.mkdir(parents=True)
+    latest = folder / "packets.json"
+    latest.write_text(json.dumps([{"email": "Ann@acme.test "}, {"email": "jo@acme.test"}]))
+    (archive / "packets.partial").write_text("partial")
+    (archive / "packets.notes").write_text("leave alone")
+    saved = archive / "packets.json"
+    saved.write_text("[]")
+    assert _run(out, "backup")[0] == 0
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 1
+    assert _run(out, "bind", "--tenant", "acme")[0] == 0
+    assert _run(out, "bind", "--tenant", "other")[0] == 1
+    for broken in ("{", "[{}]"):
+        saved.write_text(broken)
+        assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 1
+    assert _run(out, "backup")[0] == 1
+    assert _run(out, "erase", "--tenant", "acme", answers=("jo@acme.test",))[0] == 1
+    saved.write_text(json.dumps([{"email": "ann@acme.test"}]))
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 0
+    assert json.loads(saved.read_text()) == []
+    assert not (archive / "packets.partial").exists()
+    assert (archive / "packets.notes").read_text() == "leave alone"
+    assert json.loads(latest.read_text()) == [{"email": "jo@acme.test"}]
+    backup = next((out / "backups/out").glob("*.db"))
+    assert _run(out, "restore", str(backup), answers=("restore",))[0] == 0
+    conn = warehouse.connect(out / "warehouse.db")
+    assert not warehouse.rows(conn, "contacts")
+    conn.close()
+    assert _run(out, "offboard", "--tenant", "acme", answers=("acme",))[0] == 0
+    assert not folder.exists()
+
+
+def test_pre_export_schema_and_next_import_respect_erasure(tmp_path: Path) -> None:
+    from gtm_stack import crm
+    from gtm_stack.crm import sync
+    from gtm_stack.data import briefs
+
+    out = _out(tmp_path)
+    db = out / "crm/hubspot/warehouse.db"
+    conn = warehouse.connect(db)
+    with conn:
+        conn.execute("DROP TABLE pending_briefs")
+        conn.execute("DELETE FROM schema_migrations WHERE name = '010_pending_briefs.sql'")
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 0
+    assert warehouse.migrate(conn) == ["010_pending_briefs.sql"]
+    imp = crm.Import("hubspot")
+    crm.add_contact(imp, "1", account="a", email="ann@acme.test", role="VP")
+    crm.add_contact(imp, "2", account="a", email="jo@acme.test", role="VP")
+    sync.writer(conn, frozenset(briefs.erased(out)))(imp)
+    assert imp.counts["contacts:skipped:erased"] == imp.counts["contacts:loaded"] == 1
+    assert [row["email_hash"] for row in warehouse.rows(conn, "contacts")] == [email_hash("jo@acme.test")]
+    conn.close()
