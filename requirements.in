@@ -6,9 +6,9 @@ pyyaml>=6.0
 email-validator>=2.4
 pytest>=8.3
 pytest-cov>=6.0
-ruff>=0.8
+ruff>=0.17.7
 mypy>=1.13
 types-pyyaml
-hypothesis>=6.170.27
+hypothesis>=6.173.0
 bandit==1.9.4
 pip-audit==2.10.1
