@@ -4,7 +4,7 @@ Status: draft 2, revised after EGM review (summary at the end). Governed by Pony
 change that solves the problem. Every known limit is named in a code comment of the form
 `shortcut: <the limit>, <when to upgrade>`.
 
-Build 4 in [builds/README.md](../../builds/README.md) is `04_copilot_evals`: an account copilot for account
+Build 4 in [builds/README.md](../../src/gtm_stack/README.md) is `04_copilot_evals`: an account copilot for account
 executives (AEs) that answers with citations, an eval harness around it, and weekly drift detection. The
 harness is **dual-target**: it also checks the AI-written lesson write-ups from the engine's `/gtm` sessions
 against the engine's rules, and it accepts a file of exported answers from the company-supplied AI
@@ -23,11 +23,11 @@ that the harness catches what it claims to catch. None of it measures how a real
 - **The engine**: the GTM Engine, a separate private repo, read-only here, pinned at `70bbce4` (before engine
   PR 25 merges; the bump is a later PR, which also regenerates this build's results).
 - **AE**: account executive, the copilot's user. **CRM**: the customer database (a mock here).
-- **`gtm_guard`** ([packages/gtm_guard](../../packages/gtm_guard/__init__.py)): the shared fail-closed check for
+- **`gtm_guard`** ([packages/gtm_guard](../../src/gtm_stack/core/__init__.py)): the shared fail-closed check for
   outside calls. A **declared read** is an operation listed under `reads` in a policy: rule GG5 allows it. Rule
   GG7 holds each operation to its declared URL prefix. Anything undeclared is refused (GG3). Every decision is
   audited.
-- **`dq_checks`** ([packages/dq_checks](../../packages/dq_checks/__init__.py)): data checks. A **suite** passes
+- **`dq_checks`** ([packages/dq_checks](../../src/gtm_stack/quality/checks.py)): data checks. A **suite** passes
   only if every check passes.
 - **Planted**: `sample_data` deliberately plants known bad rows with an answer key (stale signals, contacts of
   missing accounts, duplicate accounts with no history of their own), so checks can be proven against them.
@@ -246,7 +246,7 @@ refusals and length.
 
 ### 9. The lesson write-ups
 
-[lessons.py](../../builds/04_copilot_evals/lessons.py) has three checks, as the brief states the engine's
+[lessons.py](../../src/gtm_stack/copilot/lessons.py) has three checks, as the brief states the engine's
 rules. A lesson's **mechanism** is its one-sentence "why it worked"; its **evidence** is a list of rows, one
 per engine test (a **decision**, id `dec-...`) with how many messages each variant (**arm**) delivered.
 

@@ -4,7 +4,7 @@ Status: revised after EGM review (see the review summary at the end). Governed b
 (DietrichGebert/ponytail at `ebd8654`, full mode): build the smallest change that fully solves the problem.
 Every known limit is named in a code comment of the form `shortcut: <the limit>, <when to upgrade>`.
 
-Build 2 in [builds/README.md](../../builds/README.md) is `02_signal_outbound`. It has six pieces: signals
+Build 2 in [builds/README.md](../../src/gtm_stack/README.md) is `02_signal_outbound`. It has six pieces: signals
 (sections 1-3), enrichment (4), scoring (5), contact and routing (6-7), sequences (8-9) and CRM sync (10).
 This spec covers all six in their smallest form.
 
@@ -18,7 +18,7 @@ This spec covers all six in their smallest form.
   leads.
 - **Rep** or **owner**: the same thing, an `owner_id` value on an account.
 - **Sequence**: three short emails sent on days 0, 3 and 7.
-- **`gtm_guard`** ([packages/gtm_guard](../../packages/gtm_guard/__init__.py)): the shared fail-closed check
+- **`gtm_guard`** ([packages/gtm_guard](../../src/gtm_stack/core/__init__.py)): the shared fail-closed check
   for every outside call. A call declared as a read is allowed (rule GG5). A call declared as a write is held
   until a person says yes (rule GG6), and with no person to ask it is refused. Anything undeclared is
   refused. Every decision is written to an audit log that holds the system, operation, method, URL path and
@@ -34,7 +34,7 @@ Reps should start the day with qualified work: a short list of accounts showing 
 owner and a ready first sequence. Today the warehouse has one signal per account, and nothing turns signals
 into work.
 
-The sample data ([packages/sample_data](../../packages/sample_data/__init__.py)) plants two problems this
+The sample data ([packages/sample_data](../../src/gtm_stack/data/sample_data.py)) plants two problems this
 flow must handle. Their answers are in `answer_key`:
 
 - `stale_signals`: 100 of 2,000 signals are older than `STALE_AFTER` (90 days). Acting on them means

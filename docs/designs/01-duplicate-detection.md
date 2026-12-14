@@ -4,12 +4,12 @@ Status: revised after EGM review (see the review summary at the end). Governed b
 (DietrichGebert/ponytail at `ebd8654`, full mode): the smallest change that fully solves the problem, with
 every shortcut named in a code comment of the form `shortcut: <the limit>, <when to upgrade>`.
 
-Build 1 in [builds/README.md](../../builds/README.md) is `01_revenue_data`. This spec covers its first
+Build 1 in [builds/README.md](../../src/gtm_stack/README.md) is `01_revenue_data`. This spec covers its first
 piece, finding duplicate accounts. The rest of that build is listed under "Not in this build".
 
 ## Problem
 
-The sample data ([packages/sample_data](../../packages/sample_data/__init__.py)) plants 80 duplicate
+The sample data ([packages/sample_data](../../src/gtm_stack/data/sample_data.py)) plants 80 duplicate
 accounts among 2,000 accounts (4%). Its answer key, `answer_key["duplicate_accounts"]`, holds one string per
 duplicate in the form `<duplicate account_id>><original account_id>:<kind>`, for example
 `acc-d0001>acc-01791:domain_alias`. There are three kinds:
