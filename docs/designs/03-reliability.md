@@ -4,7 +4,7 @@ Status: draft 3, revised after EGM review (summary at the end). Governed by Pony
 change that solves the problem. Every known limit is named in a code comment of the form
 `shortcut: <the limit>, <when to upgrade>`.
 
-Build 3 in [builds/README.md](../../builds/README.md) is `03_reliability`: typed clients, webhooks, retry,
+Build 3 in [builds/README.md](../../src/gtm_stack/README.md) is `03_reliability`: typed clients, webhooks, retry,
 idempotency, dead-letter queue and monitoring. This spec wires Build 1's warehouse to two outside systems,
 both mocks in the demo: a billing system it pulls from, and an email platform it reads from and hears
 webhooks from. One live read-only call to the real email platform is gated on the owner's go
@@ -21,20 +21,20 @@ webhooks from. One live read-only call to the real email platform is gated on th
   file only, no HTTP library.
 - **The engine**: the GTM Engine, a separate private repo this stack is built around (read-only here).
 - **Outside system**: anything the stack calls or hears from over the network. Here: `billing` and `email`.
-- **`gtm_guard`** ([packages/gtm_guard](../../packages/gtm_guard/__init__.py)): the shared fail-closed check for
+- **`gtm_guard`** ([packages/gtm_guard](../../src/gtm_stack/core/__init__.py)): the shared fail-closed check for
   outside calls. "Fail-closed" means anything unexpected is refused. It checks an `Action` (system,
   operation, HTTP method, target URL, body keys) against a `Policy`. Rule GG5: a declared read is allowed.
   Rule GG6: a declared write waits for a person's yes. Anything undeclared is refused. Every decision is
   audited with system, operation, method, URL path and decision: never query strings, headers or payloads.
   It already has `with_retry`, `Backoff`, `idempotency_key` and `DeadLetterQueue`; nothing calls them yet.
-- **`dq_checks`** ([packages/dq_checks](../../packages/dq_checks/__init__.py)): data checks. A **suite** is a
+- **`dq_checks`** ([packages/dq_checks](../../src/gtm_stack/quality/checks.py)): data checks. A **suite** is a
   named list of check results; it passes only if every check passes.
 - **Seam**: the point where outside data enters the warehouse. Each seam checks data before loading it.
 - **Transient failure**: worth retrying: HTTP 429, 500, 502, 503, 504, a timeout, or a dropped connection.
   Any other non-2xx status is **permanent** and is not retried.
 - **DLQ**: the dead-letter queue (`gtm_guard.DeadLetterQueue`): a JSON file of failed items, each with a
   reason. Failed pages leave it when a replay loads them; other items stay until a person clears them.
-- **Touch**: one row in `touches` ([001_core.sql](../../packages/warehouse/migrations/001_core.sql)): one email
+- **Touch**: one row in `touches` ([001_core.sql](../../src/gtm_stack/data/migrations/001_core.sql)): one email
   sent to one contact. Build 2 skips any contact touched in the last 30 days.
 - **Email hash**: SHA-256 of the lowercased, trimmed address (`sample_data.email_hash`). Contacts store only it.
 - **`AS_OF`**: the fixed "now" of the sample data, 2026-11-29 12:00 UTC.
@@ -57,7 +57,7 @@ Two gaps in the warehouse make this concrete:
 
 - `late_billing`: the latest billing month (`2026-11-01`) never arrived, so Build 1's billing freshness check
   fails. Nothing fetches it.
-- [Build 2's README](../../builds/02_signal_outbound/README.md): emails sent are never saved as touches, so
+- [Build 2's README](../../src/gtm_stack/outbound/README.md): emails sent are never saved as touches, so
   once sends are real, each morning's outbound run would pick the same contacts again.
 
 **Internal customer:** engineering, and every go-to-market (GTM) team that reads the warehouse.
