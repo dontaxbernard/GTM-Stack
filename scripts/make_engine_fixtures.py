@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gtm import prereg, util
+from gtm.core import util
+from gtm.experiments import prereg
 
 SEALED_AT = datetime(2026, 11, 4, 17, 0, tzinfo=UTC)
 

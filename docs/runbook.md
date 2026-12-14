@@ -300,7 +300,7 @@ The command exits 1 and prints one line. It never prints the token or a record's
 | `salesforce sign-in: HTTP <n>` / `no access token in the reply` | Salesforce is down or the URL is not the org's My Domain; try again later |
 | `salesforce: no client id or secret given` | Set both `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (or neither, with `SALESFORCE_ACCESS_TOKEN`) |
 | `another run is using this warehouse` | A run is still going; the next hour's run goes ahead once it ends |
-| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Meanwhile hourly runs carry on incrementally and try full again every 6 hours |
+| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Both planners stop after a failed or interrupted sync. The next sync runs in full, even if incremental was requested |
 | `this computer's clock is N minutes off the CRM's` | Turn on automatic time (Mac: **System Settings > General > Date & Time**; Linux: `timedatectl set-ntp true`), then run again |
 | `deletes: no good full run for two cycles` (not a failure) | Full runs keep failing (see the last failed run's message) while incremental runs carry on; fix that so deletes show again |
 | `more than 10000 ... changed in the same millisecond; run a full sync` | A bulk update stamped more than 10,000 HubSpot records with one time: run with `SYNC_ARGS="--mode full"` |
@@ -373,3 +373,25 @@ make data ARGS="offboard --tenant <business>"
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
 imported CRM folders, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
 Then revoke the listed keys and the CRM token at each provider, and delete `out/backups/`.
+
+## Recovery and data ownership
+
+Use one output directory per business. The first inbound run records its tenant in `brief-owner.json`.
+For older exports, verify all CRM folders, historical runs and latest copies belong to that business
+before running `make data ARGS="bind --tenant <business>"`. Keep mixed roots offline until separated.
+The export lock serializes data operations, CRM imports and inbound publication. Retry a busy job later.
+
+- If inbound publication fails, rerun with the original submissions and the same tenant. Widen the form
+  window or supply the same CSV if needed. The first retry finishes the stored run with its original
+  assignments. Run again for new sign-ups. Read the completed run under `runs/` as the canonical copy.
+- A failed or interrupted sync requires a full successful pull. Fix the source problem before retrying.
+  A large deletion still requires explicit approval.
+- Erasure removes matching briefs from the latest, archived and staged files and cancels pending packets.
+  Repeat an interrupted erasure with the same address and database selection. Keep `erased.json` with
+  the output root during restore. It prevents replay by sync, import and inbound. Use the restore command
+  so exclusions are reapplied. Remove external inputs, old backups and CRM records separately.
+- A full offboard removes the inbound directory. An explicit `--db` selection limits database cleanup
+  and leaves the shared export directory alone. Retire the output root after offboarding.
+- Email reservations use the UTC day at dispatch and the previous 24 hours for the company limit.
+  A refusal consumes no capacity. If a worker stops after reservation, reconcile the message ID with
+  the provider before any follow-up. A spent ID remains unavailable even after quota resets.

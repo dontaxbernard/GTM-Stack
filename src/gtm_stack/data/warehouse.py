@@ -59,8 +59,15 @@ def load(
     if skip_existing:
         sql += " ON CONFLICT DO NOTHING"
     before = conn.total_changes
-    with conn:
+    # A savepoint preserves a caller's transaction (routing and the pending export must commit together).
+    conn.execute("SAVEPOINT load_rows")
+    try:
         conn.executemany(sql, [tuple(r[c] for c in cols) for r in rows])
+    except BaseException:
+        conn.execute("ROLLBACK TO load_rows")
+        raise
+    finally:
+        conn.execute("RELEASE load_rows")
     return conn.total_changes - before if skip_existing else len(rows)
 
 

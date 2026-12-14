@@ -7,11 +7,12 @@ nothing partial reaches the warehouse.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from gtm import prereg, schema, util
+from gtm.core import schema, util
+from gtm.experiments import prereg
 
 
 class EngineLinkError(ValueError):
@@ -55,7 +56,9 @@ def read_lessons(lessons_dir: Path) -> list[dict[str, Any]]:
     return lessons
 
 
-def read_engine(decisions_dir: Path, lessons_dir: Path) -> list[dict[str, Any]]:
+def read_engine(
+    decisions_dir: Path, lessons_dir: Path, *, report: Callable[[str], None] = print,
+) -> list[dict[str, Any]]:
     missing = [str(d) for d in (decisions_dir, lessons_dir) if not d.is_dir()]
     if missing:
         raise EngineLinkError(f"engine folder not found: {', '.join(missing)}")
@@ -65,6 +68,7 @@ def read_engine(decisions_dir: Path, lessons_dir: Path) -> list[dict[str, Any]]:
         for ev in data.get("evidence") or []:
             lesson_for.setdefault(str(ev.get("decision_id")), str(data.get("id")))
     out: list[dict[str, Any]] = []
+    skipped = 0
     for path in sorted(decisions_dir.glob("*.json")):
         try:
             d = util.read_json(path)
@@ -79,13 +83,18 @@ def read_engine(decisions_dir: Path, lessons_dir: Path) -> list[dict[str, Any]]:
         if errs:
             problems += [f"{path.name}: {e}" for e in errs]
             continue
+        if not prereg.is_experiment(d):
+            skipped += 1
+            continue
         p = d["prereg"]
         verdict = (d.get("results") or {}).get("outcome") or d["status"]
         out += [{"campaign_id": d["id"], "arm_id": arm["id"], "segment_id": segment_key(p.get("segment")),
                  "sealed_plan_id": p["prereg_hash"], "verdict": verdict, "lesson_id": lesson_for.get(d["id"])}
                 for arm in p["arms"]]  # fmt: skip
+    if skipped:
+        report(f"engine: skipped {skipped} non-experiment decisions")
     if not out and not problems:
-        raise EngineLinkError(f"no sealed plans in {decisions_dir}")
+        raise EngineLinkError(f"no sealed plans with experiment arms in {decisions_dir}")
     if problems:
         raise EngineLinkError("engine files refused: " + "; ".join(problems))
     return out
