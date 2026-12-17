@@ -511,7 +511,8 @@ def test_build_2_and_build_5_run_on_the_businesss_own_enrichment(conn: sqlite3.C
            "email": "buyer@newco-0001.test", "message": "Can we get a demo?", "website": ""}  # fmt: skip
     res = inbound.process(conn, [sub], clients=clients, clock=clock, corpus=corpus,
                           model=copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED)),
-                          dlq=guard.DeadLetterQueue(tmp_path / "dlq.json"), monitor=monitor)  # fmt: skip
+                          dlq=guard.DeadLetterQueue(tmp_path / "dlq.json"), monitor=monitor,
+                          allow_test_domains=True)  # fmt: skip
     assert res.counts["routed"] == 1 and res.leads[0].score == 45 + 25 + 15 and not res.leads[0].fallbacks
 
 

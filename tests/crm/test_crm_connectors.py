@@ -293,7 +293,8 @@ def test_salesforce_refuses_a_bad_page(next_url: str | None, body: Any, message:
 
 @pytest.mark.parametrize(("value", "want"), [
     ("Acme.COM", "acme.com"), ("https://www.acme.com/about", "acme.com"), ("www.acme.com:443", "acme.com"),
-    ("  ", ""), (None, ""), ("http://", ""),
+    ("  ", ""), (None, ""), ("http://", ""), ("acme.com.", "acme.com"), ("https://www.Bücher.de./shop", "xn--bcher-kva.de"),
+    ("xn--bcher-kva.de", "xn--bcher-kva.de"), ("a..b.com", "a..b.com"),  # an empty label stays as written
 ])  # fmt: skip
 def test_domain(value: Any, want: str) -> None:
     assert crm.domain(value) == want

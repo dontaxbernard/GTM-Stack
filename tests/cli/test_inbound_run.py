@@ -37,9 +37,9 @@ def sign_up(cid: str, days_ago: float, email: str, message: str) -> dict[str, An
             "values": [{"name": "email", "value": email}, {"name": "message", "value": message}]}  # fmt: skip
 
 
-SIGN_UPS = [sign_up("c-4", 0.5, "rep@acme.test", "Can we see a demo next week?"),  # a known contact at acme
-            sign_up("c-3", 1, "jo@newco.test", "What does pricing look like for 200 seats?"),  # a new company
-            sign_up("c-2", 2, "it@acme.test", "I can't log in to my account"),  # support
+SIGN_UPS = [sign_up("c-4", 0.5, "rep@acme.example", "Can we see a demo next week?"),  # a known contact at acme
+            sign_up("c-3", 1, "jo@newco.example", "What does pricing look like for 200 seats?"),  # a new company
+            sign_up("c-2", 2, "it@acme.example", "I can't log in to my account"),  # support
             {"conversionId": None, "submittedAt": ms(3), "values": []}]  # fmt: skip
 ROUTES: dict[str, Any] = {SUBMISSIONS: (200, {"results": SIGN_UPS}), **APOLLO_OK, **CAL_TOKEN,
                           ANA: (200, {"accessRole": "writer"}),
@@ -98,8 +98,8 @@ def test_real_sign_ups_are_routed_against_the_synced_crm_and_nothing_is_written(
     text = (tmp_path / "inbound" / "hubspot" / "plan.json").read_text(encoding="utf-8")
     assert "@" not in text and "demo next week" not in text
     packets = json.loads((tmp_path / "inbound" / "hubspot" / "packets.json").read_text(encoding="utf-8"))
-    assert {p["submission_id"]: p["email"] for p in packets} == {"hubspot-form:c-4": "rep@acme.test",
-                                                                 "hubspot-form:c-3": "jo@newco.test"}
+    assert {p["submission_id"]: p["email"] for p in packets} == {"hubspot-form:c-4": "rep@acme.example",
+                                                                 "hubspot-form:c-3": "jo@newco.example"}
     assert not any("@" in line for line in lines)
     # Only reads left the machine: the form API, the enrichment lookups and the calendar's free/busy.
     assert all(r.method == "GET" or r.url.endswith(("/token", "/freeBusy")) for r in fake.sent)
@@ -117,7 +117,7 @@ def test_real_sign_ups_are_routed_against_the_synced_crm_and_nothing_is_written(
 def test_with_no_calendar_reps_book_by_hand_and_a_csv_export_is_a_source(tmp_path: Path) -> None:
     fake = setup(tmp_path, calendar=False)
     export = tmp_path / "webflow.csv"
-    export.write_text("Date,Email,Message,trap\n12/06/2026 04:00:00,jo@newco.test,Pricing please,\n"
+    export.write_text("Date,Email,Message,trap\n12/06/2026 04:00:00,jo@newco.example,Pricing please,\n"
                       "12/06/2026 04:01:00,kim@gmail.com,Can we see a demo?,\n"
                       "12/06/2026 04:02:00,bot@spam.test,Buy now,http://x.test\n", encoding="utf-8")  # fmt: skip
     before = len(fake.sent)
@@ -267,7 +267,7 @@ def test_a_run_that_fails_part_way_keeps_the_packets_of_leads_it_handled(tmp_pat
         f"{RUN.format(tmp_path)}/packets.jsonl"]
     kept = Path(RUN.format(tmp_path), "packets.jsonl").read_text(encoding="utf-8").splitlines()
     assert {json.loads(line)["submission_id"]: json.loads(line)["email"] for line in kept} == {
-        "hubspot-form:c-4": "rep@acme.test", "hubspot-form:c-3": "jo@newco.test"}
+        "hubspot-form:c-4": "rep@acme.example", "hubspot-form:c-3": "jo@newco.example"}
     assert not (tmp_path / "inbound" / "hubspot" / "plan.json").exists()
     # The handled leads are not lost: their packets are on disk, and a re-run doesn't route them twice.
     monkeypatch.setattr(inbound, "process", real)

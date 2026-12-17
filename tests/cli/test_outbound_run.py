@@ -22,9 +22,9 @@ def day(n: float) -> str:
 
 
 def company(imp: crm.Import, i: str, name: str, *, signal: str | None = None, verified: str | None = None) -> None:
-    crm.add_account(imp, i, name=name, website=f"https://www.{i}.test", industry="Software", employees=None,
+    crm.add_account(imp, i, name=name, website=f"https://www.{i}.example", industry="Software", employees=None,
                     region=None, owner="7", signals={"funding": signal, "hiring": None})  # fmt: skip
-    crm.add_contact(imp, f"{i}1", account=i, email=f"rep@{i}.test", role="VP Sales", verified=verified)
+    crm.add_contact(imp, f"{i}1", account=i, email=f"rep@{i}.example", role="VP Sales", verified=verified)
 
 
 def synced(out: Path, *, stale_contact: bool = False, at: datetime = NOW, signals: bool = True) -> None:
@@ -61,6 +61,9 @@ def run(out: Path, fake: Fake, *args: str) -> tuple[int, list[str]]:
     return code, lines
 
 
+RUN = NOW.strftime("%Y%m%dT%H%M%S%fZ")
+
+
 def health(out: Path) -> dict[str, Any]:
     return dict(json.loads((out / "health" / "outbound-run-hubspot-latest.json").read_text(encoding="utf-8")))
 
@@ -73,7 +76,10 @@ def test_leads_come_from_the_synced_crm_and_nothing_is_sent_or_written(tmp_path:
     assert code == 0 and lines == [
         "outbound-run: hubspot: 2 signals, 1 leads, nothing enrolled or sent",  # not the deleted account's
         "  left out: account hubspot:north: its sequence fails the copy checks",
-        f"outbound-run: plan written to {tmp_path / 'outbound' / 'hubspot' / 'plan.json'}"]
+        f"outbound-run: plan written to {tmp_path / 'outbound' / 'hubspot' / 'runs' / RUN / 'plan.json'} "
+        f"(and {tmp_path / 'outbound' / 'hubspot' / 'plan.json'})"]
+    # Each run keeps its own copy; plan.json beside runs/ is the latest one.
+    assert json.loads((tmp_path / "outbound" / "hubspot" / "runs" / RUN / "plan.json").read_text(encoding="utf-8")) == plan
     (lead,) = plan["leads"]
     # Apollo: 240 people, Series B -> 25 + 15 fit points; the signal at the mapped strength adds 48.
     assert (lead["account_id"], lead["contact_id"], lead["score"], lead["owner_id"]) == (
@@ -169,5 +175,5 @@ def test_paid_lookups_go_only_to_companies_that_could_become_leads(tmp_path: Pat
     conn.close()
     fake = enrichment_on(tmp_path)
     code, lines = run(tmp_path, fake, "--paid-lookups")
-    assert code == 0 and [urlsplit(r.url).query for r in fake.sent] == ["domain=north.test"]
+    assert code == 0 and [urlsplit(r.url).query for r in fake.sent] == ["domain=north.example"]
     assert "  enrichment: 1 lookups not sent, 0 failed" in lines

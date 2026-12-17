@@ -5,10 +5,10 @@ in the CRM, and runs outbound on the rest: signals and contacts' verified dates 
 names (`funding_at`, `hiring_at`, `usage_at`, `onchain_at`, `verified_at`; see `gtm_stack.crm.mapping`), and
 headcount and funding stage from the business's own enrichment providers (`make integrations`).
 
-Writes `out/outbound/<crm>/plan.json`: ids, scores and the sequence copy, never an email; a lead whose copy fails
-the checks is left out and named. Nothing is enrolled,
-sent or written to the CRM. Companies the enrichment cache doesn't hold are looked up (paid) only with
-`--paid-lookups`, and only those that would become a lead if they fit; without it, cached answers only.
+Writes `out/outbound/<crm>/runs/<time>/plan.json`, and the same as `out/outbound/<crm>/plan.json` for the latest
+run: ids, scores and the sequence copy, never an email; a lead whose copy fails the checks is left out and named.
+Nothing is enrolled, sent or written to the CRM. Companies the enrichment cache doesn't hold are looked up (paid)
+only with `--paid-lookups`, and only those that would become a lead if they fit; without it, cached answers only.
 
 Exits 1, writing no plan and paying for nothing, when no good sync exists or the last one is older than
 `--max-age-hours`, the synced data holds no signals (none mapped), no enrichment provider is on, or the list check
@@ -136,9 +136,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     plan["leads"] = [p | {"signal_seen_at": seen[p["signal_id"]]} for p in plan["leads"] if p["account_id"] not in bad]
     plan["counts"] |= {"qualified": len(plan["leads"]), "copy_failed": len(bad)}
     plan |= {"crm": args.crm, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "copy_failed": bad}
+    # Each run keeps its own plan, so what was planned on a given day can be looked up later; plan.json beside
+    # runs/ is the latest run's.
     folder = args.out / "outbound" / args.crm
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    run_dir = folder / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for folder_ in (run_dir, folder):
+        (folder_ / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     c = result.counts
     say(f"outbound-run: {args.crm}: {c['signals']} signals, {len(plan['leads'])} leads, nothing enrolled or sent")
     if stops := ", ".join(f"{k} {c[k]}" for k in outbound.COUNTS if c[k] and k != "qualified"):
@@ -152,7 +156,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     for a in bad:
         say(f"  left out: account {a}: its sequence fails the copy checks")
     run_health.record(args.out, job, ok=True, monitor=monitor)
-    say(f"outbound-run: plan written to {folder / 'plan.json'}")
+    say(f"outbound-run: plan written to {run_dir / 'plan.json'} (and {folder / 'plan.json'})")
     return 0
 
 
