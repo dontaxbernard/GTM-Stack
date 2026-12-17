@@ -234,6 +234,9 @@ TARGETED = g.Policy(reads={"crm": frozenset({"get_account", "list"})}, writes={"
         ("http://crm.test/v1/accounts/acc-1", g.Decision.DENY, "GG7"),  # another scheme
         ("https://crm.test/v1/accountsx", g.Decision.DENY, "GG7"),  # shares only a prefix
         ("https://crm.test/v1/accounts/../admin", g.Decision.DENY, "GG7"),
+        ("https://crm.test/v1/accounts/%2e%2e/admin", g.Decision.DENY, "GG7"),  # encoded step up
+        ("https://crm.test/v1/accounts/.%2E/admin", g.Decision.DENY, "GG7"),
+        ("https://crm.test/v1/accounts/a%40b.test", g.Decision.ALLOW, "GG5"),  # other encoded text is fine
         ("https://crm.test/v2/accounts/acc-1", g.Decision.DENY, "GG7"),
     ],
 )

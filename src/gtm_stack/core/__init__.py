@@ -30,7 +30,7 @@ from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, ParamSpec, Protocol, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -99,7 +99,8 @@ class ListAudit:
 
 def _on_target(url: str, prefix: str) -> bool:
     got, want = urlsplit(url), urlsplit(prefix)
-    if ".." in got.path.split("/") or (got.scheme, got.netloc) != (want.scheme, want.netloc):
+    # Decoded first: a server reads "%2e%2e" as "..", so an encoded step up is refused like a plain one.
+    if ".." in unquote(got.path).split("/") or (got.scheme, got.netloc) != (want.scheme, want.netloc):
         return False
     base = want.path.rstrip("/")
     return got.path == base or got.path.startswith(base + "/")
