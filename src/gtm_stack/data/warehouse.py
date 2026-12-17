@@ -18,11 +18,27 @@ class MigrationError(RuntimeError):
     pass
 
 
+# How long a write waits for another job's write to finish before failing with "database is locked".
+BUSY_TIMEOUT_S = 30.0
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(path))
+    """A connection that waits up to BUSY_TIMEOUT_S for another process's write, in WAL mode for a file, so jobs
+    that share a database (a sync and an inbound run, enrichment from several runs) queue instead of failing and
+    readers never wait on a writer."""
+    conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_S)
     conn.row_factory = sqlite3.Row
+    if str(path) != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def remove(path: str | Path) -> None:
+    """Delete a database file with its WAL and lock files, so a new database at that path starts empty (a WAL file
+    left behind could be replayed into it)."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
 def migrate(conn: sqlite3.Connection, folder: Path = MIGRATIONS) -> list[str]:

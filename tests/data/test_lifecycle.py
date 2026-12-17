@@ -165,3 +165,18 @@ def test_restore_refuses_a_changed_or_broken_backup(tmp_path: Path) -> None:
     junk.with_suffix(".db.sha256").write_text(f"{lifecycle.sha256_file(junk)}  junk.db\n")
     with pytest.raises(lifecycle.LifecycleError, match="integrity"):
         lifecycle.restore(junk, db)
+
+
+def test_the_copy_kept_before_a_restore_holds_writes_still_in_the_wal_file(tmp_path: Path) -> None:
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    rec = lifecycle.backup(db, tmp_path / "bk")
+    live = warehouse.connect(db)  # stays open, so its last write is still only in warehouse.db-wal
+    with live:
+        live.execute("DELETE FROM contacts")
+    try:
+        assert Path(f"{db}-wal").stat().st_size > 0
+        kept = Path(lifecycle.restore(Path(rec["backup"]), db)["previous_kept_at"])
+    finally:
+        live.close()
+    assert _count(warehouse.connect(kept), "SELECT COUNT(*) FROM contacts") == 0

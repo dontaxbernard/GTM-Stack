@@ -109,7 +109,9 @@ pull request; not real customer results):
 - Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b
   and 3c). The copilot's own commands still run on the sample warehouse.
 - Nothing is written to a CRM yet. Merges, assignments and enrollments are proposed, and a person applies them.
-- Only the first email of a sequence is sent; follow-ups need the scheduler.
+- No command sends email to prospects yet. `outbound-run` writes each lead's sequence copy into its plan, and a
+  connected mailbox is proven with one message to the sender itself (`email-test`). Sending to prospects, and
+  follow-ups, wait on an approval step that isn't built.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.

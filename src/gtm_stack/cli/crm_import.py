@@ -87,7 +87,21 @@ def pull(
 def counts_table(imp: crm.Import) -> str:
     rows = "".join(f"| {o} | {imp.counts[o + ':loaded']} | {imp.returned(o) - imp.counts[o + ':loaded']} "
                    f"| {imp.returned(o)} |\n" for o in OBJECTS)  # fmt: skip
-    return f"| Object | Loaded | Skipped | Returned |\n| --- | --- | --- | --- |\n{rows}"
+    blanked = "\n".join("- " + line.strip() for line in blanked_lines(imp))
+    table = f"| Object | Loaded | Skipped | Returned |\n| --- | --- | --- | --- |\n{rows}"
+    return table + (f"\nUnreadable values (records loaded with the field empty):\n\n{blanked}\n" if blanked else "")
+
+
+def blanked_lines(imp: crm.Import) -> list[str]:
+    """One line per field with unreadable values: the count and the first record ids, never the values."""
+    return [f"  unreadable: {where} in {n} record(s), left empty; fix in the CRM: "
+            f"{'' if n <= len(ids) else f'first {len(ids)} of {n}: '}{', '.join(ids)}"
+            for where, n in sorted(imp.blanked.items()) for ids in [imp.blanked_ids[where]]]  # fmt: skip
+
+
+def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:
+    """For status.json: per field, how many records had an unreadable value and the first record ids."""
+    return {where: {"records": n, "first_ids": imp.blanked_ids[where]} for where, n in sorted(imp.blanked.items())}
 
 
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None, transport: Transport | None = None,
@@ -107,7 +121,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                     "use crm-sync --mode full, or another --out")  # fmt: skip
                 return 1
             imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
-            db.unlink(missing_ok=True)
+            warehouse.remove(db)
             conn = warehouse.connect(db)
             warehouse.migrate(conn)
             crm.load(conn, imp)
@@ -137,6 +151,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     say(f"crm-import: {args.crm}: {calls} read calls, {refused} refused")
     for o in OBJECTS:
         say(f"  {o}: {imp.counts[o + ':loaded']} loaded of {imp.returned(o)} returned")
+    for line in blanked_lines(imp):
+        say(line)
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")
     say(f"crm-import: scorecard written to {out / 'scorecard.md'}")

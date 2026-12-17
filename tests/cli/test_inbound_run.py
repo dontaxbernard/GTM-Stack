@@ -1,14 +1,18 @@
 import json
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
+from gtm_stack import ai_model as llm
 from gtm_stack import connections as ig
+from gtm_stack import copilot, inbound
 from gtm_stack import core as guard
-from gtm_stack import inbound
 from gtm_stack.cli import inbound_run
+from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import Monitor
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
@@ -188,3 +192,113 @@ def test_owner_ids_become_calendar_rep_names() -> None:
     assert inbound_run.rep_id("salesforce:owner:005Ab").startswith("salesforce-owner-005ab-")
     assert inbound.sdr_for("0" * 64, sdrs=()) is None
     assert day(0) == "2026-12-06T12:00:00Z"
+
+
+class FakeLive:
+    """Stands in for `ai_model.LiveModel`: answers, or fails like a model that is down or cut off."""
+
+    def __init__(self, label: str, fail: bool = False) -> None:
+        self.label, self.fail = label, fail
+        self.prompt = copilot.load_prompt(copilot.ACCEPTED)
+
+    def answer(self, task: str, account: Any, docs: Any, *, objection: str = "") -> dict[str, Any]:
+        if self.fail:
+            raise llm.ModelError("the answer was cut off")
+        return {"task": task, "account_id": account["account_id"], "answer": "From the model.", "citations": [],
+                "refused": False}  # fmt: skip
+
+
+def gate(monkeypatch: pytest.MonkeyPatch, *models: FakeLive) -> None:
+    def enabled(conn: Any, tenant: str, client: Any) -> llm.Models:
+        assert tenant == "acme"
+        return llm.Models(cast(Any, list(models)))
+
+    monkeypatch.setattr(model_gate, "models", enabled)
+
+
+def test_packets_use_the_business_model_and_fall_back_to_the_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    account = {"account_id": "hubspot:acme", "name": "Acme"}
+    gate(monkeypatch, FakeLive("anthropic:claude-opus-5-5"))
+    model = inbound_run.PacketModel(None, "acme", lambda c: cast(Any, c))
+    assert model.answer("research", account, [])["answer"] == "From the model."
+    gate(monkeypatch, FakeLive("anthropic:claude-opus-5-5", fail=True))
+    model = inbound_run.PacketModel(None, "acme", lambda c: cast(Any, c))
+    assert model.answer("research", account, [])["refused"] is True  # the template, from the same (no) sources
+    assert model.used == {"the built-in template": 1}
+
+
+def test_with_no_model_on_the_template_writes_the_packets(monkeypatch: pytest.MonkeyPatch) -> None:
+    def none_on(conn: Any, tenant: str, client: Any) -> llm.Models:
+        return llm.Models([])  # raises: no AI model is on
+
+    monkeypatch.setattr(model_gate, "models", none_on)
+    model = inbound_run.PacketModel(None, "acme", lambda c: cast(Any, c))
+    assert model.models is None and model.prompt == model.template.prompt
+    model.answer("research", {"account_id": "x", "name": "X"}, [])
+    assert model.used == {"the built-in template": 1}
+
+
+def test_the_run_says_and_keeps_who_wrote_the_packets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate(monkeypatch, FakeLive("anthropic:claude-opus-5-5"))
+
+    def ask(corpus: Any, model: Any, request: Any) -> dict[str, Any]:
+        return dict(model.answer(request["task"], {"account_id": request["account_id"], "name": "Acme"}, []))
+
+    monkeypatch.setattr(copilot, "ask", ask)
+    fake = setup(tmp_path)
+    code, lines = run(tmp_path, fake, "--form", FORM)
+    assert code == 0 and "  rep briefs written: 3 by your AI model (anthropic:claude-opus-5-5)" in lines
+    assert plan(tmp_path)["packets_written_by"] == {"your AI model (anthropic:claude-opus-5-5)": 3}
+
+
+def test_a_run_that_fails_part_way_keeps_the_packets_of_leads_it_handled(tmp_path: Path,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    real = inbound.process
+
+    def then_fail(*args: Any, **kw: Any) -> inbound.Result:
+        real(*args, **kw)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(inbound, "process", then_fail)
+    fake = setup(tmp_path)
+    code, lines = run(tmp_path, fake, "--form", FORM)
+    assert code == 1 and lines == [
+        "inbound-run: FAILED: unexpected OperationalError; the packets of leads handled before it are in "
+        f"{RUN.format(tmp_path)}/packets.jsonl"]
+    kept = Path(RUN.format(tmp_path), "packets.jsonl").read_text(encoding="utf-8").splitlines()
+    assert {json.loads(line)["submission_id"]: json.loads(line)["email"] for line in kept} == {
+        "hubspot-form:c-4": "rep@acme.test", "hubspot-form:c-3": "jo@newco.test"}
+    assert not (tmp_path / "inbound" / "hubspot" / "plan.json").exists()
+    # The handled leads are not lost: their packets are on disk, and a re-run doesn't route them twice.
+    monkeypatch.setattr(inbound, "process", real)
+    code, lines = run(tmp_path, fake, "--form", FORM)
+    assert code == 0 and lines[1] == "  also: bad_shape 1, redelivered 3"
+
+
+class Refusing(FakeLive):
+    def answer(self, task: str, account: Any, docs: Any, *, objection: str = "") -> dict[str, Any]:
+        raise guard.GuardRefused(cast(Any, SimpleNamespace(rule_id="GG3", reason="operation not declared")))
+
+
+def test_a_guard_refusal_is_raised_not_hidden_behind_the_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate(monkeypatch, Refusing("anthropic:claude-opus-5-5"))
+    model = inbound_run.PacketModel(None, "acme", lambda c: cast(Any, c))
+    with pytest.raises(guard.GuardRefused) as err:
+        model.answer("research", {"account_id": "x", "name": "X"}, [])
+    assert err.value.result.rule_id == "GG3"
+    assert model.used == {}
+
+
+def test_a_run_where_a_sign_up_failed_exits_1_and_says_it_will_be_retried(tmp_path: Path,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any, **kw: Any) -> str:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(inbound, "topic", broken)
+    fake = setup(tmp_path)
+    code, lines = run(tmp_path, fake, "--form", FORM)
+    dlq = tmp_path / "inbound" / "hubspot" / "dlq.json"
+    assert code == 1 and f"  3 sign-up(s) FAILED and will be tried again next run (see {dlq})" in lines
+    assert plan(tmp_path)["counts"]["failed"] == 3
+    health = json.loads((tmp_path / "health" / "inbound-run-hubspot-latest.json").read_text(encoding="utf-8"))
+    assert health["ok"] is False
