@@ -341,7 +341,7 @@ def test_build_5_books_on_the_businesss_own_calendar_once_a_person_approves(conn
                                           calendar=transport(conn, fake, now=received))  # fmt: skip
         res = inbound.process(conn, [sub], clients=clients, clock=clock, corpus=corpus,
                               model=copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED)), dlq=dlq,
-                              monitor=monitor)  # fmt: skip
+                              monitor=monitor, allow_test_domains=True)  # fmt: skip
         return res, clients
 
     res, _ = run(None)

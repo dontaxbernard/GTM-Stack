@@ -42,7 +42,9 @@ def remove(path: str | Path) -> None:
 
 
 def migrate(conn: sqlite3.Connection, folder: Path = MIGRATIONS) -> list[str]:
-    """Apply new `NNN_*.sql` files in order. Refuses to run if an applied file was edited afterwards."""
+    """Apply new `NNN_*.sql` files in order, each in one transaction. Refuses to run if an applied file was edited
+    afterwards. A migration file must not hold its own BEGIN or COMMIT, VACUUM or `PRAGMA foreign_keys`: those
+    can't run inside the transaction this wraps it in."""
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
     applied = {r["name"]: r["sha256"] for r in conn.execute("SELECT name, sha256 FROM schema_migrations")}
     done = []
@@ -52,9 +54,15 @@ def migrate(conn: sqlite3.Connection, folder: Path = MIGRATIONS) -> list[str]:
             if applied[path.name] != digest:
                 raise MigrationError(f"{path.name} changed after it was applied; add a new migration instead")
             continue
-        with conn:
-            conn.executescript(path.read_text(encoding="utf-8"))
+        # executescript commits on its own, so the BEGIN is part of the script: one migration is all or nothing, and
+        # a re-run after a fix starts clean instead of failing on the tables a half-run left behind.
+        try:
+            conn.executescript("BEGIN;\n" + path.read_text(encoding="utf-8"))
             conn.execute("INSERT INTO schema_migrations (name, sha256) VALUES (?, ?)", (path.name, digest))
+            conn.commit()
+        except sqlite3.Error as err:
+            conn.rollback()
+            raise MigrationError(f"{path.name} failed and was rolled back: {err}") from err
         done.append(path.name)
     return done
 

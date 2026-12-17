@@ -25,6 +25,21 @@ def test_migrate_is_ordered_idempotent_and_refuses_edits(tmp_path: Path) -> None
         warehouse.migrate(conn, tmp_path)
 
 
+def test_a_failing_migration_leaves_nothing_behind_and_reruns_clean(tmp_path: Path) -> None:
+    (tmp_path / "001_a.sql").write_text("CREATE TABLE a (x TEXT);")
+    (tmp_path / "002_b.sql").write_text("CREATE TABLE b (x TEXT);\nINSERT INTO b VALUES ('1');\nCREATE TABLE oops (;")
+    conn = warehouse.connect(tmp_path / "w.db")
+    with pytest.raises(warehouse.MigrationError) as err:
+        warehouse.migrate(conn, tmp_path)
+    assert str(err.value).startswith("002_b.sql failed and was rolled back: ")
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert tables == {"schema_migrations", "a"}  # 001 kept, nothing of 002
+    assert [r[0] for r in conn.execute("SELECT name FROM schema_migrations")] == ["001_a.sql"]
+    (tmp_path / "002_b.sql").write_text("CREATE TABLE b (x TEXT);\nINSERT INTO b VALUES ('1');")
+    assert warehouse.migrate(conn, tmp_path) == ["002_b.sql"]
+    assert [tuple(r) for r in conn.execute("SELECT x FROM b")] == [("1",)]
+
+
 def test_real_migrations_create_the_tables() -> None:
     conn = warehouse.connect(":memory:")
     assert warehouse.migrate(conn) == ["001_core.sql", "002_webhook_events.sql", "003_inbound_leads.sql",

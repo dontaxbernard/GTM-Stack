@@ -4,9 +4,10 @@ Three tasks: account research, call prep, and objection handling over win/loss h
 Python: a filter on account, segment and kind, and BM25 ranking for a free-text objection. Every source is read
 through `core` (the guard) as a declared read, and checked with `quality.checks` before anything is answered from it.
 
-The model is `MockModel`: a deterministic stand-in that follows each prompt version's declared settings, so the
-eval harness can be shown to catch a regression with no keys. Real mode would send the same prompt and sources
-to the company-supplied AI, which is not connected (no SDK installed; it needs the owner's approval).
+The model is `MockModel` (a deterministic stand-in that follows each prompt version's declared settings, so the
+eval harness can catch a regression with no keys) or the business's own AI model once it is connected and has
+passed the eval gate (`ai_model.LiveModel` through `model_gate`; see docs/llm.md), which gets the same
+prompt and sources.
 """
 
 from __future__ import annotations

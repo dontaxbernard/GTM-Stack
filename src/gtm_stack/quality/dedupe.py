@@ -7,6 +7,7 @@ review, because a company sharing a domain may be a separate customer.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections import defaultdict
@@ -14,6 +15,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import quote
+
+from email_validator import EmailNotValidError, validate_email
 
 from gtm_stack import core as guard
 from gtm_stack.quality import checks as dq
@@ -50,13 +53,26 @@ class Result:
     unusable: int
 
 
+@functools.lru_cache(maxsize=4096)
+def ascii_host(host: str) -> str:
+    """One spelling per domain: lower case, no trailing dot, and an international name in its `xn--` form
+    ("Bücher.de." -> "xn--bcher-kva.de"). It encodes the way inbound's address check does (email_validator, IDNA
+    2008), so `faß.de` stays `xn--fa-hia.de` on both sides and is never read as the different domain `fass.de`.
+    A host that isn't a valid domain (an empty or over-long label, an underscore) is returned lower-cased as is."""
+    host = host.strip().lower().rstrip(".")
+    try:
+        return validate_email(f"x@{host}", check_deliverability=False, test_environment=True).ascii_domain.lower()
+    except EmailNotValidError:
+        return host
+
+
 def _host(domain: object) -> str | None:
     """Lower-case host from a domain, a website URL or an address ("https://www.Acme.com/x", "info@acme.example")."""
     if not isinstance(domain, str):
         return None
     host = domain.strip().lower()
     host = host.rsplit("@", 1)[-1].split("://", 1)[-1]
-    host = host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0].rstrip(".")
+    host = ascii_host(host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0])
     return host if "." in host else None
 
 

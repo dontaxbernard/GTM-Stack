@@ -98,6 +98,15 @@ def test_base_domain_cleanup() -> None:
     assert dedupe.base_domain(None) is None and dedupe.base_domain("") is None
 
 
+def test_one_spelling_per_domain_across_trailing_dots_and_international_names() -> None:
+    assert dedupe.base_domain("shop.Bücher.de.") == dedupe.base_domain("xn--bcher-kva.de") == "xn--bcher-kva.de"
+    assert dedupe.ascii_host(" Acme.COM. ") == "acme.com"
+    # IDNA 2008, as inbound's address check: ß and final ς keep their own names, never folded into another domain.
+    assert dedupe.ascii_host("faß.de") == "xn--fa-hia.de" != dedupe.ascii_host("fass.de")
+    assert dedupe.ascii_host("ελλάς.gr") == "xn--hxarsa0b.gr"
+    assert dedupe.ascii_host("x" * 64 + ".com") == "x" * 64 + ".com"  # too long for IDNA: kept as written
+
+
 def test_two_label_suffixes_and_webmail_never_merge_strangers() -> None:
     assert dedupe.base_domain("eu.acme.co.uk") == "acme.co.uk" and dedupe.base_domain("hooli.com.au") == "hooli.com.au"
     assert dedupe.base_domain("co.uk") == "co.uk" and dedupe.base_domain("Mail.GMAIL.com") is None

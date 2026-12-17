@@ -508,7 +508,7 @@ def _inbound(conn: Any, dlq_path: Path, *, plants: bool, known: Sequence[str],
 
     def run(mon: Monitor) -> inbound.Result:
         return inbound.process(conn, smp.submissions, clients=clients, clock=clock, corpus=corpus, model=model,
-                               dlq=dlq, monitor=mon, budget=budget)  # fmt: skip
+                               dlq=dlq, monitor=mon, budget=budget, allow_test_domains=True)  # fmt: skip
 
     first = run(monitor)
     rep = inbound.report(first, monitor, len(dlq.list()))
