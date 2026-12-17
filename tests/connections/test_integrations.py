@@ -229,7 +229,8 @@ def test_funding_stages_map_to_builds_five_stages(raw: object, stage: str | None
 
 
 @pytest.mark.parametrize(("raw", "n"), [(240, 240), (240.7, 240), ("1200", 1200), ("12k", None), (0, None),
-                                        (-5, None), (True, None), (None, None), (20_000_000, None)])  # fmt: skip
+                                        (-5, None), (True, None), (None, None), (20_000_000, None),
+                                        ("inf", None), (float("inf"), None), ("1e999", None), ("nan", None)])  # fmt: skip
 def test_headcount_takes_only_a_sane_number(raw: object, n: int | None) -> None:
     assert en.headcount(raw) == n
 

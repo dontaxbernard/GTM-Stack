@@ -76,7 +76,7 @@ def headcount(value: object) -> int | None:
         return None
     try:
         n = int(float(value))
-    except ValueError:
+    except (ValueError, OverflowError):  # OverflowError: "inf" or 1e999 from a provider or a Clay row
         return None
     return n if 0 < n <= MAX_HEADCOUNT else None
 

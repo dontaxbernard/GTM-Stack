@@ -32,6 +32,7 @@ def test_a_genuine_fresh_delivery_verifies_with_any_header_case() -> None:
         (headers(b"{}", stamp=str(int(NOW.timestamp()) - 301)), "stale timestamp"),
         (headers(b"{}", stamp=str(int(NOW.timestamp()) + 301)), "stale timestamp"),
         (headers(b"{}", key=b"another-key-of-16-bytes"), "bad signature"),
+        ({"X-Timestamp": STAMP, "X-Signature": "sha256=\u00e9"}, "bad signature"),  # non-ASCII: refused, no crash
     ],
 )
 def test_every_refusal_reason(hdrs: dict[str, str], reason: str) -> None:

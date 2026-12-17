@@ -37,6 +37,7 @@ def verify(
         return "bad timestamp"
     if abs(now - sent) > tolerance:
         return "stale timestamp"
-    if not hmac.compare_digest(sign(secret, stamp, body), signature):
+    # Compared as bytes: a forged header with non-ASCII text is refused, not a crash (str compare raises on it).
+    if not hmac.compare_digest(sign(secret, stamp, body).encode(), signature.encode()):
         return "bad signature"
     return None
