@@ -236,7 +236,8 @@ make outbound-run PY=python3 CRM=hubspot ARGS=--paid-lookups    # also look up c
 The first run without `--paid-lookups` usually finds no leads, because nothing is cached yet. Paid lookups go only
 to companies that would become a lead if they fit, and none is made when the run is refused.
 
-It writes `out/outbound/<crm>/plan.json`: for each lead the account and contact ids, owner, score, the signal and
+It writes `out/outbound/<crm>/runs/<time>/plan.json` (one per run, so past plans stay) and the same file as
+`out/outbound/<crm>/plan.json` for the latest run: for each lead the account and contact ids, owner, score, the signal and
 its date, and the three-email sequence; account ids are the CRM's own record ids, so a rep can open each one.
 Nothing is enrolled, sent or written to the CRM. It refuses a sync older than 24 hours, and refuses the whole list
 when a chosen contact has no verified date in 180 days, because one stale address can hurt the sending domain for
@@ -289,6 +290,10 @@ before `--sdr` was required now stops with a message saying so: add `--sdr` to i
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that
 ran the import. `crm-import` replaces it each run; `crm-sync` keeps it current. To delete it with proof, use
 `make data ARGS="offboard ..."` (section 10); backups (section 8) are the only other copy.
+
+Every command writes its files and folders so only the user who ran it can read them (the rep packets hold raw
+emails). Files written before this rule keep their old mode, and a command that rewrites one in place keeps it
+too; lock them down once with `chmod -R go-rwx out`.
 
 ## 4. When it fails
 

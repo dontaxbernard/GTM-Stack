@@ -502,6 +502,7 @@ def process(
     sdrs: Sequence[str] = SDRS,
     tables: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     on_lead: Callable[[Lead], None] | None = None,
+    allow_test_domains: bool = False,
 ) -> Result:
     """Handle each submission once, oldest first. Every outcome is saved in `inbound_leads`, so a redelivery is
     recognised and a re-run changes nothing. A known contact's submission is saved as a touch, which keeps
@@ -510,21 +511,24 @@ def process(
     synced CRM's rows deleted in the CRM). `on_lead`: called with each routed lead before it is saved as handled,
     so a caller that keeps the packet (on disk) never has a lead marked handled without one. A sign-up that fails
     in any unexpected way (or whose `on_lead` fails) is counted as `failed` and queued by id, and the batch goes
-    on; before it is saved nothing has been written for it, so the next run handles it afresh."""
+    on; before it is saved nothing has been written for it, so the next run handles it afresh.
+    `allow_test_domains`: accept addresses at reserved names such as `.test` (the sample data only); real intake
+    counts them as `invalid_email`."""
     # shortcut: one writer at a time (check, then call, then save, with no claim row); claim each submission
     # first with an insert once a live webhook handler runs more than one worker.
     tables = {**{t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities")}, **(tables or {}),
               "inbound_leads": warehouse.rows(conn, "inbound_leads")}
     accounts = {a["account_id"]: a for a in tables["accounts"]}
     # An address matches its account by exact domain first, then by base domain (jo@eu.acme.example -> acme.com), both
-    # lower-cased. Exact duplicates are `dedupe`'s job: the oldest id wins, and a merged account points one hop on.
+    # in one spelling (lower case, no trailing dot, xn-- form). Exact duplicates are `dedupe`'s job: the oldest id
+    # wins, and a merged account points one hop on.
     # A base domain shared by two live accounts may be two companies (data quality sends that pair to review), so it
     # matches nothing here.
     by_domain: dict[str, str] = {}
     on_base: dict[str, set[str]] = {}
     for a in sorted(tables["accounts"], key=lambda a: a["account_id"]):
         target = str(a.get("merged_into") or a["account_id"])
-        by_domain.setdefault(str(a["domain"]).strip().lower().rstrip("."), target)
+        by_domain.setdefault(dedupe.ascii_host(str(a["domain"])), target)  # a domain stored before the xn-- form too
         if (base := dedupe.base_domain(a["domain"])) is not None:
             on_base.setdefault(base, set()).add(target)
     by_base = {base: next(iter(ids)) for base, ids in on_base.items() if len(ids) == 1}
@@ -554,14 +558,17 @@ def process(
                 _save(conn, row | {"outcome": "spam"}, None)
                 continue
             try:
-                # shortcut: test_environment accepts the sample's reserved .test domains; drop it for real intake.
-                address = validate_email(s["email"], check_deliverability=False,
-                                         test_environment=True).normalized.lower()
+                # Real intake refuses reserved names (.test, .invalid, localhost); the sample data's .test domains
+                # need allow_test_domains.
+                checked = validate_email(s["email"], check_deliverability=False,
+                                         test_environment=allow_test_domains)  # fmt: skip
             except EmailNotValidError:
                 counts["invalid_email"] += 1
                 _save(conn, row | {"outcome": "invalid_email"}, None)
                 continue
-            email_hash, domain = sample_data.email_hash(address), address.rsplit("@", 1)[1]
+            address = checked.normalized.lower()
+            # The domain spelled as the CRM's account domains are (xn-- form), so an international name matches.
+            email_hash, domain = sample_data.email_hash(address), dedupe.ascii_host(checked.domain)
             kind = topic(s["message"])
             account_id = by_domain.get(domain) or by_base.get(dedupe.base_domain(domain) or "")
             row |= {"email_hash": email_hash, "domain": domain, "account_id": account_id, "topic": kind}

@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack.core.client import CallFailed, Client, Request, Response
+from gtm_stack.quality import dedupe
 
 STAGES = ("none", "seed", "series_a", "series_b", "series_c")
 CACHE_FOR = timedelta(days=30)
@@ -84,7 +85,7 @@ def headcount(value: object) -> int | None:
 def _domain(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    host = value.strip().lower().split("://", 1)[-1].split("/", 1)[0].removeprefix("www.").rstrip(".")
+    host = dedupe.ascii_host(value.strip().lower().split("://", 1)[-1].split("/", 1)[0]).removeprefix("www.")
     return host if "." in host and len(host) <= 253 and all(ch.isalnum() or ch in ".-" for ch in host) else None
 
 

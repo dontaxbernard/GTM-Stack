@@ -23,6 +23,7 @@ from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
+from gtm_stack.quality import dedupe
 
 TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
 # shortcut: every mapped signal counts at one strength (with a good fit it qualifies, see outbound.QUALIFY_AT);
@@ -241,7 +242,8 @@ def whole(value: Any) -> int | None:
 
 
 def domain(value: Any) -> str:
-    """Lower-case host from a domain or website ("https://www.Acme.com/about" -> "acme.com"); "" if none."""
+    """Lower-case host from a domain or website ("https://www.Acme.com/about" -> "acme.com"), with no trailing dot
+    and an international name in its `xn--` form; "" if none."""
     raw = text(value)
     if raw is None:
         return ""
@@ -249,7 +251,7 @@ def domain(value: Any) -> str:
         host = urlsplit(raw if "//" in raw else "//" + raw).hostname or ""
     except ValueError:  # "http://[broken": not a host
         return ""
-    return host.removeprefix("www.")
+    return dedupe.ascii_host(host).removeprefix("www.")
 
 
 def timestamp(value: Any) -> str | None:
