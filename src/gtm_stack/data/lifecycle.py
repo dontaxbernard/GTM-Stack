@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,7 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
     h = _check_hash(email_sha256)
     tables = set(_tables(conn))
     deleted: dict[str, int] = {}
+    conn.execute("PRAGMA secure_delete = ON")  # deleted rows are overwritten, not left in free pages
     with conn:
         if "contacts" in tables and "touches" in tables:
             ids = [r[0] for r in conn.execute("SELECT contact_id FROM contacts WHERE email_hash = ?", (h,))]
@@ -100,9 +102,35 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
     }
     if any(left.values()):  # e.g. a trigger that silently skips deletes
         raise LifecycleError("erasure could not be proven: rows remain")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # and the old pages leave the WAL file
     return seal({"action": "erase_person", "at": _now(), "tenant": tenant, "person_sha256": h,
                  "deleted": deleted, "remaining": left, "suppression_kept": True,
                  "suppression_added": bool(kept)})  # fmt: skip
+
+
+def erase_from_packets(folder: Path, email_sha256: str, email_hash: Callable[[str], str]) -> dict[str, int]:
+    """Remove one person's entries from every rep packet file under `folder` (`packets.json` and the run folders'
+    `packets.jsonl`), the only files GTM Stack writes an address to (plans, audits and outbound files hold hashes and
+    ids only). `email_hash` is the warehouse's own hashing. A file that can't be read is refused before any changes."""
+    h = _check_hash(email_sha256)
+    files = removed = 0
+    paths = sorted(folder.rglob("packets.json")) + sorted(folder.rglob("packets.jsonl")) if folder.is_dir() else []
+    for path in paths:
+        lines = path.suffix == ".jsonl"
+        try:
+            text = path.read_text(encoding="utf-8")
+            items = [json.loads(x) for x in text.splitlines() if x.strip()] if lines else json.loads(text)
+            keep = [i for i in items if email_hash(str(i.get("email", ""))) != h]
+        except (OSError, ValueError, TypeError, AttributeError):
+            raise LifecycleError(f"{path} can't be read as rep packets; fix or remove it, then erase again") from None
+        if len(keep) == len(items):
+            continue
+        body = "".join(json.dumps(i) + "\n" for i in keep) if lines else json.dumps(keep, indent=2) + "\n"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+        files, removed = files + 1, removed + len(items) - len(keep)
+    return {"files_changed": files, "entries_removed": removed}
 
 
 def purge_tenant(conn: sqlite3.Connection, tenant: str) -> dict[str, Any]:

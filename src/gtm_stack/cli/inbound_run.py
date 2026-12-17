@@ -4,7 +4,7 @@ Reads submissions from the business's own form tools (see `gtm_stack.inbound.sou
 (`--form`, repeat for each form; the HubSpot key in `HUBSPOT_TOKEN` needs the `forms` read scope) and any other
 tool's CSV export (`--csv` with its column names). Then runs inbound against the warehouse `crm-sync` keeps
 (`out/crm/<crm>/warehouse.db`), without records deleted in the CRM: each sign-up is matched to its account, scored,
-given its account's owner (or one of the reps named with `--sdr`; by default every owner in the CRM), a free slot
+given its account's owner (or one of the reps named with `--sdr`, at least one), a free slot
 on that rep's connected calendar, and a context packet. Reps are named as the calendar settings name them: the CRM
 owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@example.com`).
 
@@ -22,7 +22,7 @@ a touch, so outbound won't cold-email someone who just wrote in.
 
 Companies the enrichment cache doesn't hold are looked up (paid) only with `--paid-lookups`; a webmail address
 (gmail.com and the like) is never looked up. Exits 1 with no plan
-when no good sync is newer than `--max-age-hours`, no source is named or one can't be read, or there are no reps.
+when no good sync is newer than `--max-age-hours`, no source is named or one can't be read, or no `--sdr` is named.
 """
 
 from __future__ import annotations
@@ -162,8 +162,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--email-column", default="email")
     ap.add_argument("--message-column", action="append", help="CSV columns read as the message (repeat)")
     ap.add_argument("--honeypot-column", help="the CSV's hidden spam-trap field, if the form has one")
-    ap.add_argument("--sdr", action="append", help="a rep for sign-ups whose account has no owner, named as in the "
-                    "calendar settings, such as hubspot-owner-77 (repeat; default: every owner in the CRM)")
+    ap.add_argument("--sdr", action="append", default=[], help="a rep for sign-ups whose account has no owner, named "
+                    "as in the calendar settings, such as hubspot-owner-77 (repeat; at least one)")
     ap.add_argument("--paid-lookups", action="store_true",
                     help="look up companies the enrichment cache doesn't hold (paid, up to each daily limit)")
     args = ap.parse_args(argv)
@@ -177,6 +177,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     out, audit = args.out / "inbound" / args.crm, guard.ListAudit()
     run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
     try:
+        if not args.sdr:  # never every owner in the CRM: that would hand leads to executives and former staff
+            raise Refused("name who takes sign-ups from companies with no owner in the CRM: --sdr <rep>, the rep's "
+                          "name in the calendar settings, such as hubspot-owner-77 (repeat for each rep)")
         subs = submissions(args, environ, wire, monitor, now, audit)
         warehouse.migrate(integrations)
         enricher = enrichment.Enricher(integrations, args.tenant, lambda c: ig.client(
@@ -210,10 +213,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
             data["accounts"] = [a | {"owner_id": rep_id(a["owner_id"]) if a["owner_id"] else None}
                                 for a in data["accounts"]]  # fmt: skip
-            sdrs = [rep_id(r) for r in args.sdr or []] or sorted({a["owner_id"] for a in data["accounts"]
-                                                                  if a["owner_id"]})  # fmt: skip
-            if not sdrs:
-                raise Refused("no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr")
+            sdrs = [rep_id(r) for r in args.sdr]
             conn = warehouse.connect(folder / "warehouse.db")
             try:
                 result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,

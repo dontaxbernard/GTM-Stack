@@ -162,6 +162,12 @@ def connect(conn: sqlite3.Connection, tenant: str, name: str, secret_refs: Mappi
                                "not a value")  # fmt: skip
     if bad := [k for k, ref in secret_refs.items() if not ref.removeprefix("env:").startswith(prefix)]:
         raise IntegrationError(f"{name}: {', '.join(sorted(bad))} must name a variable starting {prefix}")
+    # "acme" and "acme-eu" (or "acme_eu") have overlapping prefixes, so one could name the other's variables: on one
+    # machine, a business whose prefix overlaps another's is refused.
+    others = {r[0] for r in conn.execute("SELECT DISTINCT tenant FROM integrations WHERE tenant != ?", (tenant,))}
+    if clash := sorted(t for t in others if secret_prefix(t).startswith(prefix) or prefix.startswith(secret_prefix(t))):
+        raise IntegrationError(f"tenant {tenant!r} can't be used beside {clash[0]!r} on this machine: their secret "
+                               f"variable names overlap ({prefix}, {secret_prefix(clash[0])}); pick another tenant id")
     allowed = set(p.settings) | ({"base_url"} if p.custom_endpoint else set()) | ({"daily_limit"} if p.paid else set())
     if set(settings) - allowed or not all(isinstance(v, str) for v in settings.values()):
         raise IntegrationError(f"{name}: settings must be text, from {', '.join(sorted(allowed)) or 'none'}")

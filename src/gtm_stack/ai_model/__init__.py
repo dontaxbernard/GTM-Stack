@@ -33,7 +33,9 @@ from gtm_stack.core.client import CallFailed, Client
 
 ANTHROPIC_VERSION = "2026-10-21"
 DEFAULT_CLAUDE = "claude-opus-5-5"
-MAX_TOKENS = 2048  # Claude's answer
+# Claude's answer and its thinking share this cap; current Claude models always think first, so a small cap cuts
+# answers off. Only what is used is billed.
+MAX_TOKENS = 16_000
 # OpenAI, Azure and Gemini reasoning models spend hidden thinking tokens from the same cap; only what is used is billed.
 REASONING_MAX_TOKENS = 8192
 DAILY_LIMIT = 500  # copilot answers per model per day unless the business sets `daily_limit`

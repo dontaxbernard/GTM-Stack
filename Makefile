@@ -79,7 +79,7 @@ outbound-run:
 	$(PY) -m gtm_stack.cli.outbound_run --crm $(CRM) $(ARGS)
 
 # Route the company's real website sign-ups against the synced CRM, as a plan in out/inbound/<crm>/ (nothing
-# assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id>"
+# assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id> --sdr <rep>"
 inbound-run:
 	$(PY) -m gtm_stack.cli.inbound_run --crm $(CRM) $(ARGS)
 

@@ -259,13 +259,14 @@ proposes a rep, a free slot and a call brief. It needs a good sync from the last
   A hidden spam-trap field, if the form has one, is `--honeypot-column`.
 
 ```sh
-make inbound-run PY=python3 CRM=hubspot ARGS="--form 0a1b2c3d-1111-2222-3333-444455556666"
-make inbound-run PY=python3 CRM=hubspot ARGS="--csv responses.csv --time-column Timestamp \
+make inbound-run PY=python3 CRM=hubspot ARGS="--form 0a1b2c3d-1111-2222-3333-444455556666 --sdr hubspot-owner-77"
+make inbound-run PY=python3 CRM=hubspot ARGS="--csv responses.csv --sdr hubspot-owner-77 --time-column Timestamp \
   --time-format '%m/%d/%Y %H:%M:%S' --time-zone America/Los_Angeles --email-column Email --message-column Message"
 ```
 
 A sign-up from a company with an owner in the CRM goes to that owner. Any other goes to one of the reps you name
-with `--sdr` (by default, every owner in the CRM). Reps are named the way the calendar settings name them: the CRM
+with `--sdr` (at least one; repeat it for each rep, so a sign-up never lands with an executive or a former
+employee who still owns records). Reps are named the way the calendar settings name them: the CRM
 owner id with `:` replaced by `-`. A HubSpot owner's id is in **Settings > Users & Teams** (open the user; the
 number in the URL), so owner 77 is `hubspot-owner-77`, and the calendar connection's setting is
 `reps=hubspot-owner-77=ana@example.com` (that rep's calendar address; [calendar.md](calendar.md)). With no calendar
@@ -280,7 +281,8 @@ calendar hold is made: this version proposes them, and the rep acts from the pla
 is recorded as a touch, so outbound won't cold-email someone who just wrote in. Companies not yet in the
 enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`; webmail addresses never are.
 
-Running it right after each scheduled `crm-sync` is safe: each sign-up is handled once.
+Running it right after each scheduled `crm-sync` is safe: each sign-up is handled once. A scheduled run made
+before `--sdr` was required now stops with a message saying so: add `--sdr` to it.
 
 ## Your data on disk
 
