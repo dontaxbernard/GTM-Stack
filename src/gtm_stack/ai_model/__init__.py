@@ -268,7 +268,11 @@ class LiveModel:
             "sources": "\n".join(f"[{d.id}] {d.text}" for d in cited)})  # fmt: skip
         if self.budget is not None:
             self.budget()  # raises ModelError once today's limit is spent
-        result = parse(SEND[self.name](self.client, self.settings, SYSTEM, user))
+        try:
+            text = SEND[self.name](self.client, self.settings, SYSTEM, user)
+        except ValueError:  # a 200 that is not JSON (a proxy's page, a cut-off body) or over 10 MB: try the next model
+            raise ModelError("the reply was not readable JSON") from None
+        result = parse(text)
         check_grounded(result, [d.id for d in cited])
         return out | result
 

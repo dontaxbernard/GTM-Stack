@@ -249,6 +249,21 @@ def test_models_fall_back_to_the_next_one_and_raise_when_none_answer(conn: sqlit
         llm.Models([])
 
 
+class NotJson(Fake):
+    def send(self, request: Request, timeout: float) -> Response:
+        self.sent.append(request)
+        return Response(200, {"Content-Type": "text/html"}, b"<html>proxy sign-in</html>")
+
+
+def test_a_reply_that_is_not_json_falls_back_to_the_next_model(conn: sqlite3.Connection) -> None:
+    broken, up = live(conn, NotJson("anthropic")), live(conn, Fake("openai"), "openai")
+    pool = llm.Models([broken, up])
+    assert pool.answer("research", ACCOUNT, [DOC])["citations"] == ["opp-1"]
+    assert pool.last["fell_back_from"] == [broken.label]
+    with pytest.raises(llm.ModelError, match="not readable JSON"):
+        llm.Models([broken]).answer("research", ACCOUNT, [DOC])
+
+
 # --- the eval gate ---------------------------------------------------------------------------------------------
 
 
