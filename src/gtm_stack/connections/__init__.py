@@ -283,6 +283,8 @@ def access_token(c: Connection, oauth: OAuth, values: Mapping[str, str], *, tran
     except CallFailed as err:
         hint = " (sign in again: the refresh token was revoked or expired)" if err.status in (400, 401) else ""
         raise IntegrationError(f"{c.provider.name}: sign-in failed, HTTP {err.status}{hint}") from None
+    except ValueError:  # a 200 that is not JSON (a proxy's page): a failed sign-in, so callers fall back as for one
+        raise IntegrationError(f"{c.provider.name}: sign-in reply was not JSON") from None
     token = body.get("access_token") if isinstance(body, Mapping) else None
     if not isinstance(token, str) or not token:
         raise IntegrationError(f"{c.provider.name}: sign-in gave no access token")
