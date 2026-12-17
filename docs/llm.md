@@ -77,6 +77,11 @@ it, or sends back an answer that cites sources it wasn't given. It stops trying 
 answers, the copilot reports the error; it never makes an answer up. Each answer records which model wrote it and
 which ones failed before it.
 
+`inbound-run` uses your models the same way for the rep briefs in each routed lead's packet (account research,
+call prep and the likely objection, for a sign-up from an account already in the CRM). When none answers, GTM
+Stack's built-in template writes that brief from the same sources, so the lead still gets one; the run prints who
+wrote the briefs, and `plan.json` keeps the count (`packets_written_by`).
+
 ## What is sent to your model
 
 - **During evaluate:** only the fictional sample accounts.
@@ -84,6 +89,9 @@ which ones failed before it.
   Stack from CRM fields: deal amounts, stages, dates and loss reasons, buying signals, when contacts were emailed,
   contacts' job titles, and the engine's lessons for the segment. Contact names and emails are not sent, and
   neither is free text typed into the CRM.
+- **From `inbound-run`:** the same, for the account a sign-up matched. Nothing from the sign-up itself is sent:
+  not its email address, its message or what enrichment found. A sign-up from a company not in the CRM sends
+  nothing.
 - This goes to your own model account, under your agreement with that provider. Check the provider's data
   retention and training settings for that account before turning it on.
 - A question with no sources is declined by GTM Stack and nothing is sent.

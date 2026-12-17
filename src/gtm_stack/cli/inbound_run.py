@@ -11,6 +11,10 @@ owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@examp
 Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (outcomes, counts and timings; no email or message),
 `packets.json` (the rep's context: who signed up, by email address, and the company's own CRM facts) and
 `audit.json` (every call the guard decided); `plan.json` and `packets.json` beside `runs/` are the latest run's.
+`packets.jsonl` gets each routed lead's packet before the lead is saved as handled, so a run that fails part-way
+still leaves every handled lead's packet. The rep briefs in a packet are written by the business's own AI model when
+one is on and passed its quality test (docs/llm.md), else by GTM Stack's built-in template. A run where any sign-up
+failed exits 1 and is recorded as failed; those sign-ups are tried again by the next run.
 Nothing is assigned in the CRM and no calendar hold is
 made: both are writes that wait for a person's yes, counted as refused. Each sign-up is recorded once in the
 warehouse (`inbound_leads`, by id), so a re-run skips what it has seen, and a known contact's sign-up is saved as
@@ -29,17 +33,20 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from gtm_stack import ai_model as llm
 from gtm_stack import calendar_booking, copilot, crm, enrichment, inbound
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack.cli import outbound_run, run_health
-from gtm_stack.core.client import Monitor, Request, Response, Transport, UrllibTransport
+from gtm_stack.copilot import model_gate
+from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response, Transport, UrllibTransport
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
 from gtm_stack.inbound import sources
@@ -70,6 +77,37 @@ class RealClock(inbound.SimClock):
 
     def sleep(self, seconds: float) -> None:
         self._wait(seconds)
+
+
+class PacketModel:
+    """Writes the rep briefs in each packet: the business's own AI models when one is on and passed its quality test
+    (`model_gate.models`), else GTM Stack's built-in template. A brief no model can write (down, cut off, over its
+    daily limit) is written by the template, so the lead still gets one. A call the guard refuses is raised, never
+    hidden. `used` counts who wrote each brief."""
+
+    def __init__(self, conn: Any, tenant: str, client: Callable[[ig.Connection], Client]) -> None:
+        self.template = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+        self.prompt = self.template.prompt
+        try:
+            self.models: llm.Models | None = model_gate.models(conn, tenant, client)
+        except ig.IntegrationError:  # none is on, or none passes the gate now
+            self.models = None
+        self.used: Counter[str] = Counter()
+
+    def answer(self, task: str, account: Mapping[str, Any], docs: Sequence[Any], *,
+               objection: str = "") -> dict[str, Any]:  # fmt: skip
+        if self.models is not None:
+            try:
+                out = self.models.answer(task, account, docs, objection=objection)
+            except guard.GuardRefused:  # a PermissionError, so it would otherwise pass as an OSError below
+                raise
+            except (ig.IntegrationError, CallFailed, OSError):
+                pass
+            else:
+                self.used[f"your AI model ({self.models.last.get('answered_by')})"] += 1
+                return out
+        self.used["the built-in template"] += 1
+        return self.template.answer(task, account, docs, objection=objection)
 
 
 class NoCalendar:
@@ -137,6 +175,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     folder = args.out / "crm" / args.crm
     integrations = warehouse.connect(args.db or args.out / "warehouse.db")
     out, audit = args.out / "inbound" / args.crm, guard.ListAudit()
+    run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
     try:
         subs = submissions(args, environ, wire, monitor, now, audit)
         warehouse.migrate(integrations)
@@ -153,7 +192,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                           enrichment=enricher.transport(paid=args.paid_lookups))  # fmt: skip
         out.mkdir(parents=True, exist_ok=True)
         dlq = guard.DeadLetterQueue(out / "dlq.json")
-        model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+        model = PacketModel(integrations, args.tenant, lambda c: ig.client(
+            c, transport=wire, audit=audit, monitor=monitor, env=environ))  # fmt: skip
+        # Each routed lead's packet is on disk before the lead is saved as handled, so no failure part-way can
+        # leave a lead marked handled with no packet (`packets.jsonl`, one lead a line, kept with the run).
+        emails = {str(x.get("submission_id")): str(x.get("email", "")).strip() for x in subs}
+
+        def keep(lead: inbound.Lead) -> None:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            with (run_dir / "packets.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(_packet(lead, emails)) + "\n")
         # Under the sync's lock from the read on, so the rows matched are the rows the sign-ups are saved beside.
         folder.mkdir(parents=True, exist_ok=True)
         with sync.lock(folder / "sync.lock"):
@@ -170,11 +218,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             try:
                 result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
                                          corpus=copilot.build_corpus(data, [], now=now), monitor=monitor,
-                                         sdrs=sdrs, tables=data)  # fmt: skip
+                                         sdrs=sdrs, tables=data, on_lead=keep)  # fmt: skip
             finally:
                 conn.close()
     except (Refused, sync.Busy) as err:
         say(f"inbound-run: refused: {err}")
+        run_health.record(args.out, job, ok=False, monitor=monitor)
+        return 1
+    except Exception as err:  # the packets of leads already handled are in the run's packets.jsonl
+        say(f"inbound-run: FAILED: unexpected {type(err).__name__}; the packets of leads handled before it are in "
+            f"{run_dir / 'packets.jsonl'}")  # fmt: skip
         run_health.record(args.out, job, ok=False, monitor=monitor)
         return 1
     finally:
@@ -184,11 +237,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     report = inbound.report(result, monitor, len(dlq.list()))
     # The address is in the brief so the rep knows who to call (the owner's choice, Dec 6 2026); only packets.json
     # holds it, on the business's own machine. The plan, the warehouse and every printed line keep only its hash.
-    emails = {str(x.get("submission_id")): str(x.get("email", "")).strip() for x in subs}
-    packets = [{"submission_id": lead.submission_id, "email": emails.get(lead.submission_id, ""), **lead.packet}
-               for lead in result.leads]  # fmt: skip
-    run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
     run_dir.mkdir(parents=True, exist_ok=True)
+    report["packets_written_by"] = dict(sorted(model.used.items()))
+    packets = [_packet(lead, emails) for lead in result.leads]
     for folder_ in (run_dir, out):
         (folder_ / "plan.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         (folder_ / "packets.json").write_text(json.dumps(packets, indent=2) + "\n", encoding="utf-8")
@@ -200,11 +251,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     booked = sum(1 for lead in result.leads if lead.slot)
     say(f"  {booked} with a free slot found; {result.writes['refused']} CRM assignments wait for a person's yes, "
         "and each calendar hold follows its assignment (nothing written)")
+    if model.used:
+        say("  rep briefs written: " + ", ".join(f"{v} by {k}" for k, v in sorted(model.used.items())))
     if not isinstance(calendar, calendar_booking.CalendarTransport):
         say("  no calendar is connected, so reps book by hand (see docs/calendar.md)")
-    run_health.record(args.out, job, ok=True, monitor=monitor)
+    if c["failed"]:
+        say(f"  {c['failed']} sign-up(s) FAILED and will be tried again next run (see {out / 'dlq.json'})")
+    run_health.record(args.out, job, ok=not c["failed"], monitor=monitor)
     say(f"inbound-run: plan and rep context written to {run_dir} (and {out / 'plan.json'})")
-    return 0
+    return 1 if c["failed"] else 0
+
+
+def _packet(lead: inbound.Lead, emails: Mapping[str, str]) -> dict[str, Any]:
+    return {"submission_id": lead.submission_id, "email": emails.get(lead.submission_id, ""), **lead.packet}
 
 
 if __name__ == "__main__":

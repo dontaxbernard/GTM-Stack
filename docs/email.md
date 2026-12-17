@@ -1,7 +1,8 @@
 # Bring your own email sending
 
-GTM Stack writes the first email of each outbound sequence. This guide connects your own email account so those
-emails go out from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
+**No email is sent to prospects yet.** GTM Stack writes the copy of each outbound sequence into its plan, and the
+only message it makes is a test to your own address (`email-test`). This guide connects your own email account, so
+that mail comes from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
 the person who runs GTM Stack for your business, usually sales or revenue operations, with a terminal on the machine
 where GTM Stack runs.
 
@@ -306,7 +307,8 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 
 ## Known limits
 
-- Only the first sequence step is sent. Follow-ups need the scheduler, which comes with scheduled runs.
+- No command sends to prospects yet; only `email-test` makes a message, to the sender itself. Sending a
+  sequence, and its follow-ups, wait on an approval step that isn't built.
 - Replies, opt-outs that reach your own inbox or page, and Gmail and Outlook bounces are recorded by a person
   (see above; bounces and complaint reports from saved .eml files); GTM Stack doesn't read the mailbox.
 - A complaint report with the recipient removed can't be matched to an address, so it is not recorded or counted.

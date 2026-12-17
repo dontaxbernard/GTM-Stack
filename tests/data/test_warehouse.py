@@ -158,3 +158,49 @@ def test_read_lessons_checks_every_lesson_with_the_engine_schema(tmp_path: Path)
     (les / "bad.md").write_text("---\ntitle: missing everything\n---\n")
     with pytest.raises(engine_link.EngineLinkError, match=r"bad\.md"):
         engine_link.read_lessons(les)
+
+
+def test_a_file_database_waits_for_another_writer_instead_of_failing(tmp_path: Path) -> None:
+    db = tmp_path / "w.db"
+    first, second = warehouse.connect(db), warehouse.connect(db)
+    try:
+        assert first.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert second.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
+        first.execute("CREATE TABLE t (x INTEGER)")
+        first.commit()
+        first.execute("BEGIN IMMEDIATE")
+        first.execute("INSERT INTO t VALUES (1)")
+        assert second.execute("SELECT count(*) FROM t").fetchone()[0] == 0  # a reader never waits on the writer
+        second.execute("PRAGMA busy_timeout = 1")  # this test only: give up at once to show the lock is real
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            second.execute("BEGIN IMMEDIATE")
+        first.commit()
+        second.execute("BEGIN IMMEDIATE")
+        second.execute("INSERT INTO t VALUES (2)")
+        second.commit()
+    finally:
+        first.close()
+        second.close()
+
+
+def test_an_in_memory_database_stays_in_memory() -> None:
+    conn = warehouse.connect(":memory:")
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "memory"
+    conn.close()
+
+
+def test_remove_takes_the_wal_files_too_so_a_new_database_starts_empty(tmp_path: Path) -> None:
+    db = tmp_path / "w.db"
+    conn = warehouse.connect(db)
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.commit()
+    keep = sqlite3.connect(str(db))  # a second connection holds the WAL open
+    for suffix in ("-wal", "-shm"):
+        assert Path(f"{db}{suffix}").exists()
+    keep.close()
+    conn.close()
+    Path(f"{db}-journal").write_bytes(b"")
+    Path(f"{db}-wal").write_bytes(b"left over")
+    warehouse.remove(db)
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+    warehouse.remove(db)  # nothing there: no error

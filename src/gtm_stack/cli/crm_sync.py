@@ -77,7 +77,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     try:
         with sync.lock(out / "sync.lock"):
             conn = warehouse.connect(out / "warehouse.db")
-            conn.execute("PRAGMA journal_mode = WAL")  # readers (the other builds) never wait on a sync's writes
             try:
                 result = _run(conn, args, pull, clock, fields.digest(), lambda: wire.first)
                 tables = {t: [r for r in warehouse.rows(conn, t) if r["deleted_in_crm_at"] is None] for t in OBJECTS}
@@ -107,6 +106,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if result.imp.returned("signals"):
         say(f"  signals: {result.imp.counts['signals:loaded']} loaded, "
             f"{result.imp.counts['signals:skipped:bad_date']} skipped (not a date, or a future one)")  # fmt: skip
+    for line in crm_import.blanked_lines(result.imp):
+        say(line)
     silent = fields.silent({o: result.imp.returned(o) for o in OBJECTS})
     for f, p in silent:
         say(f"  mapping: {f} property {p} gave no value in any record; check its name and the token's access")
@@ -119,7 +120,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say("  deletes: no good full run for two cycles, so records deleted in the CRM are still here; see the "
             "last failed run")  # fmt: skip
     status.write("ok", now, mode=result.mode, checks_met=met, checks=len(report.results),
-                 silent_properties=[p for _, p in silent], last_full_ok_at=full_at,
+                 silent_properties=[p for _, p in silent], unreadable_values=crm_import.unreadable(result.imp),
+                 last_full_ok_at=full_at,
                  deletes_stale=deletes_stale)  # fmt: skip
     say(f"crm-sync: scorecard written to {out / 'scorecard.md'}")
     return 0

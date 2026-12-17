@@ -154,13 +154,7 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
     dest.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     target = dest / f"{db.stem}-{stamp}.db"
-    src = sqlite3.connect(str(db))
-    out = sqlite3.connect(str(target))
-    try:
-        src.backup(out)
-    finally:
-        out.close()
-        src.close()
+    _copy(db, target)
     digest = sha256_file(target)
     target.with_suffix(".db.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
     old = sorted(dest.glob(f"{db.stem}-*.db"))[:-keep]
@@ -169,6 +163,16 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
         p.with_suffix(".db.sha256").unlink(missing_ok=True)
     return seal({"action": "backup", "at": _now(), "backup": str(target), "sha256": digest,
                  "pruned": len(old)})  # fmt: skip
+
+
+def _copy(src_path: Path, dst_path: Path) -> None:
+    """Copy one SQLite database to another through SQLite, so writes still in a WAL file are copied too."""
+    src, out = sqlite3.connect(str(src_path)), sqlite3.connect(str(dst_path))
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
 
 
 def restore(backup_file: Path, db: Path) -> dict[str, Any]:
@@ -192,14 +196,8 @@ def restore(backup_file: Path, db: Path) -> dict[str, Any]:
     kept = None
     if db.exists():
         kept = db.with_name(db.name + ".before-restore")
-        shutil.copy2(db, kept)
+        _copy(db, kept)
     db.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(str(backup_file))
-    out = sqlite3.connect(str(db))
-    try:
-        src.backup(out)
-    finally:
-        out.close()
-        src.close()
+    _copy(backup_file, db)
     return seal({"action": "restore", "at": _now(), "from": str(backup_file), "sha256": want,
                  "previous_kept_at": str(kept) if kept else None})  # fmt: skip

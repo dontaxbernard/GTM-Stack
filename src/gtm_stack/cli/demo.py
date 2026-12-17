@@ -102,7 +102,7 @@ def step_audit(out: Path, n_accounts: int, say: Callable[[str], None], seed: int
     sample_data.write_csv(planted, out / "csv")
     sample_data.write_sql(planted, out / "sample.sql")
     db = out / "warehouse.db"
-    db.unlink(missing_ok=True)
+    warehouse.remove(db)
     conn = warehouse.connect(db)
     warehouse.migrate(conn)
     for name in sample_data.TABLES:
