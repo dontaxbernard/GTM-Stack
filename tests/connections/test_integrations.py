@@ -545,3 +545,20 @@ def test_the_command_line_runs_the_whole_lifecycle(tmp_path: Any) -> None:
     assert run("events") == 0 and [line.split()[2] for line in out] == [
         "connected", "tested", "enabled", "tested", "disabled", "disconnected"]  # fmt: skip
     assert all("GTM_ACME_APOLLO_KEY" not in line and "a-key" not in line for line in out)
+
+
+@pytest.mark.parametrize("second", ["acme-eu", "acme_eu"])
+def test_a_tenant_whose_secret_names_overlap_another_is_refused(conn: sqlite3.Connection, second: str) -> None:
+    ig.connect(conn, "acme", "apollo", REFS["apollo"])
+    prefix = ig.secret_prefix(second)
+    with pytest.raises(ig.IntegrationError, match="their secret variable names overlap"):
+        ig.connect(conn, second, "apollo", {"api_key": f"env:{prefix}APOLLO_KEY"})
+    ig.connect(conn, "acme", "apollo", REFS["apollo"])  # the same business again is fine
+    ig.connect(conn, "beta", "apollo", {"api_key": "env:GTM_BETA_APOLLO_KEY"})  # and one that doesn't overlap
+
+
+def test_a_shorter_overlapping_tenant_is_refused_too(conn: sqlite3.Connection) -> None:
+    ig.connect(conn, "acme-eu", "apollo", {"api_key": "env:GTM_ACME_EU_APOLLO_KEY"})
+    with pytest.raises(ig.IntegrationError, match="can't be used beside 'acme-eu'"):
+        ig.connect(conn, "acme", "apollo", {"api_key": "env:GTM_ACME_EU_APOLLO_KEY"})
+    ig.connect(conn, "ac", "apollo", {"api_key": "env:GTM_AC_APOLLO_KEY"})  # GTM_AC_ can't name GTM_ACME_EU_*

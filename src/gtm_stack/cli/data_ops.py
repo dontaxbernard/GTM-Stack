@@ -2,9 +2,10 @@
 
     backup [--db PATH] [--to DIR] [--keep N]      a consistent copy of each warehouse with its SHA-256
     restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back
-    erase --tenant T [--db PATH ...]              remove one person everywhere; their hash stays on do-not-email
-    offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows and imported
-                                                  CRM folders, and write a deletion receipt
+    erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
+                                                  rep packets); their hash stays on do-not-email
+    offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
+                                                  folders and their inbound and outbound runs, and write a receipt
 
 Without `--db`, each command works on `out/warehouse.db` and every imported CRM warehouse (`out/crm/*/warehouse.db`).
 The person to erase is typed at a prompt (or piped in), never on the command line, which would keep it in shell
@@ -28,10 +29,13 @@ from gtm_stack.data.sample_data import email_hash
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def _dbs(out: Path, given: Sequence[str]) -> list[Path]:
+def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Path]:
+    """The warehouses named, else every one under `out`; `with_bak` adds the copy a sync keeps before a full run."""
     if given:
         return [Path(d) for d in given]
     found = [out / "warehouse.db", *sorted((out / "crm").glob("*/warehouse.db"))]
+    if with_bak:
+        found += sorted((out / "crm").glob("*/warehouse.db.bak"))
     return [p for p in found if p.is_file()]
 
 
@@ -78,7 +82,7 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             rec = lifecycle.restore(args.backup, db)
             say(f"data: restored {db}; receipt {_save(out, rec)}")
             return 0
-        dbs = _dbs(out, args.db)
+        dbs = _dbs(out, args.db, with_bak=args.cmd == "erase")
         if not dbs:
             raise lifecycle.LifecycleError("no warehouse found")
         if args.cmd == "erase":
@@ -86,6 +90,12 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             if "@" not in address:
                 raise lifecycle.LifecycleError("that is not an email address")
             h = email_hash(address)
+            # Packets first: a file that can't be read refuses the erase before any warehouse changes.
+            packets = lifecycle.erase_from_packets(out / "inbound", h, email_hash)
+            rec = lifecycle.seal({"action": "erase_packets", "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                  "tenant": args.tenant, "person_sha256": h, **packets})  # fmt: skip
+            say(f"data: rep packets: {packets['entries_removed']} entries removed from {packets['files_changed']} "
+                f"file(s); receipt {_save(out, rec)}")
             for db in dbs:
                 conn = warehouse.connect(db)
                 try:
@@ -95,6 +105,9 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
                 rec["database"] = str(db)
                 rows = sum(rec["deleted"].values())
                 say(f"data: {db}: {rows} rows erased, 0 remain; receipt {_save(out, lifecycle.seal(rec))}")
+            if held := len(list((out / "backups").rglob("*.db"))):
+                say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
+                    "person until they are pruned (see --keep) or deleted")
             return 0
         # offboard
         revoke: list[dict[str, str]] = []
@@ -105,13 +118,17 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             finally:
                 conn.close()
         crm_dirs = sorted({db.parent for db in dbs if db.parent.parent == out / "crm"})
-        say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} imported CRM folder(s)")
+        # Each imported CRM's inbound and outbound runs (plans, rep packets with addresses) go with it.
+        crm_dirs += [p for d in list(crm_dirs) for p in (out / "inbound" / d.name, out / "outbound" / d.name)
+                     if p.exists()]  # fmt: skip
+        say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} CRM, inbound and outbound "
+            "folder(s)")
         if ask(f"Type the business name ({args.tenant}) to delete its data for good: ").strip() != args.tenant:
             say("data: offboarding cancelled; nothing changed")
             return 1
         purged, folders = [], []
         for db in dbs:
-            if db.parent in crm_dirs:
+            if db.parent.parent == out / "crm":
                 continue
             conn = warehouse.connect(db)
             try:

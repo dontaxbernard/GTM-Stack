@@ -64,9 +64,10 @@ def setup(out: Path, *, calendar: bool = True) -> Fake:
     return fake
 
 
-def run(out: Path, fake: Fake, *args: str) -> tuple[int, list[str]]:
+def run(out: Path, fake: Fake, *args: str, reps: tuple[str, ...] = ("--sdr", "hubspot-owner-7")) -> tuple[int, list[str]]:
     lines: list[str] = []
-    code = inbound_run.main(["--crm", "hubspot", "--out", str(out), "--tenant", "acme", *args],
+    reps = () if "--sdr" in args else reps
+    code = inbound_run.main(["--crm", "hubspot", "--out", str(out), "--tenant", "acme", *args, *reps],
                             env=ENV | CAL_ENV | {"HUBSPOT_TOKEN": "test-access-value"}, transport=fake,
                             say=lines.append, clock=lambda: NOW, timer=inbound.SimClock())  # fmt: skip
     return code, lines
@@ -144,27 +145,26 @@ def test_a_webmail_address_is_never_looked_up(tmp_path: Path) -> None:
     assert fake.sent[before:] == [] and plan(tmp_path)["counts"]["routed"] == 1
 
 
-def no_owners(out: Path) -> None:
-    synced(out)
-    conn = warehouse.connect(out / "crm" / "hubspot" / "warehouse.db")
-    with conn:
-        conn.execute("UPDATE accounts SET owner_id = NULL")
-    conn.close()
-
-
 @pytest.mark.parametrize(("prepare", "args", "message"), [
     (lambda out: None, ["--form", FORM], "no hubspot sync yet"),
     (synced, [], "name a source: --form <HubSpot form id> (repeat for each form), or --csv <export file>"),
     (synced, ["--form", "contact-us"], "not a HubSpot form id: 'contact-us'"),
     (synced, ["--csv", "gone.csv"], "gone.csv can't be read"),
     (synced, ["--csv", "gone.csv", "--time-zone", "Mars/Base"], "unknown time zone 'Mars/Base'"),
-    (no_owners, ["--form", FORM], "no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr"),
 ])  # fmt: skip
 def test_the_run_is_refused_with_what_to_do(tmp_path: Path, prepare: Any, args: list[str], message: str) -> None:
     prepare(tmp_path)
     code, lines = run(tmp_path, Fake(ROUTES), *args)
     assert code == 1 and len(lines) == 1 and lines[0].startswith("inbound-run: refused: ")
     assert message in lines[0] and not (tmp_path / "inbound" / "hubspot" / "plan.json").exists()
+
+
+def test_without_a_rep_for_unowned_sign_ups_the_run_is_refused(tmp_path: Path) -> None:
+    synced(tmp_path)
+    code, lines = run(tmp_path, Fake(ROUTES), "--form", FORM, reps=())
+    assert code == 1 and lines == ["inbound-run: refused: name who takes sign-ups from companies with no owner in the "
+                                   "CRM: --sdr <rep>, the rep's name in the calendar settings, such as "
+                                   "hubspot-owner-77 (repeat for each rep)"]
 
 
 def test_a_run_waits_for_a_sync_in_progress(tmp_path: Path) -> None:

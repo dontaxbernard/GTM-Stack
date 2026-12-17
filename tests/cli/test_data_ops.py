@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 from gtm_stack.cli import data_ops
-from gtm_stack.data import warehouse
+from gtm_stack.data import lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
 
 ANN = email_hash("ann@acme.test")
@@ -62,12 +65,41 @@ def test_nothing_to_back_up_or_erase(tmp_path: Path) -> None:
 def test_erase_takes_the_address_at_a_prompt_and_never_prints_or_stores_it(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "erase", "--tenant", "acme", answers=("Ann@Acme.test ",))
-    assert code == 0 and len(said) == 2 and all("1 rows erased, 0 remain" in s for s in said)
+    assert code == 0 and len(said) == 3 and all("1 rows erased, 0 remain" in s for s in said[1:])
+    assert said[0].startswith("data: rep packets: 0 entries removed from 0 file(s)")
     receipts = _receipts(out)
-    assert len(receipts) == 2 and all(r["person_sha256"] == ANN for r in receipts)
+    assert len(receipts) == 3 and all(r["person_sha256"] == ANN for r in receipts)
     assert "ann@" not in json.dumps(receipts).lower() + " ".join(said).lower()
     assert _run(out, "erase", "--tenant", "acme", answers=("not-an-address",)) == (
         1, ["data: REFUSED: that is not an email address"])  # fmt: skip
+
+
+def test_erase_reaches_rep_packets_and_a_syncs_copy_and_names_sealed_backups(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    shutil.copy(out / "crm" / "hubspot" / "warehouse.db", out / "crm" / "hubspot" / "warehouse.db.bak")
+    (out / "backups" / "out").mkdir(parents=True)
+    (out / "backups" / "out" / "warehouse-1.db").write_bytes(b"")
+    run_dir = out / "inbound" / "hubspot" / "runs" / "20261217T000000Z"
+    run_dir.mkdir(parents=True)
+    packets = [{"submission_id": "s1", "email": "ann@acme.test"}, {"submission_id": "s2", "email": "bo@acme.test"}]
+    for folder in (run_dir, out / "inbound" / "hubspot"):
+        (folder / "packets.json").write_text(json.dumps(packets), encoding="utf-8")
+    (run_dir / "packets.jsonl").write_text("".join(json.dumps(p) + "\n" for p in packets) + "\n", encoding="utf-8")
+    (out / "inbound" / "salesforce").mkdir(parents=True)
+    (out / "inbound" / "salesforce" / "packets.json").write_text(json.dumps(packets[1:]), encoding="utf-8")
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 0 and len([s for s in said if "1 rows erased" in s]) == 3  # the .bak copy too
+    assert "data: rep packets: 3 entries removed from 3 file(s)" in said[0]
+    assert said[4] == (f"data: 1 backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
+                       "person until they are pruned (see --keep) or deleted")  # fmt: skip
+    for path in (run_dir / "packets.json", out / "inbound" / "hubspot" / "packets.json"):
+        assert json.loads(path.read_text(encoding="utf-8")) == packets[1:]
+    assert (run_dir / "packets.jsonl").read_text(encoding="utf-8") == json.dumps(packets[1]) + "\n"
+    assert "ann@" not in "".join(p.read_text(encoding="utf-8") for p in out.rglob("packets.json*"))
+    with pytest.raises(lifecycle.LifecycleError, match="64 hex"):
+        lifecycle.erase_from_packets(out / "inbound", "not-a-hash", lambda a: a)
+    assert lifecycle.erase_from_packets(out / "missing", ANN, lambda a: a) == {"files_changed": 0,
+                                                                              "entries_removed": 0}
 
 
 def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(tmp_path: Path) -> None:
@@ -75,12 +107,18 @@ def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(t
     code, said = _run(out, "offboard", "--tenant", "acme", answers=("acm",))
     assert code == 1 and said[-1] == "data: offboarding cancelled; nothing changed"
     assert (out / "crm" / "hubspot").exists()
+    for kind in ("inbound", "outbound"):
+        (out / kind / "hubspot").mkdir(parents=True)
+        (out / kind / "hubspot" / "plan.json").write_text("{}")
     code, said = _run(out, "offboard", "--tenant", "acme", answers=("acme",))
     assert code == 0 and not (out / "crm" / "hubspot").exists()
+    assert not (out / "inbound" / "hubspot").exists() and not (out / "outbound" / "hubspot").exists()
     assert "  apollo: api_key (kept in env:GTM_ACME_APOLLO_KEY)" in said and "revoke the CRM token" in said[-1]
     rec = _receipts(out)[0]
     assert rec["action"] == "offboard" and rec["folders"] == [
-        {"folder": str(out / "crm" / "hubspot"), "files_deleted": 2, "exists_after": False}]  # fmt: skip
+        {"folder": str(out / "crm" / "hubspot"), "files_deleted": 2, "exists_after": False},
+        {"folder": str(out / "inbound" / "hubspot"), "files_deleted": 1, "exists_after": False},
+        {"folder": str(out / "outbound" / "hubspot"), "files_deleted": 1, "exists_after": False}]  # fmt: skip
     assert rec["databases"][0]["deleted"]["integrations"] == 1  # type: ignore[index]
     conn = warehouse.connect(out / "warehouse.db")
     assert warehouse.rows(conn, "integrations") == []
@@ -91,3 +129,17 @@ def test_offboard_a_business_with_no_keys(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "offboard", "--tenant", "other", "--db", str(out / "warehouse.db"), answers=("other",))
     assert code == 0 and not any("now revoke these keys" in s for s in said)
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1, 2]", '{"a": 1}'])
+def test_a_packet_file_that_cant_be_read_refuses_the_erase_before_anything_changes(tmp_path: Path,
+                                                                                  body: str) -> None:
+    out = _out(tmp_path)
+    (out / "inbound" / "hubspot").mkdir(parents=True)
+    (out / "inbound" / "hubspot" / "packets.json").write_text(body, encoding="utf-8")
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 1 and said == [f"data: REFUSED: {out / 'inbound' / 'hubspot' / 'packets.json'} can't be read as "
+                                  "rep packets; fix or remove it, then erase again"]
+    conn = warehouse.connect(out / "warehouse.db")
+    assert conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] == 1  # nothing erased yet
+    conn.close()
