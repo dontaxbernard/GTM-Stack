@@ -71,7 +71,9 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             if not dbs:
                 raise lifecycle.LifecycleError("no warehouse found to back up")
             for db in dbs:
-                rec = lifecycle.backup(db, args.to or out / "backups" / db.parent.name, keep=args.keep)
+                # One folder per warehouse, under --to too: every warehouse is named warehouse.db, so sharing a folder
+                # would mix their backups and prune one's with the other's count.
+                rec = lifecycle.backup(db, (args.to or out / "backups") / db.parent.name, keep=args.keep)
                 say(f"data: backed up {db} to {rec['backup']} (sha256 {rec['sha256'][:12]}, {rec['pruned']} pruned)")
             return 0
         if args.cmd == "restore":

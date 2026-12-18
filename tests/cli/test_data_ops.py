@@ -52,6 +52,8 @@ def test_backup_every_warehouse_then_restore_one(tmp_path: Path) -> None:
     assert code == 1 and said == ["data: restore cancelled; nothing changed"]
     code, said = _run(out, "restore", str(copies[1]), answers=("restore",))
     assert code == 0 and "restored" in said[0] and _receipts(out)[0]["action"] == "restore"
+    code, said = _run(out, "backup", "--to", str(tmp_path / "bk"))  # one folder per warehouse under --to too
+    assert code == 0 and sorted(p.parent.name for p in (tmp_path / "bk").rglob("*.db")) == ["hubspot", "out"]
     code, said = _run(out, "backup", "--db", str(tmp_path / "x.db"), "--to", str(tmp_path / "bk"))
     assert code == 1 and said == [f"data: REFUSED: no database at {tmp_path / 'x.db'}"]
 

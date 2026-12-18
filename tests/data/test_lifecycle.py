@@ -141,6 +141,16 @@ def test_backup_keeps_only_the_newest(tmp_path: Path) -> None:
     assert len(list((tmp_path / "bk").glob("*.sha256"))) == 2
 
 
+def test_backup_prunes_only_its_own_database(tmp_path: Path) -> None:
+    for name in ("warehouse.db", "warehouse-eu.db"):
+        _db(tmp_path / name).close()
+    eu = lifecycle.backup(tmp_path / "warehouse-eu.db", tmp_path / "bk", keep=1)
+    for _ in range(2):
+        lifecycle.backup(tmp_path / "warehouse.db", tmp_path / "bk", keep=1)
+    assert Path(eu["backup"]).is_file()  # warehouse's pruning never reaches warehouse-eu's backups
+    assert len(list((tmp_path / "bk").glob("*.db"))) == 2
+
+
 def test_backup_refusals(tmp_path: Path) -> None:
     with pytest.raises(lifecycle.LifecycleError, match="no database"):
         lifecycle.backup(tmp_path / "missing.db", tmp_path / "bk")
