@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -185,7 +186,9 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
     _copy(db, target)
     digest = sha256_file(target)
     target.with_suffix(".db.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
-    old = sorted(dest.glob(f"{db.stem}-*.db"))[:-keep]
+    # Only this database's own backups: "warehouse-*.db" would also match warehouse-eu's, and prune them.
+    own = re.compile(re.escape(db.stem) + r"-\d{8}T\d{12}Z\.db")
+    old = sorted(p for p in dest.glob(f"{db.stem}-*.db") if own.fullmatch(p.name))[:-keep]
     for p in old:
         p.unlink()
         p.with_suffix(".db.sha256").unlink(missing_ok=True)

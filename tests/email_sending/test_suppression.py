@@ -207,6 +207,7 @@ def test_import_hashes_plain_addresses_and_domains(conn: sqlite3.Connection) -> 
     ('{"email": "a@b.example", "reason": "manual", "expires_at": "soon"}', "expires_at must be an ISO 8601"),
     ('{"email": "a@b.example", "reason": "manual", "expires_at": 5}', "expires_at must be an ISO 8601"),
     ('{"email": "a@b.example", "reason": "manual", "timestamp": "2026-12-01T10:00:00"}', "needs a time zone"),
+    ('{"email": "a@b.example", "reason": "manual", "timestamp": "0001-01-01T00:00:00+14:00"}', "out of range"),
     ('{"email": "a@b.example", "reason": "unsubscribe", "scope": "list:x"}', "always global"),
     ('{"email": "a@b.example", "reason": "manual", "metadata": [1]}', "metadata must be a JSON object"),
     ('{"email": "a@b.example", "reason": "manual", "metadata": {"who": "x@y.example"}}', "may not hold an email"),

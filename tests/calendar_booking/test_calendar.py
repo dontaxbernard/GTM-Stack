@@ -159,6 +159,19 @@ def test_a_failed_sign_in_or_a_calendar_it_cannot_book_fails_the_test(conn: sqli
     assert (ok, got) == (False, detail)
 
 
+class HtmlSignIn(Fake):
+    def send(self, request: Request, timeout: float) -> Response:
+        self.sent.append(request)
+        return Response(200, {"Content-Type": "text/html"}, b"<html>proxy</html>")
+
+
+def test_a_sign_in_reply_that_is_not_json_is_a_failed_sign_in(conn: sqlite3.Connection) -> None:
+    c = ig.connect(conn, "acme", "google_calendar", REFS, settings=GOOGLE)
+    with pytest.raises(ig.IntegrationError, match="sign-in reply was not JSON"):
+        ig.client(c, transport=HtmlSignIn(), audit=guard.ListAudit(), monitor=Monitor(), env=ENV,
+                  sleep=lambda s: None)  # fmt: skip
+
+
 def test_outlook_needs_its_directory_id_and_edit_rights(conn: sqlite3.Connection) -> None:
     ig.connect(conn, "acme", "outlook", REFS, settings={"reps": REPS})
     ok, detail = ig.test(conn, "acme", "outlook", transport=Fake(), audit=guard.ListAudit(), monitor=Monitor(),
