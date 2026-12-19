@@ -26,3 +26,13 @@ docs/designs/09-crm-writeback.md and the code at b9d7cae. No code was changed by
 | minor | Formula injection, control characters | Refused for text values |
 | minor | Disable as a kill switch | Checked before every batch |
 | minor | Journal at disconnect, erase-one-person | Kept at disconnect; erase limit documented |
+
+## Council (before the pull request)
+
+Five advisors, five anonymous peer reviews and a chairman (transcript kept with the project's files). All five
+reviewers confirmed the same code defects, now fixed with tests: a lead with no score was written as a clear, and
+a mix of missing and numeric scores crashed; turning write-back off, or narrowing the allow-list, blocked undo;
+a round-robin owner could replace a rep's own; a lead with no account id became record "None"; two owners for
+one account were silently resolved. Owners are now only given, never replaced or cleared. Added to Known limits:
+a pseudo-terminal can type the yes, reply shapes are unverified until the live run, use a least-privilege
+integration user, and journal retention.

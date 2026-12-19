@@ -165,8 +165,12 @@ def digest(c: ig.Connection) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
-def connection(conn: sqlite3.Connection, tenant: str, crm: str) -> ig.Connection:
+def connection(conn: sqlite3.Connection, tenant: str, crm: str, *, undo: bool = False) -> ig.Connection:
+    """The business's write-back connection, if it is on. An undo needs only a passing test: turning write-back
+    off is the first move after a bad run, and it must not block putting things back."""
     c = ig.get(conn, tenant, provider_name(crm))
+    if undo and c.status == "ok":
+        return c
     if not c.enabled:
         raise WritebackError(f"write-back to {crm} is off for {tenant}: test it and turn it on first "
                              "(docs/runbook.md, CRM write-back)")  # fmt: skip
@@ -367,9 +371,10 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
             values[key] = check_value(value, schemas[key[0]][key[2]])
         except ValueError:
             p.counts["bad_value"] += 1
-    owners = {v for (o, _, f), v in values.items() if v and f in _owner_fields(adapter, c)}
+    owners_of = _owner_fields(adapter, c)
+    owners = {v for (_, _, f), v in values.items() if v and f in owners_of}
     active = adapter.active_owners(client, sorted(owners)) if owners else set()
-    for key in [k for k, v in values.items() if v and k[2] in _owner_fields(adapter, c) and v not in active]:
+    for key in [k for k, v in values.items() if k[2] in owners_of and (v is None or v not in active)]:
         del values[key]
         p.counts["bad_owner"] += 1
     for obj in OBJECTS:
@@ -385,6 +390,9 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
             before = canonical(current[rid].get(name), schemas[obj][name])
             if before == after:
                 p.counts["unchanged"] += 1
+                continue
+            if name in owners_of and before is not None:  # an owner is only given, never taken away
+                p.counts["owner_kept"] += 1
                 continue
             p.rows.append({"object": obj, "record_id": rid, "field": name, "before": before, "after": after})
     p.counts["planned"] = len(p.rows)
@@ -403,18 +411,16 @@ def undo(conn: sqlite3.Connection, tenant: str, adapter: Adapter, of: str, *, cl
          now: datetime | None = None) -> Preview:  # fmt: skip
     """A preview that puts back each field run `of` wrote, where the CRM still holds what it wrote."""
     now = now or datetime.now(UTC)
-    c = connection(conn, tenant, adapter.crm)
+    c = connection(conn, tenant, adapter.crm, undo=True)
     old = run(conn, tenant, of)
     if old["crm"] != adapter.crm or old["status"] not in ("applied", "stopped"):
         raise WritebackError(f"run {of} was not applied to {adapter.crm}, so there is nothing to undo")
     account = adapter.account(client, c.settings)
     if account != old["account"]:
         raise WritebackError(f"run {of} wrote to another {adapter.crm} account than this connection reaches")
-    listed = allowed(c.settings, adapter.crm)
     p = Preview(new_run_id(now), adapter.crm, "undo", [])
-    done = rows(conn, tenant, of, "written", "sending")
-    keep = [r for r in done if r["field"] in listed.get(r["object"], ())]
-    p.counts["not_allowed"] = len(done) - len(keep)
+    # Every field the run wrote, even one since taken off the allow-list: undo only puts back what was written.
+    keep = rows(conn, tenant, of, "written", "sending")
     schemas = _schemas(adapter, client, {o: [r["field"] for r in keep if r["object"] == o]
                                          for o in {r["object"] for r in keep}})  # fmt: skip
     for obj in OBJECTS:
@@ -475,8 +481,8 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
                 now: datetime | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
     """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""
     now = now or datetime.now(UTC)
-    c = connection(conn, tenant, adapter.crm)
     r = run(conn, tenant, run_id)
+    c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if r["crm"] != adapter.crm:
         raise WritebackError(f"run {run_id} is a {r['crm']} preview, not {adapter.crm}")
     if r["status"] != "previewed":
@@ -495,7 +501,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
           who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Applied:  # fmt: skip
     """Send a stored preview's planned rows. `client` carries the person's yes (`approver`)."""
     r, planned = check_apply(conn, tenant, adapter, run_id, now=now())
-    c = connection(conn, tenant, adapter.crm)
+    c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if adapter.account(client, c.settings) != r["account"]:
         raise WritebackError(f"run {run_id} was previewed on another {adapter.crm} account than this connection "
                              "reaches")  # fmt: skip
@@ -507,7 +513,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
     counts: Counter[str] = Counter()
     status, reason = "applied", ""
     for obj, rids in batches(adapter, planned):
-        if not ig.get(conn, tenant, c.provider.name).enabled:  # the kill switch
+        if r["kind"] == "write" and not ig.get(conn, tenant, c.provider.name).enabled:  # the kill switch
             status, reason = "stopped", "write-back was turned off during the run"
             break
         mine = [x for x in planned if x["object"] == obj and x["record_id"] in rids]

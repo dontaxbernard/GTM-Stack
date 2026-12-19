@@ -1,6 +1,6 @@
 # CRM write-back: scores, owners and enrichment into the business's own CRM, gated
 
-Status: draft 2, after design review ([what changed](reviews/09-crm-writeback/summary.md)). Builds on
+Status: draft 3, after design review ([what changed](reviews/09-crm-writeback/summary.md)) and council. Builds on
 [06 CRM connectors](06-crm-connectors.md) and [07 CRM sync](07-crm-sync.md).
 
 ## Problem
@@ -23,7 +23,8 @@ is left alone.
 
 1. Per business (tenant), a write-back connection for HubSpot or Salesforce through `connections` (new kind
    `crm_write`): connect, test, enable, disable, disconnect. **Off until enabled**; enable needs a passing test.
-   Disable is a kill switch: it is checked again before every batch.
+   Disable is a kill switch: it is checked again before every batch of a write. Undo still works while it is off
+   (it needs only a passing test), because turning write-back off is the first move after a bad run.
 2. Setting `fields` is the **allow-list**, per warehouse object (`accounts`, `contacts`, `opportunities`):
    `accounts:gtm_score,hubspot_owner_id;contacts:gtm_lead_score`. Connect refuses an empty list, a contact-detail
    name (containing, in any case, `email`, `phone`, `mobile`, `fax`, `linkedin`, `address`, `street`, `zip` or
@@ -52,16 +53,20 @@ is left alone.
    CRM's per-record answer. A whole-batch refusal (HubSpot 400, any 401 or 403) marks the batch `failed` and stops
    the run. A timeout or retries running out leave the rows `sending` and stop the run: whether they landed is
    unknown, and undo settles it.
-8. **Undo** (`--undo <run>`) is a new preview: for each `written` or `sending` row, put `before` back where the CRM
-   still holds `after` (a field a person changed since, or a `sending` row that never landed, is counted and left).
+8. **Undo** (`--undo <run>`) is a new preview: for each `written` or `sending` row, even of a field since taken off
+   the allow-list, put `before` back where the CRM still holds `after` (a field a person changed since, or a `sending` row that never landed, is counted and left).
    It is applied like any other run, so it is approved, journaled and itself undoable. The run's rows become
    `undone` once the undo run is applied.
 9. **Sources.** `--changes changes.json` or `--from-outbound out/outbound/<crm>/plan.json`. From outbound: each
    account's highest lead score into `score_field`, and, only when GTM Stack picked the owner (`round_robin`),
    that owner into `owner_field` (the `<crm>:owner:` prefix removed, checked to be an active owner or user).
-   Both settings must also be on the allow-list, and the plan's `crm` must match.
-10. **One run at a time** per tenant and CRM: a file lock, as `crm-sync` uses.
-11. **Audit.** The run's `audit.json` has every call the guard decided (never values); each preview, apply and
+   Both settings must also be on the allow-list, and the plan's `crm` must match. A lead with no score is
+   skipped (never written as a clear); a lead with no account id of this CRM, or two different owners for one
+   account, refuses the preview.
+10. **Owners are only given, never taken away.** An owner field (`owner_field`, `hubspot_owner_id`, `OwnerId`) is
+   planned only where the record has no owner at preview (else `owner_kept`), and never cleared (`bad_owner`).
+11. **One run at a time** per tenant and CRM: a file lock, as `crm-sync` uses.
+12. **Audit.** The run's `audit.json` has every call the guard decided (never values); each preview, apply and
     undo is an `integration_events` row with a fixed detail shape; `run_health` gets a `crm-writeback` record.
 
 ## Non-goals
@@ -129,7 +134,14 @@ and after) and `audit.json`; `writeback.lock` beside `runs/`.
   from a new preview.
 - Validation rules and required fields can refuse a record; it is `failed` with the CRM's code.
 - Rows keep before and after values until the business deletes them; erase-one-person does not reach them
-  (contact-detail fields are never written).
+  (contact-detail fields are never written). A retention rule can come with the hosted app.
+- The typed yes proves a terminal, not a person: a program driving a pseudo-terminal could type it. The rule that
+  a person says yes is kept by process: the first live writes run only with the owner at the keyboard.
+- "yes <count>" shows the person read the count; the first 20 rows are shown, the rest are in `preview.json`.
+- The HubSpot and Salesforce reply shapes (batch read and update, 207 errors, property and describe metadata) are
+  from their documentation and checked only against fakes until the first live run.
+- The CRM's own permissions are the second line of defence: connect with a dedicated integration user (or key)
+  that can edit only the allow-listed fields.
 
 ## Tests
 

@@ -295,7 +295,8 @@ preview first (nothing sent), it writes only the fields you list, and each write
 2. **A key that can write them.** HubSpot: a service key or private-app token with, for each object written,
    `crm.objects.<obj>.read`, `crm.objects.<obj>.write` and `crm.schemas.<obj>.read` (`companies`, `contacts`,
    `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: an access token for a user with edit access
-   to the fields. Keep it in the environment as `GTM_<TENANT>_...`, as for every connection.
+   to the fields. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
+   refuses anything else. Keep it in the environment as `GTM_<TENANT>_...`, as for every connection.
 3. **Connect, test, turn on.** `fields` is the allow-list, per warehouse object (`accounts`, `contacts`,
    `opportunities`). Contact details and record-keeping fields are refused. The test checks each listed field
    exists and is writable.
@@ -318,6 +319,8 @@ Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.s
 make crm-writeback TENANT=acme CRM=hubspot ARGS="--from-outbound out/outbound/hubspot/plan.json"
 ```
 
+   An owner is only filled in where the record has none; a rep's owner is never replaced or cleared, and a lead
+   with no score leaves the score field alone.
    It prints what would change (the first 20 as `record field: before -> after`) and saves
    `out/writeback/acme/hubspot/runs/<run>/preview.json`. A value already in the CRM is skipped, so running it
    again plans nothing new. More than `max_records` changes (default 100, at most 1,000) refuses the preview.
@@ -328,7 +331,8 @@ make crm-writeback TENANT=acme CRM=hubspot ARGS="--from-outbound out/outbound/hu
    written); apply it the same way. Undo restores values, not what a write set off in the CRM (workflows,
    assignment rules, owner notifications).
 
-`make integrations ARGS="--tenant acme disable hubspot-write"` stops a run before its next batch. Each run's rows
+`make integrations ARGS="--tenant acme disable hubspot-write"` stops a run before its next batch; undo still works
+while it is off. Each run's rows
 are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, so writes can still be undone).
 
 ## Your data on disk

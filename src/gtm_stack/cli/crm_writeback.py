@@ -47,15 +47,19 @@ def from_outbound(plan: Mapping[str, Any], crm: str, settings: Mapping[str, str]
         raise wb.WritebackError("the outbound plan has no leads list")
     if "score_field" not in settings and "owner_field" not in settings:
         raise wb.WritebackError("set score_field or owner_field on the write-back connection first")
-    best: dict[str, Any] = {}
+    best: dict[str, int] = {}
     owners: dict[str, str] = {}
     for lead in leads:
-        acc, score = str(lead.get("account_id")), lead.get("score")
-        if "score_field" in settings and (acc not in best or (isinstance(score, int) and score > best[acc])):
-            best[acc] = score
-        owner = lead.get("owner_id")
+        acc, score, owner = lead.get("account_id"), lead.get("score"), lead.get("owner_id")
+        if not isinstance(acc, str) or not acc.startswith(f"{crm}:"):
+            raise wb.WritebackError("a lead in the outbound plan has no account id of this CRM")
+        # A lead with no score leaves the field alone: a missing score is never written as a clear.
+        if "score_field" in settings and isinstance(score, int) and not isinstance(score, bool):
+            best[acc] = max(score, best.get(acc, score))
         if "owner_field" in settings and lead.get("owner_source") == "round_robin" and isinstance(owner, str):
-            owners[acc] = owner.removeprefix(f"{crm}:owner:")
+            owner = owner.removeprefix(f"{crm}:owner:")
+            if owners.setdefault(acc, owner) != owner:
+                raise wb.WritebackError("two leads of one account were given different owners: make a new plan")
     return ([wb.Change("accounts", a, settings["score_field"], s) for a, s in sorted(best.items())]
             + [wb.Change("accounts", a, settings["owner_field"], o) for a, o in sorted(owners.items())])  # fmt: skip
 

@@ -207,9 +207,10 @@ def test_write_back_is_off_until_tested_and_enabled_and_disable_turns_it_off(con
         ig.enable(conn, "acme", "hubspot-write")
     c = turn_on(conn, "hubspot", fake)
     assert c.enabled and ig.get(conn, "acme", "hubspot-write").status == "ok"
+    p = wb.preview(conn, "acme", HSA, [ch("hubspot:1", "gtm_score", 5)], client=client(conn, "hubspot", fake))
     ig.disable(conn, "acme", "hubspot-write")
     with pytest.raises(wb.WritebackError, match="is off"):
-        wb.check_apply(conn, "acme", HSA, "20261219T120000Z-abcdef")
+        wb.check_apply(conn, "acme", HSA, p.run_id)
     assert fake.updates() == []
 
 
@@ -568,7 +569,7 @@ def test_undo_settles_rows_whose_outcome_was_unknown(conn: sqlite3.Connection) -
     assert (u2.counts["never_landed"], u2.counts["planned"]) == (1, 2)
 
 
-def test_undo_refuses_unapplied_runs_and_other_accounts_and_drops_unlisted_fields(conn: sqlite3.Connection) -> None:
+def test_undo_refuses_unapplied_runs_and_other_accounts_and_keeps_unlisted_fields(conn: sqlite3.Connection) -> None:
     fake = FakeHubSpot()
     turn_on(conn, "hubspot", fake)
     p = _preview(conn, fake)
@@ -579,9 +580,39 @@ def test_undo_refuses_unapplied_runs_and_other_accounts_and_drops_unlisted_field
     with pytest.raises(wb.WritebackError, match="another hubspot account"):
         wb.undo(conn, "acme", HSA, p.run_id, client=client(conn, "hubspot", fake))
     fake.portal = 4242
-    turn_on(conn, "hubspot", fake, {"fields": "accounts:gtm_score"})
+    turn_on(conn, "hubspot", fake, {"fields": "accounts:gtm_score"})  # gtm_tier taken off the allow-list since
     u = wb.undo(conn, "acme", HSA, p.run_id, client=client(conn, "hubspot", fake))
-    assert (u.counts["not_allowed"], u.dropped, len(u.rows)) == (1, 1, 2)
+    assert (u.dropped, len(u.rows)) == (0, 3)  # undo puts back everything the run wrote
+    assert wb.apply(conn, "acme", HSA, u.run_id, client=yes(conn, "hubspot", fake), who="ana").counts == {"written": 3}
+
+
+def test_undo_works_while_write_back_is_off(conn: sqlite3.Connection) -> None:
+    fake = FakeHubSpot()
+    turn_on(conn, "hubspot", fake)
+    p = _preview(conn, fake)
+    wb.apply(conn, "acme", HSA, p.run_id, client=yes(conn, "hubspot", fake), who="ana")
+    ig.disable(conn, "acme", "hubspot-write")  # the first move after a bad run
+    with pytest.raises(wb.WritebackError, match="is off"):
+        _preview(conn, fake)
+    u = wb.undo(conn, "acme", HSA, p.run_id, client=client(conn, "hubspot", fake))
+    done = wb.apply(conn, "acme", HSA, u.run_id, client=yes(conn, "hubspot", fake), who="ana")
+    assert (done.status, done.counts) == ("applied", {"written": 3})
+    assert fake.records["companies"]["1"]["gtm_score"] == "10"
+    conn.execute("UPDATE integrations SET status = 'failed' WHERE provider = 'hubspot-write'")
+    with pytest.raises(wb.WritebackError, match="is off"):
+        wb.undo(conn, "acme", HSA, u.run_id, client=client(conn, "hubspot", fake))
+
+
+def test_an_owner_is_only_given_never_taken_away_or_cleared(conn: sqlite3.Connection) -> None:
+    fake = FakeHubSpot()
+    turn_on(conn, "hubspot", fake)
+    p = wb.preview(conn, "acme", HSA, [ch("hubspot:1", "hubspot_owner_id", "88"),  # no owner yet: given
+                                       ch("hubspot:2", "hubspot_owner_id", "88"),  # a rep owns it: kept
+                                       ch("hubspot:2", "gtm_score", 3)], client=client(conn, "hubspot", fake))  # fmt: skip
+    assert [(r["record_id"], r["field"]) for r in p.rows] == [("1", "hubspot_owner_id"), ("2", "gtm_score")]
+    assert p.counts["owner_kept"] == 1 and p.dropped == 0
+    p = wb.preview(conn, "acme", HSA, [ch("hubspot:2", "hubspot_owner_id", None)], client=client(conn, "hubspot", fake))
+    assert p.counts["bad_owner"] == 1 and p.rows == []
 
 
 # --- Salesforce -----------------------------------------------------------------------------------------------------
@@ -597,13 +628,15 @@ def test_salesforce_preview_apply_and_undo(conn: sqlite3.Connection) -> None:
         ch(f"salesforce:{SF_ID}", "OwnerId", SF_OWNER), ch(f"salesforce:{SF_ID2}", "Tier__c", "Gold"),
         ch(f"salesforce:{SF_ID}", "Hot__c", None), ch("salesforce:001short", "GTM_Score__c", 1),
     ], client=cl)  # fmt: skip
-    assert (p.counts["unchanged"], p.counts["bad_value"], p.counts["bad_id"], p.counts["planned"]) == (1, 1, 1, 5)
+    assert (p.counts["unchanged"], p.counts["bad_value"], p.counts["bad_id"], p.counts["planned"]) == (1, 1, 1, 4)
+    assert p.counts["owner_kept"] == 1
     p = wb.preview(conn, "acme", SFA, [ch(f"salesforce:{SF_ID2}", "GTM_Score__c", 7.5),
                                        ch(f"salesforce:{SF_ID2}", "Hot__c", True),
                                        ch(f"salesforce:{SF_ID}", "OwnerId", SF_OWNER),
                                        ch(f"salesforce:{SF_ID2}", "Tier__c", "Gold"),
                                        ch(f"salesforce:{SF_ID2}", "OwnerId", "005" + "E" * 15)], client=cl)  # fmt: skip
     assert p.counts["bad_owner"] == 1
+    fake.records[SF_ID]["OwnerId"] = None  # no owner yet, so one may be given
     p = wb.preview(conn, "acme", SFA, [ch(f"salesforce:{SF_ID2}", "GTM_Score__c", 7.5),
                                        ch(f"salesforce:{SF_ID2}", "Hot__c", True),
                                        ch(f"salesforce:{SF_ID}", "OwnerId", SF_OWNER),
@@ -615,6 +648,7 @@ def test_salesforce_preview_apply_and_undo(conn: sqlite3.Connection) -> None:
     u = wb.undo(conn, "acme", SFA, p.run_id, client=cl)
     wb.apply(conn, "acme", SFA, u.run_id, client=yes(conn, "salesforce", fake), who="ana")
     assert fake.records[SF_ID2] == {"GTM_Score__c": None, "OwnerId": SF_OWNER, "Tier__c": None, "Hot__c": None}
+    assert fake.records[SF_ID]["OwnerId"] is None
 
 
 @pytest.mark.parametrize(("fail", "counts"), [("refuse", {"written": 1, "failed": 1}),
@@ -811,6 +845,14 @@ def test_from_outbound_and_changes_refusals() -> None:
         cli.from_outbound({"crm": "salesforce"}, "hubspot", HS_SETTINGS)
     with pytest.raises(wb.WritebackError, match="no leads list"):
         cli.from_outbound({"crm": "hubspot", "leads": [1]}, "hubspot", HS_SETTINGS)
+    with pytest.raises(wb.WritebackError, match="no account id of this CRM"):
+        cli.from_outbound({"crm": "hubspot", "leads": [{"account_id": None, "score": 5}]}, "hubspot", HS_SETTINGS)
+    two = [{"account_id": "hubspot:1", "owner_id": f"hubspot:owner:{o}", "owner_source": "round_robin"} for o in (1, 2)]
+    with pytest.raises(wb.WritebackError, match="different owners"):
+        cli.from_outbound({"crm": "hubspot", "leads": two}, "hubspot", HS_SETTINGS)
+    mixed = [{"account_id": "hubspot:1", "score": s} for s in (None, 30, True, 20)]
+    assert cli.from_outbound({"crm": "hubspot", "leads": [*mixed, {"account_id": "hubspot:2", "score": None}]},
+                             "hubspot", HS_SETTINGS) == [wb.Change("accounts", "hubspot:1", "gtm_score", 30)]
     with pytest.raises(wb.WritebackError, match="score_field or owner_field"):
         cli.from_outbound({"crm": "hubspot", "leads": []}, "hubspot", {"fields": "accounts:x"})
     with pytest.raises(wb.WritebackError, match="for None, not hubspot"):
