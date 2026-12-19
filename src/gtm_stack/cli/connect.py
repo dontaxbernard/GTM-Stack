@@ -52,6 +52,8 @@ from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
 from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import CallFailed, Monitor, Transport, UrllibTransport
+from gtm_stack.crm_writeback import hubspot as _hubspot_write  # noqa: F401 (registers write-back providers)
+from gtm_stack.crm_writeback import salesforce as _salesforce_write  # noqa: F401
 from gtm_stack.data import warehouse
 from gtm_stack.email_sending import dns, feedback, health
 from gtm_stack.email_sending import suppression as sup

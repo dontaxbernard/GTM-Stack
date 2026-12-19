@@ -49,6 +49,10 @@ Enforced by: `tests/standards/test_c2_read_only_crm.py`
   token) and declare no writes. Reads the CRM's API takes only as POST (HubSpot search and association lookups,
   Salesforce sign-in) are declared on a `Policy` and listed in `writes.toml`. A write sent through a real HubSpot or
   Salesforce reader is refused (GG4 or GG3), audited, and never sent.
+- CRM write-back lives only in `src/gtm_stack/crm_writeback/`, outside the readers: each write is declared on its
+  `Provider`, listed in `writes.toml` and gated by criterion 3 (GG6). It is off until a business turns it on, sends
+  only a stored preview a person approved by typing its size, and journals each field for undo
+  (`docs/designs/09-crm-writeback.md`).
 - Only `core/client.py` reaches outside. Denied elsewhere in `src/` and `scripts/`: network modules (`urllib.request`,
   `urllib3`, `http.client`, `socket`, `ssl`, `smtplib`, `requests`, `httpx`, `aiohttp`, `pycurl`, websockets and
   similar), `subprocess`, `ctypes`, `pty`, `multiprocessing`, `runpy`, `os.system`/`popen`/`exec*`/`spawn*`,

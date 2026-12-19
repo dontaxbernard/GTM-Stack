@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "src" / "gtm_stack"
 LAYERS = (
     ("foundation", ("core", "data", "quality", "evals")),
-    ("connectors", ("crm", "connections", "enrichment", "calendar_booking", "email_sending", "ai_model")),
+    ("connectors", ("crm", "crm_writeback", "connections", "enrichment", "calendar_booking", "email_sending", "ai_model")),
     ("brains", ("scoring", "copilot")),
     ("workflows", ("outbound", "reliability", "inbound")),
     ("commands", ("cli",)),
@@ -24,6 +24,8 @@ SAME_LAYER = {
     ("calendar_booking", "connections"),
     ("email_sending", "connections"),
     ("ai_model", "connections"),
+    ("crm_writeback", "connections"),  # write-back connects, tests and turns on like any of the business's accounts
+    ("crm_writeback", "crm"),  # the sync mapping's field-name rules and the Salesforce host check
 }
 LAYER = {m: i for i, (_, mods) in enumerate(LAYERS) for m in mods}
 

@@ -6,7 +6,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | Layer | Folders | What lives there |
 | --- | --- | --- |
 | 1 | `core`, `data`, `quality`, `evals` | Foundation: the fail-closed guard and the one HTTP client, the 9-table account model and sample data, data-quality checks and duplicate detection, the eval harness |
-| 2 | `crm`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, and the business's own enrichment, calendars, email and AI model |
+| 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
 | 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing |
 | 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make data` |
@@ -15,7 +15,8 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 
 1. A module may import any module in a lower layer.
 2. Inside a layer, only these imports are allowed: `quality` uses `core`; `evals` uses `quality`; the four
-   bring-your-own connectors use `connections`, their shared connect, test, turn on or off and disconnect.
+   bring-your-own connectors and `crm_writeback` use `connections`, their shared connect, test, turn on or off and
+   disconnect; `crm_writeback` also uses `crm` for its field-name rules.
 3. Workflows never import each other. Shared logic moves down a layer (for example, both outbound and inbound
    score with `scoring` and enrich with `enrichment`).
 4. A new folder must be added to a layer in the rules test before anything can import it. The planned web app
@@ -31,6 +32,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `quality` | `checks` (data-quality checks and the scorecard), `dedupe` (duplicate detection and guarded merges) | [README](quality/README.md) |
 | `evals` | Golden sets, rubric scoring, the regression gate, drift | |
 | `crm` | HubSpot and Salesforce, read-only, into the warehouse; scheduled sync and field mapping | [runbook](../../docs/runbook.md) |
+| `crm_writeback` | Scores, owners and enrichment back into HubSpot or Salesforce: off until turned on, previewed, allow-listed, journaled and undoable | [design](../../docs/designs/09-crm-writeback.md) |
 | `connections` | Connect, test, turn on or off and disconnect the business's own accounts | |
 | `enrichment` | Clay, Apollo, People Data Labs, ZoomInfo as a waterfall, plus the mock used on sample data | |
 | `calendar_booking` | Holds on the reps' own Google or Outlook calendars | |
@@ -41,7 +43,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_writeback`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 
