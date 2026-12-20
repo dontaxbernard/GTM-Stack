@@ -285,6 +285,56 @@ enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`; webmail a
 Running it right after each scheduled `crm-sync` is safe: each sign-up is handled once. A scheduled run made
 before `--sdr` was required now stops with a message saying so: add `--sdr` to it.
 
+## 3d. CRM write-back (scores, owners, enrichment)
+
+GTM Stack can write its answers into your CRM's own fields. It is **off until you turn it on**, every run is a
+preview first (nothing sent), it writes only the fields you list, and each write can be undone.
+
+1. **Make the fields** you want written (HubSpot: **Settings > Properties**, such as a number property
+   `gtm_score`; Salesforce: a custom field such as `GTM_Score__c`).
+2. **A key that can write them.** HubSpot: a service key or private-app token with, for each object written,
+   `crm.objects.<obj>.read`, `crm.objects.<obj>.write` and `crm.schemas.<obj>.read` (`companies`, `contacts`,
+   `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: an access token for a user with edit access
+   to the fields. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
+   refuses anything else. Keep it in the environment as `GTM_<TENANT>_...`, as for every connection.
+3. **Connect, test, turn on.** `fields` is the allow-list, per warehouse object (`accounts`, `contacts`,
+   `opportunities`). Contact details and record-keeping fields are refused. The test checks each listed field
+   exists and is writable.
+
+```sh
+make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:GTM_ACME_HUBSPOT_WRITE \
+  --setting fields=accounts:gtm_score,hubspot_owner_id --setting score_field=gtm_score \
+  --setting owner_field=hubspot_owner_id"
+make integrations ARGS="--tenant acme test hubspot-write"
+make integrations ARGS="--tenant acme enable hubspot-write"
+```
+
+Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.salesforce.com`.
+
+4. **Preview.** From an outbound plan (each account's best score, and the owner GTM Stack picked when the CRM had
+   none) or from a changes file (`{"crm": "hubspot", "changes": [{"object": "accounts", "record_id":
+   "hubspot:123", "field": "gtm_score", "value": 42}]}`):
+
+```sh
+make crm-writeback TENANT=acme CRM=hubspot ARGS="--from-outbound out/outbound/hubspot/plan.json"
+```
+
+   An owner is only filled in where the record has none; a rep's owner is never replaced or cleared, and a lead
+   with no score leaves the score field alone.
+   It prints what would change (the first 20 as `record field: before -> after`) and saves
+   `out/writeback/acme/hubspot/runs/<run>/preview.json`. A value already in the CRM is skipped, so running it
+   again plans nothing new. More than `max_records` changes (default 100, at most 1,000) refuses the preview.
+5. **Apply**, at a terminal, within 24 hours: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--apply <run>"`.
+   Type `yes <number of fields>` to send. A field someone changed after the preview is left alone. A preview made
+   under other settings, on another portal or org, or with any change left out is refused.
+6. **Undo**: `ARGS="--undo <run>"` previews putting each written field back (where the CRM still holds what was
+   written); apply it the same way. Undo restores values, not what a write set off in the CRM (workflows,
+   assignment rules, owner notifications).
+
+`make integrations ARGS="--tenant acme disable hubspot-write"` stops a run before its next batch; undo still works
+while it is off. Each run's rows
+are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, so writes can still be undone).
+
 ## Your data on disk
 
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that

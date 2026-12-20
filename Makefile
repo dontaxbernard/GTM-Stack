@@ -6,7 +6,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync outbound-run inbound-run integrations data dns-check
+.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback outbound-run inbound-run integrations data dns-check
 
 setup:
 	python3 -m venv .venv
@@ -72,6 +72,12 @@ crm-import:
 # Optional: MAPPING=crm-mapping.toml (the company's own and Clay-filled fields), SYNC_ARGS="--mode full".
 crm-sync:
 	$(PY) -m gtm_stack.cli.crm_sync --crm $(CRM) $(if $(MAPPING),--mapping $(MAPPING)) $(SYNC_ARGS)
+
+# Write scores, owners and enrichment back to the CRM: a preview first (nothing sent), then ARGS='--apply <run>' after
+# a typed yes; ARGS='--undo <run>' puts it back. Off until connected and turned on. See src/gtm_stack/cli/crm_writeback.py.
+# Example: make crm-writeback TENANT=acme CRM=hubspot ARGS='--from-outbound out/outbound/hubspot/plan.json'
+crm-writeback:
+	$(PY) -m gtm_stack.cli.crm_writeback --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
 # Today's outbound leads from the synced CRM, as a plan in out/outbound/<crm>/ (nothing sent or written). See
 # src/gtm_stack/cli/outbound_run.py. Example: make outbound-run CRM=hubspot ARGS=--paid-lookups

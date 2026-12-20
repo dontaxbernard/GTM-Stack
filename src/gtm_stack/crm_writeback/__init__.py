@@ -1,0 +1,586 @@
+"""Write scores, owners and enrichment back to the business's own CRM: off until enabled, previewed, allow-listed,
+applied once, journaled and undoable. Design: docs/designs/09-crm-writeback.md.
+
+    preview   read the changes and the CRM's current values; store a `planned` row only where a value really
+              changes. Nothing is sent.
+    apply     send only a stored preview's rows, after a person's typed yes, re-reading each batch first; a field
+              someone changed since the preview is left alone. Each row is journaled before its batch is sent.
+    undo      a new preview that puts each written field back, where the CRM still holds what was written.
+
+Each CRM (`hubspot`, `salesforce`) is a `connections.Provider` of kind `crm_write` plus an `Adapter` here. Every
+call goes through `core.client.Client`, so the guard asks a person for every write (GG6). Values are the business's
+own CRM data on its own machine: they are stored in the journal and shown in the preview, never logged or audited.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import sqlite3
+import uuid
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Protocol
+
+from gtm_stack import connections as ig
+from gtm_stack import core as guard
+from gtm_stack import crm
+from gtm_stack.core.client import CallFailed, Client
+from gtm_stack.crm import mapping as fieldmap
+
+OBJECTS = ("accounts", "contacts", "opportunities")
+DEFAULT_MAX = 100
+MAX_RECORDS = 1_000  # planned fields a preview may hold, whatever the setting says
+PREVIEW_HOURS = 24
+MAX_TEXT = 1_000
+# Contact details are never written, whatever the allow-list says (lower-case parts of a field name).
+CONTACT_WORDS = ("email", "phone", "mobile", "fax", "linkedin", "address", "street", "zip", "postal")
+# Each CRM's record-keeping fields, which no allow-list may name (compared in lower case).
+SYSTEM_FIELDS = frozenset({"hs_object_id", "createdate", "lastmodifieddate", "hs_lastmodifieddate", "id",
+                           "createddate", "systemmodstamp", "isdeleted"})  # fmt: skip
+CODE = re.compile(r"[A-Z][A-Z0-9_]{0,59}")  # an error code worth keeping; anything else is reduced to its status
+RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
+FORMULA_START = ("=", "+", "-", "@")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Status of each journaled field; see the module docstring and the spec for the allowed moves.
+STATUSES = ("planned", "sending", "written", "failed", "skipped_changed", "undone")
+# Why a change was left out of a preview; any of these blocks `apply`.
+DROPPED = ("not_allowed", "bad_id", "bad_value", "bad_owner")
+
+
+class WritebackError(RuntimeError):
+    """A preview, apply or undo was refused as a whole. The message names fields and counts, never a value."""
+
+
+@dataclass(frozen=True)
+class Field:
+    """A CRM field as its schema describes it. `kind`: text, number, bool, option or other (dates and the like)."""
+
+    name: str
+    kind: str
+    writable: bool
+    contact: bool = False
+    options: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Change:
+    object: str
+    record_id: str  # the warehouse id, such as hubspot:123
+    field: str
+    value: Any
+
+
+class Unknown(Exception):
+    """A batch may or may not have landed (a timeout, retries ran out): its rows stay `sending`."""
+
+
+class Adapter(Protocol):
+    """One CRM's calls. `rid` is the CRM's own record id (the warehouse id without its `<crm>:` prefix)."""
+
+    crm: str
+    batch: int
+    owner_fields: frozenset[str]
+
+    def valid_id(self, rid: str) -> bool: ...
+
+    def account(self, client: Client, settings: Mapping[str, str]) -> str: ...
+
+    def schema(self, client: Client, obj: str, names: Sequence[str]) -> dict[str, Field]: ...
+
+    def read(self, client: Client, obj: str, rids: Sequence[str], names: Sequence[str]) -> dict[str, dict[str, Any]]:
+        ...
+
+    def active_owners(self, client: Client, ids: Sequence[str]) -> set[str]: ...
+
+    def update(self, client: Client, obj: str, rows: Mapping[str, Mapping[str, str | None]],
+               fields: Mapping[str, Field]) -> dict[str, str | None]:  # fmt: skip
+        """Per record: None when written, else the CRM's error code. A record missing from the answer is unknown.
+        Raises CallFailed when the whole batch was refused, `Unknown` when it may have landed."""
+        ...
+
+
+ADAPTERS: dict[str, Adapter] = {}
+
+
+def provider_name(crm: str) -> str:
+    return f"{crm}-write"
+
+
+# --- settings ------------------------------------------------------------------------------------------------------
+
+
+def allowed(settings: Mapping[str, str], crm: str) -> dict[str, tuple[str, ...]]:
+    """The allow-list from setting `fields`: `accounts:gtm_score,hubspot_owner_id;contacts:gtm_lead_score`."""
+    out: dict[str, tuple[str, ...]] = {}
+    for part in (p.strip() for p in settings.get("fields", "").split(";")):
+        if not part:
+            continue
+        obj, sep, names = part.partition(":")
+        obj = obj.strip()
+        if not sep or obj not in OBJECTS or obj in out:
+            raise ig.IntegrationError(f"fields: name each of {', '.join(OBJECTS)} once, as object:field,field")
+        found = tuple(n.strip() for n in names.split(",") if n.strip())
+        for name in found:
+            if not fieldmap.NAMES[crm].fullmatch(name):
+                raise ig.IntegrationError(f"fields: {obj} field {name!r} is not a valid {crm} field name")
+            if name.lower() in SYSTEM_FIELDS or any(w in name.lower() for w in CONTACT_WORDS):
+                raise ig.IntegrationError(f"fields: {obj}.{name} is a contact detail or record-keeping field, "
+                                          "which write-back never writes")  # fmt: skip
+        if not found or len(set(found)) != len(found):
+            raise ig.IntegrationError(f"fields: {obj} needs at least one field, each named once")
+        out[obj] = found
+    if not out:
+        raise ig.IntegrationError("fields: name the fields GTM Stack may write, such as accounts:gtm_score")
+    return out
+
+
+def max_records(settings: Mapping[str, str]) -> int:
+    raw = settings.get("max_records", str(DEFAULT_MAX))
+    if not (raw.isascii() and raw.isdigit() and 1 <= int(raw) <= MAX_RECORDS):
+        raise ig.IntegrationError(f"max_records must be a whole number from 1 to {MAX_RECORDS}")
+    return int(raw)
+
+
+def check_settings(crm: str) -> Callable[[Mapping[str, str]], None]:
+    def check(s: Mapping[str, str]) -> None:
+        listed = allowed(s, crm)
+        max_records(s)
+        for key in ("score_field", "owner_field"):
+            if key in s and s[key] not in listed.get("accounts", ()):
+                raise ig.IntegrationError(f"{key} must also be on the accounts allow-list (fields)")
+
+    return check
+
+
+def digest(c: ig.Connection) -> str:
+    """Changes when the allow-list, the limits or the credentials' references change: a preview made under other
+    settings can't be applied."""
+    blob = json.dumps({"s": dict(c.settings), "r": dict(c.secret_refs)}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def connection(conn: sqlite3.Connection, tenant: str, crm: str, *, undo: bool = False) -> ig.Connection:
+    """The business's write-back connection, if it is on. An undo needs only a passing test: turning write-back
+    off is the first move after a bad run, and it must not block putting things back."""
+    c = ig.get(conn, tenant, provider_name(crm))
+    if undo and c.status == "ok":
+        return c
+    if not c.enabled:
+        raise WritebackError(f"write-back to {crm} is off for {tenant}: test it and turn it on first "
+                             "(docs/runbook.md, CRM write-back)")  # fmt: skip
+    return c
+
+
+def check_schema(fields: Mapping[str, Field], names: Iterable[str], obj: str) -> None:
+    for name in names:
+        f = fields.get(name)
+        if f is None:
+            raise WritebackError(f"{obj}.{name} does not exist in the CRM")
+        if not f.writable:
+            raise WritebackError(f"{obj}.{name} is read-only or calculated in the CRM")
+        if f.contact:
+            raise WritebackError(f"{obj}.{name} holds contact details, which write-back never writes")
+
+
+def test(adapter: Adapter) -> Callable[[Client, Mapping[str, str], Mapping[str, str]], str]:
+    """The provider's harmless read: the account, and every allow-listed field exists and is writable."""
+
+    def run(client: Client, secrets: Mapping[str, str], settings: Mapping[str, str]) -> str:
+        listed = allowed(settings, adapter.crm)
+        try:
+            account = adapter.account(client, settings)
+            for obj, names in listed.items():
+                check_schema(adapter.schema(client, obj, names), names, obj)
+        except WritebackError as err:
+            raise ig.IntegrationError(str(err)) from None
+        return f"account {account}: {sum(map(len, listed.values()))} fields writable"
+
+    return run
+
+
+# --- values --------------------------------------------------------------------------------------------------------
+
+
+def _number(value: Any) -> str | None:
+    """Canonical text for a number (`42`, `42.0` and "42" -> "42"; "4.50" -> "4.5"), or None if it isn't one."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    try:
+        d = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    if not d.is_finite():
+        return None
+    return str(int(d)) if d == d.to_integral_value() else format(d.normalize(), "f")
+
+
+def canonical(value: Any, f: Field) -> str | None:
+    """A CRM value in one text form, for comparing: empty is None, booleans true/false, numbers as `_number`."""
+    if value is None or value == "":
+        return None
+    if f.kind == "bool" and (isinstance(value, bool) or str(value).lower() in ("true", "false")):
+        return str(value).lower()
+    if f.kind == "number" and (n := _number(value)) is not None:
+        return n
+    return str(value)
+
+
+def check_value(value: Any, f: Field) -> str | None:
+    """The canonical text of a value GTM Stack wants to write, or ValueError naming why it can't be written."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str | int | float | bool):
+        raise ValueError("not text, a number or true/false")
+    if f.kind == "number":
+        if (n := _number(value)) is None:
+            raise ValueError("not a number")
+        return n
+    if f.kind == "bool":
+        if not (isinstance(value, bool) or str(value).lower() in ("true", "false")):
+            raise ValueError("not true/false")
+        return str(value).lower()
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("not a finite number")
+    text = str(value).lower() if isinstance(value, bool) else str(value)
+    if len(text) > MAX_TEXT or CONTROL.search(text):
+        raise ValueError("too long or has control characters")
+    if text.startswith(FORMULA_START) and _number(text) is None:
+        raise ValueError("starts like a spreadsheet formula")
+    if f.kind == "option" and text not in f.options:
+        raise ValueError("not one of the field's options")
+    return text
+
+
+# --- the journal ---------------------------------------------------------------------------------------------------
+
+
+def _now(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_run_id(at: datetime) -> str:
+    return f"{at:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
+
+
+@dataclass
+class Preview:
+    run_id: str
+    crm: str
+    kind: str
+    rows: list[dict[str, Any]]
+    counts: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def dropped(self) -> int:
+        return sum(self.counts[k] for k in DROPPED)
+
+
+def run(conn: sqlite3.Connection, tenant: str, run_id: str) -> dict[str, Any]:
+    if not RUN_ID.fullmatch(run_id):
+        raise WritebackError("a run id looks like 20261219T120000Z-1a2b3c")
+    row = conn.execute("SELECT * FROM crm_write_runs WHERE tenant = ? AND run_id = ?", (tenant, run_id)).fetchone()
+    if row is None:
+        raise WritebackError(f"no write-back run {run_id} for {tenant}")
+    return dict(row)
+
+
+def rows(conn: sqlite3.Connection, tenant: str, run_id: str, *statuses: str) -> list[dict[str, Any]]:
+    marks = ", ".join("?" * len(statuses))
+    # Only "?" marks are joined into the text; the statuses are bound as parameters.
+    sql = ("SELECT object, record_id, field, before, after, status, detail FROM crm_writes WHERE tenant = ? AND "
+           f"run_id = ? AND status IN ({marks}) ORDER BY object, record_id, field")  # nosec B608
+    return [dict(r) for r in conn.execute(sql, (tenant, run_id, *statuses))]
+
+
+def _store(conn: sqlite3.Connection, tenant: str, c: ig.Connection, p: Preview, account: str, at: datetime,
+           undo_of: str | None) -> None:  # fmt: skip
+    with conn:
+        conn.execute("INSERT INTO crm_write_runs (tenant, run_id, crm, account, kind, undo_of, made_at, "
+                     "settings_sha256, status, dropped, counts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'previewed', ?, ?)",
+                     (tenant, p.run_id, p.crm, account, p.kind, undo_of, _now(at), digest(c), p.dropped,
+                      json.dumps(dict(sorted(p.counts.items())))))  # fmt: skip
+        conn.executemany("INSERT INTO crm_writes (tenant, run_id, crm, object, record_id, field, before, after, "
+                         "status, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?)",
+                         [(tenant, p.run_id, p.crm, r["object"], r["record_id"], r["field"], r["before"], r["after"],
+                           _now(at)) for r in p.rows])  # fmt: skip
+        ig.log_event(conn, tenant, c.provider.name, "write-back previewed",
+                     f"{p.kind} {p.run_id}: {len(p.rows)} planned, {p.dropped} dropped")  # fmt: skip
+
+
+def _mark(conn: sqlite3.Connection, tenant: str, run_id: str, obj: str, rid: str, name: str, status: str,
+          detail: str | None, at: datetime) -> None:  # fmt: skip
+    conn.execute("UPDATE crm_writes SET status = ?, detail = ?, at = ? WHERE tenant = ? AND run_id = ? AND "
+                 "object = ? AND record_id = ? AND field = ?",
+                 (status, detail, _now(at), tenant, run_id, obj, rid, name))  # fmt: skip
+
+
+def _schemas(adapter: Adapter, client: Client, wanted: Mapping[str, Iterable[str]]) -> dict[str, dict[str, Field]]:
+    out = {}
+    for obj, names in wanted.items():
+        found = sorted(set(names))
+        out[obj] = adapter.schema(client, obj, found)
+        check_schema(out[obj], found, obj)
+    return out
+
+
+def _current(adapter: Adapter, client: Client, obj: str, rids: Sequence[str],
+             names: Sequence[str]) -> dict[str, dict[str, Any]]:  # fmt: skip
+    out: dict[str, dict[str, Any]] = {}
+    for i in range(0, len(rids), adapter.batch):
+        out |= adapter.read(client, obj, rids[i:i + adapter.batch], names)
+    return out
+
+
+# --- preview -------------------------------------------------------------------------------------------------------
+
+
+def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: Iterable[Change], *, client: Client,
+            now: datetime | None = None) -> Preview:  # fmt: skip
+    """Plan a write-back from `changes`. Stores the run and its planned rows; sends nothing."""
+    now = now or datetime.now(UTC)
+    c = connection(conn, tenant, adapter.crm)
+    listed = allowed(c.settings, adapter.crm)
+    p = Preview(new_run_id(now), adapter.crm, "write", [])
+    wanted: dict[tuple[str, str, str], Any] = {}
+    prefix = f"{adapter.crm}:"
+    for ch in changes:
+        if ch.object not in listed or ch.field not in listed[ch.object]:
+            p.counts["not_allowed"] += 1
+            continue
+        rid = ch.record_id.removeprefix(prefix) if isinstance(ch.record_id, str) else ""
+        if rid == ch.record_id or not adapter.valid_id(rid):
+            p.counts["bad_id"] += 1
+            continue
+        key = (ch.object, rid, ch.field)
+        if key in wanted and wanted[key] != ch.value:
+            raise WritebackError(f"two different values given for one {ch.object} record's {ch.field}")
+        wanted[key] = ch.value
+    account = adapter.account(client, c.settings)
+    schemas = _schemas(adapter, client, {o: [k[2] for k in wanted if k[0] == o] for o in {k[0] for k in wanted}})
+    values: dict[tuple[str, str, str], str | None] = {}
+    for key, value in wanted.items():
+        try:
+            values[key] = check_value(value, schemas[key[0]][key[2]])
+        except ValueError:
+            p.counts["bad_value"] += 1
+    owners_of = _owner_fields(adapter, c)
+    owners = {v for (_, _, f), v in values.items() if v and f in owners_of}
+    active = adapter.active_owners(client, sorted(owners)) if owners else set()
+    for key in [k for k, v in values.items() if k[2] in owners_of and (v is None or v not in active)]:
+        del values[key]
+        p.counts["bad_owner"] += 1
+    for obj in OBJECTS:
+        mine = {k: v for k, v in values.items() if k[0] == obj}
+        if not mine:
+            continue
+        rids = sorted({k[1] for k in mine})
+        current = _current(adapter, client, obj, rids, sorted({k[2] for k in mine}))
+        for (_, rid, name), after in sorted(mine.items()):
+            if rid not in current:
+                p.counts["not_found"] += 1
+                continue
+            before = canonical(current[rid].get(name), schemas[obj][name])
+            if before == after:
+                p.counts["unchanged"] += 1
+                continue
+            if name in owners_of and before is not None:  # an owner is only given, never taken away
+                p.counts["owner_kept"] += 1
+                continue
+            p.rows.append({"object": obj, "record_id": rid, "field": name, "before": before, "after": after})
+    p.counts["planned"] = len(p.rows)
+    if len(p.rows) > max_records(c.settings):
+        raise WritebackError(f"{len(p.rows)} fields would change, over this business's limit of "
+                             f"{max_records(c.settings)} (setting max_records): nothing was stored")  # fmt: skip
+    _store(conn, tenant, c, p, account, now, None)
+    return p
+
+
+def _owner_fields(adapter: Adapter, c: ig.Connection) -> set[str]:
+    return set(adapter.owner_fields) | ({c.settings["owner_field"]} if "owner_field" in c.settings else set())
+
+
+def undo(conn: sqlite3.Connection, tenant: str, adapter: Adapter, of: str, *, client: Client,
+         now: datetime | None = None) -> Preview:  # fmt: skip
+    """A preview that puts back each field run `of` wrote, where the CRM still holds what it wrote."""
+    now = now or datetime.now(UTC)
+    c = connection(conn, tenant, adapter.crm, undo=True)
+    old = run(conn, tenant, of)
+    if old["crm"] != adapter.crm or old["status"] not in ("applied", "stopped"):
+        raise WritebackError(f"run {of} was not applied to {adapter.crm}, so there is nothing to undo")
+    account = adapter.account(client, c.settings)
+    if account != old["account"]:
+        raise WritebackError(f"run {of} wrote to another {adapter.crm} account than this connection reaches")
+    p = Preview(new_run_id(now), adapter.crm, "undo", [])
+    # Every field the run wrote, even one since taken off the allow-list: undo only puts back what was written.
+    keep = rows(conn, tenant, of, "written", "sending")
+    schemas = _schemas(adapter, client, {o: [r["field"] for r in keep if r["object"] == o]
+                                         for o in {r["object"] for r in keep}})  # fmt: skip
+    for obj in OBJECTS:
+        mine = [r for r in keep if r["object"] == obj]
+        if not mine:
+            continue
+        current = _current(adapter, client, obj, sorted({r["record_id"] for r in mine}),
+                           sorted({r["field"] for r in mine}))  # fmt: skip
+        for r in mine:
+            now_value = canonical(current.get(r["record_id"], {}).get(r["field"]), schemas[obj][r["field"]])
+            if r["record_id"] not in current:
+                p.counts["not_found"] += 1
+            elif now_value != r["after"]:
+                p.counts["never_landed" if r["status"] == "sending" and now_value == r["before"]
+                         else "changed_since"] += 1  # fmt: skip
+            else:
+                p.rows.append({"object": obj, "record_id": r["record_id"], "field": r["field"],
+                               "before": r["after"], "after": r["before"]})  # fmt: skip
+    p.counts["planned"] = len(p.rows)
+    _store(conn, tenant, c, p, account, now, of)
+    return p
+
+
+# --- apply ---------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Applied:
+    run_id: str
+    status: str  # applied | stopped
+    counts: Mapping[str, int]
+    reason: str = ""
+
+
+def batches(adapter: Adapter, planned: Sequence[Mapping[str, Any]]) -> list[tuple[str, list[str]]]:
+    """(object, record ids) per batch call: each record once, at most `adapter.batch` records a call."""
+    out = []
+    for obj in OBJECTS:
+        rids = sorted({r["record_id"] for r in planned if r["object"] == obj})
+        out += [(obj, rids[i:i + adapter.batch]) for i in range(0, len(rids), adapter.batch)]
+    return out
+
+
+def approver(operations: Iterable[str], budget: int) -> Callable[[guard.Action], bool]:
+    """The person's yes for one run: only its update operations, at most `budget` calls."""
+    ops, left = frozenset(operations), [budget]
+
+    def approve(action: guard.Action) -> bool:
+        if action.operation not in ops or left[0] <= 0:
+            return False
+        left[0] -= 1
+        return True
+
+    return approve
+
+
+def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *,
+                now: datetime | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+    """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""
+    now = now or datetime.now(UTC)
+    r = run(conn, tenant, run_id)
+    c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
+    if r["crm"] != adapter.crm:
+        raise WritebackError(f"run {run_id} is a {r['crm']} preview, not {adapter.crm}")
+    if r["status"] != "previewed":
+        raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
+    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=PREVIEW_HOURS):
+        raise WritebackError(f"run {run_id} is older than {PREVIEW_HOURS} hours: make a new preview")
+    if r["dropped"]:
+        raise WritebackError(f"run {run_id} left out {r['dropped']} change(s) it could not write: fix the input "
+                             "and make a new preview")  # fmt: skip
+    if r["settings_sha256"] != digest(c):
+        raise WritebackError(f"the write-back settings changed after run {run_id}: make a new preview")
+    return r, rows(conn, tenant, run_id, "planned")
+
+
+def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, client: Client,
+          who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Applied:  # fmt: skip
+    """Send a stored preview's planned rows. `client` carries the person's yes (`approver`)."""
+    r, planned = check_apply(conn, tenant, adapter, run_id, now=now())
+    c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
+    if adapter.account(client, c.settings) != r["account"]:
+        raise WritebackError(f"run {run_id} was previewed on another {adapter.crm} account than this connection "
+                             "reaches")  # fmt: skip
+    schemas = _schemas(adapter, client, {o: [x["field"] for x in planned if x["object"] == o]
+                                         for o in {x["object"] for x in planned}})  # fmt: skip
+    with conn:
+        conn.execute("UPDATE crm_write_runs SET status = 'applying', approved_by = ?, approved_at = ? WHERE "
+                     "tenant = ? AND run_id = ?", (who, _now(now()), tenant, run_id))  # fmt: skip
+    counts: Counter[str] = Counter()
+    status, reason = "applied", ""
+    for obj, rids in batches(adapter, planned):
+        if r["kind"] == "write" and not ig.get(conn, tenant, c.provider.name).enabled:  # the kill switch
+            status, reason = "stopped", "write-back was turned off during the run"
+            break
+        mine = [x for x in planned if x["object"] == obj and x["record_id"] in rids]
+        names = sorted({x["field"] for x in mine})
+        current = adapter.read(client, obj, rids, names)
+        send: list[dict[str, Any]] = []
+        with conn:
+            for x in mine:
+                now_value = canonical(current.get(x["record_id"], {}).get(x["field"]), schemas[obj][x["field"]])
+                if x["record_id"] not in current or now_value != x["before"]:
+                    _mark(conn, tenant, run_id, obj, x["record_id"], x["field"], "skipped_changed", None, now())
+                    counts["skipped_changed"] += 1
+                else:
+                    _mark(conn, tenant, run_id, obj, x["record_id"], x["field"], "sending", None, now())
+                    send.append(x)
+        if not send:
+            continue
+        body: dict[str, dict[str, str | None]] = {}
+        for x in send:
+            body.setdefault(x["record_id"], {})[x["field"]] = x["after"]
+        try:
+            answer = adapter.update(client, obj, body, schemas[obj])
+        except guard.GuardRefused as err:
+            _finish_batch(conn, tenant, run_id, send, {x["record_id"]: err.result.rule_id for x in send}, now(),
+                          counts)  # fmt: skip
+            status, reason = "stopped", "not approved by a person"
+            break
+        except CallFailed as err:
+            code = error_code(err)
+            if err.status == 0 or err.status >= 429:
+                counts["sending"] += len(send)
+                status, reason = "stopped", f"the CRM did not answer ({code}): whether the batch landed is unknown"
+                break
+            _finish_batch(conn, tenant, run_id, send, {x["record_id"]: code for x in send}, now(), counts)
+            status, reason = "stopped", f"the CRM refused a whole batch ({code})"
+            break
+        except Unknown:
+            counts["sending"] += len(send)
+            status, reason = "stopped", "the CRM's answer was unreadable: whether the batch landed is unknown"
+            break
+        _finish_batch(conn, tenant, run_id, send, answer, now(), counts)
+    with conn:
+        conn.execute("UPDATE crm_write_runs SET status = ? WHERE tenant = ? AND run_id = ?", (status, tenant, run_id))
+        if r["kind"] == "undo":
+            for x in rows(conn, tenant, run_id, "written"):
+                conn.execute("UPDATE crm_writes SET status = 'undone', at = ? WHERE tenant = ? AND run_id = ? AND "
+                             "object = ? AND record_id = ? AND field = ? AND status IN ('written', 'sending')",
+                             (_now(now()), tenant, r["undo_of"], x["object"], x["record_id"], x["field"]))  # fmt: skip
+        ig.log_event(conn, tenant, c.provider.name, f"write-back {status}",
+                     f"{r['kind']} {run_id}: {counts['written']} written, {counts['failed']} failed")  # fmt: skip
+    return Applied(run_id, status, dict(counts), reason)
+
+
+def error_code(err: CallFailed) -> str:
+    """The CRM's error code (HubSpot's category, Salesforce's errorCode) if it is a plain code, else the status."""
+    code = crm.error_code(err.body)
+    return code if code and CODE.fullmatch(code) else f"HTTP {err.status}" if err.status else "no answer"
+
+
+def _finish_batch(conn: sqlite3.Connection, tenant: str, run_id: str, send: Sequence[Mapping[str, Any]],
+                  answer: Mapping[str, str | None], at: datetime, counts: Counter[str]) -> None:  # fmt: skip
+    with conn:
+        for x in send:
+            if x["record_id"] not in answer:
+                counts["sending"] += 1  # the CRM didn't say: left `sending`, settled by undo
+                continue
+            code = answer[x["record_id"]]
+            status = "written" if code is None else "failed"
+            _mark(conn, tenant, run_id, x["object"], x["record_id"], x["field"], status, code, at)
+            counts[status] += 1
