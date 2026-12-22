@@ -88,7 +88,7 @@ def edit(repo: Path, old: str, new: str) -> None:
     ("## Results", "## Results\n\n## Results", "section 'Results' appears 2 times"),
     ("| Outbound email | 0 sent.", "| Outbound email | none yet.", "Results must state real sends"),
     ("(docs/email.md)", "(docs/missing.md)", "link to docs/missing.md points to no file"),
-    ("make demo ", "make showcase ", "`make showcase` is not a Makefile target"),
+    ("`make demo` ", "`make showcase` ", "`make showcase` is not a Makefile target"),
 ])  # fmt: skip
 def test_a_readme_that_drifts_fails(repo: Path, old: str, new: str, why: str,
                                     capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
@@ -111,3 +111,21 @@ def test_a_missing_readme_or_makefile_fails(repo: Path) -> None:
     assert any("is not a Makefile target" in p for p in lint_readme.problems(repo))
     (repo / "README.md").unlink()
     assert lint_readme.problems(repo) == ["README.md is missing"]
+
+
+def test_a_note_in_a_command_block_fails_in_any_customer_doc(repo: Path) -> None:
+    planted = {"docs/email.md": "```\nmake demo   # each person's reply\n```\n",
+               "src/gtm_stack/inbound/README.md": "1. Then:\n\n   ```sh\n   # first\n   make demo\n   ```\n"}
+    for name, block in planted.items():
+        path = repo / name
+        lines = path.read_text(encoding="utf-8").count("\n")
+        with path.open("a", encoding="utf-8") as f:
+            f.write(block)
+        found = [p for p in lint_readme.problems(repo) if p.startswith(f"{name}:")]
+        assert len(found) == 1 and int(found[0].split(":")[1]) > lines and "# note" in found[0]
+
+
+def test_other_languages_and_a_hash_inside_a_word_are_fine(repo: Path) -> None:
+    with (repo / "docs" / "email.md").open("a", encoding="utf-8") as f:
+        f.write("```toml\na = 1  # note\n```\n```cron\n# daily\n```\n```\nopen page.html#top\n```\n")
+    assert lint_readme.problems(repo) == []

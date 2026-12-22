@@ -1,10 +1,12 @@
-"""Lint README.md so it keeps telling the truth about what GTM Stack does.
+"""Lint README.md so it keeps telling the truth about what GTM Stack does, and every doc's commands so they paste.
 
     sections     the README keeps its operating sections (REQUIRED below), each once
     sends        Results states how many outbound emails were really sent: "Outbound email | N sent", 0 until
                  live sending runs, never left out
     links        every relative link points to a file in the repo
     commands     every `make <target>` it tells a reader to run is a target in the Makefile
+    paste        no command block in the customer docs (DOCS below) has a # note: a Mac's terminal (zsh) doesn't treat
+                 a pasted # as a comment, so the line fails. Notes go in the text around the block
 
 Usage: python scripts/lint_readme.py
 """
@@ -24,6 +26,10 @@ SENDS = re.compile(r"^\|\s*Outbound email\s*\|\s*(\d[\d,]*)\s+sent\b", re.MULTIL
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 MAKE = re.compile(r"\bmake\s+([a-z][a-z0-9-]*)")
 TARGET = re.compile(r"^([a-z][a-z0-9-]*)\s*:(?!=)", re.MULTILINE)
+DOCS = ("README.md", "docs/*.md", "src/gtm_stack/**/README.md")
+FENCE = re.compile(r"^[ \t]*```(\w*)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+SHELL = ("", "sh", "bash", "zsh", "shell", "console")  # a fence with no language is a command block here
+NOTE = re.compile(r"(?:^|\s)#")
 
 
 def _section(text: str, title: str) -> str:
@@ -53,6 +59,19 @@ def problems(root: Path = ROOT) -> list[str]:
     targets = set(TARGET.findall(makefile.read_text(encoding="utf-8"))) if makefile.is_file() else set()
     for name in sorted(set(MAKE.findall(text)) - targets):
         out.append(f"`make {name}` is not a Makefile target")
+    return out + paste_problems(root)
+
+
+def paste_problems(root: Path) -> list[str]:
+    out = []
+    for path in sorted({p for pattern in DOCS for p in root.glob(pattern)}):
+        text = path.read_text(encoding="utf-8")
+        for block in FENCE.finditer(text):
+            if block[1] not in SHELL:
+                continue
+            first = text.count("\n", 0, block.start(2)) + 1
+            out += [f"{path.relative_to(root)}:{n}: a # note in a command block fails when pasted into a Mac terminal"
+                    for n, line in enumerate(block[2].splitlines(), first) if NOTE.search(line)]  # fmt: skip
     return out
 
 

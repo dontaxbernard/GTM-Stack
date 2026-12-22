@@ -1,13 +1,15 @@
 """`make data ARGS="..."`: back up, restore, erase one person, and offboard a business with a deletion receipt.
 
     backup [--db PATH] [--to DIR] [--keep N]      a consistent copy of each warehouse with its SHA-256
-    restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back
+    restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
+                                                  came from (its folder under backups/ says which warehouse)
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
                                                   rep packets); their hash stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
                                                   folders and their inbound and outbound runs, and write a receipt
 
-Without `--db`, each command works on `out/warehouse.db` and every imported CRM warehouse (`out/crm/*/warehouse.db`).
+Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
+(`out/crm/*/warehouse.db`).
 The person to erase is typed at a prompt (or piped in), never on the command line, which would keep it in shell
 history; it is hashed at once and never stored or printed. `restore` and `offboard` ask for a typed confirmation.
 Receipts go to `out/receipts/` and hold table names, counts and hashes only. Exits 1 when a step is refused.
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -28,6 +31,8 @@ from gtm_stack.data.sample_data import email_hash
 from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
+CRMS = ("csv", "hubspot", "salesforce")  # the folders under out/crm, known even when a lost one must be restored
+BACKUP_NAME = re.compile(r"warehouse-\d{8}T\d{12}Z\.db")
 
 
 def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Path]:
@@ -38,6 +43,23 @@ def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Pat
     if with_bak:
         found += sorted((out / "crm").glob("*/warehouse.db.bak"))
     return [p for p in found if p.is_file()]
+
+
+def _restore_target(out: Path, backup: Path) -> Path:
+    """The warehouse a backup was made from, by the folder `backup` put it in. Never a guess: a backup from anywhere
+    else, such as another business's folder, needs `--db`."""
+    if not backup.is_file():
+        raise lifecycle.LifecycleError(f"no backup at {backup}")
+    sources = [out / "warehouse.db"]
+    sources += [out / "crm" / c / "warehouse.db" for c in sorted({*CRMS, *(p.name for p in (out / "crm").glob("*"))})]
+    folder = backup.resolve().parent
+    found = [db for db in sources if (out / "backups" / db.parent.name).resolve() == folder]
+    example = out / "crm" / "hubspot" / "warehouse.db"
+    if len(found) != 1 or not BACKUP_NAME.fullmatch(backup.name):
+        raise lifecycle.LifecycleError(
+            f"can't tell which database {backup} came from; if it belongs to a business with its own folder, put "
+            f"--out <that folder> first, or name the file to replace, such as --db {example}")
+    return found[0]
 
 
 def _save(out: Path, receipt: dict[str, Any]) -> Path:
@@ -78,7 +100,7 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
                 say(f"data: backed up {db} to {rec['backup']} (sha256 {rec['sha256'][:12]}, {rec['pruned']} pruned)")
             return 0
         if args.cmd == "restore":
-            db = args.db or out / "warehouse.db"
+            db = args.db or _restore_target(out, args.backup)
             if ask(f"Type restore to replace {db} with {args.backup.name}: ").strip() != "restore":
                 say("data: restore cancelled; nothing changed")
                 return 1

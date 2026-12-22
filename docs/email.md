@@ -93,10 +93,13 @@ make integrations ARGS="--tenant acme connect gmail \
   --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701'"
 make integrations ARGS="--tenant acme test gmail"
 make integrations ARGS="--tenant acme enable gmail"
-make integrations ARGS="--tenant acme opt-outs-checked"   # live Gmail and Outlook need this within 24 hours
+make integrations ARGS="--tenant acme opt-outs-checked"
 make integrations ARGS="--tenant acme email-test"
-make integrations ARGS="--tenant acme sends"              # one row: mode live, status sent
+make integrations ARGS="--tenant acme sends"
 ```
+
+Live Gmail and Outlook need `opt-outs-checked` within the last 24 hours. The last command should list one row: mode
+live, status sent.
 
 Outlook: the same, with `connect outlook_mail` and `--setting directory_id=<Directory (tenant) ID>`.
 
@@ -139,12 +142,22 @@ A business sends from one email provider at a time: turn one off before turning 
 
 Sync the CRM and plan the day's leads first, with the same business id
 (`make outbound-run CRM=hubspot ARGS="--tenant acme"`; [runbook](runbook.md), sections 2b and 3b). Planning needs an
-enrichment provider turned on. Then, at a terminal:
+enrichment provider turned on. Then, at a terminal, send to one account first:
 
 ```
-make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"   # one account first
-make outbound-send TENANT=acme CRM=hubspot                             # then every lead in the plan
-make outbound-send TENANT=acme CRM=hubspot ARGS="--skip hubspot:456"   # every lead but one
+make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"
+```
+
+Then to every lead in the plan:
+
+```
+make outbound-send TENANT=acme CRM=hubspot
+```
+
+Or to every lead but one:
+
+```
+make outbound-send TENANT=acme CRM=hubspot ARGS="--skip hubspot:456"
 ```
 
 It shows each email in full: who it goes to, the subject, the body and the footer. Typing `yes 3` sends those 3 and
@@ -170,12 +183,12 @@ Email Opt Out field. Use `ARGS="--mapping <file>"` if your sync maps `email` to 
 
 ### Follow-ups
 
-A lead has two follow-ups, on day 3 and day 7. Once a day, open the sending mailbox and record who answered, then
-send the ones that are due:
+A lead has two follow-ups, on day 3 and day 7. Once a day, open the sending mailbox and record who answered (the
+first command, once for each reply), mark the replies done, then send the ones that are due:
 
 ```
-make integrations ARGS="--tenant acme email-event reply person@example.com"   # each reply
-make integrations ARGS="--tenant acme replies-checked"                        # then mark the replies done
+make integrations ARGS="--tenant acme email-event reply person@example.com"
+make integrations ARGS="--tenant acme replies-checked"
 make outbound-send TENANT=acme CRM=hubspot ARGS=--follow-ups
 ```
 
@@ -210,11 +223,11 @@ because Microsoft doesn't allow that header to be set. SendGrid's open and click
 Gmail and Yahoo require an opt-out to be honored within two days. SendGrid and Mailgun keep their own opt-out
 lists: `email-sync` reads them, and live sending won't start unless they were read in the last 24 hours. Gmail and
 Outlook opt-outs reach your opt-out mailbox (`unsubscribe`), which GTM Stack doesn't read. Once a day, before
-sending:
+sending, record each opt-out in that mailbox (the first command, once for each), then mark the mailbox done:
 
 ```
-make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"   # each opt-out in the mailbox
-make integrations ARGS="--tenant acme opt-outs-checked"                             # then mark the mailbox done
+make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"
+make integrations ARGS="--tenant acme opt-outs-checked"
 ```
 
 Live Gmail or Outlook sending won't start unless `opt-outs-checked` ran in the last 24 hours. One-click
@@ -230,8 +243,10 @@ customers. GTM Stack guards it in four ways.
 refused. On the computer that runs GTM Stack:
 
 ```
-make dns-check DOMAIN=example.com SENDER=gmail     # or outlook, sendgrid, mailgun
+make dns-check DOMAIN=example.com SENDER=gmail
 ```
+
+`SENDER` can also be `outlook`, `sendgrid` or `mailgun`.
 
 It reads the domain's public MX, SPF, DKIM and DMARC records with `dig`, saves them to `out/dns/`, and prints each
 check with its fix. It exits 1 until the domain is ready: one SPF record that includes the sending platform and ends in

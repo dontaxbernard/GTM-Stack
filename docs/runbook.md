@@ -57,11 +57,23 @@ line. A HubSpot service key does not expire, so rotate it on a schedule (section
 ## 2. Run an import
 
 It runs on a Mac or Linux machine (not Windows) with Python 3.11 or newer, git and make. Get the code
-(`git clone https://github.com/dontaxbernard/gtm-stack`), then from the repo folder:
+(`git clone https://github.com/dontaxbernard/gtm-stack`), then from the repo folder, set up once:
 
 ```
-make setup-crm                                    # once; if python3 is older than 3.11, add PYTHON=python3.13
-read -rs HUBSPOT_TOKEN && export HUBSPOT_TOKEN    # paste the token, press Enter (kept out of shell history)
+make setup-crm
+```
+
+If it says GTM Stack needs Python 3.11 or newer, get Python 3.13 (below for a Mac) and run
+`make setup-crm PYTHON=python3.13`. Next, run this, paste the token and press Enter. Nothing shows as you paste, and
+the token stays out of your shell history:
+
+```
+read -rs HUBSPOT_TOKEN && export HUBSPOT_TOKEN
+```
+
+Then import:
+
+```
 make crm-import CRM=hubspot
 ```
 
@@ -72,14 +84,35 @@ scorecard and two review lists (section 3). Cost: about 1,000 API calls per 100,
 records (2,000 a page), well inside both CRMs' daily limits. HubSpot allows about 10 calls a second, so
 100,000 records take a few minutes.
 
-**More than one business on one machine:** give each its own folder, or the second import replaces the first one's
-data. Use the same folder in every command for that business, and enter that business's token first:
+### Get Python, git and make on a Mac
+
+A Mac's own `python3` is usually 3.9, which is too old. Check yours with `python3 --version`.
+
+1. For git and make, run `xcode-select --install` and follow the window it opens. If it says they are already
+   installed, go on.
+2. Get Python 3.13, either way:
+   - With [Homebrew](https://brew.sh): `brew install python@3.13`.
+   - Without it: open [Python releases for macOS](https://www.python.org/downloads/macos/), find the newest 3.13 release
+     that has a macOS installer, and run it. Then open the Python 3.13 folder in Applications and double-click
+     `Install Certificates.command`, or connections to your CRM fail.
+3. Open a new terminal window and run `python3.13 --version`. It should answer `Python 3.13` and a number.
+4. In the repo folder, run `make setup-crm PYTHON=python3.13` (or `make setup PYTHON=python3.13` for everything).
+   Later commands need no `PYTHON=`.
+
+Your Mac's own Python stays as it is.
+
+### More than one business on one machine
+
+Give each its own folder, or the second import replaces the first one's data. Use the same folder in every command
+for that business, and enter that business's token first:
 
 ```
 make crm-import CRM=hubspot IMPORT_ARGS="--out out/acme"
 make crm-sync CRM=hubspot SYNC_ARGS="--out out/acme"
-make data ARGS="--out out/acme backup"               # and erase, restore and offboard (sections 8 to 10)
+make data ARGS="--out out/acme backup"
 ```
+
+`erase`, `restore` and `offboard` take `--out` the same way (sections 8 to 10).
 
 ## 2b. Keep it in sync on a schedule
 
@@ -93,16 +126,17 @@ each), not their contents. Once a CRM is synced, don't run `crm-import` into the
 it would replace the run history and approved merges.
 
 ```
-make crm-sync CRM=hubspot                              # add MAPPING=crm-mapping.toml (section 3b)
-make crm-sync CRM=hubspot SYNC_ARGS="--mode full"      # force a full run
+make crm-sync CRM=hubspot
 ```
+
+Add `MAPPING=crm-mapping.toml` to read your own fields (section 3b), or `SYNC_ARGS="--mode full"` to force a full run.
 
 Run it every hour from the machine or private CI that holds the token, after `make setup-crm` there.
 
 **Linux, cron** (`crontab -e`), where `/etc/gtm-stack.env` holds the `export HUBSPOT_TOKEN=...` line and only its
 owner can read it (`chmod 600`):
 
-```
+```cron
 0 * * * *  cd /opt/gtm-stack && . /etc/gtm-stack.env && make crm-sync CRM=hubspot >> out/crm-sync.log 2>&1
 ```
 
@@ -162,8 +196,18 @@ token, and sends nothing anywhere:
 
 ```
 make csv-import FILES="companies.csv contacts.csv deals.csv"
-make csv-import FILES=~/Downloads/leads.csv IMPORT_ARGS="--out out/acme"     # one mixed list, one business's folder
-make csv-import FILES=drop/                                                  # every .csv in a folder
+```
+
+Or one mixed list, into one business's folder:
+
+```
+make csv-import FILES=~/Downloads/leads.csv IMPORT_ARGS="--out out/acme"
+```
+
+Or every `.csv` in a folder:
+
+```
+make csv-import FILES=drop/
 ```
 
 It writes the same files as `crm-import`, to `out/crm/csv/`. Each run replaces the last, so name every file you want
@@ -311,11 +355,16 @@ A value that isn't a `YYYY-MM-DD` date (or date and time), or is in the future, 
    ([integrations.md](integrations.md)).
 2. Sync with the mapping: `make crm-sync CRM=hubspot MAPPING=crm-mapping.toml`. Check the line
    `signals: N loaded`; a mapped property that gave nothing is named under `mapping:`.
-3. Plan the leads:
+3. Plan the leads. This uses cached enrichment answers only, at no cost:
 
 ```sh
-make outbound-run CRM=hubspot ARGS="--tenant acme"                   # cached enrichment answers only: no cost
-make outbound-run CRM=hubspot ARGS="--tenant acme --paid-lookups"    # also look up companies not yet cached (paid)
+make outbound-run CRM=hubspot ARGS="--tenant acme"
+```
+
+This also looks up companies not yet cached, which your enrichment provider charges for:
+
+```sh
+make outbound-run CRM=hubspot ARGS="--tenant acme --paid-lookups"
 ```
 
 The first run without `--paid-lookups` usually finds no leads, because nothing is cached yet. Paid lookups go only
@@ -329,10 +378,10 @@ when a chosen contact has no verified date in 180 days, because one stale addres
 every list. `ARGS="--tenant acme --paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
 
 4. Send the first emails, once your email account is connected ([email.md](email.md)). At a terminal, it shows each
-   email in full and sends exactly those after you type `yes <number>`:
+   email in full and sends exactly those after you type `yes <number>`. Start with one account:
 
 ```sh
-make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"   # one account first
+make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"
 ```
 
 ## 3c. Route your website sign-ups (inbound)
@@ -494,21 +543,41 @@ is older than the schedule (a run that never started).
 
 For a business with its own folder (section 2), put `--out out/<business>` first in every `make data` command below.
 
+Back up every warehouse in `out/` into `out/backups/`, each with its SHA-256:
+
 ```
-make data ARGS=backup                               # every warehouse in out/, into out/backups/, with SHA-256
-make data ARGS="restore out/backups/out/warehouse-<time>.db"
+make data ARGS=backup
 ```
+
+Each warehouse has its own folder there: `hubspot`, `salesforce` or `csv` for an imported CRM, and `out` for
+`out/warehouse.db`. To restore, stop any scheduled run, then list the backups (the newest is last in each folder):
+
+```
+ls out/backups/*/*.db
+```
+
+Restore one by its path, with your file's name in place of this one:
+
+```
+make data ARGS="restore out/backups/hubspot/warehouse-20261222T053000000000Z.db"
+```
+
+It goes back to the warehouse it came from, so this one replaces `out/crm/hubspot/warehouse.db`. The question it asks
+names that file: check it before you type `restore`. For a backup kept anywhere else, or to restore to a spare file,
+name the file to write, such as `--db spare/warehouse.db` after the backup's path. Without it, the restore is refused.
 
 Backups use SQLite's online backup, so they are safe while a run is going. The newest 14 are kept
 (`--keep N`). Run a backup daily from the scheduler, after the import, and copy `out/backups/` to the business's own
-encrypted storage. A restore checks the file's SHA-256 and SQLite's integrity check, asks you to type `restore`, and
-keeps the replaced database as `warehouse.db.before-restore`.
+encrypted storage, `.sha256` files included. A restore checks the file's SHA-256 and SQLite's integrity check, asks you
+to type `restore`, and keeps the replaced database as `warehouse.db.before-restore`, even one too damaged to open.
 
 ## 9. Erase one person
 
 ```
-make data ARGS="erase --tenant <business>"      # its own folder: ARGS="--out out/<business> erase --tenant <business>"
+make data ARGS="erase --tenant <business>"
 ```
+
+For a business with its own folder: `make data ARGS="--out out/<business> erase --tenant <business>"`.
 
 Type the address at the prompt (it is hashed at once and never stored, printed or kept in shell history). It
 removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
@@ -518,8 +587,10 @@ in the CRM itself: GTM Stack only reads it.
 ## 10. Offboard a business
 
 ```
-make data ARGS="offboard --tenant <business>"   # its own folder: ARGS="--out out/<business> offboard --tenant <business>"
+make data ARGS="offboard --tenant <business>"
 ```
+
+For a business with its own folder: `make data ARGS="--out out/<business> offboard --tenant <business>"`.
 
 It deletes every imported CRM in the folder it works on (`out/` unless you give `--out`), whatever name you type, and
 lists them first. Check the list is this business's before you confirm.

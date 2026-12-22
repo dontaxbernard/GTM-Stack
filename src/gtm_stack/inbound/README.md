@@ -87,10 +87,13 @@ objection:    likely "price": Pine Supply 0435 lost a $119,000 deal ... too expe
 ## Run it
 
 ```
-make inbound   # this step alone (rebuilds the warehouse first)
-make demo      # every step, including this one
-make test      # ruff, mypy strict, Bandit, pip-audit, pytest with 100% line + branch coverage
+make inbound
+make demo
+make test
 ```
+
+`make inbound` runs this step alone (it rebuilds the warehouse first), and `make demo` runs every step. `make test`
+runs ruff, mypy strict, Bandit, pip-audit and pytest with 100% line + branch coverage.
 
 Outputs: `out/inbound_plan.json` (counts, latency, fallbacks, monitor report, leads, `applied: false`) and
 `out/inbound_packets.json`. Real mode does not exist yet: enrichment, calendar and CRM are mocks.

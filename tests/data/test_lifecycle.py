@@ -193,3 +193,35 @@ def test_the_copy_kept_before_a_restore_holds_writes_still_in_the_wal_file(tmp_p
     finally:
         live.close()
     assert _count(warehouse.connect(kept), "SELECT COUNT(*) FROM contacts") == 0
+
+
+def test_restore_over_a_database_too_damaged_to_open_keeps_it_as_it_was(tmp_path: Path) -> None:
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    copy = Path(lifecycle.backup(db, tmp_path / "bk")["backup"])
+    kept = tmp_path / "warehouse.db.before-restore"
+    for _ in range(2):  # a second restore replaces the first one's kept copy
+        db.write_bytes(b"not a database" * 99)
+        (tmp_path / "warehouse.db-wal").write_bytes(b"old writes")
+        assert lifecycle.restore(copy, db)["previous_kept_at"] == str(kept)
+        assert kept.read_bytes() == b"not a database" * 99
+        assert not (tmp_path / "warehouse.db-wal").exists()
+        conn = warehouse.connect(db)
+        assert _count(conn, "SELECT COUNT(*) FROM contacts") == 2
+        conn.close()
+
+
+def test_restore_refuses_a_database_in_use_and_changes_nothing(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    copy = Path(lifecycle.backup(db, tmp_path / "bk")["backup"])
+    before = db.read_bytes()
+
+    def locked(src: Path, dst: Path) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(lifecycle, "_copy", locked)
+    with pytest.raises(lifecycle.LifecycleError, match=r"database is locked.*stop any run"):
+        lifecycle.restore(copy, db)
+    assert db.read_bytes() == before

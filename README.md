@@ -154,10 +154,16 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | HubSpot | `HUBSPOT_TOKEN` | A service key with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
 | Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (an External Client App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
+On a Mac or Linux machine with Python 3.11 or newer
+([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)), set up once, then import
+(`CRM=salesforce` for Salesforce):
+
 ```
-make setup-crm                  # once; if python3 is older than 3.11, add PYTHON=python3.13
-make crm-import CRM=hubspot     # or CRM=salesforce; Mac or Linux, Python 3.11+
+make setup-crm
+make crm-import CRM=hubspot
 ```
+
+If `python3` is older than 3.11, the first command is `make setup-crm PYTHON=python3.13`.
 
 It writes these to `out/crm/<crm>/`:
 
@@ -173,8 +179,10 @@ No CRM connection? Drop in CSV files instead: exports from HubSpot, Salesforce o
 Nothing leaves your machine, and the same scorecard and lists land in `out/crm/csv/` (runbook, section 2c).
 
 ```
-make csv-import FILES="companies.csv contacts.csv deals.csv"     # or one lead list, or a folder of files
+make csv-import FILES="companies.csv contacts.csv deals.csv"
 ```
+
+`FILES` can also be one lead list, or a folder of files.
 
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
 
@@ -198,12 +206,21 @@ The copilot can answer with your own AI model, turned on only after it passes th
 
 ## Install and run
 
+Pick a release from the [Releases page](https://github.com/dontaxbernard/gtm-stack/releases), put its tag in place of
+`TAG` ([docs/delivery.md](docs/delivery.md)), then set up, test and run the demo:
+
 ```
-git checkout <a release tag>   # from the Releases page; see docs/delivery.md
-make setup                     # venv, hash-checked pins, the GTM Engine at its pinned commit
-make test                      # ruff, mypy strict, Bandit, pip-audit, pytest at 100% coverage
-make demo                      # every module end to end on sample data; exits 1 if any answer is wrong
+git checkout TAG
+make setup
+make test
+make demo
 ```
+
+- `make setup` makes the virtual environment with hash-checked pins and the GTM Engine at its pinned commit. If
+  `python3` is older than 3.11, use `make setup PYTHON=python3.13`
+  ([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)).
+- `make test` runs ruff, mypy strict, Bandit, pip-audit and pytest at 100% coverage.
+- `make demo` runs every module end to end on sample data, and exits 1 if any answer is wrong.
 
 `make setup` installs the engine from GitHub at commit `8fc6f40`; `make setup ENGINE_SRC=../gtm-platform` uses a
 local checkout instead. `make audit`, `make outbound`, `make reliability`, `make eval`, `make copilot` and `make inbound` run one module.

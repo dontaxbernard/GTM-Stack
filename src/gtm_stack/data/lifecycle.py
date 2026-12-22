@@ -207,6 +207,21 @@ def _copy(src_path: Path, dst_path: Path) -> None:
         src.close()
 
 
+def _keep_aside(db: Path) -> Path:
+    """Keep the current database as `<name>.before-restore`. One too damaged for SQLite to read is moved there as it
+    is, so a restore works when it is needed most."""
+    kept = db.with_name(db.name + ".before-restore")
+    try:
+        _copy(db, kept)
+    except sqlite3.OperationalError as err:  # locked, or not readable just now: not proof of damage
+        raise LifecycleError(f"{db} can't be read ({err}); stop any run that uses it, then restore again") from None
+    except sqlite3.DatabaseError:
+        db.replace(kept)
+        for side in ("-wal", "-shm"):  # the damaged file's own; they must not be replayed into the restored one
+            db.with_name(db.name + side).unlink(missing_ok=True)
+    return kept
+
+
 def restore(backup_file: Path, db: Path) -> dict[str, Any]:
     """Put a backup back after checking its SHA-256 and SQLite's integrity check. The current database is kept
     beside it as `<name>.before-restore` until a person deletes it."""
@@ -225,10 +240,7 @@ def restore(backup_file: Path, db: Path) -> dict[str, Any]:
         check.close()
     if ok != "ok":
         raise LifecycleError("the backup fails SQLite's integrity check")
-    kept = None
-    if db.exists():
-        kept = db.with_name(db.name + ".before-restore")
-        _copy(db, kept)
+    kept = _keep_aside(db) if db.exists() else None
     db.parent.mkdir(parents=True, exist_ok=True)
     _copy(backup_file, db)
     return seal({"action": "restore", "at": _now(), "from": str(backup_file), "sha256": want,

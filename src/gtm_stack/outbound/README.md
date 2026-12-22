@@ -43,10 +43,13 @@ with every threshold, are in the spec: [docs/designs/02-signal-outbound.md](../.
 ## Run it
 
 ```
-make outbound          # this step alone (builds the warehouse first if needed)
-make demo              # every step, including this one
-make test              # ruff, mypy strict, pytest with 100% line + branch coverage
+make outbound
+make demo
+make test
 ```
+
+`make outbound` runs this step alone (it builds the warehouse first if needed), and `make demo` runs every step.
+`make test` runs ruff, mypy strict, pytest with 100% line + branch coverage.
 
 That is the sample run: the enrichment vendor and CRM are mocks, and no keys are read. On real data,
 `make outbound-run` plans leads from the synced CRM, and `make outbound-send` sends their first emails after a typed

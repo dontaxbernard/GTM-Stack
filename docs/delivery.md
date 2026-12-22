@@ -57,10 +57,15 @@ upgrade:
 
 ```
 git fetch --tags
-git checkout v0.1.0+20261201.abc1234     # a tag from the Releases page
-make setup                               # hash-checked dependencies, the engine at its pinned commit
-make test                                # optional: the same gates, on this machine
+git checkout TAG
+make setup
+make test
 ```
+
+Put a tag from the [Releases page](https://github.com/dontaxbernard/gtm-stack/releases), such as
+`v0.1.0+20261201.abc1234`, in place of `TAG`. `make setup` installs hash-checked dependencies and the engine at its
+pinned commit. `make test` is optional: the same gates, on this machine. A Mac with only Apple's Python needs a newer
+one first ([how](runbook.md#get-python-git-and-make-on-a-mac)).
 
 Or download the archive from the release and check it first: `sha256sum -c SHA256SUMS`. To roll back, check out
 the previous tag and run `make setup` again. Migrations only add, so an older version still reads the warehouse,

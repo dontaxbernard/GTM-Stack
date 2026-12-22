@@ -153,3 +153,61 @@ def test_a_packet_file_that_cant_be_read_refuses_the_erase_before_anything_chang
     conn = warehouse.connect(out / "warehouse.db")
     assert conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] == 1  # nothing erased yet
     conn.close()
+
+
+def _contacts(db: Path) -> int:
+    conn = warehouse.connect(db)
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(("folder", "source"), [("hubspot", "crm/hubspot/warehouse.db"), ("out", "warehouse.db")])
+@pytest.mark.parametrize("damage", ["emptied", "unreadable", "lost"])
+def test_restore_puts_a_backup_back_where_it_came_from(tmp_path: Path, folder: str, source: str, damage: str) -> None:
+    out = _out(tmp_path)
+    _run(out, "backup")
+    db = out / source
+    other = next(d for d in (out / "warehouse.db", out / "crm" / "hubspot" / "warehouse.db") if d != db)
+    if damage == "emptied":
+        conn = warehouse.connect(db)
+        with conn:
+            conn.execute("DELETE FROM contacts")
+        conn.close()
+    elif damage == "unreadable":
+        db.write_bytes(b"not a database" * 99)
+    else:
+        shutil.rmtree(db.parent) if folder == "hubspot" else db.unlink()
+    before = other.read_bytes()
+    copy = next((out / "backups" / folder).glob("*.db"))
+    asked: list[str] = []
+    code = data_ops.run(["--out", str(out), "restore", str(copy)], say=asked.append,
+                        ask=lambda q: asked.append(q) or "restore")  # type: ignore[func-returns-value]
+    assert code == 0 and f"replace {db} with" in asked[0] and f"restored {db};" in asked[1]
+    assert _contacts(db) == 1 and other.read_bytes() == before
+
+
+def test_restore_refuses_to_guess_where_a_backup_came_from(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    _run(out, "backup")
+    copy = next((out / "backups" / "hubspot").glob("*.db"))
+    acme = out / "acme"  # another business's folder: its backup must not land in this one's CRM
+    shutil.copytree(out / "backups", acme / "backups")
+    renamed = copy.with_name("mine.db")
+    shutil.copy(copy, renamed)
+    for backup in (acme / "backups" / "hubspot" / copy.name, renamed):
+        code, said = _run(out, "restore", str(backup))
+        assert code == 1 and "can't tell which database" in said[0] and "--db" in said[0]
+    assert _run(out, "restore", str(out / "no.db")) == (1, [f"data: REFUSED: no backup at {out / 'no.db'}"])
+    spare = tmp_path / "spare" / "warehouse.db"
+    code, _ = _run(out, "restore", str(acme / "backups" / "hubspot" / copy.name), "--db", str(spare),
+                   answers=("restore",))  # fmt: skip
+    assert code == 0 and _contacts(spare) == 1
+
+
+def test_restore_refuses_when_two_warehouses_share_a_backup_folder(tmp_path: Path) -> None:
+    out = _out(tmp_path).rename(tmp_path / "hubspot")  # --out named like a CRM: both back up to backups/hubspot
+    _run(out, "backup")
+    code, said = _run(out, "restore", str(next((out / "backups" / "hubspot").glob("*.db"))))
+    assert code == 1 and "can't tell which database" in said[0]
