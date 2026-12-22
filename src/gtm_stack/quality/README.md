@@ -60,11 +60,15 @@ The specs: [duplicate detection](../../../docs/designs/01-duplicate-detection.md
 ## Run it
 
 ```
-make audit             # the data-quality audit and scorecard (out/scorecard.html, .json, .md)
-make audit AUDIT_ARGS="--seed 20261130"   # the same on other planted data
-make demo              # every step, including dedupe and the guarded merges
-make test              # ruff, mypy strict, pytest with 100% line + branch coverage
+make audit
+make audit AUDIT_ARGS="--seed 20261130"
+make demo
+make test
 ```
+
+`make audit` writes the data-quality audit and scorecard (`out/scorecard.html`, `.json`, `.md`); with `--seed` it does
+the same on other planted data. `make demo` runs every step, including dedupe and the guarded merges.
+`make test` runs ruff, mypy strict, pytest with 100% line + branch coverage.
 
 Real mode does not exist yet: the CRM is a mock, and the audit reads generated data. Pointing it at a real
 warehouse comes with reliability's integrations.

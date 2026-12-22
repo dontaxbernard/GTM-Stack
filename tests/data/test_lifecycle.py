@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -193,3 +194,53 @@ def test_the_copy_kept_before_a_restore_holds_writes_still_in_the_wal_file(tmp_p
     finally:
         live.close()
     assert _count(warehouse.connect(kept), "SELECT COUNT(*) FROM contacts") == 0
+
+
+def _odd_header(db: Path) -> bytes:
+    """A header SQLite reads but will not write to."""
+    raw = bytearray(db.read_bytes())
+    raw[18] = 9
+    return bytes(raw)
+
+
+@pytest.mark.parametrize("damage", [lambda db: b"not a database" * 99, _odd_header])
+def test_restore_over_a_damaged_database_keeps_it_as_it_was(tmp_path: Path, damage: Callable[[Path], bytes]) -> None:
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    copy = Path(lifecycle.backup(db, tmp_path / "bk")["backup"])
+    kept = tmp_path / "warehouse.db.before-restore"
+    broken = damage(db)
+    db.write_bytes(broken)
+    (tmp_path / "warehouse.db-shm").write_bytes(b"old")
+    assert lifecycle.restore(copy, db)["previous_kept_at"] == str(kept) and kept.read_bytes() == broken
+    assert _contacts(db) == 2
+    (tmp_path / "warehouse.db.before-restore-wal").write_bytes(b"old")
+    lifecycle.restore(copy, db)  # now a healthy one, kept in place of the damaged file
+    assert _contacts(db) == _contacts(kept) == 2
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def _contacts(db: Path) -> int:
+    conn = warehouse.connect(db)
+    try:
+        return _count(conn, "SELECT COUNT(*) FROM contacts")
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("mode", ["WAL", "DELETE"])
+def test_restore_refuses_a_database_in_use_and_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               mode: str) -> None:
+    monkeypatch.setattr(lifecycle, "LOCK_WAIT", 0.1)
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    copy = Path(lifecycle.backup(db, tmp_path / "bk")["backup"])
+    other = sqlite3.connect(str(db), isolation_level=None)
+    other.execute(f"PRAGMA journal_mode = {mode}")
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("DELETE FROM contacts WHERE contact_id = 'c-ann'")
+    with pytest.raises(lifecycle.LifecycleError, match="in use; stop any run"):
+        lifecycle.restore(copy, db)
+    other.execute("COMMIT")
+    other.close()
+    assert _contacts(db) == 1 and not (tmp_path / "warehouse.db.before-restore").exists()

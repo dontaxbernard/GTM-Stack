@@ -8,7 +8,7 @@ ends with a check that has to pass before the next one starts.
 | What | Who at the business | Why |
 | --- | --- | --- |
 | A machine or private CI to run it, with full-disk encryption | IT | It holds the CRM copy (see [security](security.md)) |
-| Mac or Linux, with Python 3.11 or newer, git and make on it | IT | GTM Stack is a Python command-line tool |
+| Mac or Linux, with Python 3.11 or newer, git and make on it ([on a Mac](runbook.md#get-python-git-and-make-on-a-mac)) | IT | GTM Stack is a Python command-line tool |
 | A read-only CRM token (HubSpot service key or Salesforce integration user) | CRM admin | [Runbook, step 1](runbook.md#1-make-a-read-only-token) |
 | A scheduler with a secret store (cron or launchd with Keychain, or a private CI) | IT | Keys never sit in files |
 | A named GTM owner, and a security contact | GTM lead | Approvals and incidents |
@@ -49,7 +49,7 @@ Run as the user who owns the keys. Each job writes `out/health/`, so the schedul
 
 **cron (Linux).** Run `crontab -e` and add these lines. Keys come from a root-only file the job reads first:
 
-```
+```cron
 # 05:30 daily: import the CRM, then back up
 30 5 * * * cd /opt/gtm-stack && . /etc/gtm-stack/env && make crm-import CRM=hubspot && make data ARGS=backup
 # 05:15 daily, if sending: read SendGrid or Mailgun opt-out and bounce lists first

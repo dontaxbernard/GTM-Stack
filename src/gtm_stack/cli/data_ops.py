@@ -1,13 +1,15 @@
 """`make data ARGS="..."`: back up, restore, erase one person, and offboard a business with a deletion receipt.
 
     backup [--db PATH] [--to DIR] [--keep N]      a consistent copy of each warehouse with its SHA-256
-    restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back
+    restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
+                                                  came from, which the backup records
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
                                                   rep packets); their hash stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
                                                   folders and their inbound and outbound runs, and write a receipt
 
-Without `--db`, each command works on `out/warehouse.db` and every imported CRM warehouse (`out/crm/*/warehouse.db`).
+Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
+(`out/crm/*/warehouse.db`).
 The person to erase is typed at a prompt (or piped in), never on the command line, which would keep it in shell
 history; it is hashed at once and never stored or printed. `restore` and `offboard` ask for a typed confirmation.
 Receipts go to `out/receipts/` and hold table names, counts and hashes only. Exits 1 when a step is refused.
@@ -38,6 +40,17 @@ def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Pat
     if with_bak:
         found += sorted((out / "crm").glob("*/warehouse.db.bak"))
     return [p for p in found if p.is_file()]
+
+
+def _restore_target(out: Path, backup: Path) -> Path:
+    """The warehouse a backup was made from. Never a guess: one with no record of it (an older backup), or made from a
+    warehouse outside `out` (a moved folder, another business), needs `--db`."""
+    source = lifecycle.backup_source(backup)
+    if source is None or not source.is_relative_to(out.resolve()):
+        came = f"came from {source}, which is not in {out}" if source else "doesn't say which database it came from"
+        example = out / "crm" / "hubspot" / "warehouse.db"
+        raise lifecycle.LifecycleError(f"{backup} {came}; add --db with the file to replace, such as --db {example}")
+    return source
 
 
 def _save(out: Path, receipt: dict[str, Any]) -> Path:
@@ -78,7 +91,7 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
                 say(f"data: backed up {db} to {rec['backup']} (sha256 {rec['sha256'][:12]}, {rec['pruned']} pruned)")
             return 0
         if args.cmd == "restore":
-            db = args.db or out / "warehouse.db"
+            db = args.db or _restore_target(out, args.backup)
             if ask(f"Type restore to replace {db} with {args.backup.name}: ").strip() != "restore":
                 say("data: restore cancelled; nothing changed")
                 return 1

@@ -153,3 +153,68 @@ def test_a_packet_file_that_cant_be_read_refuses_the_erase_before_anything_chang
     conn = warehouse.connect(out / "warehouse.db")
     assert conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0] == 1  # nothing erased yet
     conn.close()
+
+
+def _contacts(db: Path) -> int:
+    conn = warehouse.connect(db)
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(("folder", "source"), [("hubspot", "crm/hubspot/warehouse.db"), ("out", "warehouse.db")])
+@pytest.mark.parametrize("damage", ["emptied", "unreadable", "lost"])
+def test_restore_puts_a_backup_back_where_it_came_from(tmp_path: Path, folder: str, source: str, damage: str) -> None:
+    out = _out(tmp_path)
+    _run(out, "backup")
+    db = out / source
+    other = next(d for d in (out / "warehouse.db", out / "crm" / "hubspot" / "warehouse.db") if d != db)
+    if damage == "emptied":
+        conn = warehouse.connect(db)
+        with conn:
+            conn.execute("DELETE FROM contacts")
+        conn.close()
+    elif damage == "unreadable":
+        db.write_bytes(b"not a database" * 99)
+    else:
+        shutil.rmtree(db.parent) if folder == "hubspot" else db.unlink()
+    before = other.read_bytes()
+    copy = next((out / "backups" / folder).glob("*.db"))
+    asked: list[str] = []
+    code = data_ops.run(["--out", str(out), "restore", str(copy)], say=asked.append,
+                        ask=lambda q: asked.append(q) or "restore")  # type: ignore[func-returns-value]
+    assert code == 0 and f"replace {db} with" in asked[0] and f"restored {db};" in asked[1]
+    assert _contacts(db) == 1 and other.read_bytes() == before
+
+
+def test_restore_refuses_to_guess_where_a_backup_came_from(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    _run(out, "backup")
+    copy = next((out / "backups" / "hubspot").glob("*.db"))
+    moved = tmp_path / "moved"
+    shutil.copytree(out, moved)
+    code, said = _run(moved, "restore", str(moved / copy.relative_to(out)))
+    assert code == 1 and f"came from {out / 'crm' / 'hubspot' / 'warehouse.db'}" in said[0] and "--db" in said[0]
+    sidecar = copy.with_suffix(".db.sha256")
+    sidecar.write_text(sidecar.read_text().split("\n", 1)[1])  # a backup made before the source was recorded
+    code, said = _run(out, "restore", str(copy))
+    assert code == 1 and "doesn't say which database it came from" in said[0] and "--db" in said[0]
+    missing = _run(out, "restore", str(out / "no.db"))
+    assert missing == (1, ["data: REFUSED: the backup or its .sha256 file is missing"])
+    spare = tmp_path / "spare" / "warehouse.db"
+    code, _ = _run(out, "restore", str(copy), "--db", str(spare), answers=("restore",))
+    assert code == 0 and _contacts(spare) == 1
+
+
+def test_another_business_with_the_same_crm_gets_its_own_backup_back(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    main, acme = out / "crm" / "hubspot" / "warehouse.db", out / "acme" / "crm" / "hubspot" / "warehouse.db"
+    acme.parent.mkdir(parents=True)
+    shutil.copy(main, acme)
+    _run(out, "backup", "--db", str(acme), "--to", str(tmp_path / "bk"))  # both are named hubspot/warehouse.db
+    acme.unlink()
+    before = main.read_bytes()
+    code, said = _run(out, "restore", str(next((tmp_path / "bk").rglob("*.db"))), answers=("restore",))
+    assert code == 0 and f"restored {acme};" in said[0]
+    assert _contacts(acme) == 1 and main.read_bytes() == before
