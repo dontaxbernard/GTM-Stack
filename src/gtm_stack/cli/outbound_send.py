@@ -1,4 +1,4 @@
-"""`make outbound-send TENANT=<t> CRM=hubspot|salesforce`: send each planned lead's first email, or with
+"""`make outbound-send TENANT=<t> CRM=hubspot|salesforce|csv`: send each planned lead's first email, or with
 `--follow-ups` its next one, after a yes.
 
 Reads the latest plan `make outbound-run` made (`out/outbound/<crm>/plan.json`, at most 24 hours old) and checks
@@ -21,6 +21,10 @@ and the guard's decisions.
 `--follow-ups` takes the leads whose first email was sent, in place of the plan, and sends the ones whose next email
 is due (day 3, then day 7), through the same checks and the same yes. A reply ends a sequence, so it needs
 `make integrations ARGS="... replies-checked"` within 24 hours. A draft is never followed up: nobody knows it was sent.
+
+With `CRM=csv` the address and the opt-out come from the CSV files of the last import, read again here: they must not
+have changed since (`gtm_stack.crm.csv_send`). Files with no opt-out column are refused, unless a person adds
+`--no-opt-out-column` because nobody in them ever asked not to be emailed.
 
 Exits 1 when refused, not approved, or a send did not succeed.
 """
@@ -45,8 +49,8 @@ from gtm_stack import email_sending as mail
 from gtm_stack.cli import crm_import, outbound_run, run_health
 from gtm_stack.cli.outbound_run import Refused
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
+from gtm_stack.crm import csv_send, sync
 from gtm_stack.crm import mapping as fieldmap
-from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
 from gtm_stack.outbound import sequences
 
@@ -73,7 +77,8 @@ class Email:
 def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[outbound.Lead], str]:
     """The latest plan's leads, best score first, and when it was made. A plan is one business's: opt-outs, limits and
     what was already sent are kept per business, so another's plan would get around them."""
-    again = f"make a new one with `make outbound-run CRM={name} ARGS='--tenant {tenant}'`"
+    copy = " --copy <your emails file>" if name == "csv" else ""
+    again = f"make a new one with `make outbound-run CRM={name} ARGS='--tenant {tenant}{copy}'`"
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
         made_for, age = (plan["crm"], plan["tenant"]), now - sync.when(plan["made_at"])
@@ -124,9 +129,12 @@ def _answered(mailer: mail.Mailer, address: str, d: sequences.Due) -> bool:
 
 def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapping[str, str],
            found: Mapping[str, crm.Recipient], follow: Mapping[str, sequences.Due], now: datetime,
-           skip: Callable[[outbound.Lead, str], None]) -> list[Email]:  # fmt: skip
+           skip: Callable[[outbound.Lead, str], None], *,
+           rest: timedelta | None = outbound.TOUCH_COOLDOWN) -> list[Email]:  # fmt: skip
     """The emails to put in front of a person: each lead's first step, or the one due in `follow` (by contact
-    id), to the address the CRM holds now."""
+    id), to the address the CRM holds now. `rest`: how long an address gets no new first email; None is for good."""
+    since = now - rest if rest else datetime(2000, 1, 1, tzinfo=UTC)
+    before = "in the last 30 days" if rest else "before"
     out: list[Email] = []
     for contact_id, lead in leads.items():
         who = found.get(contact_id)
@@ -150,9 +158,9 @@ def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapp
         elif (why := mailer.check(m, [e.message for e in out])) is not None:
             skip(lead, why)
         elif ((next_up is None and mail.emailed_since(mailer.conn, mailer.connection.tenant, m.to,
-                                                      now - outbound.TOUCH_COOLDOWN))
+                                                      since))
               or mail.email_hash(m.to) in {mail.email_hash(e.message.to) for e in out}):  # fmt: skip
-            skip(lead, "this address was emailed in the last 30 days, or is already in this batch")
+            skip(lead, f"this address was emailed {before}, or is already in this batch")
         else:
             out.append(Email(lead.account_id, contact_id, m, lead, next_up))
     return out
@@ -164,26 +172,38 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
          clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tenant", required=True)
-    ap.add_argument("--crm", required=True, choices=("hubspot", "salesforce"))
+    ap.add_argument("--crm", required=True, choices=("hubspot", "salesforce", "csv"))
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     ap.add_argument("--db", type=Path, help="the integrations database (default: <out>/warehouse.db)")
     ap.add_argument("--mapping", type=Path, help="the field mapping `crm-sync` uses, when it changes the email field")
     ap.add_argument("--only", action="append", default=[], metavar="ACCOUNT_ID", help="only this account's lead")
     ap.add_argument("--skip", action="append", default=[], metavar="ACCOUNT_ID", help="leave this account's lead out")
     ap.add_argument("--follow-ups", action="store_true", help="send the follow-ups due now, not first emails")
+    ap.add_argument("--no-opt-out-column", action="store_true",
+                    help="with --crm csv: nobody in the files that lack an opt-out column ever asked not to be emailed")
     args = ap.parse_args(argv)
+    if args.crm == "csv" and args.mapping:
+        ap.error("--mapping: a CSV import's own mapping file is used")
+    if args.crm != "csv" and args.no_opt_out_column:
+        ap.error("--no-opt-out-column goes with --crm csv")
     env, transport, now = os.environ if env is None else env, transport or UrllibTransport(), clock()
+    show = say
     audit, monitor, ok = guard.ListAudit(), Monitor(), False
     folder = args.out / "outbound" / args.crm
     conn = warehouse.connect(args.db or args.out / "warehouse.db")
 
     def skip(lead: outbound.Lead, why: str) -> None:
-        say(f"  left out: account {lead.account_id}: {why}")
+        who = f"account {lead.account_id}"
+        if args.crm == "csv":  # a list can hold several people at one company
+            who, why = f"{who}, contact {lead.contact_id}", why.replace("in the CRM", "in the files")
+        say(f"  left out: {who}: {why}")
 
     try:
         warehouse.migrate(conn)
         tables = outbound_run.live_tables(args.out / "crm" / args.crm / "warehouse.db", args.crm, (), now=now,
                                           max_age=MAX_AGE)  # fmt: skip
+        if args.crm == "csv":
+            say = csv_send.naming(say, tables)
         mailer = mail.Mailer(conn, args.tenant, lambda c, **kw: ig.client(
             c, transport=transport, audit=audit, monitor=monitor, env=env, **kw), env=env)  # fmt: skip
         with sync.lock(args.out / "outbound" / "send.lock"):  # the limits are read, then spent: one run at a time
@@ -201,14 +221,22 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             without = [a for a in args.skip if not args.follow_ups or a in {x.account_id for x in leads}]
             leads = keep(leads, args.only, without)
             good = still_good(leads, tables, skip)
-            prefix = f"{args.crm}:"
-            found = crm_import.recipients(args.crm, env, [i.removeprefix(prefix) for i in good], transport, audit,
-                                          monitor, mapping=fieldmap.load(args.mapping, args.crm)) if good else {}
             hashes = {c["contact_id"]: c["email_hash"] for c in tables["contacts"]}
-            batch = choose(mailer, good, hashes, {prefix + i: r for i, r in found.items()}, follow, now, skip)
+            prefix = f"{args.crm}:"
+            if args.crm == "csv":
+                found = csv_send.recipients(
+                    args.out / "crm" / "csv", [c for c in tables["contacts"] if c["contact_id"] in good],
+                    tables["accounts"], no_column=args.no_opt_out_column)  # fmt: skip
+            else:
+                read = crm_import.recipients(args.crm, env, [i.removeprefix(prefix) for i in good], transport, audit,
+                                             monitor, mapping=fieldmap.load(args.mapping, args.crm)) if good else {}
+                found = {prefix + i: r for i, r in read.items()}
+            batch = choose(mailer, good, hashes, found, follow, now, skip,
+                           rest=None if args.crm == "csv" else outbound.TOUCH_COOLDOWN)  # fmt: skip
             due = "due" if args.follow_ups else "planned"
             say(f"outbound-send: {args.crm}: {len(leads)} {due}, {len(batch)} ready")
-            ok = _send(mailer, batch, args.crm, folder / "sends", made_at, audit, now, say, ask, interactive, clock)
+            ok = _send(mailer, batch, args.crm, folder / "sends", made_at, audit, now, say, show, ask,
+                       interactive, clock)  # fmt: skip
     except (Refused, ig.IntegrationError, crm.ImportFailed, fieldmap.MappingError, sync.Busy) as err:
         say(f"outbound-send: refused: {err}")
     finally:
@@ -219,8 +247,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
 
 def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, plan_made_at: str | None,
-          audit: guard.ListAudit, now: datetime, say: Callable[[str], None], ask: Callable[[str], str],
-          interactive: Callable[[], bool], clock: Callable[[], datetime]) -> bool:  # fmt: skip
+          audit: guard.ListAudit, now: datetime, say: Callable[[str], None], show: Callable[[str], None],
+          ask: Callable[[str], str], interactive: Callable[[], bool],
+          clock: Callable[[], datetime]) -> bool:  # fmt: skip
     """Show the batch, ask, and send exactly it. True when there was nothing to ask, or every email went out."""
     c, how, n = mailer.connection, mailer.mode, len(batch)
     if not batch:
@@ -232,8 +261,8 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, 
     for k, e in enumerate(batch, 1):
         shown = json.loads(mail.preview_text(e.message, c.settings))
         what = f"follow-up, day {e.lead.steps[e.step]['day']}" if e.step else "first email"
-        say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}\nFrom: {shown['from']}\n"
-            f"To: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n")  # fmt: skip
+        say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}")
+        show(f"From: {shown['from']}\nTo: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n")
     if how == "preview":
         say(f"outbound-send: nothing sent: {mailer.held() or f'{c.provider.name} is in preview mode'}")
         return True

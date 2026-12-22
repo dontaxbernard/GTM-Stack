@@ -22,6 +22,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
-from gtm_stack.crm import csv_files, hubspot, salesforce, sync
+from gtm_stack.crm import csv_files, csv_send, hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.quality import checks as dq
@@ -175,12 +176,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             else:
                 imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit,
                            monitor, mapping=fields)  # fmt: skip
+            (out / csv_send.RECORD).unlink(missing_ok=True)
             warehouse.remove(db)
             conn = warehouse.connect(db)
             warehouse.migrate(conn)
             crm.load(conn, imp)
             tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
             conn.close()
+            if args.crm == "csv":
+                csv_send.remember(out, csv_files.find(args.files), args.mapping, fields, sync.iso(datetime.now(UTC)))
     except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,

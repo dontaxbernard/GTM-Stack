@@ -185,6 +185,53 @@ goes out only when the email before it was sent by GTM Stack (a draft isn't foll
 replied, bounced, opted out or changed address, you changed email provider, or the account has an open or won deal. A late follow-up pushes the next one
 back, and a sequence ends 30 days after its first email.
 
+### Leads from a CSV file
+
+No CRM needed: email the people in your own lead list, in your own words. Opt-outs, limits, the full preview and the
+typed yes are the same.
+
+1. Write your three emails in a file, say `emails.toml`. `{account}` becomes the company's name and `{role}` the
+   person's job title. Subjects go up to 70 characters and bodies up to 700. The first email must name the company, and
+   links and email addresses aren't allowed.
+
+   ```toml
+   [[email]]
+   day = 0
+   subject = "A question for {account}"
+   body = """
+   Hi, do you still handle the vans at {account} yourselves?
+
+   As {role}, you would know."""
+
+   [[email]]
+   day = 3
+   subject = "Following up"
+   body = "Any thoughts on my last note?"
+
+   [[email]]
+   day = 7
+   subject = "Last note"
+   body = "I will leave it here. Reply any time if it comes up."
+   ```
+
+2. Give the file a column that says who opted out, such as `Unsubscribed`, with yes or no. Then import, plan and send:
+
+   ```
+   make csv-import FILES=leads.csv
+   make outbound-run CRM=csv ARGS="--tenant acme --copy emails.toml"
+   make outbound-send TENANT=acme CRM=csv
+   ```
+
+- **Opt-outs.** Any answer but a plain no (or an empty cell) counts as opted out, on any row and in any file with that
+  address, and a company marked so in a companies file covers its people. If a file has no such column, sending is
+  refused. Add `ARGS=--no-opt-out-column` only if nobody in it ever asked you to stop.
+- **Old addresses.** A list with no verified dates is refused, because old addresses bounce. Verify it first and map the
+  date (`verified_at`), or add `--allow-stale` to the plan step.
+- **Customers.** Import your deals file with the list, so people at companies you already sell to are left out.
+- **The files must stay as imported**, for up to 24 hours. Changed one? Import and plan again. For follow-ups
+  (`ARGS=--follow-ups`), import the same people again that day.
+- Everyone in the files is planned, but one company gets 3 emails a day at most, so a bigger one takes several days.
+
 ## What every message is checked for
 
 Before any message, in any mode:

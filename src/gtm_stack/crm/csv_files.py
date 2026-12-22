@@ -75,6 +75,8 @@ class File:
     skipped: list[int]  # rows that are no record: a footer, or more cells than the header
     guessed_text: bool  # not UTF-8, so read as Windows text
     order: str | None = None  # how its dates like 03/04/2026 read
+    header: tuple[str, ...] = ()
+    left: tuple[list[str], ...] = ()  # the skipped rows' cells
 
     @property
     def kind(self) -> str:
@@ -312,7 +314,7 @@ def read(path: Path, mapping: fieldmap.Mapping_) -> File:
     own = [i for w in OWN_ID[has[-1]] for i, k in enumerate(keys) if k == w] + cols.get("record_id", [])
     if has == ("companies",):  # in a companies file, the company's id is the record's own
         own += cols.get("company_id", [])
-    rows, skipped = [], []
+    rows, skipped, left = [], [], []
     for number, cells in everything[at + 1 :]:
         filled = [c for c in cells if c.strip()]
         if not filled:
@@ -320,11 +322,13 @@ def read(path: Path, mapping: fieldmap.Mapping_) -> File:
         lone = len(filled) == 1 and len(header) > 1 and (len(cells) == 1 or FOOTER.fullmatch(filled[0].strip()))
         if lone or any(c.strip() for c in cells[len(header) :]):
             skipped.append(number)
+            left.append(cells)
         else:
             rows.append((number, cells))
     used = {i for ix in cols.values() for i in ix} | set(own)
     unused = [h.strip() for i, h in enumerate(header) if h.strip() and i not in used]
-    return File(path.name, stem(path), has, cols, own, unused, rows, skipped, guessed)
+    return File(path.name, stem(path), has, cols, own, unused, rows, skipped, guessed, header=tuple(header),
+                left=tuple(left))
 
 
 def _top_rows(text: str, delimiter: str) -> list[list[str]]:
@@ -529,15 +533,16 @@ class Ids:
 
 
 def _contacts(imp: crm.Import, rows: Iterable[Row]) -> None:
-    seen: set[str | None] = set()
+    seen: set[tuple[str | None, str]] = set()  # an address, and each company it is at: one of them may be a customer
     ids = Ids()
     for row in rows:
         rid, email = row.record_id() if row.file.kind == "contacts" else None, first_email(row)
         digest = crm.hashed_email(email)
-        if rid is None and digest is not None and digest in seen:
+        if rid is None and digest is not None and ((digest, row.account) in seen or (
+                not row.account and any(digest == d for d, _ in seen))):  # fmt: skip
             imp.counts["contacts:skipped:same_email"] += 1
             continue
-        seen.add(digest)
+        seen.add((digest, row.account))
         crm.add_contact(imp, ids.key(row, digest) if rid else row.here, account=row.account, email=email,
                         role=row.get("role"), verified=row.date("verified_at"))  # fmt: skip
 

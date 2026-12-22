@@ -23,5 +23,4 @@ a mapped column no file has. The previous import stays in place.
 
 ## Not in this version
 
-`outbound-run` and `inbound-run` on CSV data; adding to an earlier import; duplicate people beyond one address; opt-out
-columns, which matter once CSV contacts can be emailed.
+`inbound-run` on CSV data (outbound is in [13](13-csv-outreach.md)); adding to an earlier import; duplicate people beyond one address.
