@@ -489,7 +489,8 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
                           key=lambda r: r.file.kind != "contacts" or r.record_id() is None))  # fmt: skip
     ids, unsaid = Ids(), 0
     for row in rest:
-        if "deals" in row.file.has:
+        # In a list of people, a row with no stage or amount is a lead with no deal, not an open one.
+        if "deals" in row.file.has and ("contacts" not in row.file.has or row.get("stage") or row.get("amount")):
             unsaid += _deal(imp, row, ids)
     left = [f"  {unsaid} deals are marked closed but not won or lost, so they count as open; name their stages under "
             "[csv.stages] (runbook section 2c)"] if unsaid else []  # fmt: skip

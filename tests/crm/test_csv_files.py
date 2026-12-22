@@ -164,12 +164,12 @@ def test_one_name_at_two_domains_stays_two_companies(tmp_path: Path) -> None:
 
 def test_a_lead_list_with_deals_gives_all_three_records(tmp_path: Path) -> None:
     rows = ("Company,Email,Stage,Amount,Close Date\nBirch,ana@birch.example,Won,$1.5M,\n"
-            "Cobalt,cy@cobalt.example,Signed,USD 200,\n")  # fmt: skip
+            "Cobalt,cy@cobalt.example,Signed,USD 200,\nDrift,di@drift.example,,,\n")  # fmt: skip
     imp, _ = pull(tmp_path, leads=rows, mapping={"stages": {"Signed": "Closed Won"}})
     deals = by_id(imp, "opportunities")
     assert [d["outcome"] for d in deals.values()] == ["won", "won"] and deals["leads-row-3"]["amount"] == 200
     assert deals["leads-row-2"]["created_at"] == ""  # kept: a dropped deal would make a customer look like a prospect
-    assert imp.blanked["opportunities.amount"] == 1 and len(imp.tables["contacts"]) == 2
+    assert imp.blanked["opportunities.amount"] == 1 and len(imp.tables["contacts"]) == 3
 
 
 def test_closed_without_saying_won_or_lost_stays_open_and_is_reported(tmp_path: Path) -> None:
