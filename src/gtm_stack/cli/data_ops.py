@@ -2,7 +2,7 @@
 
     backup [--db PATH] [--to DIR] [--keep N]      a consistent copy of each warehouse with its SHA-256
     restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
-                                                  came from (its folder under backups/ says which warehouse)
+                                                  came from, which the backup records
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
                                                   rep packets); their hash stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -31,8 +30,6 @@ from gtm_stack.data.sample_data import email_hash
 from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
-CRMS = ("csv", "hubspot", "salesforce")  # the folders under out/crm, known even when a lost one must be restored
-BACKUP_NAME = re.compile(r"warehouse-\d{8}T\d{12}Z\.db")
 
 
 def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Path]:
@@ -46,20 +43,14 @@ def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Pat
 
 
 def _restore_target(out: Path, backup: Path) -> Path:
-    """The warehouse a backup was made from, by the folder `backup` put it in. Never a guess: a backup from anywhere
-    else, such as another business's folder, needs `--db`."""
-    if not backup.is_file():
-        raise lifecycle.LifecycleError(f"no backup at {backup}")
-    sources = [out / "warehouse.db"]
-    sources += [out / "crm" / c / "warehouse.db" for c in sorted({*CRMS, *(p.name for p in (out / "crm").glob("*"))})]
-    folder = backup.resolve().parent
-    found = [db for db in sources if (out / "backups" / db.parent.name).resolve() == folder]
-    example = out / "crm" / "hubspot" / "warehouse.db"
-    if len(found) != 1 or not BACKUP_NAME.fullmatch(backup.name):
-        raise lifecycle.LifecycleError(
-            f"can't tell which database {backup} came from; if it belongs to a business with its own folder, put "
-            f"--out <that folder> first, or name the file to replace, such as --db {example}")
-    return found[0]
+    """The warehouse a backup was made from. Never a guess: one with no record of it (an older backup), or made from a
+    warehouse outside `out` (a moved folder, another business), needs `--db`."""
+    source = lifecycle.backup_source(backup)
+    if source is None or not source.is_relative_to(out.resolve()):
+        came = f"came from {source}, which is not in {out}" if source else "doesn't say which database it came from"
+        example = out / "crm" / "hubspot" / "warehouse.db"
+        raise lifecycle.LifecycleError(f"{backup} {came}; add --db with the file to replace, such as --db {example}")
+    return source
 
 
 def _save(out: Path, receipt: dict[str, Any]) -> Path:

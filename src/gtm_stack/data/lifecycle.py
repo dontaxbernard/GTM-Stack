@@ -26,6 +26,7 @@ PERSON_COLUMNS = {
     "email_sequences": "to_sha256",
 }
 HASH_LEN = 64
+LOCK_WAIT = 5.0  # seconds a restore waits for another run to let go of the database
 
 
 class LifecycleError(RuntimeError):
@@ -186,7 +187,9 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
     target = dest / f"{db.stem}-{stamp}.db"
     _copy(db, target)
     digest = sha256_file(target)
-    target.with_suffix(".db.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
+    # The source goes in a comment, which `sha256sum -c` skips: every warehouse has the same name, so nothing else says
+    # for sure which one this is.
+    target.with_suffix(".db.sha256").write_text(f"# from {db.resolve()}\n{digest}  {target.name}\n", encoding="utf-8")
     # Only this database's own backups: "warehouse-*.db" would also match warehouse-eu's, and prune them.
     own = re.compile(re.escape(db.stem) + r"-\d{8}T\d{12}Z\.db")
     old = sorted(p for p in dest.glob(f"{db.stem}-*.db") if own.fullmatch(p.name))[:-keep]
@@ -195,6 +198,19 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
         p.with_suffix(".db.sha256").unlink(missing_ok=True)
     return seal({"action": "backup", "at": _now(), "backup": str(target), "sha256": digest,
                  "pruned": len(old)})  # fmt: skip
+
+
+def backup_source(backup_file: Path) -> Path | None:
+    """The database a backup was made from, or None for a backup older than that record."""
+    first = _sidecar(backup_file).split("\n", 1)[0]
+    return Path(first.removeprefix("# from ")) if first.startswith("# from ") else None
+
+
+def _sidecar(backup_file: Path) -> str:
+    sidecar = backup_file.with_suffix(".db.sha256")
+    if not backup_file.is_file() or not sidecar.is_file():
+        raise LifecycleError("the backup or its .sha256 file is missing")
+    return sidecar.read_text(encoding="utf-8")
 
 
 def _copy(src_path: Path, dst_path: Path) -> None:
@@ -208,27 +224,41 @@ def _copy(src_path: Path, dst_path: Path) -> None:
 
 
 def _keep_aside(db: Path) -> Path:
-    """Keep the current database as `<name>.before-restore`. One too damaged for SQLite to read is moved there as it
-    is, so a restore works when it is needed most."""
+    """Keep the current database as `<name>.before-restore`. One too damaged for SQLite to use is moved there as it
+    is, so a restore works when it is needed most. One in use is refused: SQLite's backup would wait forever."""
     kept = db.with_name(db.name + ".before-restore")
+    fresh = db.with_name(db.name + ".before-restore.tmp")  # never copy onto an earlier kept file: it may be damaged
+    fresh.unlink(missing_ok=True)
+    damaged = False
     try:
-        _copy(db, kept)
-    except sqlite3.OperationalError as err:  # locked, or not readable just now: not proof of damage
-        raise LifecycleError(f"{db} can't be read ({err}); stop any run that uses it, then restore again") from None
-    except sqlite3.DatabaseError:
-        db.replace(kept)
-        for side in ("-wal", "-shm"):  # the damaged file's own; they must not be replayed into the restored one
-            db.with_name(db.name + side).unlink(missing_ok=True)
+        probe = sqlite3.connect(str(db), timeout=LOCK_WAIT, isolation_level=None)
+        try:
+            probe.execute("BEGIN EXCLUSIVE")
+            probe.execute("ROLLBACK")
+        finally:
+            probe.close()
+        _copy(db, fresh)
+    except sqlite3.DatabaseError as err:
+        fresh.unlink(missing_ok=True)
+        if err.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise LifecycleError(f"{db} is in use; stop any run that uses it, then restore again") from None
+        damaged = True
+    for side in ("-wal", "-shm"):  # an earlier kept file's own: they must not be replayed into this one
+        kept.with_name(kept.name + side).unlink(missing_ok=True)
+    if not damaged:
+        fresh.replace(kept)
+        return kept
+    db.replace(kept)
+    for side in ("-wal", "-shm"):  # nor the damaged file's into the restored one
+        if (own := db.with_name(db.name + side)).exists():
+            own.replace(kept.with_name(kept.name + side))
     return kept
 
 
 def restore(backup_file: Path, db: Path) -> dict[str, Any]:
     """Put a backup back after checking its SHA-256 and SQLite's integrity check. The current database is kept
     beside it as `<name>.before-restore` until a person deletes it."""
-    sidecar = backup_file.with_suffix(".db.sha256")
-    if not backup_file.is_file() or not sidecar.is_file():
-        raise LifecycleError("the backup or its .sha256 file is missing")
-    want = sidecar.read_text(encoding="utf-8").split()[0]
+    want = _sidecar(backup_file).splitlines()[-1].split()[0]
     if sha256_file(backup_file) != want:
         raise LifecycleError("the backup does not match its SHA-256: it changed after it was made")
     check = sqlite3.connect(str(backup_file))

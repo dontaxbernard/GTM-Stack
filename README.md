@@ -206,6 +206,13 @@ The copilot can answer with your own AI model, turned on only after it passes th
 
 ## Install and run
 
+Get the code:
+
+```
+git clone https://github.com/dontaxbernard/gtm-stack
+cd gtm-stack
+```
+
 Pick a release from the [Releases page](https://github.com/dontaxbernard/gtm-stack/releases), put its tag in place of
 `TAG` ([docs/delivery.md](docs/delivery.md)), then set up, test and run the demo:
 

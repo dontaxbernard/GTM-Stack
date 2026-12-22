@@ -114,7 +114,7 @@ def test_a_missing_readme_or_makefile_fails(repo: Path) -> None:
 
 
 def test_a_note_in_a_command_block_fails_in_any_customer_doc(repo: Path) -> None:
-    planted = {"docs/email.md": "```\nmake demo   # each person's reply\n```\n",
+    planted = {"docs/email.md": "~~~ Bash\nmake demo ARGS=\"x\"   # each person's reply\n~~~\n",
                "src/gtm_stack/inbound/README.md": "1. Then:\n\n   ```sh\n   # first\n   make demo\n   ```\n"}
     for name, block in planted.items():
         path = repo / name
@@ -127,5 +127,5 @@ def test_a_note_in_a_command_block_fails_in_any_customer_doc(repo: Path) -> None
 
 def test_other_languages_and_a_hash_inside_a_word_are_fine(repo: Path) -> None:
     with (repo / "docs" / "email.md").open("a", encoding="utf-8") as f:
-        f.write("```toml\na = 1  # note\n```\n```cron\n# daily\n```\n```\nopen page.html#top\n```\n")
+        f.write("```toml\na = 1  # note\n```\n```cron\n# daily\n```\n```\nopen page.html#top\necho \"a # b\"\n```\n")
     assert lint_readme.problems(repo) == []

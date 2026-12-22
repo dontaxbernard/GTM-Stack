@@ -97,7 +97,7 @@ A Mac's own `python3` is usually 3.9, which is too old. Check yours with `python
      `Install Certificates.command`, or connections to your CRM fail.
 3. Open a new terminal window and run `python3.13 --version`. It should answer `Python 3.13` and a number.
 4. In the repo folder, run `make setup-crm PYTHON=python3.13` (or `make setup PYTHON=python3.13` for everything).
-   Later commands need no `PYTHON=`.
+   Only `make setup` and `make setup-crm` need `PYTHON=`, each time you run them.
 
 Your Mac's own Python stays as it is.
 
@@ -186,7 +186,7 @@ removed). One failed run is not worth a page: the next run repeats it. A check t
 monitor, which exits 1 when either is true:
 
 ```
-python3 -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
+.venv/bin/python -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
 ```
 
 ## 2c. Import CSV files
@@ -556,15 +556,17 @@ Each warehouse has its own folder there: `hubspot`, `salesforce` or `csv` for an
 ls out/backups/*/*.db
 ```
 
-Restore one by its path, with your file's name in place of this one:
+For a business with its own folder: `ls out/<business>/backups/*/*.db`. Restore one by its path, with your file's
+name in place of this one:
 
 ```
 make data ARGS="restore out/backups/hubspot/warehouse-20261222T053000000000Z.db"
 ```
 
-It goes back to the warehouse it came from, so this one replaces `out/crm/hubspot/warehouse.db`. The question it asks
-names that file: check it before you type `restore`. For a backup kept anywhere else, or to restore to a spare file,
-name the file to write, such as `--db spare/warehouse.db` after the backup's path. Without it, the restore is refused.
+It goes back to the warehouse it came from, here `out/crm/hubspot/warehouse.db`. The question it asks names that file:
+check it before you type `restore`. If the backup doesn't say where it came from (one made before December 23, 2026),
+or the folder has moved since, the restore is refused until you name the file to replace: add
+`--db out/crm/hubspot/warehouse.db`, say, after the backup's path. Use `--db` to restore to a spare file too.
 
 Backups use SQLite's online backup, so they are safe while a run is going. The newest 14 are kept
 (`--keep N`). Run a backup daily from the scheduler, after the import, and copy `out/backups/` to the business's own

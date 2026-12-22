@@ -27,8 +27,9 @@ LINK = re.compile(r"\]\(([^)\s]+)\)")
 MAKE = re.compile(r"\bmake\s+([a-z][a-z0-9-]*)")
 TARGET = re.compile(r"^([a-z][a-z0-9-]*)\s*:(?!=)", re.MULTILINE)
 DOCS = ("README.md", "docs/*.md", "src/gtm_stack/**/README.md")
-FENCE = re.compile(r"^[ \t]*```(\w*)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+FENCE = re.compile(r"^[ \t>]*(`{3,}|~{3,})[ \t]*(\w*)[^\n`]*\n(.*?)^[ \t>]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
 SHELL = ("", "sh", "bash", "zsh", "shell", "console")  # a fence with no language is a command block here
+QUOTED = re.compile(r"""'[^']*'|"[^"]*\"""")
 NOTE = re.compile(r"(?:^|\s)#")
 
 
@@ -67,11 +68,12 @@ def paste_problems(root: Path) -> list[str]:
     for path in sorted({p for pattern in DOCS for p in root.glob(pattern)}):
         text = path.read_text(encoding="utf-8")
         for block in FENCE.finditer(text):
-            if block[1] not in SHELL:
+            if block[2].lower() not in SHELL:
                 continue
-            first = text.count("\n", 0, block.start(2)) + 1
+            first = text.count("\n", 0, block.start(3)) + 1
             out += [f"{path.relative_to(root)}:{n}: a # note in a command block fails when pasted into a Mac terminal"
-                    for n, line in enumerate(block[2].splitlines(), first) if NOTE.search(line)]  # fmt: skip
+                    for n, line in enumerate(block[3].splitlines(), first)
+                    if NOTE.search(QUOTED.sub("", line))]  # fmt: skip
     return out
 
 

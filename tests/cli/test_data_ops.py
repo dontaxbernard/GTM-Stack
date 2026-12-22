@@ -192,22 +192,29 @@ def test_restore_refuses_to_guess_where_a_backup_came_from(tmp_path: Path) -> No
     out = _out(tmp_path)
     _run(out, "backup")
     copy = next((out / "backups" / "hubspot").glob("*.db"))
-    acme = out / "acme"  # another business's folder: its backup must not land in this one's CRM
-    shutil.copytree(out / "backups", acme / "backups")
-    renamed = copy.with_name("mine.db")
-    shutil.copy(copy, renamed)
-    for backup in (acme / "backups" / "hubspot" / copy.name, renamed):
-        code, said = _run(out, "restore", str(backup))
-        assert code == 1 and "can't tell which database" in said[0] and "--db" in said[0]
-    assert _run(out, "restore", str(out / "no.db")) == (1, [f"data: REFUSED: no backup at {out / 'no.db'}"])
+    moved = tmp_path / "moved"
+    shutil.copytree(out, moved)
+    code, said = _run(moved, "restore", str(moved / copy.relative_to(out)))
+    assert code == 1 and f"came from {out / 'crm' / 'hubspot' / 'warehouse.db'}" in said[0] and "--db" in said[0]
+    sidecar = copy.with_suffix(".db.sha256")
+    sidecar.write_text(sidecar.read_text().split("\n", 1)[1])  # a backup made before the source was recorded
+    code, said = _run(out, "restore", str(copy))
+    assert code == 1 and "doesn't say which database it came from" in said[0] and "--db" in said[0]
+    missing = _run(out, "restore", str(out / "no.db"))
+    assert missing == (1, ["data: REFUSED: the backup or its .sha256 file is missing"])
     spare = tmp_path / "spare" / "warehouse.db"
-    code, _ = _run(out, "restore", str(acme / "backups" / "hubspot" / copy.name), "--db", str(spare),
-                   answers=("restore",))  # fmt: skip
+    code, _ = _run(out, "restore", str(copy), "--db", str(spare), answers=("restore",))
     assert code == 0 and _contacts(spare) == 1
 
 
-def test_restore_refuses_when_two_warehouses_share_a_backup_folder(tmp_path: Path) -> None:
-    out = _out(tmp_path).rename(tmp_path / "hubspot")  # --out named like a CRM: both back up to backups/hubspot
-    _run(out, "backup")
-    code, said = _run(out, "restore", str(next((out / "backups" / "hubspot").glob("*.db"))))
-    assert code == 1 and "can't tell which database" in said[0]
+def test_another_business_with_the_same_crm_gets_its_own_backup_back(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    main, acme = out / "crm" / "hubspot" / "warehouse.db", out / "acme" / "crm" / "hubspot" / "warehouse.db"
+    acme.parent.mkdir(parents=True)
+    shutil.copy(main, acme)
+    _run(out, "backup", "--db", str(acme), "--to", str(tmp_path / "bk"))  # both are named hubspot/warehouse.db
+    acme.unlink()
+    before = main.read_bytes()
+    code, said = _run(out, "restore", str(next((tmp_path / "bk").rglob("*.db"))), answers=("restore",))
+    assert code == 0 and f"restored {acme};" in said[0]
+    assert _contacts(acme) == 1 and main.read_bytes() == before
