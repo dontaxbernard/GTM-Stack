@@ -128,8 +128,8 @@ pull request; not real customer results):
 - Email is drafted or sent only with `GTM_SENDING_MODE=live` and the vendor-name digest on the machine that sends
   ([docs/email.md](docs/email.md)).
 - Billing data is still a mock, and inbound latencies are simulated from fixed timings.
-- CSV files feed the scorecard, proposed merges and records to fix. `outbound-run` and `inbound-run` don't read them
-  yet. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
+- CSV files feed the scorecard, proposed merges, records to fix and outbound email in the business's own words
+  ([docs/email.md](docs/email.md)). `inbound-run` doesn't read them yet. An opt-out is only as current as the file. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
   a mapping file names any that differ.
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 

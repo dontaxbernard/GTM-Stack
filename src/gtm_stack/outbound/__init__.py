@@ -29,6 +29,7 @@ POLICY = guard.Policy(reads={"enrichment": frozenset({"company_lookup"})},
                       writes={"crm": frozenset({"enroll_sequence"})})  # fmt: skip
 QUALIFY_AT = 60
 TOUCH_COOLDOWN = timedelta(days=30)
+LIST = "list"  # the signal kind of a lead that came from a list the business chose, not from a signal
 SENIORITY = {"vp": 0, "director": 1, "manager": 2}
 COUNTS = ("invalid_signal", "stale", "superseded", "unknown_account", "merged", "suppressed", "below_threshold",
           "not_enriched", "bad_enrichment", "recently_touched", "no_contact", "crowded", "qualified")  # fmt: skip
@@ -120,14 +121,17 @@ def write_sequence(inp: Mapping[str, Any]) -> dict[str, Any]:
     """Plain replacement, so a template typo such as {acount} stays visible to the copy checks instead of crashing."""
     # shortcut: an account name over about 40 characters can push a subject past 70 and fail copy_shape; trim or
     # use a short name field once real CRM names arrive.
-    account, role = str(inp["account"]), str(inp.get("role") or "a leader there")
-    subject, body = OPENERS[inp["kind"]]
+    return {"steps": list(fill([(0, *OPENERS[inp["kind"]]), *FOLLOW_UPS], str(inp["account"]), inp.get("role")))}
 
-    def fill(text: str) -> str:
-        return text.replace("{account}", account).replace("{role}", role)
 
-    steps = [(0, subject, body), *FOLLOW_UPS]
-    return {"steps": [{"day": day, "subject": fill(s), "body": fill(b)} for day, s, b in steps]}
+def fill(emails: Sequence[tuple[int, str, str]], account: str, role: str | None) -> tuple[dict[str, Any], ...]:
+    """The steps of a sequence for one company name and job title, from (day, subject, body) templates."""
+    title = " ".join(str(role or "").split()) or "a leader there"
+
+    def put(text: str) -> str:
+        return text.replace("{account}", account).replace("{role}", title)
+
+    return tuple({"day": day, "subject": put(s), "body": put(b)} for day, s, b in emails)
 
 
 def _texts(output: Mapping[str, Any]) -> list[str] | None:
@@ -168,6 +172,8 @@ def copy_personal(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
 
 def copy_safe(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
     texts = _texts(output)
+    if texts is not None:  # subject, body, subject, ...: a body may have several lines, a subject never
+        texts = [t.replace("\n", " ") if i % 2 else t for i, t in enumerate(texts)]
     ok = texts is not None and not any(
         "@" in t or "http" in t.lower() or any(ord(ch) < 32 or ord(ch) == 127 for ch in t) for t in texts
     )
@@ -264,6 +270,48 @@ def build_leads(
             else:
                 picked.append((sig, acc, contact, points))
 
+    leads, warnings, counts["crowded"] = _leads(
+        picked, tables, now, allow_stale,
+        lambda sig, acc, c: write_sequence({"account": acc.get("name", ""), "kind": sig["kind"],
+                                            "role": c.get("role")})["steps"])  # fmt: skip
+    counts["qualified"] = len(leads)
+    null_rate = dq.null_rate(lookups, "headcount", max_rate=0.10)
+    return Result(leads, tuple(stale), counts, (freshness, null_rate), len(lookups), warnings)
+
+
+def list_leads(tables: Mapping[str, Sequence[Mapping[str, Any]]],
+               write: Callable[[str, str | None], tuple[dict[str, Any], ...]], *, now: datetime,
+               allow_stale: bool = False) -> Result:  # fmt: skip
+    """Every contact on a list the business chose, with its own emails (`own_copy`). Nobody is scored and no signal is
+    needed: choosing the list was the choice. Customers, open deals and stale contacts are treated as in
+    `build_leads`. A company with many people stays whole: the daily limit per company spreads it over days."""
+    counts = dict.fromkeys(("signals", *COUNTS), 0)
+    counts["signals"] = len(tables["contacts"])
+    accounts = {a["account_id"]: a for a in tables["accounts"]}
+    deals = in_a_deal(tables["opportunities"])
+    picked: Picked = []
+    for c in tables["contacts"]:
+        acc = accounts.get(c["account_id"])
+        if acc is None:
+            counts["unknown_account"] += 1
+        elif c["account_id"] in deals:
+            counts["suppressed"] += 1
+        else:
+            picked.append(({"signal_id": LIST, "kind": LIST}, acc, c, 0))
+    leads, warnings, _ = _leads(picked, tables, now, allow_stale,
+                                lambda _, acc, c: write(acc["name"], c.get("role")), share=False)  # fmt: skip
+    counts["qualified"] = len(leads)
+    return Result(leads, (), counts, (), 0, warnings)
+
+
+Picked = list[tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], int]]
+
+
+def _leads(picked: Picked, tables: Mapping[str, Sequence[Mapping[str, Any]]], now: datetime, allow_stale: bool,
+           write: Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]], Sequence[dict[str, Any]]],
+           *, share: bool = True) -> tuple[tuple[Lead, ...], tuple[str, ...], int]:  # fmt: skip
+    """The picked contacts as leads, the warnings about them, and how many a crowded company lost (`share` limits a
+    company's share of the list)."""
     # shortcut: round robin ignores rep load and territory, and an unowned account can get a different rep another
     # day; route by territory and capacity, and save the owner, once those exist.
     # Before any lead is made: a stale contact refuses the list (lists.StaleList), and a crowded company keeps only
@@ -271,8 +319,7 @@ def build_leads(
     fresh = lists.check_staleness([c for _, _, c, _ in picked], now=now, allow_stale=allow_stale)
     warnings = [f"contact {i} verified more than {lists.WARN_DAYS} days ago" for i in fresh.warned]
     warnings += [f"contact {i} not verified in {lists.REFUSE_DAYS} days, sent by override" for i in fresh.stale]
-    picked, crowded = _uncrowd(picked, warnings)
-    counts["crowded"] = crowded
+    picked, crowded = _uncrowd(picked, warnings) if share else (picked, 0)
     reps = sorted({a["owner_id"] for a in tables["accounts"] if a.get("owner_id") and not a.get("merged_into")})
     leads, turn = [], 0
     for sig, acc, contact, points in picked:
@@ -280,15 +327,9 @@ def build_leads(
         if owner is None:
             owner, source = (reps[turn % len(reps)], "round_robin") if reps else (None, "unassigned")
             turn += 1
-        seq = write_sequence({"account": acc.get("name", ""), "kind": sig["kind"], "role": contact.get("role")})
         leads.append(Lead(acc["account_id"], contact["contact_id"], contact.get("role"), owner, source, points,
-                          sig["signal_id"], sig["kind"], tuple(seq["steps"])))  # fmt: skip
-    counts["qualified"] = len(leads)
-    null_rate = dq.null_rate(lookups, "headcount", max_rate=0.10)
-    return Result(tuple(leads), tuple(stale), counts, (freshness, null_rate), len(lookups), tuple(warnings))
-
-
-Picked = list[tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any], int]]
+                          sig["signal_id"], sig["kind"], tuple(write(sig, acc, contact))))  # fmt: skip
+    return tuple(leads), tuple(warnings), crowded
 
 
 def _uncrowd(picked: Picked, warnings: list[str]) -> tuple[Picked, int]:

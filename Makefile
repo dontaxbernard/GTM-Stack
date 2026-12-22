@@ -99,7 +99,7 @@ outbound-run:
 
 # Send the latest plan's first emails: shows each one in full, then sends exactly those after a typed yes. Nothing goes
 # out until the business's email provider is on and in draft or live mode. See src/gtm_stack/cli/outbound_send.py.
-# Example: make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"
+# Example: make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123" (CRM=csv: the last csv-import)
 outbound-send:
 	$(PY) -m gtm_stack.cli.outbound_send --tenant $(TENANT) --crm $(CRM) $(ARGS)
 

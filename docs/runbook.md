@@ -247,6 +247,7 @@ different companies is left unlinked, in `records_to_fix.csv`.
 - A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
 - Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
   it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
+- To email the people in the files, see [email.md](email.md) ("Leads from a CSV file").
 - The CSV files themselves hold names and addresses. Delete them when you are done; `erase` and `offboard` don't.
 
 **Columns with other names.** Rename the header, or name it in a mapping file (`IMPORT_ARGS="--mapping
