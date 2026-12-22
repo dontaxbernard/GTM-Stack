@@ -243,6 +243,13 @@ Nothing is enrolled, sent or written to the CRM. It refuses a sync older than 24
 when a chosen contact has no verified date in 180 days, because one stale address can hurt the sending domain for
 every list. `ARGS="--paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
 
+4. Send the first emails, once your email account is connected ([email.md](email.md)). At a terminal, it shows each
+   email in full and sends exactly those after you type `yes <number>`:
+
+```sh
+make outbound-send PY=python3 TENANT=acme CRM=hubspot ARGS="--only hubspot:123"   # one account first
+```
+
 ## 3c. Route your website sign-ups (inbound)
 
 `make inbound-run` reads the sign-ups from your form tools, matches each to its account in the synced CRM, and

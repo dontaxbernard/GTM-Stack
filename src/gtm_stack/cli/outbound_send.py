@@ -1,0 +1,233 @@
+"""`make outbound-send TENANT=<t> CRM=hubspot|salesforce`: send the first email of each planned lead, after a yes.
+
+Reads the latest plan `make outbound-run` made (`out/outbound/<crm>/plan.json`, at most 24 hours old) and checks
+each lead against the latest sync (24 hours too): the contact is still on the account, the account has no open or
+won deal, and the copy passes its checks. Then it reads each contact's address from the CRM (read-only), leaving out
+anyone who opted out of email there, whose address changed since the sync, or who was emailed in the last 30 days.
+What is left passes every check in `gtm_stack.email_sending` (do-not-email list, pause, daily and per-company limits).
+
+At a terminal it shows each email in full with its recipient, then asks for the number of emails: `yes 3` sends
+those 3 and nothing else. In draft mode they land in the sender's Drafts instead. In preview mode, with
+`GTM_SENDING_MODE` not live, or with no terminal, nothing is asked or sent. `--only ACCOUNT_ID` (repeatable) keeps
+to those accounts: start with one.
+
+A message id (account, contact, step) goes out once, ever, so running it again sends only what is left. It stops at
+the first send whose outcome is unknown or that the provider refuses for a reason other than the message itself.
+Addresses are shown only on the terminal. `out/outbound/<crm>/sends/<time>.json` keeps ids, outcomes, who approved
+and the guard's decisions. Follow-ups are not sent yet. Exits 1 when refused, not approved, or a send did not succeed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from gtm_stack import connections as ig
+from gtm_stack import core as guard
+from gtm_stack import crm, outbound
+from gtm_stack import email_sending as mail
+from gtm_stack.cli import crm_import, outbound_run, run_health
+from gtm_stack.cli.outbound_run import Refused
+from gtm_stack.core.client import Monitor, Transport, UrllibTransport
+from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.crm import sync
+from gtm_stack.data import warehouse
+
+ROOT = Path(__file__).resolve().parents[3]
+MAX_AGE = timedelta(hours=24)  # for the plan and the sync
+ANSWER_WITHIN = timedelta(hours=1)  # an approval left open longer is refused: opt-outs may have come in
+ONE_MESSAGE = ("HTTP 400", "HTTP 422")  # the provider refused this message, not the account: go on with the next
+
+
+@dataclass(frozen=True)
+class Email:
+    account_id: str
+    contact_id: str
+    message: mail.Message
+
+
+def read_plan(path: Path, name: str, only: Sequence[str], now: datetime) -> list[outbound.Lead]:
+    again = f"make a new one with `make outbound-run CRM={name}`"
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        planned_crm, age = plan["crm"], now - sync.when(plan["made_at"])
+        leads = [outbound.Lead(**{f.name: x[f.name] for f in fields(outbound.Lead)}) for x in plan["leads"]]
+        if not all(isinstance(i, str) for lead in leads for i in (lead.account_id, lead.contact_id)):
+            raise TypeError
+    except OSError:
+        raise Refused(f"no outbound plan yet: {again}") from None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Refused(f"the outbound plan can't be read: {again}") from None
+    if planned_crm != name:
+        raise Refused(f"the outbound plan is not for {name}: {again}")
+    if not timedelta(0) <= age <= MAX_AGE:
+        raise Refused(f"the outbound plan is older than 24 hours: {again}")
+    if missing := set(only) - {lead.account_id for lead in leads}:
+        raise Refused(f"not in the outbound plan: {', '.join(sorted(missing))}")
+    return [lead for lead in leads if not only or lead.account_id in only]
+
+
+def still_good(leads: Sequence[outbound.Lead], tables: Mapping[str, list[dict[str, Any]]],
+               skip: Callable[[outbound.Lead, str], None]) -> dict[str, outbound.Lead]:  # fmt: skip
+    """The leads the latest sync still allows, by contact id."""
+    accounts = {a["account_id"]: a for a in tables["accounts"] if not a["merged_into"]}
+    contacts = {c["contact_id"]: c for c in tables["contacts"]}
+    deals = outbound.in_a_deal(tables["opportunities"])
+    out: dict[str, outbound.Lead] = {}
+    for lead in leads:
+        account, contact = accounts.get(lead.account_id), contacts.get(lead.contact_id)
+        if account is None or contact is None or contact["account_id"] != lead.account_id:
+            skip(lead, "the account or contact is no longer in the CRM")
+        elif lead.account_id in deals:
+            skip(lead, "the account has an open or won deal")
+        elif not all(c.passed for c in outbound.check_copy(lead, account["name"])):
+            skip(lead, "the copy fails its checks")
+        else:
+            out[lead.contact_id] = lead
+    return out
+
+
+def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapping[str, str],
+           found: Mapping[str, crm.Recipient], now: datetime,
+           skip: Callable[[outbound.Lead, str], None]) -> list[Email]:  # fmt: skip
+    """The emails to put in front of a person: each lead's first step, to the address the CRM holds now."""
+    out: list[Email] = []
+    for contact_id, lead in leads.items():
+        who = found.get(contact_id)
+        if who is None:
+            skip(lead, "the contact has no email address in the CRM")
+            continue
+        # The id `Mailer.enroll` uses, so no path can send one step twice.
+        m = mail.Message(f"{lead.account_id}.{contact_id}.0", who.email, lead.steps[0]["subject"],
+                         lead.steps[0]["body"])  # fmt: skip
+        if who.opted_out:
+            skip(lead, "the contact opted out of email in the CRM")
+        elif crm.hashed_email(who.email) != hashes[contact_id]:
+            skip(lead, "the contact's address changed since the last sync")
+        elif (why := mailer.check(m, [e.message for e in out])) is not None:
+            skip(lead, why)
+        elif (mail.emailed_since(mailer.conn, mailer.connection.tenant, m.to, now - outbound.TOUCH_COOLDOWN)
+              or mail.email_hash(m.to) in {mail.email_hash(e.message.to) for e in out}):  # fmt: skip
+            skip(lead, "this address was emailed in the last 30 days, or is already in this batch")
+        else:
+            out.append(Email(lead.account_id, contact_id, m))
+    return out
+
+
+def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+         transport: Transport | None = None, say: Callable[[str], None] = print, ask: Callable[[str], str] = input,
+         interactive: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty(),
+         clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tenant", required=True)
+    ap.add_argument("--crm", required=True, choices=("hubspot", "salesforce"))
+    ap.add_argument("--out", type=Path, default=ROOT / "out")
+    ap.add_argument("--db", type=Path, help="the integrations database (default: <out>/warehouse.db)")
+    ap.add_argument("--mapping", type=Path, help="the field mapping `crm-sync` uses, when it changes the email field")
+    ap.add_argument("--only", action="append", default=[], metavar="ACCOUNT_ID", help="only this account's lead")
+    args = ap.parse_args(argv)
+    env, transport, now = os.environ if env is None else env, transport or UrllibTransport(), clock()
+    audit, monitor, ok = guard.ListAudit(), Monitor(), False
+    folder = args.out / "outbound" / args.crm
+    conn = warehouse.connect(args.db or args.out / "warehouse.db")
+
+    def skip(lead: outbound.Lead, why: str) -> None:
+        say(f"  left out: account {lead.account_id}: {why}")
+
+    try:
+        warehouse.migrate(conn)
+        leads = read_plan(folder / "plan.json", args.crm, args.only, now)
+        tables = outbound_run.live_tables(args.out / "crm" / args.crm / "warehouse.db", args.crm, (), now=now,
+                                          max_age=MAX_AGE)  # fmt: skip
+        mailer = mail.Mailer(conn, args.tenant, lambda c, **kw: ig.client(
+            c, transport=transport, audit=audit, monitor=monitor, env=env, **kw), env=env)  # fmt: skip
+        with sync.lock(args.out / "outbound" / "send.lock"):  # the limits are read, then spent: one run at a time
+            good = still_good(leads, tables, skip)
+            prefix = f"{args.crm}:"
+            found = crm_import.recipients(args.crm, env, [i.removeprefix(prefix) for i in good], transport, audit,
+                                          monitor, mapping=fieldmap.load(args.mapping, args.crm)) if good else {}
+            hashes = {c["contact_id"]: c["email_hash"] for c in tables["contacts"]}
+            batch = choose(mailer, good, hashes, {prefix + i: r for i, r in found.items()}, now, skip)
+            say(f"outbound-send: {args.crm}: {len(leads)} planned, {len(batch)} ready")
+            ok = _send(mailer, batch, folder / "sends", audit, now, say, ask, interactive, clock)
+    except (Refused, ig.IntegrationError, crm.ImportFailed, fieldmap.MappingError, sync.Busy) as err:
+        say(f"outbound-send: refused: {err}")
+    finally:
+        conn.close()
+        run_health.record(args.out, "outbound-send", ok=ok, monitor=monitor,
+                          refused=sum(1 for r in audit.records if r["decision"] == "deny"))  # fmt: skip
+    return 0 if ok else 1
+
+
+def _send(mailer: mail.Mailer, batch: Sequence[Email], folder: Path, audit: guard.ListAudit, now: datetime,
+          say: Callable[[str], None], ask: Callable[[str], str], interactive: Callable[[], bool],
+          clock: Callable[[], datetime]) -> bool:  # fmt: skip
+    """Show the batch, ask, and send exactly it. True when there was nothing to ask, or every email went out."""
+    c, how, n = mailer.connection, mailer.mode, len(batch)
+    if not batch:
+        say("outbound-send: nothing to send")
+        return True
+    if not interactive():  # an address belongs on a person's screen, not in a scheduler's log
+        say("outbound-send: nothing sent: run it at a terminal to read the emails and approve them")
+        return True
+    for k, e in enumerate(batch, 1):
+        shown = json.loads(mail.preview_text(e.message, c.settings))
+        say(f"\n--- {k} of {n}: account {e.account_id}, contact {e.contact_id}\nFrom: {shown['from']}\n"
+            f"To: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n")  # fmt: skip
+    if how == "preview":
+        say(f"outbound-send: nothing sent: {mailer.held() or f'{c.provider.name} is in preview mode'}")
+        return True
+    what = ("send these, live," if how == "live" else "put these in Drafts") + f" from {c.settings['from']}"
+    if ask(f"Type yes {n} to {what} ({n} email{'s' * (n != 1)}): ").strip().lower() != f"yes {n}":
+        say("outbound-send: not approved; nothing sent")
+        return False
+    if clock() - now > ANSWER_WITHIN:
+        raise Refused("the approval was open for over an hour: run it again")
+    who, left = getpass.getuser(), [n]
+
+    def approve(action: guard.Action) -> bool:
+        """The yes covers this batch only: one send (or draft) for each email shown."""
+        left[0] -= 1
+        return action.operation == ("send" if how == "live" else "create_draft") and left[0] >= 0
+
+    mailer.approve = approve
+    done: list[tuple[Email, mail.Outcome]] = []
+    try:
+        for e in batch:
+            if c not in ig.connections(mailer.conn, c.tenant, "email", enabled_only=True):
+                say(f"outbound-send: stopped: {c.provider.name} was turned off or changed")
+                break
+            out = mailer.send(e.message)
+            done.append((e, out))
+            say(f"  {out.status}: account {e.account_id}" + ("" if out.status in ("sent", "drafted") else
+                                                              f": {out.detail}"))  # fmt: skip
+            if out.status in ("unknown", "refused") or (out.status == "failed" and out.detail not in ONE_MESSAGE):
+                say("outbound-send: stopped: " + ("check the sending mailbox: this one may have gone out, and is never "
+                                                  "sent again" if out.status == "unknown" else
+                                                  "fix the cause, then run it again for the rest"))  # fmt: skip
+                break
+    finally:  # a crash or Ctrl-C still leaves the record of what went out
+        went = sum(o.status in ("sent", "drafted") for _, o in done)
+        with mailer.conn:
+            ig.log_event(mailer.conn, c.tenant, c.provider.name, "outbound approved",
+                         f"{went} of {n} {'sent' if how == 'live' else 'drafted'}, approved by {who}")  # fmt: skip
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{now.strftime('%Y%m%dT%H%M%S%fZ')}.json").write_text(json.dumps(
+            {"tenant": c.tenant, "provider": c.provider.name, "mode": how, "approved_by": who, "approved": n,
+             "emails": [{"account_id": e.account_id, "contact_id": e.contact_id, "message_id": e.message.message_id,
+                         "status": o.status, "detail": o.detail} for e, o in done],
+             "audit": audit.records}, indent=2) + "\n", encoding="utf-8")  # fmt: skip
+    say(f"outbound-send: {went} of {n} {'sent' if how == 'live' else 'put in Drafts'}")
+    return went == n
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

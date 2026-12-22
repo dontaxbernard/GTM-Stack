@@ -11,14 +11,15 @@ Auth is a service key (or a legacy private-app token) with the `crm.objects.comp
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from gtm_stack import core as guard
 from gtm_stack import crm
-from gtm_stack.core.client import Client, Monitor, Transport
+from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
 from gtm_stack.crm import mapping as fieldmap
 
 BASE_URL = "https://api.hubapi.com"
@@ -30,6 +31,7 @@ FIXED = {"companies": ["hs_lastmodifieddate"], "contacts": ["associatedcompanyid
          "deals": ["createdate", "closedate", "hs_is_closed", "hs_is_closed_won", "hs_lastmodifieddate"]}  # fmt: skip
 PRIMARY = {"contacts": 1, "deals": 5}  # HubSpot's association type id for a record's primary company
 SEARCH_LIMIT = 200
+OPTED_OUT = "hs_email_optout"  # the contact unsubscribed from all email in HubSpot
 OPERATIONS = {
     **{f"list_{o}": f"/crm/v3/objects/{o}" for o in OBJECTS},
     **{f"search_{o}": f"/crm/v3/objects/{o}/search" for o in OBJECTS},
@@ -148,6 +150,34 @@ def _results(body: Any, where: str) -> list[dict[str, Any]]:
     if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
         raise crm.ImportFailed("no_records_list", f"{where}: reply has no results list")
     return results
+
+
+def recipients(token: str, ids: Sequence[str], *, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
+               mapping: fieldmap.Mapping_ | None = None,
+               sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
+    """These contacts' current addresses and email opt-outs, one read each. A contact that is gone, or has no
+    address, is left out."""
+    # shortcut: one call per contact, fine for a day's sending limit (50 by default); batch/read past a few hundred.
+    client = crm.read_only_client("hubspot", BASE_URL, {"list_contacts": OPERATIONS["list_contacts"]}, token,
+                                  transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
+    m = mapping or fieldmap.default("hubspot")
+    params = {"properties": ",".join([*m.fields["email"], OPTED_OUT]), "archived": "false"}
+    out = {}
+    for i in ids:
+        if not re.fullmatch(r"[A-Za-z0-9]{1,32}", i):  # it joins the URL's path
+            raise crm.ImportFailed("bad_id", "hubspot: a contact id is not letters and digits")
+        try:
+            reply = client.call("list_contacts", "GET", f"{OPERATIONS['list_contacts']}/{i}", params=params).json()
+        except CallFailed as err:
+            if err.status == 404:
+                continue
+            raise crm.ImportFailed("refused", f"hubspot contacts: {err.reason}") from None
+        except ValueError:
+            raise crm.ImportFailed("not_json", "hubspot contacts: reply is not JSON") from None
+        p = crm.obj(crm.dig(reply, "properties"))
+        if (address := crm.text(m.pick(p, "email"))) is not None:
+            out[i] = crm.Recipient(address, str(p.get(OPTED_OUT)).strip().lower() == "true")
+    return out
 
 
 def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: Monitor, base_url: str = BASE_URL,

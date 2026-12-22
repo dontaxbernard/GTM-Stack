@@ -109,9 +109,8 @@ pull request; not real customer results):
 - Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b
   and 3c). The copilot's own commands still run on the sample warehouse.
 - Nothing is written to a CRM yet. Merges, assignments and enrollments are proposed, and a person applies them.
-- No command sends email to prospects yet. `outbound-run` writes each lead's sequence copy into its plan, and a
-  connected mailbox is proven with one message to the sender itself (`email-test`). Sending to prospects, and
-  follow-ups, wait on an approval step that isn't built.
+- `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
+  tested against each provider's published API and hasn't sent a live email yet. Follow-ups aren't sent.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.
@@ -162,7 +161,8 @@ fills in the CRM, your deal stage names and your segments. See the runbook, sect
 `make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, and
 `make inbound-run CRM=hubspot ARGS="--form <form id> --sdr <rep>"` routes your website sign-ups against it,
 sending those from companies with no owner to the reps you name (runbook section 3c); neither sends or writes
-anything.
+anything. `make outbound-send PY=python3 TENANT=acme CRM=hubspot` shows the plan's first emails in full and sends exactly those
+once you type yes, through the email account you connected ([docs/email.md](docs/email.md)).
 
 ## Connect your own accounts
 

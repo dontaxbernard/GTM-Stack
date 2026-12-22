@@ -16,6 +16,7 @@ from gtm_stack import crm
 from gtm_stack.cli import crm_import
 from gtm_stack.core import client as c
 from gtm_stack.crm import hubspot, salesforce
+from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import sample_data, warehouse
 
 TOKEN = "test-access-value"  # made up, so tests can prove it never leaks
@@ -425,3 +426,61 @@ def test_import_cli_never_prints_record_text_on_an_unexpected_error(tmp_path: Pa
     assert said == ["crm-import: FAILED: unexpected ValueError while reading hubspot"]
     runs = (tmp_path / "health" / "runs.jsonl").read_text()
     assert '"ok": false' in runs and "unexpected ValueError" in runs and "Birch" not in runs
+
+
+# --- one contact's address, for the one send that needs it ----------------------------------------------------------
+
+
+def hs_recipients(fake: Fake, *ids: str, mapping: Any = None) -> dict[str, crm.Recipient]:
+    return hubspot.recipients(TOKEN, ids, transport=fake, audit=g.ListAudit(), monitor=c.Monitor(), mapping=mapping,
+                              sleep=lambda s: None)  # fmt: skip
+
+
+def test_hubspot_recipients_are_read_now_with_their_opt_out() -> None:
+    people = {"1": {"email": " ana@birch.test ", "hs_email_optout": None}, "2": {"email": "bo@birch.test",
+              "hs_email_optout": "true"}, "3": {"email": None}}  # fmt: skip
+    fake = Fake(lambda path, q: reply(200, {"properties": people[path[-1]]}) if path[-1] in people else reply(404, {}))
+    assert hs_recipients(fake, "1", "2", "3", "4") == {
+        "1": crm.Recipient("ana@birch.test", False), "2": crm.Recipient("bo@birch.test", True)}
+    assert {r.method for r in fake.sent} == {"GET"} and "properties=email%2Chs_email_optout" in fake.sent[0].url
+
+
+def test_hubspot_recipients_use_the_mapped_email_field() -> None:
+    mapped = fieldmap.parse({"hubspot": {"fields": {"email": ["work_email", "email"]}}}, "hubspot")
+    fake = Fake(lambda path, q: reply(200, {"properties": {"work_email": "ana@birch.test", "email": "old@birch.test"}}))
+    assert hs_recipients(fake, "1", mapping=mapped)["1"].email == "ana@birch.test"
+
+
+@pytest.mark.parametrize("ident, answer, message", [
+    ("1/../2", reply(200, {}), "not letters and digits"),
+    ("1", reply(403, {}), "hubspot contacts: HTTP 403"),
+    ("1", reply(200, b"<html>"), "not JSON"),
+])  # fmt: skip
+def test_hubspot_recipients_refuse_rather_than_guess(ident: str, answer: c.Response, message: str) -> None:
+    with pytest.raises(crm.ImportFailed, match=message):
+        hs_recipients(Fake(lambda path, q: answer), ident)
+
+
+SF_ID = "003000000000001AAA"
+
+
+def sf_recipients(records: list[Any], *ids: str) -> tuple[dict[str, crm.Recipient], Fake]:
+    fake = Fake(lambda path, q: reply(200, {"access_token": "at"}) if path.endswith("token") else
+                reply(200, {"records": records, "done": True, "totalSize": len(records)}))  # fmt: skip
+    env = {"SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_CLIENT_ID": "i", "SALESFORCE_CLIENT_SECRET": "s"}
+    return crm_import.recipients("salesforce", env, ids, fake, g.ListAudit(), c.Monitor(), sleep=lambda s: None), fake
+
+
+def test_salesforce_recipients_are_read_now_with_their_opt_out() -> None:
+    found, fake = sf_recipients([{"Id": SF_ID, "Email": "ana@birch.test", "HasOptedOutOfEmail": True},
+                                 {"Id": "x", "Email": None, "HasOptedOutOfEmail": False}], SF_ID)  # fmt: skip
+    assert found == {SF_ID: crm.Recipient("ana@birch.test", True)}
+    query = parse_qs(urlsplit(fake.sent[-1].url).query)["q"][0]
+    assert query == f"SELECT Id, Email, HasOptedOutOfEmail FROM Contact WHERE Id IN ('{SF_ID}')"
+
+
+def test_salesforce_recipients_refuse_a_bad_id_or_an_unknown_opt_out() -> None:
+    with pytest.raises(crm.ImportFailed, match="not 18 letters"):
+        sf_recipients([], "1' OR Id != '")
+    with pytest.raises(crm.ImportFailed, match="no HasOptedOutOfEmail"):
+        sf_recipients([{"Id": SF_ID, "Email": "ana@birch.test"}], SF_ID)

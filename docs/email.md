@@ -1,8 +1,8 @@
 # Bring your own email sending
 
-**No email is sent to prospects yet.** GTM Stack writes the copy of each outbound sequence into its plan, and the
-only message it makes is a test to your own address (`email-test`). This guide connects your own email account, so
-that mail comes from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
+GTM Stack sends the first email of each outbound lead through your own email account, after a person reads the batch
+and types yes ([Send to prospects](#step-3-send-to-prospects)). Follow-ups aren't sent yet. This guide connects the
+account, so that mail comes from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
 the person who runs GTM Stack for your business, usually sales or revenue operations, with a terminal on the machine
 where GTM Stack runs.
 
@@ -15,9 +15,9 @@ where GTM Stack runs.
 | `live` | GTM Stack sends the message itself, after a person approves it. | all |
 
 **Approvals.** In draft and live mode every message waits for a person's yes before it leaves GTM Stack, and the
-person sees the message exactly as the recipient will. Today that yes comes from the code that runs the outbound
-step (your scheduled run passes an approver), and from the terminal for `email-test`. The hosted app will add an
-approval screen. Until then, start with draft mode: the person pressing Send in Gmail or Outlook is the approval.
+person sees the message exactly as the recipient will. That yes is typed at the terminal, for `outbound-send` (one
+yes for the batch on screen) and for `email-test`. Start with draft mode: the person then also presses Send in Gmail
+or Outlook.
 
 ## Before you start
 
@@ -132,6 +132,35 @@ signed-in mailbox is `from`; for SendGrid, that the key has Mail Send; for Mailg
 `enable` again. The change turns email off until then, so going live is always a deliberate step.
 
 A business sends from one email provider at a time: turn one off before turning another on.
+
+## Step 3: send to prospects
+
+Sync the CRM and plan the day's leads first ([runbook](runbook.md), sections 2b and 3b), then at a terminal:
+
+```
+make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"   # one account first
+make outbound-send TENANT=acme CRM=hubspot                             # then every lead in the plan
+```
+
+It shows each email in full: who it goes to, the subject, the body and the footer. `Type yes 3` sends those 3 and
+nothing else; any other answer sends nothing. In draft mode they land in the sender's Drafts. In preview mode, or
+without `GTM_SENDING_MODE=live`, it shows them and doesn't ask. From a scheduler it prints counts and ids, and sends
+nothing.
+
+The plan and the sync must both be under 24 hours old. A lead is left out, with the reason, when:
+
+- its contact or account is gone from the CRM, or the account now has an open or won deal;
+- the contact opted out of email in the CRM (HubSpot's "Unsubscribed from all email", Salesforce's "Email Opt Out");
+- the contact's address changed since the sync, or was emailed in the last 30 days;
+- it fails any check below.
+
+Each contact gets a lead's first email once, ever, so running the command again sends only what is left. The batch
+stops when the provider refuses the account (a rejected key, a rate limit) or an answer is lost, and when the
+provider is turned off meanwhile. `out/outbound/<crm>/sends/<time>.json` keeps the ids, outcomes and who approved,
+never an address.
+
+The CRM key needs no new access in HubSpot. In Salesforce, the integration user needs read access to the contact's
+Email Opt Out field. Use `ARGS="--mapping <file>"` if your sync maps `email` to another field.
 
 ## What every message is checked for
 
@@ -307,8 +336,9 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 
 ## Known limits
 
-- No command sends to prospects yet; only `email-test` makes a message, to the sender itself. Sending a
-  sequence, and its follow-ups, wait on an approval step that isn't built.
+- Only a sequence's first email is sent. Its follow-ups are in the plan and aren't sent yet.
+- A batch goes out one message after another, with no wait between them. Keep `daily_limit` low on a new domain.
+- An opt-out recorded in the CRM after the emails are shown isn't seen; an approval left open for an hour is refused.
 - Replies, opt-outs that reach your own inbox or page, and Gmail and Outlook bounces are recorded by a person
   (see above; bounces and complaint reports from saved .eml files); GTM Stack doesn't read the mailbox.
 - A complaint report with the recipient removed can't be matched to an address, so it is not recorded or counted.

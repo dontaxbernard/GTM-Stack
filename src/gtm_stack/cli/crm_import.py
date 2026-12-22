@@ -72,6 +72,26 @@ def pull(
     if name == "hubspot":
         return hubspot.pull(env.get("HUBSPOT_TOKEN", ""), transport=transport, audit=audit, monitor=monitor,
                             mapping=mapping, since=since, sink=sink, sleep=sleep)  # fmt: skip
+    url, token, renew = salesforce_access(env, transport, audit, monitor, sleep=sleep)
+    return salesforce.pull(url, token, transport=transport, audit=audit, monitor=monitor, mapping=mapping,
+                           since=since, renew=renew, sink=sink, sleep=sleep)  # fmt: skip
+
+
+def recipients(name: str, env: Mapping[str, str], ids: Sequence[str], transport: Transport, audit: guard.AuditSink,
+               monitor: Monitor, *, mapping: fieldmap.Mapping_ | None = None,
+               sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
+    """Contacts' current addresses and opt-outs by CRM id, with the same settings in `env` as `pull`."""
+    if name == "hubspot":
+        return hubspot.recipients(env.get("HUBSPOT_TOKEN", ""), ids, transport=transport, audit=audit,
+                                  monitor=monitor, mapping=mapping, sleep=sleep)  # fmt: skip
+    url, token, _ = salesforce_access(env, transport, audit, monitor, sleep=sleep)
+    return salesforce.recipients(url, token, ids, transport=transport, audit=audit, monitor=monitor,
+                                 mapping=mapping, sleep=sleep)  # fmt: skip
+
+
+def salesforce_access(env: Mapping[str, str], transport: Transport, audit: guard.AuditSink, monitor: Monitor, *,
+                      sleep: Callable[[float], None]) -> tuple[str, str, Callable[[], str] | None]:  # fmt: skip
+    """The org's URL, an access token, and how to renew it (None with a ready token)."""
     url = env.get("SALESFORCE_INSTANCE_URL", "")
 
     def sign_in() -> str:
@@ -79,9 +99,7 @@ def pull(
                                   transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
 
     renew = sign_in if env.get("SALESFORCE_CLIENT_ID") or env.get("SALESFORCE_CLIENT_SECRET") else None
-    token = renew() if renew is not None else env.get("SALESFORCE_ACCESS_TOKEN", "")
-    return salesforce.pull(url, token, transport=transport, audit=audit, monitor=monitor, mapping=mapping,
-                           since=since, renew=renew, sink=sink, sleep=sleep)  # fmt: skip
+    return url, renew() if renew is not None else env.get("SALESFORCE_ACCESS_TOKEN", ""), renew
 
 
 def counts_table(imp: crm.Import) -> str:

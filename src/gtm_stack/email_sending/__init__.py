@@ -29,7 +29,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
@@ -315,7 +315,9 @@ def suppress_hash(conn: sqlite3.Connection, tenant: str, digest: str, reason: st
         sup.put(conn, tenant, sup.entry(reason=reason, digest=digest, source=source, metadata=metadata))
 
 
-def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | None:
+def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Sequence[Message] = ()) -> str | None:
+    """Why this message may not go out now, or None. `batch`: messages already chosen to go out before it, which
+    count toward both limits."""
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", m.message_id):
         return "bad message id"
     if not ADDRESS.fullmatch(m.to):
@@ -340,7 +342,7 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
     day = datetime.now(UTC).strftime("%Y-%m-%d")
     used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
                         "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
-    if used["n"] >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
+    if used["n"] + len(batch) >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
         return "today's sending limit is spent"
     company = company_hash(m.to)
     if company is None:
@@ -348,7 +350,8 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
     since = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     same = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND to_domain_sha256 = ? AND status "
                         "IN (?, ?, ?, ?) AND at >= ?", (c.tenant, company, *SPENT, since)).fetchone()  # fmt: skip
-    if same["n"] >= int(c.settings.get("domain_daily_limit", DOMAIN_DAILY_LIMIT)):
+    chosen = sum(company_hash(b.to) == company for b in batch)
+    if same["n"] + chosen >= int(c.settings.get("domain_daily_limit", DOMAIN_DAILY_LIMIT)):
         return "the limit for the recipient's company in the last 24 hours is spent"
     return None
 
@@ -440,6 +443,13 @@ class Mailer:
     def mode(self) -> str:
         return "preview" if self.held() else mode(self.connection)
 
+    def check(self, m: Message, batch: Sequence[Message] = ()) -> str | None:
+        """Why this message would not go out, or None; nothing is claimed or sent. `send` checks again."""
+        ids = (self.connection.tenant, m.message_id, *SPENT)
+        spent = self.conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN "
+                                  "(?, ?, ?, ?)", ids).fetchone()  # fmt: skip
+        return "this message was already handled" if spent else _checks(self.conn, self.connection, m, batch)
+
     def send(self, m: Message) -> Outcome:
         c = self.connection
         if (why := _checks(self.conn, c, m)) is not None:
@@ -491,6 +501,14 @@ class Mailer:
             return out.status in ("drafted", "sent")
 
         return enroll
+
+
+def emailed_since(conn: sqlite3.Connection, tenant: str, address: str, since: datetime) -> bool:
+    """Whether this address may have been emailed since then, under any message id (one person can be two CRM
+    contacts). `email-test` messages, which go to the sender itself, don't count."""
+    return conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND to_sha256 = ? AND status IN (?, ?, ?, ?) "
+                        "AND at >= ? AND message_id NOT LIKE 'email-test.%'",
+                        (tenant, email_hash(address), *SPENT, sup.stamp(since))).fetchone() is not None  # fmt: skip
 
 
 def sends(conn: sqlite3.Connection, tenant: str) -> list[dict[str, Any]]:

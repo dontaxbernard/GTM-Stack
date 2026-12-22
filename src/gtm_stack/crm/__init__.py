@@ -45,7 +45,7 @@ ERROR_CODES = {
 # Why an import stopped, as a closed set: the run-health record keeps only this code, never the message.
 FAILURE_KINDS = frozenset({"no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
                            "bad_instance_url", "cursor_repeats", "too_many_pages", "bad_sync_time",
-                           "sign_in_failed"})  # fmt: skip
+                           "sign_in_failed", "bad_id", "no_opt_out"})  # fmt: skip
 
 
 # Record ids kept per unreadable field; the count is always complete.
@@ -119,6 +119,14 @@ class Import:
     def added(self) -> None:
         if self.sink is not None and sum(map(len, self.tables.values())) >= self.flush_every:
             self.sink(self)
+
+
+@dataclass(frozen=True)
+class Recipient:
+    """A contact's address as the CRM holds it now, for the one send that needs it: never stored or logged."""
+
+    email: str
+    opted_out: bool  # opted out of email in the CRM
 
 
 def read_only_client(
