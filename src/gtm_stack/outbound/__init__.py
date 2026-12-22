@@ -187,6 +187,11 @@ def _pick_contact(contacts: Sequence[Mapping[str, Any]], touched: set[str]) -> M
     return min(free, key=lambda c: (SENIORITY.get(c.get("seniority") or "", 3), c["contact_id"]), default=None)
 
 
+def in_a_deal(opportunities: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Accounts that are customers or have an open deal: they never get cold outreach."""
+    return {o["account_id"] for o in opportunities if o.get("outcome") == "won" or o.get("stage") != "closed"}
+
+
 def build_leads(
     tables: Mapping[str, Sequence[Mapping[str, Any]]],
     enrich: Callable[[guard.Action, str], Mapping[str, Any] | None],
@@ -216,9 +221,7 @@ def build_leads(
     counts["superseded"] = len(valid) - len(stale) - len(best)
 
     accounts = {a["account_id"]: a for a in tables["accounts"]}
-    suppressed: dict[str, bool] = defaultdict(bool)
-    for o in tables["opportunities"]:
-        suppressed[o["account_id"]] |= o.get("outcome") == "won" or o.get("stage") != "closed"
+    suppressed = in_a_deal(tables["opportunities"])
     contacts: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for c in tables["contacts"]:
         contacts[c["account_id"]].append(c)
@@ -235,7 +238,7 @@ def build_leads(
             counts["unknown_account"] += 1
         elif acc.get("merged_into"):
             counts["merged"] += 1
-        elif suppressed[account_id]:
+        elif account_id in suppressed:
             counts["suppressed"] += 1
         else:
             domain = str(acc.get("domain", ""))

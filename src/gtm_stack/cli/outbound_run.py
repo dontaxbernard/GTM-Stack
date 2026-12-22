@@ -135,7 +135,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     plan = outbound.plan(result, outbound.Synced(0, 0))
     plan["leads"] = [p | {"signal_seen_at": seen[p["signal_id"]]} for p in plan["leads"] if p["account_id"] not in bad]
     plan["counts"] |= {"qualified": len(plan["leads"]), "copy_failed": len(bad)}
-    plan |= {"crm": args.crm, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "copy_failed": bad}
+    plan |= {"crm": args.crm, "tenant": args.tenant, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "copy_failed": bad}
     # Each run keeps its own plan, so what was planned on a given day can be looked up later; plan.json beside
     # runs/ is the latest run's.
     folder = args.out / "outbound" / args.crm

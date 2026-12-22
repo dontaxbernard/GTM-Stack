@@ -52,7 +52,7 @@ sealed plans and lessons, through the engine's own schema and seal checks.
 Shared across modules: the guard, `core` (reads on an allow-list, writes only after a person's yes, anything unknown
 denied), one guarded client with retries, duplicate-safe writes and a dead-letter queue that keeps failed
 records for replay, a data-quality suite, and an eval harness with a CI regression gate. Nothing writes to a
-live system: every merge, CRM sync and CRM assignment is refused until a person approves it.
+live system or emails a prospect until a person approves it.
 
 | Connector | Reads | Writes |
 | --- | --- | --- |

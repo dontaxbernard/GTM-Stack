@@ -9,7 +9,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
 | 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing |
-| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make data` |
+| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make crm-writeback`, `make outbound-run`, `make outbound-send`, `make inbound-run`, `make data` |
 
 ## The rules
 
@@ -43,7 +43,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_writeback`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_writeback`, `outbound_run`, `outbound_send`, `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 

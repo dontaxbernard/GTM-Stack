@@ -23,7 +23,7 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -188,6 +188,19 @@ def guarded(
         return inner
 
     return wrap
+
+
+def approver(operations: Iterable[str], budget: int) -> Callable[[Action], bool]:
+    """The person's yes for one run: only these operations, at most `budget` calls."""
+    ops, left = frozenset(operations), [budget]
+
+    def approve(action: Action) -> bool:
+        if action.operation not in ops or left[0] <= 0:
+            return False
+        left[0] -= 1
+        return True
+
+    return approve
 
 
 @dataclass(frozen=True)

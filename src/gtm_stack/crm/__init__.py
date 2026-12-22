@@ -45,7 +45,7 @@ ERROR_CODES = {
 # Why an import stopped, as a closed set: the run-health record keeps only this code, never the message.
 FAILURE_KINDS = frozenset({"no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
                            "bad_instance_url", "cursor_repeats", "too_many_pages", "bad_sync_time",
-                           "sign_in_failed"})  # fmt: skip
+                           "sign_in_failed", "bad_id", "no_opt_out"})  # fmt: skip
 
 
 # Record ids kept per unreadable field; the count is always complete.
@@ -121,6 +121,14 @@ class Import:
             self.sink(self)
 
 
+@dataclass(frozen=True)
+class Recipient:
+    """A contact's address as the CRM holds it now, for the one send that needs it: never stored or logged."""
+
+    email: str
+    opted_out: bool  # opted out of email in the CRM
+
+
 def read_only_client(
     system: str, base_url: str, operations: Mapping[str, str], token: str, *, transport: Transport,
     audit: guard.AuditSink, monitor: Monitor, sleep: Callable[[float], None] = time.sleep,
@@ -165,14 +173,16 @@ def get_json(client: Client, operation: str, path: str, params: Mapping[str, str
                 raise
             resp = client.call(operation, "POST" if body is not None else "GET", path, params=params, body=body)
     except CallFailed as err:
-        fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
-        reason = ERROR_CODES.get(error_code(err.body) or "", fallback)
-        # from None: the chained error could carry the URL
-        raise ImportFailed("refused", f"{where}: {reason}") from None
+        raise refusal(err, where) from None  # from None: the chained error could carry the URL
     try:
         return resp.json()
     except ValueError:
         raise ImportFailed("not_json", f"{where}: reply is not JSON") from None
+
+
+def refusal(err: CallFailed, where: str) -> ImportFailed:
+    fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
+    return ImportFailed("refused", f"{where}: {ERROR_CODES.get(error_code(err.body) or '', fallback)}")
 
 
 def expired(err: CallFailed) -> bool:

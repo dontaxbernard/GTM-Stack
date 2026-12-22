@@ -29,7 +29,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
@@ -315,10 +315,12 @@ def suppress_hash(conn: sqlite3.Connection, tenant: str, digest: str, reason: st
         sup.put(conn, tenant, sup.entry(reason=reason, digest=digest, source=source, metadata=metadata))
 
 
-def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | None:
+def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Sequence[Message] = ()) -> str | None:
+    """Why this message may not go out now, or None. `batch`: messages already chosen to go out before it, which
+    count toward both limits."""
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", m.message_id):
         return "bad message id"
-    if not ADDRESS.fullmatch(m.to):
+    if not ADDRESS.fullmatch(m.to) or "=?" in m.to:  # "=?...?=" is decoded in a header into another address
         return "bad recipient address"
     if not m.subject.strip() or len(m.subject) > MAX_SUBJECT or any(ch in m.subject for ch in "\r\n"):
         return "the subject must be one line of 1 to 200 characters"
@@ -329,6 +331,10 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
     if any(conn.execute("SELECT 1 FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
                         (c.tenant, d)).fetchone() for d in _parents(m.to)):  # fmt: skip
         return "the recipient's domain is on the do-not-email list"
+    try:
+        rfc822(m, c.settings)
+    except ValueError:  # such as a line separator (U+2028) in the subject
+        return "the message can't be built: a character in it isn't allowed in email"
     paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ?", (c.tenant,)).fetchone()
     if paused:  # for the whole business: switching provider doesn't get around it, the domain is the same
         return f"sending is paused: {paused['reason']}"
@@ -340,7 +346,7 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
     day = datetime.now(UTC).strftime("%Y-%m-%d")
     used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
                         "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
-    if used["n"] >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
+    if used["n"] + len(batch) >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
         return "today's sending limit is spent"
     company = company_hash(m.to)
     if company is None:
@@ -348,7 +354,8 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message) -> str | Non
     since = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     same = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND to_domain_sha256 = ? AND status "
                         "IN (?, ?, ?, ?) AND at >= ?", (c.tenant, company, *SPENT, since)).fetchone()  # fmt: skip
-    if same["n"] >= int(c.settings.get("domain_daily_limit", DOMAIN_DAILY_LIMIT)):
+    chosen = sum(company_hash(b.to) == company for b in batch)
+    if same["n"] + chosen >= int(c.settings.get("domain_daily_limit", DOMAIN_DAILY_LIMIT)):
         return "the limit for the recipient's company in the last 24 hours is spent"
     return None
 
@@ -440,12 +447,18 @@ class Mailer:
     def mode(self) -> str:
         return "preview" if self.held() else mode(self.connection)
 
+    def check(self, m: Message, batch: Sequence[Message] = ()) -> str | None:
+        """Why this message would not go out, or None; nothing is claimed or sent. `send` checks again."""
+        ids = (self.connection.tenant, m.message_id, *SPENT)
+        spent = self.conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN "
+                                  "(?, ?, ?, ?)", ids).fetchone()  # fmt: skip
+        return "this message was already handled" if spent else _checks(self.conn, self.connection, m, batch)
+
     def send(self, m: Message) -> Outcome:
         c = self.connection
         if (why := _checks(self.conn, c, m)) is not None:
             return Outcome(m.message_id, "skipped", why)
         how = self.mode
-        rfc822(m, c.settings)  # the message must build cleanly, even when nothing is sent
         if how == "preview":
             if not _claim(self.conn, c, m, how, "previewed"):
                 return Outcome(m.message_id, "skipped", "this message id was already handled")
@@ -463,8 +476,9 @@ class Mailer:
         except guard.GuardRefused:
             _update(self.conn, c, m, "refused", "not approved")
             return Outcome(m.message_id, "refused", "not approved by a person")
-        except (CallFailed, ig.IntegrationError, OSError) as err:
-            detail = f"HTTP {err.status}" if isinstance(err, CallFailed) else type(err).__name__
+        except (CallFailed, ig.IntegrationError, OSError, ValueError) as err:  # ValueError: a reply that isn't JSON
+            detail = (f"HTTP {err.status}" if isinstance(err, CallFailed) else
+                      str(err) if isinstance(err, ig.IntegrationError) else type(err).__name__)  # fmt: skip
             status = "failed" if _definite(err) else "unknown"
             _update(self.conn, c, m, status, detail + ("" if status == "failed" else ": may have been sent"))
             return Outcome(m.message_id, status, detail)
@@ -474,23 +488,13 @@ class Mailer:
         _update(self.conn, c, m, done, provider_id)
         return Outcome(m.message_id, done, provider_id)
 
-    def enroll(self, address: Callable[[str], str | None]) -> Callable[[guard.Action, Mapping[str, Any]], bool]:
-        """Outbound's `enroll` callable: sends a lead's first step (day 0) to the contact's address, which
-        `address(contact_id)` reads from the CRM at send time. Later steps wait for the scheduler. A preview is
-        not an enrollment (nothing went out), and a "no" from the approver counts as refused."""
 
-        def enroll(action: guard.Action, body: Mapping[str, Any]) -> bool:
-            to = address(str(body["contact_id"]))
-            first = next((s for s in body.get("steps", ()) if s.get("day") == 0), None)
-            if not to or first is None:
-                return False
-            out = self.send(Message(f"{body['account_id']}.{body['contact_id']}.0", to, str(first["subject"]),
-                                    str(first["body"])))  # fmt: skip
-            if out.status == "refused":
-                raise guard.GuardRefused(guard.GuardDecision(guard.Decision.DENY, "approval", "not approved"))
-            return out.status in ("drafted", "sent")
-
-        return enroll
+def emailed_since(conn: sqlite3.Connection, tenant: str, address: str, since: datetime) -> bool:
+    """Whether this address may have been emailed since then, under any message id (one person can be two CRM
+    contacts). `email-test` messages, which go to the sender itself, don't count."""
+    return conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND to_sha256 = ? AND status IN (?, ?, ?, ?) "
+                        "AND at >= ? AND message_id NOT LIKE 'email-test.%'",
+                        (tenant, email_hash(address), *SPENT, sup.stamp(since))).fetchone() is not None  # fmt: skip
 
 
 def sends(conn: sqlite3.Connection, tenant: str) -> list[dict[str, Any]]:

@@ -8,7 +8,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback outbound-run inbound-run integrations data dns-check
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback outbound-run outbound-send inbound-run integrations data dns-check
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -90,6 +90,12 @@ crm-writeback:
 # src/gtm_stack/cli/outbound_run.py. Example: make outbound-run CRM=hubspot ARGS=--paid-lookups
 outbound-run:
 	$(PY) -m gtm_stack.cli.outbound_run --crm $(CRM) $(ARGS)
+
+# Send the latest plan's first emails: shows each one in full, then sends exactly those after a typed yes. Nothing goes
+# out until the business's email provider is on and in draft or live mode. See src/gtm_stack/cli/outbound_send.py.
+# Example: make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"
+outbound-send:
+	$(PY) -m gtm_stack.cli.outbound_send --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
 # Route the company's real website sign-ups against the synced CRM, as a plan in out/inbound/<crm>/ (nothing
 # assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id> --sdr <rep>"
