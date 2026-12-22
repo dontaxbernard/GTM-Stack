@@ -128,6 +128,9 @@ pull request; not real customer results):
 - Email is drafted or sent only with `GTM_SENDING_MODE=live` and the vendor-name digest on the machine that sends
   ([docs/email.md](docs/email.md)).
 - Billing data is still a mock, and inbound latencies are simulated from fixed timings.
+- CSV files feed the scorecard, proposed merges and records to fix. `outbound-run` and `inbound-run` don't read them
+  yet. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
+  a mapping file names any that differ.
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
@@ -165,6 +168,14 @@ It writes these to `out/crm/<crm>/`:
 - `warehouse.db`: the copy of the CRM the other commands read
 
 Duplicates are found for companies only, not contacts or deals.
+
+No CRM connection? Drop in CSV files instead: exports from HubSpot, Salesforce or Clay, or a spreadsheet of leads.
+Nothing leaves your machine, and the same scorecard and lists land in `out/crm/csv/` (runbook, section 2c).
+
+```
+make csv-import FILES="companies.csv contacts.csv deals.csv"     # or one lead list, or a folder of files
+```
+
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
 
 To keep the warehouse current, schedule `make crm-sync CRM=hubspot` (hourly, say): it reads only what

@@ -131,7 +131,7 @@ def _sources(value: object) -> int | None:
 LEGAL_SUFFIXES = frozenset(["inc", "incorporated", "corp", "corporation", "co", "company", "llc", "ltd", "limited"])
 
 
-def _name(value: object) -> tuple[str, str]:
+def split_name(value: object) -> tuple[str, str]:
     """(name, legal form): case, spacing, punctuation and "&" do not count, and a trailing legal form is split off."""
     words = re.sub(r"[^\w\s]", " ", str(value).casefold().replace("&", " and ")).split()
     form = ""
@@ -146,7 +146,7 @@ def same_name(a: object, b: object) -> bool:
     """One name with or without its legal form ("Initech LLC" = "Initech"). Two different forms ("Acme Inc" and
     "Acme Ltd") may be two legal entities with their own billing, so they are not the same name, and nor are two
     missing ones."""
-    (name_a, form_a), (name_b, form_b) = _name(a), _name(b)
+    (name_a, form_a), (name_b, form_b) = split_name(a), split_name(b)
     return bool(name_a) and name_a == name_b and (form_a == form_b or not form_a or not form_b)
 
 
@@ -176,7 +176,7 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]],
         key, sources = base_domain(row.get("domain")), _sources(row.get("source_ids"))
         if key is None or sources is None:
             unusable += 1
-            if sources is not None and _name(row.get("name"))[0]:
+            if sources is not None and split_name(row.get("name"))[0]:
                 no_domain.append((_rank(sources, row, weight), row))
             continue
         groups[key].append((_rank(sources, row, weight), row))
@@ -185,7 +185,7 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]],
         # shortcut: "most source systems, then heaviest" stands in for "best record", and ties use plain string order
         # (acc-10 before acc-2); add recency if reviewers often pick the other record.
         members.sort(key=lambda m: (m[0], m[1]["account_id"]))
-        names = [_name(row.get("name")) for _, row in members]
+        names = [split_name(row.get("name")) for _, row in members]
         forms: dict[str, set[str]] = defaultdict(set)
         for name, form in names:
             forms[name] |= {form} - {""}
@@ -214,7 +214,7 @@ def _by_name(members: list[tuple[Rank, Mapping[str, Any]]], kind: str,
     With `only`, just those records are matched, and only to records outside `only`."""
     by_name: dict[str, list[tuple[Rank, Mapping[str, Any]]]] = defaultdict(list)
     for m in members:
-        by_name[_name(m[1].get("name"))[0]].append(m)
+        by_name[split_name(m[1].get("name"))[0]].append(m)
     picked = {id(m[1]) for m in only} if only is not None else None
     out = []
     for same in by_name.values():

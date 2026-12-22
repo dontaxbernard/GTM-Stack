@@ -43,7 +43,8 @@ ERROR_CODES = {
 
 
 # Why an import stopped, as a closed set: the run-health record keeps only this code, never the message.
-FAILURE_KINDS = frozenset({"no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
+FAILURE_KINDS = frozenset({"bad_file",
+                           "no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
                            "bad_instance_url", "cursor_repeats", "too_many_pages", "bad_sync_time",
                            "sign_in_failed", "bad_id", "no_opt_out"})  # fmt: skip
 
@@ -376,8 +377,12 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any, v
 
 
 def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, created: Any, closed: Any,
-             is_closed: Any, is_won: Any, loss_reason: Any) -> None:  # fmt: skip
+             is_closed: Any, is_won: Any, loss_reason: Any, undated: bool = False) -> None:  # fmt: skip
+    """`undated` keeps a deal with no created date (a spreadsheet often has none) with that field empty, because a
+    dropped deal would make a customer look like a prospect. A CRM always has the date, so there it is skipped."""
     key, created_at, acc = text(rid), timestamp(created), text(account)
+    if created_at is None and undated and key is not None:
+        created_at = _read(imp, "opportunities", "created_at", key, created, timestamp) or ""
     if key is None or created_at is None:
         imp.counts[f"opportunities:skipped:{'no_id' if key is None else 'no_created_at'}"] += 1
         return

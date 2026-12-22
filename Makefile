@@ -75,6 +75,12 @@ inbound:
 crm-import:
 	$(PY) -m gtm_stack.cli.crm_import --crm $(CRM) $(IMPORT_ARGS)
 
+# The same from CSV files into out/crm/csv/: HubSpot, Salesforce or Clay exports, or a spreadsheet of leads. FILES is
+# files or a folder. Example: make csv-import FILES="companies.csv contacts.csv" IMPORT_ARGS="--out out/acme"
+.PHONY: csv-import
+csv-import:
+	$(PY) -m gtm_stack.cli.crm_import --crm csv $(IMPORT_ARGS) --files $(FILES)
+
 # Keep out/crm/$(CRM)/warehouse.db current, read-only: run it from a scheduler (docs/runbook.md, section 2b).
 # Optional: MAPPING=crm-mapping.toml (the company's own and Clay-filled fields), SYNC_ARGS="--mode full".
 crm-sync:

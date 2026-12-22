@@ -155,6 +155,69 @@ monitor, which exits 1 when either is true:
 python3 -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
 ```
 
+## 2c. Import CSV files
+
+For a business with no CRM connection, or a lead list from anywhere. It needs `make setup-crm` once (section 2), no
+token, and sends nothing anywhere:
+
+```
+make csv-import FILES="companies.csv contacts.csv deals.csv"
+make csv-import FILES=~/Downloads/leads.csv IMPORT_ARGS="--out out/acme"     # one mixed list, one business's folder
+make csv-import FILES=drop/                                                  # every .csv in a folder
+```
+
+It writes the same files as `crm-import`, to `out/crm/csv/`. Each run replaces the last, so name every file you want
+together. For a file name with spaces, put it in a folder and name the folder.
+
+**What it takes.** The header decides what a file holds; the first lines printed say how each file was read, so check
+them. Column order, extra columns, `;` or tab separators and a title above the header are fine.
+
+| A file with | Is read as |
+| --- | --- |
+| Only company columns (company name, website, industry, size, country, owner) | Companies, one per row, so duplicates are found |
+| An email, a person's name, a job title or a contact id | People, each linked to a company |
+| A deal or opportunity name or id, or a stage with an amount or close date | Deals, each linked to a company |
+
+One row can hold all three. **To check a company list for duplicates, take out its Email column first:** with one, its
+rows are read as people, and rows with one company name are joined, not proposed as duplicates. A person or deal is linked by company id, then website, then company name, then the
+email's domain (never webmail). Two names on one domain stay two companies, proposed as `check first`. If no
+companies file lists the company, one is made from the row, and with no website it
+takes the contact's work email domain. A row that fits two
+different companies is left unlinked, in `records_to_fix.csv`.
+
+**Getting the files.** Export with ids: they are what links the files.
+
+- **HubSpot:** on Companies, Contacts and Deals, **Export**, CSV, with all properties and associations. Unzip it if it
+  arrives zipped.
+- **Salesforce:** a report exported as **Details Only**, CSV, UTF-8, with the Account ID column in each; or Data Loader.
+- **Clay:** the table's **Export**, CSV.
+- **Excel or Google Sheets:** save as **CSV UTF-8**. Don't open and re-save a CRM's export in Excel: it rounds long ids.
+
+**What to know.**
+
+- A record with no id gets one from its file and row (`csv:leads-row-12` is row 12 of `leads.csv`).
+- A person with no email is left out (contacts are kept only as an email hash), as is a repeat of one address in rows
+  with no id. Each is counted.
+- `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open, and the run says how many
+  of those the file calls closed. Name yours under `[csv.stages]`.
+- A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
+- Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
+  it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
+- The CSV files themselves hold names and addresses. Delete them when you are done; `erase` and `offboard` don't.
+
+**Columns with other names.** Rename the header, or name it in a mapping file (`IMPORT_ARGS="--mapping
+crm-mapping.toml"`). Fields are those in section 3b, plus `record_id`, `company_id`, `created_at`, `closed_at`,
+`is_closed` and `is_won`:
+
+```toml
+[csv.fields]
+name = ["Firm"]
+email = ["Best Email"]
+
+[csv.stages]
+Signed = "Closed Won"
+```
+
 ## 3. Read the result
 
 `out/crm/<crm>/scorecard.md` opens with one table: per object, records loaded, skipped and returned. Loaded
