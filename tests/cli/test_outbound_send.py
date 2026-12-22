@@ -48,7 +48,7 @@ class Fake(tm.Fake):
 
 
 def contact(email: str | None, **more: str) -> tuple[int, Any]:
-    return 200, {"properties": {"email": email, **more}}
+    return 200, {"properties": {"email": email, "hs_email_optout": None, **more}}
 
 
 PEOPLE = {"11": "acme", "21": "birch", "31": "cedar"}
@@ -75,7 +75,7 @@ def world(out: Path, *, at: datetime = NOW, mode: str = "live", people: dict[str
     sync.run(conn, "hubspot", lambda since, sink: imp, clock=lambda: at)
     conn.close()
     (out / "outbound" / "hubspot").mkdir(parents=True)
-    write_plan(out, {"crm": "hubspot", "made_at": sync.iso(NOW), "leads": leads})
+    write_plan(out, {"crm": "hubspot", "tenant": "acme", "made_at": sync.iso(NOW), "leads": leads})
     conn = db(out)
     warehouse.migrate(conn)
     tm.on(conn, "gmail", **{"mode": mode, **(tm.FOOT if mode != "preview" else {}), **settings})
@@ -246,11 +246,12 @@ def test_one_person_with_two_contact_records_gets_one_email(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("route, status, sent, told", [
-    ((400, {}), "failed", 3, "0 of 3 sent"),  # this message only: the rest still go
+    ((400, {}), "failed", 2, "0 of 3 sent"),  # one could be about that message; two in a row are not
+    ((422, {}), "failed", 2, "0 of 3 sent"),
     ((401, {}), "failed", 1, "fix the cause"),
     (TransientError("timeout"), "unknown", 1, "check the sending mailbox"),
 ])  # fmt: skip
-def test_a_send_that_fails_stops_the_batch_unless_only_that_message_was_refused(
+def test_a_send_that_fails_stops_the_batch_or_is_refused_twice(
         tmp_path: Path, route: Any, status: str, sent: int, told: str) -> None:  # fmt: skip
     world(tmp_path)
     fake = Fake({SEND: route})
@@ -301,13 +302,15 @@ def test_the_yes_covers_no_more_calls_than_emails_shown(tmp_path: Path, monkeypa
         out = real(self, m)
         assert self.approve is not None
         action = guard.Action("gmail", "send", "POST", "https://gmail.googleapis.com" + SEND)
-        seen.append(self.approve(action))
+        if not seen:
+            seen.extend([self.approve(action), self.approve(action)])
         return out
 
     monkeypatch.setattr(mail.Mailer, "send", spy)
-    code, text, _ = run(tmp_path, Fake(), "--only", "hubspot:1", "--only", "hubspot:2", answer="yes 2")
-    # The extra call spent the second email's approval, so the guard refused it.
-    assert code == 1 and seen == [True, False] and "refused: account hubspot:2: not approved by a person" in text
+    code, text, _ = run(tmp_path, Fake(), answer="yes 3")
+    # Two extra calls spent the other emails' approvals, so the guard refused it.
+    assert code == 1 and seen == [True, True] and "refused: account hubspot:2: not approved by a person" in text
+    assert "hubspot:3" not in text.split("refused: ")[1]  # a refusal stops the batch
 
 
 def test_a_crash_mid_batch_still_leaves_the_record(tmp_path: Path) -> None:
@@ -321,7 +324,7 @@ def test_a_crash_mid_batch_still_leaves_the_record(tmp_path: Path) -> None:
     fake.on_send = crash
     with pytest.raises(KeyboardInterrupt):
         run(tmp_path, fake, answer="yes 3")
-    assert [e["status"] for e in record(tmp_path)["emails"]] == ["sent"]
+    assert [e["status"] for e in record(tmp_path)["emails"]] == ["sent", "unknown"]
     again = Fake()
     assert run(tmp_path, again, answer="yes 1")[0] == 0 and sent_to(again) == ["rep@cedar.example"]
 
@@ -355,7 +358,8 @@ def number_id(out: Path) -> None:
     (lambda out: write_plan(out, []), "can't be read"),
     (drop_lead_field, "can't be read"),
     (number_id, "can't be read"),
-    (bad_plan(crm="salesforce"), "is not for hubspot"),
+    (bad_plan(crm="salesforce"), "is not for hubspot and acme"),
+    (bad_plan(tenant="globex"), "is not for hubspot and acme"),
     (bad_plan(made_at=sync.iso(NOW - timedelta(hours=25))), "older than 24 hours"),
     (bad_plan(made_at=sync.iso(NOW + timedelta(hours=1))), "older than 24 hours"),
 ])  # fmt: skip
@@ -376,10 +380,91 @@ def test_other_refusals_say_what_is_wrong(tmp_path: Path) -> None:
 def test_no_provider_a_refused_crm_token_or_a_second_run_stops_it(tmp_path: Path) -> None:
     world(tmp_path)
     code, text, _ = run(tmp_path, Fake({f"{CONTACTS}11": (401, {})}), answer="yes 3")
-    assert code == 1 and "refused: hubspot contacts: HTTP 401" in text
+    assert code == 1 and "refused: hubspot contacts: token expired or invalid" in text
     with sync.lock(tmp_path / "outbound" / "send.lock"):
         assert "another run is using this" in run(tmp_path, Fake(), answer="yes 3")[1]
     conn = db(tmp_path)
     ig.disable(conn, "acme", "gmail")
     conn.close()
     assert "refused: no email provider is on" in run(tmp_path, Fake(), answer="yes 3")[1]
+
+
+def test_a_refusal_about_one_message_lets_the_rest_go(tmp_path: Path) -> None:
+    world(tmp_path)
+    fake = Fake({SEND: (400, {})})
+
+    def recover() -> None:
+        if fake.writes():
+            fake.routes[SEND] = (200, {"id": "g"})
+
+    fake.on_send = recover
+    code, text, _ = run(tmp_path, fake, answer="yes 3")
+    assert code == 1 and "2 of 3 sent" in text and "stopped" not in text
+
+
+def test_best_scores_go_first_and_skip_leaves_one_out(tmp_path: Path) -> None:
+    world(tmp_path)
+    plan = read_plan(tmp_path)
+    plan["leads"][2]["score"] = 99
+    write_plan(tmp_path, plan)
+    fake = Fake()
+    code, _, asked = run(tmp_path, fake, "--skip", "hubspot:1", answer="yes 2")
+    assert code == 0 and len(asked) == 1 and sent_to(fake) == ["rep@cedar.example", "rep@birch.example"]
+
+
+def test_the_company_limit_counts_the_batch(tmp_path: Path) -> None:
+    world(tmp_path, people={"11": "acme", "21": "eu.acme"}, domain_daily_limit="1")
+    fake = Fake({f"{CONTACTS}21": contact("rep@eu.acme.example")})
+    code, text, _ = run(tmp_path, fake, answer="yes 1")
+    assert code == 0 and sent_to(fake) == ["rep@acme.example"]
+    assert "account hubspot:2: the limit for the recipient's company in the last 24 hours is spent" in text
+
+
+@pytest.mark.parametrize("days, ready", [(29, 0), (31, 1)])
+def test_an_address_rests_30_days(tmp_path: Path, days: int, ready: int) -> None:
+    world(tmp_path, people={"11": "acme"})
+    conn = db(tmp_path)
+    with conn:
+        conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status) VALUES "
+                     "('acme', 'older', 'gmail', ?, 'live', ?, 'sent')",
+                     (sync.iso(NOW - timedelta(days=days)), mail.email_hash("rep@acme.example")))  # fmt: skip
+    conn.close()
+    assert f"1 planned, {ready} ready" in run(tmp_path, Fake(), tty=False)[1]
+
+
+def test_ctrl_d_at_the_question_is_a_no(tmp_path: Path) -> None:
+    world(tmp_path)
+    lines: list[str] = []
+
+    def ask(prompt: str) -> str:
+        raise EOFError
+
+    fake = Fake()
+    code = outbound_send.main(["--tenant", "acme", "--crm", "hubspot", "--out", str(tmp_path)], env=ENV,
+                              transport=fake, say=lines.append, ask=ask, interactive=lambda: True,
+                              clock=lambda: NOW)  # fmt: skip
+    assert code == 1 and lines[-1] == "outbound-send: not approved; nothing sent" and fake.writes() == []
+
+
+def test_a_salesforce_plan_sends_too(tmp_path: Path) -> None:
+    ident = "003000000000001AAA"
+    imp = crm.Import("salesforce")
+    crm.add_account(imp, "001", name="Acme", website="acme.example", industry=None, employees=None, region=None,
+                    owner="7")  # fmt: skip
+    crm.add_contact(imp, ident, account="001", email="rep@acme.example", role="VP Sales")
+    world(tmp_path, people={"11": "acme"})
+    folder = tmp_path / "crm" / "salesforce"
+    folder.mkdir()
+    conn = warehouse.connect(folder / "warehouse.db")
+    warehouse.migrate(conn)
+    sync.run(conn, "salesforce", lambda since, sink: imp, clock=lambda: NOW)
+    conn.close()
+    plan = read_plan(tmp_path) | {"crm": "salesforce"}
+    plan["leads"][0] |= {"account_id": "salesforce:001", "contact_id": f"salesforce:{ident}"}
+    (tmp_path / "outbound" / "salesforce").mkdir()
+    (tmp_path / "outbound" / "salesforce" / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    person = {"Id": ident, "Email": "rep@acme.example", "HasOptedOutOfEmail": False}
+    fake = Fake({"/services/data/v61.0/query": (200, {"records": [person], "done": True, "totalSize": 1})})
+    env = {**ENV, "SALESFORCE_INSTANCE_URL": "https://acme.my.salesforce.com", "SALESFORCE_ACCESS_TOKEN": "t"}
+    code, _, _ = run(tmp_path, fake, "--crm", "salesforce", answer="yes 1", env=env)
+    assert code == 0 and sent_to(fake) == ["rep@acme.example"]

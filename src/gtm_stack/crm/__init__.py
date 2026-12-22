@@ -173,14 +173,16 @@ def get_json(client: Client, operation: str, path: str, params: Mapping[str, str
                 raise
             resp = client.call(operation, "POST" if body is not None else "GET", path, params=params, body=body)
     except CallFailed as err:
-        fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
-        reason = ERROR_CODES.get(error_code(err.body) or "", fallback)
-        # from None: the chained error could carry the URL
-        raise ImportFailed("refused", f"{where}: {reason}") from None
+        raise refusal(err, where) from None  # from None: the chained error could carry the URL
     try:
         return resp.json()
     except ValueError:
         raise ImportFailed("not_json", f"{where}: reply is not JSON") from None
+
+
+def refusal(err: CallFailed, where: str) -> ImportFailed:
+    fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
+    return ImportFailed("refused", f"{where}: {ERROR_CODES.get(error_code(err.body) or '', fallback)}")
 
 
 def expired(err: CallFailed) -> bool:

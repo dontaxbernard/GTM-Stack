@@ -447,13 +447,16 @@ def test_hubspot_recipients_are_read_now_with_their_opt_out() -> None:
 
 def test_hubspot_recipients_use_the_mapped_email_field() -> None:
     mapped = fieldmap.parse({"hubspot": {"fields": {"email": ["work_email", "email"]}}}, "hubspot")
-    fake = Fake(lambda path, q: reply(200, {"properties": {"work_email": "ana@birch.test", "email": "old@birch.test"}}))
+    fake = Fake(lambda path, q: reply(200, {"properties": {"work_email": "ana@birch.test", "email": "old@birch.test",
+                                                                 "hs_email_optout": "false"}}))
     assert hs_recipients(fake, "1", mapping=mapped)["1"].email == "ana@birch.test"
 
 
 @pytest.mark.parametrize("ident, answer, message", [
     ("1/../2", reply(200, {}), "not letters and digits"),
-    ("1", reply(403, {}), "hubspot contacts: HTTP 403"),
+    ("1", reply(403, {}), "hubspot contacts: token refused"),
+    ("1", reply(200, {"properties": {"email": "ana@birch.test"}}), "no readable hs_email_optout"),
+    ("1", reply(200, {"properties": {"email": "ana@birch.test", "hs_email_optout": "maybe"}}), "no readable"),
     ("1", reply(200, b"<html>"), "not JSON"),
 ])  # fmt: skip
 def test_hubspot_recipients_refuse_rather_than_guess(ident: str, answer: c.Response, message: str) -> None:
@@ -477,6 +480,12 @@ def test_salesforce_recipients_are_read_now_with_their_opt_out() -> None:
     assert found == {SF_ID: crm.Recipient("ana@birch.test", True)}
     query = parse_qs(urlsplit(fake.sent[-1].url).query)["q"][0]
     assert query == f"SELECT Id, Email, HasOptedOutOfEmail FROM Contact WHERE Id IN ('{SF_ID}')"
+
+
+def test_salesforce_recipients_are_asked_for_100_at_a_time() -> None:
+    _, fake = sf_recipients([], *[f"{n:018d}" for n in range(101)])
+    asked = [parse_qs(urlsplit(r.url).query)["q"][0].count("'") // 2 for r in fake.sent if r.method == "GET"]
+    assert asked == [100, 1]
 
 
 def test_salesforce_recipients_refuse_a_bad_id_or_an_unknown_opt_out() -> None:

@@ -178,7 +178,7 @@ def _apply(conn: Any, args: Any, adapter: wb.Adapter, c: ig.Connection, transpor
     calls = len(wb.batches(adapter, planned))
     ops = set(c.provider.writes)
     client = ig.client(c, transport=transport, audit=audit, monitor=monitor, env=env,
-                       approve=wb.approver(ops, calls))  # fmt: skip
+                       approve=guard.approver(ops, calls))  # fmt: skip
     done = wb.apply(conn, args.tenant, adapter, args.apply, client=client, who=getpass.getuser())
     n = done.counts
     say(f"crm-writeback: {done.status} {args.apply}: {n.get('written', 0)} written, {n.get('failed', 0)} failed, "

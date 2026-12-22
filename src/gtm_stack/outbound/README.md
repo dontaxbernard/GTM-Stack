@@ -48,7 +48,9 @@ make demo              # every step, including this one
 make test              # ruff, mypy strict, pytest with 100% line + branch coverage
 ```
 
-Real mode does not exist yet: the enrichment vendor and CRM are mocks, and no keys are read.
+That is the sample run: the enrichment vendor and CRM are mocks, and no keys are read. On real data,
+`make outbound-run` plans leads from the synced CRM, and `make outbound-send` sends their first emails after a typed
+yes ([docs/email.md](../../../docs/email.md)).
 
 ## Why this and not X
 

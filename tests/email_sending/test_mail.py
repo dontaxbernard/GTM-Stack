@@ -3,6 +3,7 @@ import email
 import json
 import sqlite3
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,7 +12,6 @@ import pytest
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
-from gtm_stack import outbound
 from gtm_stack.cli import connect as cli
 from gtm_stack.core import vendor_gate
 from gtm_stack.core.client import Client, Monitor, Request, Response
@@ -315,22 +315,6 @@ def test_preview_text_shows_what_the_recipient_sees() -> None:
     assert text["subject"] == MSG.subject and "62701" in text["body"] and "List-Unsubscribe" in text["headers"]
 
 
-# --- Build 2 ---------------------------------------------------------------------------------------------------
-
-
-def test_build_2_sends_each_leads_first_step_through_the_mailer(conn: sqlite3.Connection) -> None:
-    on(conn, "gmail", **DRAFT)
-    fake = Fake()
-    enroll = mailer(conn, fake).enroll(lambda contact_id: None if contact_id == "c-x" else f"{contact_id}@example.com")
-    steps = outbound.write_sequence({"kind": "hiring", "account": "Alder", "role": "VP Sales"})["steps"]
-    leads = [outbound.Lead("acc-1", c, "VP Sales", "o-1", "crm", 80, "sig-1", "hiring", tuple(steps))
-             for c in ("c-1", "c-x")]  # fmt: skip
-    synced = outbound.sync(leads, enroll)
-    assert (synced.written, synced.refused) == (1, 0) and len(fake.writes()) == 1
-    assert enroll(guard.Action("crm", "enroll_sequence", "POST", "x"), {"account_id": "a", "contact_id": "c-1",
-                                                                         "steps": []}) is False  # fmt: skip
-
-
 # --- command line ---------------------------------------------------------------------------------------------
 
 
@@ -415,17 +399,6 @@ def test_mailgun_accepts_from_on_the_domain_itself(conn: sqlite3.Connection) -> 
                    env=ENV)[0]  # fmt: skip
 
 
-def test_build_2_counts_previews_as_not_enrolled_and_a_no_as_refused(conn: sqlite3.Connection) -> None:
-    steps = outbound.write_sequence({"kind": "hiring", "account": "Alder", "role": "VP Sales"})["steps"]
-    lead = outbound.Lead("acc-1", "c-1", "VP Sales", "o-1", "crm", 80, "sig-1", "hiring", tuple(steps))
-    on(conn, "gmail")
-    synced = outbound.sync([lead], mailer(conn, Fake()).enroll(lambda c: "p@example.com"))
-    assert (synced.written, synced.refused) == (0, 0)
-    on(conn, "gmail", **LIVE)
-    synced = outbound.sync([lead], mailer(conn, Fake(), yes=False).enroll(lambda c: "p@example.com"))
-    assert (synced.written, synced.refused) == (0, 1)
-
-
 def test_command_line_email_test_drafts_or_sends_one_message_to_the_sender(tmp_path: Any) -> None:
     db, out = str(tmp_path / "w.db"), list[str]()
     c = warehouse.connect(db)
@@ -456,3 +429,33 @@ def test_command_line_email_test_drafts_or_sends_one_message_to_the_sender(tmp_p
     on(c, "gmail", mode="preview")
     c.close()
     assert run("y") == 1 and out[-1] == "refused: email-test makes a draft or sends one message, and gmail is in preview mode"
+
+
+@pytest.mark.parametrize("message, reason", [
+    (mail.Message("m", "=?utf-8?q?bob?=@acme.example", "s", "b"), "bad recipient address"),
+    (mail.Message("m", "p@example.com", "Alder\u2028Labs", "b"), "can't be built"),
+])  # fmt: skip
+def test_a_message_that_would_change_or_break_in_its_headers_is_skipped(conn: sqlite3.Connection,
+                                                                       message: mail.Message, reason: str) -> None:  # fmt: skip
+    on(conn, "gmail", **LIVE)
+    fake = Fake()
+    out = mailer(conn, fake).send(message)
+    assert out.status == "skipped" and reason in out.detail and fake.writes() == []
+
+
+def test_a_reply_that_is_not_json_may_have_been_sent_and_a_failed_sign_in_says_so(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    out = mailer(conn, Fake({"/gmail/v1/users/me/messages/send": (200, b"<html>")})).send(MSG)
+    assert (out.status, out.detail) == ("unknown", "JSONDecodeError")
+    out = mailer(conn, Fake({"/token": (400, {})})).send(mail.Message("m2", "p@example.com", "s", "b"))
+    assert out.status == "failed" and "sign" in out.detail
+
+
+def test_emailed_since_counts_one_business_and_not_its_own_tests(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    m, since = mailer(conn, Fake()), datetime.now(UTC) - timedelta(days=30)
+    m.send(mail.Message("email-test.1", "p@example.com", "s", "b"))
+    assert not mail.emailed_since(conn, "acme", "p@example.com", since)
+    m.send(mail.Message("m1", "p@example.com", "s", "b"))
+    assert mail.emailed_since(conn, "acme", "P@example.com", since)
+    assert not mail.emailed_since(conn, "globex", "p@example.com", since)

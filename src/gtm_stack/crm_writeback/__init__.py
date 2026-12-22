@@ -464,19 +464,6 @@ def batches(adapter: Adapter, planned: Sequence[Mapping[str, Any]]) -> list[tupl
     return out
 
 
-def approver(operations: Iterable[str], budget: int) -> Callable[[guard.Action], bool]:
-    """The person's yes for one run: only its update operations, at most `budget` calls."""
-    ops, left = frozenset(operations), [budget]
-
-    def approve(action: guard.Action) -> bool:
-        if action.operation not in ops or left[0] <= 0:
-            return False
-        left[0] -= 1
-        return True
-
-    return approve
-
-
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *,
                 now: datetime | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
     """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""

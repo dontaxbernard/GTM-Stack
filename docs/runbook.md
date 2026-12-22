@@ -1,7 +1,7 @@
 # Runbook
 
 How to connect a CRM, run an import, keep it in sync on a schedule, read the result and fix what goes wrong.
-Everything here is read-only: the connector cannot change the CRM.
+Imports and syncs are read-only. CRM write-back (section 3d) and sending email (section 3b) each wait for a typed yes.
 
 ## 1. Make a read-only token
 
@@ -28,7 +28,7 @@ access token works the same way.
    Edit) on Account, Contact and Opportunity, and read access to these fields (plus any your mapping file names,
    section 3b). Read-only depends on this user's permissions, so give it nothing else:
    - Account: Name, Website, Industry, NumberOfEmployees, BillingCountry, OwnerId, SystemModstamp
-   - Contact: AccountId, Email, Title, SystemModstamp
+   - Contact: AccountId, Email, HasOptedOutOfEmail (for sending email), Title, SystemModstamp
    - Opportunity: AccountId, StageName, Amount, CreatedDate, CloseDate, IsClosed, IsWon, SystemModstamp
 2. Let GTM Stack sign in as that user (for scheduled syncs; it signs in again on its own when a token expires):
    1. **Setup**, search **External Client App Manager**, click **New External Client App**. Name it
@@ -222,15 +222,16 @@ verified_at = ["your_email_verified_property"]  # on contacts: when the email wa
 Each signal field gives an account one signal of that kind, seen on that date; after 90 days it no longer counts.
 A value that isn't a `YYYY-MM-DD` date (or date and time), or is in the future, is skipped and counted. Then:
 
-1. Turn on an enrichment provider: `make integrations ARGS="connect apollo ..."`, then `test` and `enable`
+1. Turn on an enrichment provider: `make integrations ARGS="--tenant acme connect apollo ..."`, then `test` and
+   `enable` (`acme` is your business id, the same one in every command)
    ([integrations.md](integrations.md)).
 2. Sync with the mapping: `make crm-sync PY=python3 CRM=hubspot MAPPING=crm-mapping.toml`. Check the line
    `signals: N loaded`; a mapped property that gave nothing is named under `mapping:`.
 3. Plan the leads:
 
 ```sh
-make outbound-run PY=python3 CRM=hubspot                        # cached enrichment answers only: no cost
-make outbound-run PY=python3 CRM=hubspot ARGS=--paid-lookups    # also look up companies not yet cached (paid)
+make outbound-run CRM=hubspot ARGS="--tenant acme"                   # cached enrichment answers only: no cost
+make outbound-run CRM=hubspot ARGS="--tenant acme --paid-lookups"    # also look up companies not yet cached (paid)
 ```
 
 The first run without `--paid-lookups` usually finds no leads, because nothing is cached yet. Paid lookups go only
@@ -241,13 +242,13 @@ It writes `out/outbound/<crm>/runs/<time>/plan.json` (one per run, so past plans
 its date, and the three-email sequence; account ids are the CRM's own record ids, so a rep can open each one.
 Nothing is enrolled, sent or written to the CRM. It refuses a sync older than 24 hours, and refuses the whole list
 when a chosen contact has no verified date in 180 days, because one stale address can hurt the sending domain for
-every list. `ARGS="--paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
+every list. `ARGS="--tenant acme --paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
 
 4. Send the first emails, once your email account is connected ([email.md](email.md)). At a terminal, it shows each
    email in full and sends exactly those after you type `yes <number>`:
 
 ```sh
-make outbound-send PY=python3 TENANT=acme CRM=hubspot ARGS="--only hubspot:123"   # one account first
+make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"   # one account first
 ```
 
 ## 3c. Route your website sign-ups (inbound)

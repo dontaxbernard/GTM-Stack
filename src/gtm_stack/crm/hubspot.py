@@ -156,7 +156,7 @@ def recipients(token: str, ids: Sequence[str], *, transport: Transport, audit: g
                mapping: fieldmap.Mapping_ | None = None,
                sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
     """These contacts' current addresses and email opt-outs, one read each. A contact that is gone, or has no
-    address, is left out."""
+    address, is left out. An opt-out that can't be read is an error, never a no."""
     # shortcut: one call per contact, fine for a day's sending limit (50 by default); batch/read past a few hundred.
     client = crm.read_only_client("hubspot", BASE_URL, {"list_contacts": OPERATIONS["list_contacts"]}, token,
                                   transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
@@ -171,12 +171,17 @@ def recipients(token: str, ids: Sequence[str], *, transport: Transport, audit: g
         except CallFailed as err:
             if err.status == 404:
                 continue
-            raise crm.ImportFailed("refused", f"hubspot contacts: {err.reason}") from None
+            raise crm.refusal(err, "hubspot contacts") from None
         except ValueError:
             raise crm.ImportFailed("not_json", "hubspot contacts: reply is not JSON") from None
         p = crm.obj(crm.dig(reply, "properties"))
-        if (address := crm.text(m.pick(p, "email"))) is not None:
-            out[i] = crm.Recipient(address, str(p.get(OPTED_OUT)).strip().lower() == "true")
+        if (address := crm.text(m.pick(p, "email"))) is None:
+            continue
+        # HubSpot sends null for a contact that never opted out, and leaves out a property the key can't read.
+        opted_out = str(p.get(OPTED_OUT, "missing") or "false").strip().lower()
+        if opted_out not in ("true", "false"):
+            raise crm.ImportFailed("no_opt_out", f"hubspot contacts: a reply has no readable {OPTED_OUT}")
+        out[i] = crm.Recipient(address, opted_out == "true")
     return out
 
 

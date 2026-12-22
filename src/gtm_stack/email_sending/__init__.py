@@ -320,7 +320,7 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Seque
     count toward both limits."""
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", m.message_id):
         return "bad message id"
-    if not ADDRESS.fullmatch(m.to):
+    if not ADDRESS.fullmatch(m.to) or "=?" in m.to:  # "=?...?=" is decoded in a header into another address
         return "bad recipient address"
     if not m.subject.strip() or len(m.subject) > MAX_SUBJECT or any(ch in m.subject for ch in "\r\n"):
         return "the subject must be one line of 1 to 200 characters"
@@ -331,6 +331,10 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Seque
     if any(conn.execute("SELECT 1 FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
                         (c.tenant, d)).fetchone() for d in _parents(m.to)):  # fmt: skip
         return "the recipient's domain is on the do-not-email list"
+    try:
+        rfc822(m, c.settings)
+    except ValueError:  # such as a line separator (U+2028) in the subject
+        return "the message can't be built: a character in it isn't allowed in email"
     paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ?", (c.tenant,)).fetchone()
     if paused:  # for the whole business: switching provider doesn't get around it, the domain is the same
         return f"sending is paused: {paused['reason']}"
@@ -455,7 +459,6 @@ class Mailer:
         if (why := _checks(self.conn, c, m)) is not None:
             return Outcome(m.message_id, "skipped", why)
         how = self.mode
-        rfc822(m, c.settings)  # the message must build cleanly, even when nothing is sent
         if how == "preview":
             if not _claim(self.conn, c, m, how, "previewed"):
                 return Outcome(m.message_id, "skipped", "this message id was already handled")
@@ -473,8 +476,9 @@ class Mailer:
         except guard.GuardRefused:
             _update(self.conn, c, m, "refused", "not approved")
             return Outcome(m.message_id, "refused", "not approved by a person")
-        except (CallFailed, ig.IntegrationError, OSError) as err:
-            detail = f"HTTP {err.status}" if isinstance(err, CallFailed) else type(err).__name__
+        except (CallFailed, ig.IntegrationError, OSError, ValueError) as err:  # ValueError: a reply that isn't JSON
+            detail = (f"HTTP {err.status}" if isinstance(err, CallFailed) else
+                      str(err) if isinstance(err, ig.IntegrationError) else type(err).__name__)  # fmt: skip
             status = "failed" if _definite(err) else "unknown"
             _update(self.conn, c, m, status, detail + ("" if status == "failed" else ": may have been sent"))
             return Outcome(m.message_id, status, detail)
@@ -483,24 +487,6 @@ class Mailer:
         done = "drafted" if how == "draft" else "sent"
         _update(self.conn, c, m, done, provider_id)
         return Outcome(m.message_id, done, provider_id)
-
-    def enroll(self, address: Callable[[str], str | None]) -> Callable[[guard.Action, Mapping[str, Any]], bool]:
-        """Outbound's `enroll` callable: sends a lead's first step (day 0) to the contact's address, which
-        `address(contact_id)` reads from the CRM at send time. Later steps wait for the scheduler. A preview is
-        not an enrollment (nothing went out), and a "no" from the approver counts as refused."""
-
-        def enroll(action: guard.Action, body: Mapping[str, Any]) -> bool:
-            to = address(str(body["contact_id"]))
-            first = next((s for s in body.get("steps", ()) if s.get("day") == 0), None)
-            if not to or first is None:
-                return False
-            out = self.send(Message(f"{body['account_id']}.{body['contact_id']}.0", to, str(first["subject"]),
-                                    str(first["body"])))  # fmt: skip
-            if out.status == "refused":
-                raise guard.GuardRefused(guard.GuardDecision(guard.Decision.DENY, "approval", "not approved"))
-            return out.status in ("drafted", "sent")
-
-        return enroll
 
 
 def emailed_since(conn: sqlite3.Connection, tenant: str, address: str, since: datetime) -> bool:

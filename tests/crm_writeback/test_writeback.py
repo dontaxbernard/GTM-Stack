@@ -183,7 +183,7 @@ def client(conn: sqlite3.Connection, crm: str, fake: Any, *, audit: guard.ListAu
 
 
 def yes(conn: sqlite3.Connection, crm: str, fake: Any, audit: guard.ListAudit | None = None) -> Client:
-    return client(conn, crm, fake, audit=audit, approve=wb.approver(ig.get(conn, "acme", wb.provider_name(crm))
+    return client(conn, crm, fake, audit=audit, approve=guard.approver(ig.get(conn, "acme", wb.provider_name(crm))
                                                                     .provider.writes, 99))  # fmt: skip
 
 
@@ -476,7 +476,7 @@ def test_apply_without_a_yes_sends_nothing_and_says_why(conn: sqlite3.Connection
 def test_every_write_without_a_yes_is_refused_by_the_guard(conn: sqlite3.Connection) -> None:
     fake = FakeHubSpot()
     turn_on(conn, "hubspot", fake)
-    for approve in (None, lambda a: False, wb.approver({"update_contacts"}, 5), wb.approver({"update_companies"}, 0)):
+    for approve in (None, lambda a: False, guard.approver({"update_contacts"}, 5), guard.approver({"update_companies"}, 0)):
         audit = guard.ListAudit()
         with pytest.raises(guard.GuardRefused) as err:
             HSA.update(client(conn, "hubspot", fake, audit=audit, approve=approve), "accounts", {"1": {"gtm_score": "1"}},
@@ -486,7 +486,7 @@ def test_every_write_without_a_yes_is_refused_by_the_guard(conn: sqlite3.Connect
 
 
 def test_the_approver_allows_only_the_runs_own_calls() -> None:
-    approve = wb.approver({"update_companies"}, 2)
+    approve = guard.approver({"update_companies"}, 2)
     act = guard.Action("hubspot-write", "update_companies", "POST", "https://api.hubapi.com/x")
     other = guard.Action("hubspot-write", "update_deals", "POST", "https://api.hubapi.com/x")
     assert [approve(act), approve(other), approve(act), approve(act)] == [True, False, True, False]
