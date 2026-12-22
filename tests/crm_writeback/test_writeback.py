@@ -403,7 +403,8 @@ def test_apply_writes_the_preview_once_and_journals_every_field(conn: sqlite3.Co
                                           {"id": "2", "properties": {"gtm_score": "60"}}]}]  # fmt: skip
     writes = [r for r in audit.records if r["operation"].startswith("update_")]
     assert [(r["decision"], r["rule_id"], r["outcome"]) for r in writes] == [("allow", "GG6", "allowed")]
-    assert all("50" not in json.dumps(r) for r in audit.records)  # values never reach the audit log
+    # Values never reach the audit log. The time is left out: it holds "50" itself whenever the clock does.
+    assert all("50" not in json.dumps({k: v for k, v in r.items() if k != "ts"}) for r in audit.records)
     r = wb.run(conn, "acme", p.run_id)
     assert (r["status"], r["approved_by"]) == ("applied", "ana")
     with pytest.raises(wb.WritebackError, match="is applied: a preview is applied once"):

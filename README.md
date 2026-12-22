@@ -89,7 +89,7 @@ Details: [docs/email.md](docs/email.md).
 | What | Result |
 | --- | --- |
 | HubSpot, read-only import | Ran against a live HubSpot account: 1 company, 2 contacts, 0 deals. 6 of 8 data-quality checks passed. The 2 that failed flagged real gaps in that data: the company had no owner, and key fields were empty. |
-| HubSpot, scheduled sync | Ran against the same live account: a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
+| HubSpot, scheduled sync | Ran against the same live account (2 companies and 2 contacts by then): a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
 | Gmail | 1 test draft created in the sender's own mailbox, not sent |
 | Outbound email | 0 sent. Live sending hasn't been turned on, so there are no reply, bounce or meeting numbers yet. `email-health` reports them once it is. |
 
@@ -108,8 +108,10 @@ pull request; not real customer results):
 
 - Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b
   and 3c). The copilot's own commands still run on the sample warehouse.
-- CRM write-back is off until it is turned on, and each run waits for a typed yes (runbook section 3d). Merges and
-  assignments are only proposed.
+- CRM write-back (scores, owners and enrichment, into HubSpot or Salesforce) is built and off by default. It has not
+  written to a live CRM yet. Merges are only proposed: a person makes them in the CRM.
+- Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
+  with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
 - `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
   tested against each provider's published API and hasn't sent a live email yet. Follow-ups aren't sent.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
@@ -125,7 +127,7 @@ pull request; not real customer results):
 - Email is drafted or sent only with `GTM_SENDING_MODE=live` and the vendor-name digest on the machine that sends
   ([docs/email.md](docs/email.md)).
 - Billing data is still a mock, and inbound latencies are simulated from fixed timings.
-- It runs from the command line on the business's machine; there is no hosted app yet.
+- It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
 
@@ -149,17 +151,26 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (an External Client App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
 ```
-make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ only, no `make setup` needed
+make setup-crm                  # once; if python3 is older than 3.11, add PYTHON=python3.13
+make crm-import CRM=hubspot     # or CRM=salesforce; Mac or Linux, Python 3.11+
 ```
 
-It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).
+It writes these to `out/crm/<crm>/`:
+
+- `scorecard.html` (also `.md` and `.json`): the data-quality checks, each pass or FAIL
+- `proposed_merges.csv`: each pair of company records that look like one, which to keep and why, with an empty
+  `decision` column for the person who approves. Nothing is merged; someone does that in the CRM
+- `records_to_fix.csv`: each company with a missing field, those with the most deals first, and each contact or deal linked to no company
+- `warehouse.db`: the copy of the CRM the other commands read
+
+Duplicates are found for companies only, not contacts or deals.
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
 
-To keep the warehouse current, schedule `make crm-sync PY=python3 CRM=hubspot` (hourly, say): it reads only what
+To keep the warehouse current, schedule `make crm-sync CRM=hubspot` (hourly, say): it reads only what
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes
 `status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
 fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
-`make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, and
+`make outbound-run CRM=hubspot` then plans today's outbound leads from the synced CRM, and
 `make inbound-run CRM=hubspot ARGS="--form <form id> --sdr <rep>"` routes your website sign-ups against it,
 sending those from companies with no owner to the reps you name (runbook section 3c); neither sends or writes
 anything. `make outbound-send TENANT=acme CRM=hubspot` shows the plan's first emails in full and sends exactly those

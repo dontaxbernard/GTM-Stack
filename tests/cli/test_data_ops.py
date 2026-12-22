@@ -104,6 +104,14 @@ def test_erase_reaches_rep_packets_and_a_syncs_copy_and_names_sealed_backups(tmp
                                                                               "entries_removed": 0}
 
 
+def test_erase_drops_the_fix_list_because_it_names_contact_ids(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    fixes = out / "crm" / "hubspot" / "records_to_fix.csv"
+    fixes.write_text("record,record_id\ncontact,c1\n")
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 0 and not fixes.exists() and sum(f"removed {fixes}" in s for s in said) == 1
+
+
 def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "offboard", "--tenant", "acme", answers=("acm",))

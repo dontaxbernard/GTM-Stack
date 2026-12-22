@@ -359,8 +359,14 @@ def test_import_cli_scores_a_hubspot_pull_and_its_card_passes_the_summary_gate(t
     assert json.loads((out / "scorecard.json").read_text())["passed"] is False and (out / "scorecard.html").exists()
     text = "\n".join(said)
     assert "hubspot: 4 read calls, 0 refused" in text and "accounts: 3 loaded of 4 returned" in text
-    assert "FAIL  referential:account_id->account_id: 1 of 2 rows point at a missing account_id" in text
+    assert "FAIL  referential:contacts: 1 of 2 rows point at a missing account_id" in text
     assert TOKEN not in text + card
+    assert "proposed merges: 0 to merge, 0 to check first (proposed_merges.csv); records to fix: 3" in text
+    fixes = (out / "records_to_fix.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert fixes == ["record,record_id,name,contacts,deals,problem",
+                     'company,hubspot:3,Birch Labs 3,0,0,"missing: industry, number of employees, owner"',
+                     "contact,hubspot:12,,,,not linked to a company that was read",
+                     "deal,hubspot:23,,,,not linked to a company that was read"]
     health = json.loads((tmp_path / "health" / "crm-import-hubspot-latest.json").read_text())
     assert health["ok"] is True and health["refused"] == 0 and health["detail"] == "4 of 8 data-quality checks meet target"
     assert sum(c["calls"] for c in health["calls"].values()) == 4 and health["alerts"] == []
@@ -394,7 +400,7 @@ def test_a_clean_crm_passes_every_check() -> None:
     crm.add_contact(imp, "2", account="1", email="p@a.test", role=None)
     crm.add_deal(imp, "3", account="1", stage="s", amount=1, created="2026-01-01", closed=None, is_closed=None,
                  is_won=None, loss_reason=None)  # fmt: skip
-    assert crm_import.suite(imp.tables).passed
+    assert crm_import.suite(imp.tables, crm_import.duplicates(imp.tables)).passed
 
 
 def test_a_record_sent_twice_is_counted_once_and_ids_are_per_object() -> None:

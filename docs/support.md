@@ -30,5 +30,5 @@ the day it ships.
 
 ## Leaving
 
-`make data ARGS="offboard --tenant <business>"` deletes the business's data and writes a receipt to send to the
+`make data ARGS="--out out/<business> offboard --tenant <business>"` (without `--out` if its data is in `out/` itself) deletes the business's data and writes a receipt to send to the
 business ([runbook](runbook.md#10-offboard-a-business)). Revoke the keys it lists at each provider.

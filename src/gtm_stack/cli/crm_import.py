@@ -6,9 +6,10 @@ environment, never the command line (a token on the command line ends up in shel
   SALESFORCE_INSTANCE_URL                               the Salesforce org URL, and either
   SALESFORCE_CLIENT_ID, SALESFORCE_CLIENT_SECRET        a connected app's client-credentials pair, or
   SALESFORCE_ACCESS_TOKEN                               a ready access token (expires within hours)
-Writes `out/crm/<crm>/warehouse.db` and the scorecard (`scorecard.md`, `.json`, `.html`), and a run-health record
-in `out/health/` (see `run_health`). The out folder is
-gitignored: it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
+Writes `out/crm/<crm>/warehouse.db`, the scorecard (`scorecard.md`, `.json`, `.html`), the records behind it
+(`proposed_merges.csv` and `records_to_fix.csv`, see `quality.review_lists`) and a run-health record in
+`out/health/` (see `run_health`). The out folder is gitignored:
+it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
 findings, shown on the scorecard, not a failed run.
 """
 
@@ -30,7 +31,7 @@ from gtm_stack.crm import hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.quality import checks as dq
-from gtm_stack.quality import dedupe
+from gtm_stack.quality import dedupe, review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
 # The data-quality targets, as in the demo's audit.
@@ -46,19 +47,27 @@ ACCOUNT_SCHEMA: dq.Schema = {
 OBJECTS = ("accounts", "contacts", "opportunities")
 
 
-def suite(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> dq.SuiteReport:
+Tables = Mapping[str, Sequence[Mapping[str, Any]]]
+
+
+def duplicates(tables: Tables) -> dedupe.Result:
+    """Duplicate accounts, keeping the record with the most linked contacts and deals."""
+    _, _, weight = review_lists.links(tables["accounts"], tables["contacts"], tables["opportunities"])
+    return dedupe.find_duplicates(tables["accounts"], weight)
+
+
+def suite(tables: Tables, dupes: dedupe.Result) -> dq.SuiteReport:
     """The data-quality checks that apply to a CRM. Signal and billing freshness are left out: a CRM has
     neither feed."""
     accounts = tables["accounts"]
-    dupes = dedupe.find_duplicates(accounts)
     return dq.run_suite("CRM data quality", [
         dq.completeness(accounts, CRM_FIELDS, min_rate=MIN_COMPLETE),
         *dedupe.duplicate_rates(dupes, len(accounts), max_rate=MAX_DUPLICATE_RATE),
         dq.row_count(accounts, min=1),
         dq.schema_valid_rate(accounts, ACCOUNT_SCHEMA, min_rate=1.0),
         dq.null_rate(accounts, "owner_id", max_rate=0.0),
-        dq.referential(tables["contacts"], accounts, fk="account_id", pk="account_id"),
-        dq.referential(tables["opportunities"], accounts, fk="account_id", pk="account_id"),
+        *(dq.referential(tables[t], accounts, fk="account_id", pk="account_id", name=f"referential:{t}")
+          for t in ("contacts", "opportunities")),
     ])  # fmt: skip
 
 
@@ -100,6 +109,20 @@ def salesforce_access(env: Mapping[str, str], transport: Transport, audit: guard
 
     renew = sign_in if env.get("SALESFORCE_CLIENT_ID") or env.get("SALESFORCE_CLIENT_SECRET") else None
     return url, renew() if renew is not None else env.get("SALESFORCE_ACCESS_TOKEN", ""), renew
+
+
+def write_reports(out: Path, title: str, imp: crm.Import, tables: Tables) -> tuple[dq.SuiteReport, str]:
+    """Write the scorecard and the two review lists into `out`; returns the report and one line on the lists."""
+    dupes = duplicates(tables)
+    report = suite(tables, dupes)
+    met = sum(r.passed for r in report.results)
+    card = f"{title}: {met} of {len(report.results)} checks meet target\n\n{counts_table(imp)}\n{report.to_markdown()}"
+    (out / "scorecard.md").write_text(card, encoding="utf-8")
+    (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
+    (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
+    n = review_lists.write(out, tables["accounts"], tables["contacts"], tables["opportunities"], dupes)
+    return report, (f"  proposed merges: {n['merge']} to merge, {n['check']} to check first ({review_lists.MERGES}); "
+                    f"records to fix: {n['fix']} ({review_lists.FIXES})")  # fmt: skip
 
 
 def counts_table(imp: crm.Import) -> str:
@@ -155,13 +178,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,
                           detail=f"unexpected {type(err).__name__}")  # fmt: skip
         return 1
-    report = suite(tables)
+    report, lists = write_reports(out, "CRM import", imp, tables)
     met = sum(r.passed for r in report.results)
-    card = f"CRM import: {met} of {len(report.results)} checks meet target\n\n{counts_table(imp)}\n" \
-           f"{report.to_markdown()}"
-    (out / "scorecard.md").write_text(card, encoding="utf-8")
-    (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
-    (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
     calls = sum(c["calls"] for c in monitor.calls.values())
     refused = sum(r["decision"] != "allow" for r in audit.records)
     run_health.record(args.out, f"crm-import-{args.crm}", ok=True, monitor=monitor, refused=refused,
@@ -173,6 +191,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(line)
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")
+    say(lists)
     say(f"crm-import: scorecard written to {out / 'scorecard.md'}")
     return 0
 

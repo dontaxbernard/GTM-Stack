@@ -5,7 +5,9 @@ For a business's security review: where GTM Stack runs, what it stores, how it i
 ## Where it runs
 
 GTM Stack runs on the business's own machine or private CI. There is no GTM Stack server or hosted service, so
-the business's data never reaches the GTM Stack team. Outside calls go only to the providers the business connects
+the business's data never reaches the GTM Stack team. The exception is a pilot the GTM Stack team runs for the business
+on its own computer: that computer then holds the copy of the CRM described below, so the pilot agreement must say so,
+a data processing agreement is signed first, and `offboard` deletes the copy when the pilot ends. Outside calls go only to the providers the business connects
 with its own keys: its CRM, and optionally its enrichment, calendar, email and AI providers. There are no
 subprocessors beyond those.
 
@@ -13,7 +15,7 @@ subprocessors beyond those.
 
 | Data | Where | Form | Kept until |
 | --- | --- | --- | --- |
-| Accounts, deals, owners from the CRM | `out/crm/<crm>/warehouse.db` | As in the CRM | Replaced on each import; deleted at offboarding |
+| Accounts, deals, owners from the CRM | `out/crm/<crm>/`: the warehouse and the two review lists | As in the CRM | Replaced on each import; deleted at offboarding |
 | Contact and lead email addresses | Warehouse | SHA-256 hash only, never the address | Erasure or offboarding |
 | Do-not-email list | Warehouse | SHA-256 hash | Kept after erasure, so the opt-out holds; deleted at offboarding |
 | Email sends and events | Warehouse | Recipient as SHA-256 hash, status, time | Offboarding |
