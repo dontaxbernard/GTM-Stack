@@ -14,7 +14,7 @@ from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm, outbound
 from gtm_stack import email_sending as mail
-from gtm_stack.cli import outbound_send
+from gtm_stack.cli import connect, outbound_send
 from gtm_stack.core.client import Request, Response, TransientError
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
@@ -371,10 +371,14 @@ def test_a_plan_that_is_missing_wrong_or_old_is_refused(tmp_path: Path, break_it
     assert code == 1 and "outbound-send: refused: " in text and why in text and asked == [] and fake.sent == []
 
 
-def test_other_refusals_say_what_is_wrong(tmp_path: Path) -> None:
+def test_an_old_sync_is_refused(tmp_path: Path) -> None:
     world(tmp_path, at=NOW - timedelta(hours=25))
     assert "the last good hubspot sync is older than 24 hours" in run(tmp_path, Fake())[1]
-    assert "not in the outbound plan: hubspot:9" in run(tmp_path, Fake(), "--only", "hubspot:9")[1]
+
+
+def test_an_account_that_is_not_in_the_plan_is_refused(tmp_path: Path) -> None:
+    world(tmp_path)
+    assert "no lead to send for: hubspot:9" in run(tmp_path, Fake(), "--only", "hubspot:9")[1]
 
 
 def test_no_provider_a_refused_crm_token_or_a_second_run_stops_it(tmp_path: Path) -> None:
@@ -468,3 +472,163 @@ def test_a_salesforce_plan_sends_too(tmp_path: Path) -> None:
     env = {**ENV, "SALESFORCE_INSTANCE_URL": "https://acme.my.salesforce.com", "SALESFORCE_ACCESS_TOKEN": "t"}
     code, _, _ = run(tmp_path, fake, "--crm", "salesforce", answer="yes 1", env=env)
     assert code == 0 and sent_to(fake) == ["rep@acme.example"]
+
+
+# --- follow-ups -------------------------------------------------------------------------------------------------
+
+
+def later(out: Path, days: float, *, checked: bool = True) -> None:
+    """Let `days` pass: what was sent moves back in time, and the replies are marked checked today."""
+    conn = db(out)
+    with conn:
+        for table, column in (("email_sends", "at"), ("email_sequences", "started_at"), ("email_events", "at")):
+            for row in conn.execute(f"SELECT rowid AS r, {column} AS at FROM {table}").fetchall():
+                conn.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                             (sync.iso(sync.when(row["at"]) - timedelta(days=days)), row["r"]))  # fmt: skip
+        if checked:
+            ig.log_event(conn, "acme", "gmail", mail.REPLIES_CHECKED)
+    conn.close()
+
+
+def started(out: Path, **settings: Any) -> None:
+    world(out, **settings)
+    assert run(out, Fake(), answer="yes 3")[0] == 0
+
+
+def follow(out: Path, n: int = 3, fake: Fake | None = None) -> tuple[int, str, Fake]:
+    fake = fake or Fake()
+    code, text, _ = run(out, fake, "--follow-ups", answer=f"yes {n}")
+    return code, text, fake
+
+
+def test_follow_ups_go_out_on_their_days_each_after_a_yes_and_once(tmp_path: Path) -> None:
+    started(tmp_path)
+    (tmp_path / "outbound" / "hubspot" / "plan.json").unlink()  # the plan may be long gone
+    later(tmp_path, 2)
+    assert "0 due, 0 ready" in follow(tmp_path)[1]
+    later(tmp_path, 1.1)
+    code, text, fake = follow(tmp_path)
+    assert code == 0 and sent_to(fake) == ["rep@acme.example", "rep@birch.example", "rep@cedar.example"]
+    assert "--- 1 of 3: follow-up, day 3, account hubspot:1" in text and "Subject: Following up: Acme" in text
+    assert "To stop these emails, unsubscribe" in text
+    assert "0 due" in follow(tmp_path)[1]  # the next waits 4 days from this one
+    later(tmp_path, 4.1)
+    code, text, fake = follow(tmp_path)
+    assert code == 0 and len(sent_to(fake)) == 3 and "follow-up, day 7" in text and "Closing the loop" in text
+    later(tmp_path, 10)
+    assert "0 due" in follow(tmp_path)[1]  # finished
+
+
+def test_a_late_follow_up_pushes_the_next_one_back(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 9)
+    assert "follow-up, day 3" in follow(tmp_path)[1]
+    later(tmp_path, 3.9)
+    assert "0 due" in follow(tmp_path)[1]
+
+
+def test_a_reply_an_opt_out_or_a_deal_ends_the_sequence(tmp_path: Path) -> None:
+    started(tmp_path)
+    conn = db(tmp_path)
+    health.record(conn, "acme", "gmail", "reply", address="Rep@acme.example")
+    health.record(conn, "acme", "gmail", "unsubscribe", address="rep@birch.example")
+    conn.close()
+    edit(tmp_path, "INSERT INTO opportunities (opp_id, account_id, stage, created_at) VALUES ('o', 'hubspot:3', 'd', 'x')")
+    later(tmp_path, 3.1)
+    code, text, fake = follow(tmp_path)
+    assert code == 0 and fake.writes() == []
+    assert "account hubspot:1: the contact replied, or an email to them bounced" in text
+    assert "account hubspot:2: the recipient is on the do-not-email list" in text
+    assert "account hubspot:3: the account has an open or won deal" in text
+
+
+def test_follow_ups_wait_until_replies_were_checked_today(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 3.1, checked=False)
+    code, text, fake = follow(tmp_path)
+    assert code == 1 and "then run replies-checked" in text and fake.sent == []
+
+
+def test_a_draft_or_a_lost_answer_is_never_followed_up(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 3.1)
+    assert follow(tmp_path, fake=Fake({SEND: TransientError("timeout")}))[0] == 1  # acme's: unknown
+    later(tmp_path, 4.1)
+    text = follow(tmp_path, 2)[1]
+    assert "account hubspot:1: its last email isn't known to be sent" in text and "3 due" not in text
+
+
+def test_first_emails_left_in_drafts_start_no_sequence(tmp_path: Path) -> None:
+    started(tmp_path, mode="draft")
+    later(tmp_path, 3.1)
+    assert "0 due" in follow(tmp_path)[1]
+
+
+def test_a_sequence_ends_after_30_days_and_stays_with_its_first_address(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 3.1)
+    edit(tmp_path, f"UPDATE contacts SET email_hash = '{mail.email_hash('new@acme.example')}' "
+                   "WHERE contact_id = 'hubspot:11'")  # fmt: skip
+    code, text, fake = follow(tmp_path, 2, Fake({f"{CONTACTS}11": contact("new@acme.example")}))
+    assert code == 0 and "account hubspot:1: the contact's address changed since the first email" in text
+    assert sent_to(fake) == ["rep@birch.example", "rep@cedar.example"]
+    later(tmp_path, 28)
+    assert "0 due" in follow(tmp_path)[1]
+
+
+def test_replies_checked_is_marked_from_the_command_line(tmp_path: Path) -> None:
+    world(tmp_path)
+    said: list[str] = []
+    args = ["--db", str(tmp_path / "warehouse.db"), "--tenant", "acme", "replies-checked"]
+    assert connect.run(args, transport=Fake(), env=ENV, say=said.append) == 0
+    assert said == ["gmail: replies marked recorded; follow-ups may go out for the next 24 hours"]
+
+
+def test_an_answer_recorded_while_the_question_is_open_stops_that_one(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 3.1)
+    fake = Fake()
+
+    def record_reply() -> None:
+        conn = db(tmp_path)
+        health.record(conn, "acme", "gmail", "reply", address="rep@birch.example")
+        conn.close()
+
+    fake.on_send = record_reply
+    code, text, _ = follow(tmp_path, fake=fake)
+    assert code == 1 and sent_to(fake) == ["rep@acme.example", "rep@cedar.example"]
+    assert "skipped: account hubspot:2: the contact replied" in text
+
+
+@pytest.mark.parametrize("kind", ["reply", "bounce_soft"])
+def test_a_reply_without_the_tag_earlier_that_day_or_a_soft_bounce_counts(tmp_path: Path, kind: str) -> None:
+    world(tmp_path, people={"11": "acme"})
+    tagged = Fake({f"{CONTACTS}11": contact("rep+crm@acme.example")})
+    edit(tmp_path, f"UPDATE contacts SET email_hash = '{mail.email_hash('rep+crm@acme.example')}'")
+    conn = db(tmp_path)
+    health.record(conn, "acme", "gmail", kind, address="rep@acme.example",
+                  at=NOW.replace(hour=0, minute=0, second=0))  # fmt: skip
+    conn.close()
+    assert run(tmp_path, tagged, answer="yes 1")[0] == 0 and len(sent_to(tagged)) == 1
+    later(tmp_path, 4)
+    code, text, _ = follow(tmp_path, 1, tagged)
+    assert code == 0 and "the contact replied, or an email to them bounced" in text and len(sent_to(tagged)) == 1
+
+
+def test_a_changed_provider_is_not_trusted_with_the_old_ones_replies(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 3.1)
+    conn = db(tmp_path)
+    with conn:
+        conn.execute("UPDATE email_sends SET provider = 'outlook_mail'")
+    conn.close()
+    text = follow(tmp_path)[1]
+    assert text.count("the email before it went out through outlook_mail") == 3
+
+
+def test_skipping_an_account_that_is_not_due_is_fine(tmp_path: Path) -> None:
+    started(tmp_path)
+    later(tmp_path, 3.1)
+    fake = Fake()
+    code, _, _ = run(tmp_path, fake, "--follow-ups", "--skip", "hubspot:9", "--skip", "hubspot:1", answer="yes 2")
+    assert code == 0 and len(sent_to(fake)) == 2

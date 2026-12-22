@@ -23,6 +23,8 @@ def _db(path: Path) -> sqlite3.Connection:
                          [("c-ann", ANN), ("c-bob", BOB)])  # fmt: skip
         conn.executemany("INSERT INTO touches (touch_id, account_id, contact_id, channel, at) VALUES (?, 'a1', ?, "
                          "'email', '2026-12-01')", [("t1", "c-ann"), ("t2", "c-ann"), ("t3", "c-bob")])  # fmt: skip
+        conn.execute("INSERT INTO email_sequences VALUES ('acme', 'hubspot', 'a1', 'c-ann', ?, '2026-12-01', '{}')",
+                     (ANN,))  # fmt: skip
         conn.execute("INSERT INTO inbound_leads (submission_id, channel, received_at, email_hash, outcome) "
                      "VALUES ('s1', 'form', '2026-12-01', ?, 'routed')", (ANN,))  # fmt: skip
         conn.execute("INSERT INTO inbound_leads (submission_id, channel, received_at, email_hash, outcome, "
@@ -44,7 +46,8 @@ def _count(conn: sqlite3.Connection, sql: str, *args: object) -> int:
 def test_erase_removes_the_person_everywhere_and_keeps_the_opt_out(tmp_path: Path) -> None:
     conn = _db(tmp_path / "w.db")
     rec = lifecycle.erase_person(conn, "acme", ANN.upper())
-    assert rec["deleted"] == {"touches": 2, "contacts": 1, "inbound_leads": 1, "email_sends": 2, "email_events": 2}
+    assert rec["deleted"] == {"touches": 2, "contacts": 1, "inbound_leads": 1, "email_sends": 2, "email_events": 2,
+                              "email_sequences": 1}  # fmt: skip
     assert set(rec["remaining"].values()) == {0} and rec["suppression_added"] and rec["person_sha256"] == ANN
     assert _count(conn, "SELECT COUNT(*) FROM email_suppressions WHERE email_sha256 = ? AND source = 'erasure'",
                   ANN) == 1  # fmt: skip

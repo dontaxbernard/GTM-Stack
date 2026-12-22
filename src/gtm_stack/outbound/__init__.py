@@ -49,8 +49,8 @@ OPENERS = {
                 "activity turns into pipeline? Glad to share what we have seen work."),
 }  # fmt: skip
 FOLLOW_UPS = (
-    (3, "Re: {account}", "Hi, following up on my last note. If now is not the right time for {account}, just say so "
-                         "and I will check back later."),
+    (3, "Following up: {account}", "Hi, following up on my last note. If now is not the right time for {account}, just "
+                                   "say so and I will check back later."),
     (7, "Closing the loop", "Hi, I will close this out for now. If it becomes a priority for {account}, reply here "
                             "and I will pick it up."),
 )  # fmt: skip

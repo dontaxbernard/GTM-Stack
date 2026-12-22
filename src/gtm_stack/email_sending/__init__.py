@@ -367,6 +367,7 @@ LISTS = ("sendgrid", "mailgun")  # providers that keep bounce, complaint and opt
 # records them, then marks the mailbox checked; a live sender needs that within 24 hours, inside Gmail's and Yahoo's
 # two-day rule for honoring an opt-out.
 OPT_OUTS_CHECKED = "opt-outs checked"
+REPLIES_CHECKED = "replies checked"  # the same for replies, which no provider reports: follow-ups need it
 
 
 def _fresh(conn: sqlite3.Connection, c: ig.Connection, event: str = "email synced") -> bool:
@@ -447,6 +448,10 @@ class Mailer:
     def mode(self) -> str:
         return "preview" if self.held() else mode(self.connection)
 
+    def replies_checked(self) -> bool:
+        """Whether a person marked the replies recorded in the last 24 hours."""
+        return _fresh(self.conn, self.connection, REPLIES_CHECKED)
+
     def check(self, m: Message, batch: Sequence[Message] = ()) -> str | None:
         """Why this message would not go out, or None; nothing is claimed or sent. `send` checks again."""
         ids = (self.connection.tenant, m.message_id, *SPENT)
@@ -495,6 +500,14 @@ def emailed_since(conn: sqlite3.Connection, tenant: str, address: str, since: da
     return conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND to_sha256 = ? AND status IN (?, ?, ?, ?) "
                         "AND at >= ? AND message_id NOT LIKE 'email-test.%'",
                         (tenant, email_hash(address), *SPENT, sup.stamp(since))).fetchone() is not None  # fmt: skip
+
+
+def answered_since(conn: sqlite3.Connection, tenant: str, address: str, since: str) -> bool:
+    """Whether a reply from this address (with or without its +tag), or a soft bounce of it, was recorded since the
+    start of that day: the same kind is recorded once a day, so an earlier one that day may stand for a later one."""
+    hashes = {email_hash(address), sup.email_digest(address)}
+    return any(conn.execute("SELECT 1 FROM email_events WHERE tenant = ? AND to_sha256 = ? AND kind IN ('reply', "
+                            "'bounce_soft') AND at >= ?", (tenant, h, since[:10])).fetchone() for h in hashes)
 
 
 def sends(conn: sqlite3.Connection, tenant: str) -> list[dict[str, Any]]:

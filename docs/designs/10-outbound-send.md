@@ -42,7 +42,7 @@ of the batch, and each goes out at most once.
 
 ## Non-goals
 
-Follow-ups (next change), sending on a schedule without a person, editing copy, reading replies, writing the send to the
+Follow-ups ([11](11-follow-ups.md)), sending on a schedule without a person, editing copy, reading replies, writing the send to the
 CRM.
 
 ## Design
@@ -52,11 +52,6 @@ CRM.
 `hs_email_optout`. Salesforce: one SOQL query per 100 ids, `Email` and `HasOptedOutOfEmail`. `Mailer.check` runs the send
 checks without claiming anything. No new write, POST read, table or setting. Showing and sending happen in one process,
 so what was approved is held in memory and nothing about it needs storing.
-
-## What follow-ups will need
-
-The record names the plan, whose copy is in `runs/<time>/`. Then: the 30-day rule exempt within one sequence, a stop on
-any reply (and proof replies were checked), only after `sent` (a draft may never have gone), and real threading.
 
 ## Known limits
 
