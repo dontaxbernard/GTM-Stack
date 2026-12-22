@@ -16,6 +16,7 @@ subprocessors beyond those.
 | Data | Where | Form | Kept until |
 | --- | --- | --- | --- |
 | Accounts, deals, owners from the CRM | `out/crm/<crm>/`: the warehouse and the two review lists | As in the CRM | Replaced on each import; deleted at offboarding |
+| CSV files the business imports | Wherever the business saved them | As exported, with names and addresses. GTM Stack reads them and never copies them | The business deletes them; `erase` and `offboard` don't reach them |
 | Contact and lead email addresses | Warehouse | SHA-256 hash only, never the address | Erasure or offboarding |
 | Do-not-email list | Warehouse | SHA-256 hash | Kept after erasure, so the opt-out holds; deleted at offboarding |
 | Email sends and events | Warehouse | Recipient as SHA-256 hash, status, time | Offboarding |

@@ -1,4 +1,6 @@
 """`make crm-import CRM=hubspot|salesforce`: read a real CRM into a fresh warehouse and score its data quality.
+`make csv-import FILES="companies.csv contacts.csv"` does the same with CSV files, as `out/crm/csv/`
+(`gtm_stack.crm.csv_files`): exports from HubSpot, Salesforce or Clay, or a spreadsheet of leads.
 
 Read-only: the connector's policy has no writes, so nothing in the CRM can change. Settings come from the
 environment, never the command line (a token on the command line ends up in shell history):
@@ -27,7 +29,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
-from gtm_stack.crm import hubspot, salesforce, sync
+from gtm_stack.crm import csv_files, hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.quality import checks as dq
@@ -117,7 +119,7 @@ def counts_table(imp: crm.Import) -> str:
 
 def blanked_lines(imp: crm.Import) -> list[str]:
     """One line per field with unreadable values: the count and the first record ids, never the values."""
-    return [f"  unreadable: {where} in {n} record(s), left empty; fix in the CRM: "
+    return [f"  unreadable: {where} in {n} record(s), left empty; fix in the {'file' if imp.crm == 'csv' else 'CRM'}: "
             f"{'' if n <= len(ids) else f'first {len(ids)} of {n}: '}{', '.join(ids)}"
             for where, n in sorted(imp.blanked.items()) for ids in [imp.blanked_ids[where]]]  # fmt: skip
 
@@ -130,20 +132,31 @@ def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None, transport: Transport | None = None,
          say: Callable[[str], None] = print) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--crm", required=True, choices=("hubspot", "salesforce"))
+    ap.add_argument("--crm", required=True, choices=("hubspot", "salesforce", "csv"))
     ap.add_argument("--out", type=Path, default=ROOT / "out")
+    ap.add_argument("--files", type=Path, nargs="+", default=[], help="with --crm csv: the files, or a folder of them")
+    ap.add_argument("--dates", choices=csv_files.ORDERS, help="with --crm csv: how dates like 03/04/2026 read")
+    ap.add_argument("--mapping", type=Path, help="the company's field mapping (TOML)")
     args = ap.parse_args(argv)
+    if args.crm != "csv" and (args.files or args.dates):
+        ap.error("--files and --dates go with --crm csv")
     out = args.out / "crm" / args.crm
     out.mkdir(parents=True, exist_ok=True)
     db = out / "warehouse.db"
     audit, monitor = guard.ListAudit(), Monitor()
+    notes: list[str] = []
     try:
         with sync.lock(out / "sync.lock"):
             if sync.has_history(db, args.crm):
                 say(f"crm-import: FAILED: {db.name} is kept by crm-sync (its run history and approved merges); "
                     "use crm-sync --mode full, or another --out")  # fmt: skip
                 return 1
-            imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit, monitor)
+            fields = fieldmap.load(args.mapping, args.crm)
+            if args.crm == "csv":
+                imp, notes = csv_files.pull(args.files, mapping=fields, dates=args.dates)
+            else:
+                imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit,
+                           monitor, mapping=fields)  # fmt: skip
             warehouse.remove(db)
             conn = warehouse.connect(db)
             warehouse.migrate(conn)
@@ -155,18 +168,23 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,
                           detail=f"import failed: {err.kind}")  # fmt: skip
         return 1
+    except fieldmap.MappingError as err:
+        say(f"crm-import: FAILED: {err}")
+        return 1
     except Exception as err:
         say(f"crm-import: FAILED: unexpected {type(err).__name__} while reading {args.crm}")
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,
                           detail=f"unexpected {type(err).__name__}")  # fmt: skip
         return 1
-    report, lists = write_reports(out, "CRM import", imp, tables)
+    report, lists = write_reports(out, "CSV import" if args.crm == "csv" else "CRM import", imp, tables)
     met = sum(r.passed for r in report.results)
     calls = sum(c["calls"] for c in monitor.calls.values())
     refused = sum(r["decision"] != "allow" for r in audit.records)
     run_health.record(args.out, f"crm-import-{args.crm}", ok=True, monitor=monitor, refused=refused,
                       detail=f"{met} of {len(report.results)} data-quality checks meet target")  # fmt: skip
     say(f"crm-import: {args.crm}: {calls} read calls, {refused} refused")
+    for line in notes:
+        say(line)
     for o in OBJECTS:
         say(f"  {o}: {imp.counts[o + ':loaded']} loaded of {imp.returned(o)} returned")
     for line in blanked_lines(imp):

@@ -9,7 +9,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
 | 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing |
-| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make data` |
+| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make csv-import`, `make crm-sync`, `make data` |
 
 ## The rules
 
@@ -31,7 +31,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `data` | `warehouse` (schema and migrations), `sample_data` (planted problems with an answer key), `engine_link`, `lifecycle` (backup, restore, erase one person, offboarding receipts) | |
 | `quality` | `checks` (data-quality checks and the scorecard), `dedupe` (duplicate detection and guarded merges), `review_lists` (the proposed merges and records to fix, as CSV) | [README](quality/README.md) |
 | `evals` | Golden sets, rubric scoring, the regression gate, drift | |
-| `crm` | HubSpot and Salesforce, read-only, into the warehouse; scheduled sync and field mapping | [runbook](../../docs/runbook.md) |
+| `crm` | HubSpot, Salesforce and CSV files, read-only, into the warehouse; scheduled sync and field mapping | [runbook](../../docs/runbook.md) |
 | `crm_writeback` | Scores, owners and enrichment back into HubSpot or Salesforce: off until turned on, previewed, allow-listed, journaled and undoable | [design](../../docs/designs/09-crm-writeback.md) |
 | `connections` | Connect, test, turn on or off and disconnect the business's own accounts | |
 | `enrichment` | Clay, Apollo, People Data Labs, ZoomInfo as a waterfall, plus the mock used on sample data | |

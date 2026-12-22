@@ -22,6 +22,8 @@ Outbound reads two kinds of field no CRM has as standard, so both are empty unti
     hiring_at = ["clay_hiring_signal_date"]   # likewise hiring, usage and onchain (`usage_at`, `onchain_at`)
     verified_at = ["clay_email_verified_at"]  # a contact: when its email was last verified
 
+CSV files take the same sections under `[csv]`, with column headers in place of property names.
+
 A signal field's value must be a date or time; the account gets one signal of that kind, seen at that time.
 
 Property names are checked against each CRM's naming rules before they reach a request, so a mapping file can
@@ -58,6 +60,34 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
         "region": ("BillingCountry",), "owner": ("OwnerId",), "email": ("Email",), "role": ("Title",),
         "stage": ("StageName",), "amount": ("Amount",), "loss_reason": (), **EMPTY,
     },
+    # Column headers, compared without case, spaces or punctuation ("Number of Employees" = "numberOfEmployees"), as
+    # HubSpot, Salesforce (reports and Data Loader), Clay and plain spreadsheets name them. See `crm.csv_files`.
+    "csv": {
+        "record_id": ("Record ID", "ID"),
+        "company_id": ("Associated Company IDs (Primary)", "Primary Associated Company ID", "Associated Company IDs",
+                       "Associated Company ID", "Company ID", "Account ID", "Record ID - Company"),
+        "name": ("Company Name", "Account Name", "Company", "Company / Account", "Account", "Primary Company",
+                 "Primary Associated Company", "Associated Company", "Associated Companies", "Organization",
+                 "Organization Name", "Organisation", "Business Name", "Current Company", "Employer"),
+        "domain": ("Company Domain Name", "Company Domain", "Domain", "Domain Name", "Website", "Company Website",
+                   "Website URL", "Company URL", "Web Site", "URL"),
+        "industry": ("Industry", "Company Industry", "Primary Industry"),
+        "employees": ("Number of Employees", "Employees", "Employee Count", "Company Size", "Headcount", "Size",
+                      "No. of Employees", "# Employees"),
+        "region": ("Company Country", "Billing Country", "Billing Country/Territory", "Country/Region", "Country",
+                   "HQ Country", "Region"),
+        "owner": ("Company Owner", "Account Owner", "Owner", "Contact Owner", "Lead Owner", "Owner Name", "Owner ID"),
+        "email": ("Email", "Work Email", "Email Address", "E-mail Address", "Business Email", "Contact Email",
+                  "Company Email"),
+        "role": ("Job Title", "Title", "Role", "Position"),
+        "stage": ("Deal Stage", "Stage", "Stage Name", "Opportunity Stage"),
+        "amount": ("Amount", "Deal Amount", "Deal Value", "Value", "Opportunity Amount"),
+        "created_at": ("Create Date", "Created Date", "Created At", "Created", "Date Created"),
+        "closed_at": ("Close Date", "Closed Date", "Closed At"),
+        "is_closed": ("Is Closed", "Closed", "Is Deal Closed?"),
+        "is_won": ("Is Closed Won", "Is Won", "Won"),
+        "loss_reason": ("Closed Lost Reason", "Loss Reason", "Lost Reason"), **EMPTY,
+    },
 }  # fmt: skip
 # Which object each mappable field is read from.
 OBJECT = {"name": "accounts", "domain": "accounts", "industry": "accounts", "employees": "accounts",
@@ -65,7 +95,8 @@ OBJECT = {"name": "accounts", "domain": "accounts", "industry": "accounts", "emp
           "stage": "opportunities", "amount": "opportunities", "loss_reason": "opportunities",
           **dict.fromkeys(SIGNALS.values(), "accounts"), "verified_at": "contacts"}  # fmt: skip
 # HubSpot internal names are lower case; Salesforce API names may end in __c (custom) and are case-insensitive.
-NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}")}
+NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}"),
+         "csv": re.compile(r"[^\x00-\x1f\x7f]{1,100}")}  # fmt: skip
 SEGMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_PROPERTIES = 5  # per field: a fallback chain, not a field dump
 
@@ -136,7 +167,7 @@ def parse(data: Mapping[str, Any], crm: str) -> Mapping_:
         raise MappingError(f"[{crm}] may hold only fields, stages and segments")
     fields = dict(DEFAULTS[crm])
     for name, props in _table(section, crm, "fields").items():
-        if name not in OBJECT:
+        if name not in DEFAULTS[crm]:
             raise MappingError(f"[{crm}.fields] {name} is not a field that can be mapped")
         if (not isinstance(props, list) or not 1 <= len(props) <= MAX_PROPERTIES
                 or not all(isinstance(p, str) and NAMES[crm].fullmatch(p) for p in props)):
