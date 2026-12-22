@@ -5,14 +5,14 @@ section). One row can hold a company, a person and a deal at once, as a lead lis
 
 - **Companies file** (company columns only): one account per row, so its duplicates are found and proposed.
 - **People** (an email or a person's columns) and **deals** (a deal's columns): each row is linked to its company by
-  company id, then website, then name, then the email's domain. A company none of the files holds is made from the
-  row. A row that fits two different companies equally is left unlinked for a person to fix, never guessed;
-  one that fits two copies of one company goes to the first.
+  company id, then website, then name, then the email's domain; two names on one domain stay two companies.
+  A company none of the files holds is made from the row. A row that fits two different companies equally is left
+  unlinked for a person to fix, never guessed; one that fits two copies of one company goes to the first.
 
-Files are read on this machine and never changed. An address is hashed before a row exists; names of people are never
+Files are read on this machine and never changed. An address is hashed before a row exists; contacts' names are never
 read into a row. A value that can't be read is left empty and counted, and a file that can't be read safely (no known
 columns, a broken quote, ids a spreadsheet rounded, dates that could be month or day first) stops the import with a
-message that names the file, never a value in it.
+message that names the file, never a value in it. Printed lines hold file names, column headers and counts.
 """
 
 from __future__ import annotations
@@ -35,13 +35,15 @@ ORDERS = ("mdy", "dmy")
 EMPTY = frozenset({"n/a", "#n/a", "none", "null", "-", "--", "unknown"})  # how people write "nothing" in a sheet
 # Sites that host many businesses' pages: one as a website says nothing about which company it is.
 SHARED_SITES = frozenset({"facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "linktr.ee",
-                          "yelp.com", "google.com"})  # fmt: skip
+                          "yelp.com", "google.com", "tiktok.com", "youtube.com", "threads.net",
+                          "t.me", "wa.me", "etsy.com", "amazon.com", "crunchbase.com"})  # fmt: skip
 # Header text (squashed) that says whose id the record id is, or what the rows are.
 OWN_ID = {"companies": (), "contacts": ("contactid", "leadid", "recordidcontact"),
           "deals": ("dealid", "opportunityid", "recordiddeal")}  # fmt: skip
-PERSON = frozenset({"firstname", "lastname", "fullname", *OWN_ID["contacts"]})
-DEAL = frozenset({"deal", "dealname", "dealstage", "opportunity", "opportunityname", "opportunitystage",
-                  *OWN_ID["deals"]})  # fmt: skip
+PERSON = frozenset({"firstname", "lastname", "fullname", "contactname"})
+DEAL = frozenset({"deal", "dealname", "dealstage", "opportunity", "opportunityname", "opportunitystage", "stagename",
+                  "isclosed", "iswon", "isclosedwon", "isdealclosed", *OWN_ID["deals"]})  # fmt: skip
+DEAL_FIELDS = ("stage", "amount", "created_at", "closed_at", "is_closed", "is_won", "loss_reason")
 TABLE = {"companies": "accounts", "contacts": "contacts", "deals": "opportunities"}
 DATES = ("created_at", "closed_at", "verified_at", *fieldmap.SIGNALS.values())
 HEADER_ROWS = 10  # a spreadsheet may have a title above its header
@@ -56,7 +58,9 @@ NUMERIC_DATE = re.compile(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})"
 WRITTEN_DATES = ("%Y/%m/%d", "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y", "%d-%b-%y", "%d-%b-%Y")
 MONEY = re.compile(r"(?:[A-Z]{3}\s*)?[$€£¥]?\s*([+-]?\d[\d.,\s]*)(?:[$€£¥]|\s*[A-Z]{3})?")
 SIZE = re.compile(r"(\d[\d,]*)\s*(?:(?:-|–|to)\s*\d[\d,]*|\+)?\s*(?:employees|people)?", re.IGNORECASE)
-WON, LOST = frozenset({"closedwon", "won"}), frozenset({"closedlost", "lost"})
+PLAIN_NUMBER = re.compile(r"[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?")
+ADDRESS = re.compile(r"[^\s<>:;,\"'()]+@[^\s<>:;,\"'()]+")  # `Ana Ruiz <ana@birch.example>`, `mailto:...`, a list
+OBJECT_PREFIX = re.compile(r"\s*(account|contact|opportunity)\s*:", re.IGNORECASE)  # "Account: Account Name"
 
 
 @dataclass
@@ -66,7 +70,7 @@ class File:
     has: tuple[str, ...]  # what each row holds: companies, contacts, deals
     columns: dict[str, list[int]]  # warehouse field -> its columns, best first
     own_id: list[int]
-    unused: int
+    unused: list[str]  # headers nothing is read from
     rows: list[tuple[int, list[str]]]  # (the row's number as a spreadsheet shows it, its cells)
     skipped: list[int]  # rows that are no record: a footer, or more cells than the header
     guessed_text: bool  # not UTF-8, so read as Windows text
@@ -133,13 +137,16 @@ def own_site(value: object) -> str:
 
 
 def squash(header: str) -> str:
-    return re.sub(r"[\W_]+", "", header).lower()
+    return re.sub(r"[\W_]+", "", OBJECT_PREFIX.sub("", header)).lower()
 
 
 def clean_id(value: str | None, name: str) -> str | None:
-    """A record id as its CRM writes it. Salesforce's 15- and 18-character forms of one id become the same."""
+    """A record id as its CRM writes it. Salesforce's 15- and 18-character forms of one id become the same, and an
+    address used as an id becomes a hash, so none is stored or printed."""
     if value is None:
         return None
+    if "@" in value:
+        return str(crm.hashed_email(value))[:16]
     if ROUNDED_ID.fullmatch(value):
         raise crm.ImportFailed("bad_file", f"{name}: a spreadsheet rounded its record ids (like 1.2E+11), so records "
                                "can't be told apart; export the file again and don't save it from Excel")  # fmt: skip
@@ -179,15 +186,15 @@ def _written(raw: str, form: str) -> str | None:
 
 def date_order(file: File, given: str | None) -> str | None:
     """Month or day first, from the file's own dates: a number over 12 settles it. If none does, or they disagree,
-    the person must say, because 03/04 read the wrong way is a wrong date nobody would notice."""
-    if given is not None:
-        return given
+    the person must say (`given`), because 03/04 read the wrong way is a wrong date nobody would notice."""
     names = [n for n in DATES if n not in ("created_at", "closed_at") or "deals" in file.has]
     pairs = {(int(m[1]) > 12, int(m[3]) > 12) for number, cells in file.rows for name in names
              if (raw := Row(file, number, cells).get(name)) and (m := NUMERIC_DATE.fullmatch(raw))
              and m[1] != m[3]}  # fmt: skip
     day_first, month_first = any(a and not b for a, b in pairs), any(b and not a for a, b in pairs)
     if pairs and day_first == month_first:
+        if given is not None:
+            return given
         raise crm.ImportFailed("bad_file", f"{file.name}: its dates (like 03/04/2026) could be month first or day "
                                "first; add --dates mdy or --dates dmy")  # fmt: skip
     return "dmy" if day_first else "mdy"
@@ -204,7 +211,7 @@ def money(raw: str) -> str:
         return digits.replace(".", "").replace(",", ".")
     if re.fullmatch(r"[+-]?[1-9]\d{0,2}(\.\d{3})+", digits):  # 1.200: money has two decimals, so this is thousands
         return digits.replace(".", "")
-    return digits.replace(",", "")
+    return digits.replace(",", "") if PLAIN_NUMBER.fullmatch(digits) else raw
 
 
 def headcount(raw: str) -> str:
@@ -263,10 +270,16 @@ def columns(header: Sequence[str], mapping: fieldmap.Mapping_) -> tuple[dict[str
         for w in wanted:
             found[name] += [i for i, k in enumerate(keys) if k == squash(w) and i not in found[name]]
     cols = {f: ix for f, ix in found.items() if ix}
-    people = "email" in cols or bool(PERSON & set(keys))
-    deals = bool(DEAL & set(keys)) or {"stage", "amount"} <= set(cols)
-    if not people and not deals and "name" not in cols and "name" in keys:
-        cols["name"] = [keys.index("name")]  # a bare "Name" is the company's only when nothing else is in the file
+    deals = bool(DEAL & set(keys)) or (
+        "stage" in cols and bool({"amount", "closed_at", "is_closed", "is_won"} & set(cols)))  # fmt: skip
+    # Weaker signs of a person: a job title, a contact id, or a "Name" beside a company's. A deal's file may have them.
+    people = "email" in cols or bool(PERSON & set(keys)) or (not deals and (
+        "role" in cols or bool(set(OWN_ID["contacts"]) & set(keys))
+        or ("name" in cols and "name" in keys)))  # fmt: skip
+    # A bare "Name" is the company's when nothing says the rows are people or deals, or when a "Full Name" beside it is
+    # the person's (a Clay company table with contacts added).
+    if "name" not in cols and "name" in keys and not deals and (not people or {"fullname", "name"} <= set(keys)):
+        cols["name"] = [keys.index("name")]
     company = bool({"name", "domain", "company_id"} & set(cols))
     has = [k for k, yes in (("companies", company), ("contacts", people), ("deals", deals)) if yes]
     return cols, tuple(has)
@@ -279,9 +292,8 @@ def read(path: Path, mapping: fieldmap.Mapping_) -> File:
     except OSError:
         raise crm.ImportFailed("bad_file", f"{path.name} can't be read (is the path right?)") from None
     best: tuple[int, str, int] | None = None
-    top = text.lstrip("\r\n")[:MAX_CELL]
     for delimiter in ",;\t|":
-        for at, cells in enumerate(_top_rows(text, delimiter) if top else ()):
+        for at, cells in enumerate(_top_rows(text, delimiter)):
             cols, has = columns(cells, mapping)
             if has and (best is None or len(cols) > best[0]):
                 best = (len(cols), delimiter, at)
@@ -311,7 +323,8 @@ def read(path: Path, mapping: fieldmap.Mapping_) -> File:
         else:
             rows.append((number, cells))
     used = {i for ix in cols.values() for i in ix} | set(own)
-    return File(path.name, stem(path), has, cols, own, len([k for k in keys if k]) - len(used), rows, skipped, guessed)
+    unused = [h.strip() for i, h in enumerate(header) if h.strip() and i not in used]
+    return File(path.name, stem(path), has, cols, own, unused, rows, skipped, guessed)
 
 
 def _top_rows(text: str, delimiter: str) -> list[list[str]]:
@@ -334,6 +347,7 @@ class Book:
         self.by_domain: dict[str, list[str]] = defaultdict(list)
         self.by_name: dict[str, list[str]] = defaultdict(list)
         self.listed = False  # a companies file with ids was read, so an id not in it is a missing company
+        self.same_as: dict[str, str] = {}  # an id from another tool -> the company it turned out to be
         self.unclear = 0
 
     def add(self, key: str, company: Company, row: Row) -> None:
@@ -345,8 +359,8 @@ class Book:
         c = self.companies[key]
         for name in ("name", "domain", "industry", "employees", "region", "owner", *fieldmap.SIGNALS.values()):
             value = row.date(name) if name in DATES else row.company() if name == "name" and c.made else row.get(name)
-            if name == "domain" and c.made and not row.site():
-                continue
+            if name == "domain" and not row.site():
+                continue  # webmail or a social page is no website of its own
             if value is not None and name not in c.values:
                 c.values[name] = value
         if c.made and not c.mail:
@@ -359,24 +373,37 @@ class Book:
     def link(self, row: Row) -> str:
         """The row's company: found, made from the row, or "" when it names none or fits several."""
         cid = company_id(row)
-        if cid is not None:
-            if cid not in self.companies and not self.listed:
-                self.add(cid, Company(made=True), row)
-            elif cid in self.companies and self.companies[cid].made:
+        cid = self.same_as.get(cid, cid) if cid else None
+        if cid in self.companies and self._contradicts(self.companies[cid], row):
+            cid = None  # another tool's numbering
+        if cid in self.companies:
+            if self.companies[cid].made:
                 self.fill(cid, row)
             return cid
         found = self._match(row)
+        if cid is not None:  # an id no file lists: its company may be listed without one, or with another tool's
+            found = [k for k in found if not self.companies[k].made]
         if len(found) > 1 and not self._copies(found):
             self.unclear += 1
             return ""
         if found:
-            if self.companies[found[0]].made:
+            if cid is not None:
+                self.same_as[cid] = found[0]
+            elif self.companies[found[0]].made:
                 self.fill(found[0], row)
             return found[0]
-        if not (row.company() or row.site() or work_domain(row)):
-            return ""
-        self.add(row.here, Company(made=True), row)
-        return row.here
+        if not (row.company() or row.site() or work_domain(row)) and (cid is None or self.listed):
+            return cid or ""  # an id alone, missing from the companies file, stays so the checks count it
+        key = cid or row.here
+        self.add(key, Company(made=True), row)
+        return key
+
+    @staticmethod
+    def _contradicts(c: Company, row: Row) -> bool:
+        """Both the name and the domain say the id means another company."""
+        name, theirs = row.company(), c.values.get("name")
+        mine, base = (dedupe.base_domain(d) for d in (row.site() or work_domain(row), c.values.get("domain") or c.mail))
+        return bool(name and theirs and mine and base and mine != base and not dedupe.same_name(name, theirs))
 
     def _match(self, row: Row) -> list[str]:
         name, site, mail = row.company(), row.site(), work_domain(row)
@@ -386,7 +413,8 @@ class Book:
 
         def on(domain: str) -> list[str]:
             keys = self.by_domain.get(domain, [])
-            return keys if len(keys) < 2 or name is None else named(keys) or keys
+            unnamed = [k for k in keys if not self.companies[k].values.get("name")]
+            return keys if name is None else named(keys) or unnamed
 
         if site and (keys := on(site)):
             return keys
@@ -421,14 +449,15 @@ def work_domain(row: Row) -> str:
 
 
 def first_email(row: Row) -> str | None:
-    """The first address in the cell; exports may list several."""
-    return next((p for p in re.split(r"[;,\s]+", row.get("email") or "") if "@" in p), None)
+    """The first address in the row's email columns, best column first; a cell may hold several, or a status."""
+    cells = (row.cells[i] for i in row.file.columns.get("email", ()) if i < len(row.cells))
+    return next((m[0] for cell in cells if (m := ADDRESS.search(cell))), None)
 
 
 def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
          dates: str | None = None) -> tuple[crm.Import, list[str]]:  # fmt: skip
-    """Every record in the files, and one line per file or finding for the person running it: file names, fixed
-    words and counts only."""
+    """Every record in the files, and one line per file or finding for the person running it: file names, column
+    headers, fixed words and counts only."""
     imp = crm.Import("csv", mapping)
     csv.field_size_limit(MAX_CELL)
     files = [read(p, imp.fields) for p in find(paths)]
@@ -438,18 +467,18 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
     for f in files:
         f.order = date_order(f, dates)
         imp.counts[f"{TABLE[f.kind]}:skipped:not_a_record"] += len(f.skipped)
-    book = Book()
+    book, ids = Book(), Ids()
     rows = [Row(f, number, cells) for f in files for number, cells in f.rows]
     for row in rows:
         if row.file.has == ("companies",):
-            rid = row.record_id()
-            book.listed |= rid is not None
-            if rid is None and not row.get("name") and not row.get("domain"):
+            key = ids.key(row, dedupe.split_name(row.get("name") or ""))
+            book.listed |= key != row.here
+            if key == row.here and not row.get("name") and not row.get("domain"):
                 imp.counts["accounts:skipped:no_name_or_website"] += 1
-            elif rid is not None and rid in book.companies:
+            elif key in book.companies:
                 imp.counts["accounts:skipped:duplicate_id"] += 1
             else:
-                book.add(rid or row.here, Company(made=False), row)
+                book.add(key, Company(made=False), row)
     rest = [r for r in rows if r.file.has != ("companies",)]
     # Rows that say most about their company first, so a bare name finds the company another row's website made.
     for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
@@ -458,10 +487,13 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
     # People with an id first, so a lead list's copy of someone in a CRM export is the one left out.
     _contacts(imp, sorted((r for r in rest if "contacts" in r.file.has),
                           key=lambda r: r.file.kind != "contacts" or r.record_id() is None))  # fmt: skip
+    ids, unsaid = Ids(), 0
     for row in rest:
         if "deals" in row.file.has:
-            _deal(imp, row)
-    left = [f"  {t} left out: {n} ({why.replace('_', ' ')})" for k, n in sorted(imp.counts.items())
+            unsaid += _deal(imp, row, ids)
+    left = [f"  {unsaid} deals are marked closed but not won or lost, so they count as open; name their stages under "
+            "[csv.stages] (runbook section 2c)"] if unsaid else []  # fmt: skip
+    left += [f"  {t} left out: {n} ({why.replace('_', ' ')})" for k, n in sorted(imp.counts.items())
             if n and ":skipped:" in k for t, _, why in [k.split(":")]]  # fmt: skip
     return imp, _notes(files, book, from_mail) + left
 
@@ -479,8 +511,25 @@ def _accounts(imp: crm.Import, book: Book) -> int:
     return from_mail
 
 
+class Ids:
+    """Record ids seen, so two files that each number their rows 1, 2, 3 don't drop each other's records."""
+
+    def __init__(self) -> None:
+        self.seen: dict[str, tuple[File, Any]] = {}
+
+    def key(self, row: Row, what: Any) -> str:
+        """The id to load a row under: its own, or its file and row when it has none or another file used the id for
+        something else (`what` tells). A true repeat keeps its id, and is counted as `duplicate_id` when loaded."""
+        rid = row.record_id()
+        if rid is None:
+            return row.here
+        file, first = self.seen.setdefault(rid, (row.file, what))
+        return row.here if file is not row.file and first != what else rid
+
+
 def _contacts(imp: crm.Import, rows: Iterable[Row]) -> None:
     seen: set[str | None] = set()
+    ids = Ids()
     for row in rows:
         rid, email = row.record_id() if row.file.kind == "contacts" else None, first_email(row)
         digest = crm.hashed_email(email)
@@ -488,21 +537,27 @@ def _contacts(imp: crm.Import, rows: Iterable[Row]) -> None:
             imp.counts["contacts:skipped:same_email"] += 1
             continue
         seen.add(digest)
-        crm.add_contact(imp, rid or row.here, account=row.account, email=email, role=row.get("role"),
-                        verified=row.date("verified_at"))  # fmt: skip
+        crm.add_contact(imp, ids.key(row, digest) if rid else row.here, account=row.account, email=email,
+                        role=row.get("role"), verified=row.date("verified_at"))  # fmt: skip
 
 
-def _deal(imp: crm.Import, row: Row) -> None:
-    stage, amount = row.get("stage") or "", row.get("amount")
-    named = imp.fields.stages.get(stage, stage)
-    end = squash(re.sub(r"\([^()]*\)$", "", named.strip()))  # HubSpot adds the pipeline: "Closed Won (Sales Pipeline)"
-    won = _yes(row.get("is_won")) or end in WON
+def _deal(imp: crm.Import, row: Row, ids: Ids) -> bool:
+    """Load one deal; returns whether its file calls it closed without saying won or lost."""
+    amount, stages = row.get("amount"), imp.fields.stages
+    stage = row.get("stage") or ""
+    bare = re.sub(r"\s*\(.*\)$", "", stage)  # HubSpot adds the pipeline: "Closed Won (Sales Pipeline)"
+    named = stages.get(stage) or stages.get(bare) or bare
+    end = squash(named)
+    won = _yes(row.get("is_won")) or end == "won" or "closedwon" in end  # "6 - Closed Won", "Closed Won - Renewal"
+    lost = not won and (end == "lost" or "closedlost" in end)
     # Closed but not won is lost only when the file says which it was; a guess would drop a customer's deal.
-    closed = won or end in LOST or (_yes(row.get("is_closed")) and row.get("is_won") is not None)
-    crm.add_deal(imp, row.record_id() or row.here, account=row.account, stage=stage,
+    said = _yes(row.get("is_closed"))
+    closed = won or lost or (said and row.get("is_won") is not None)
+    crm.add_deal(imp, ids.key(row, row.account), account=row.account, stage=named,
                  amount=money(amount) if amount else None, created=row.date("created_at"),
                  closed=row.date("closed_at"), is_closed=closed, is_won=won, loss_reason=row.get("loss_reason"),
                  undated=True)  # fmt: skip
+    return said and not closed
 
 
 def _yes(value: str | None) -> bool:
@@ -512,8 +567,13 @@ def _yes(value: str | None) -> bool:
 def _notes(files: Sequence[File], book: Book, from_mail: int) -> list[str]:
     out = []
     for f in files:
-        out.append(f"  {f.name}: {len(f.rows)} rows of {' and '.join(f.has)}; read {', '.join(f.columns)}; "
-                   f"{f.unused} other columns not used")  # fmt: skip
+        used = [c for c in f.columns if "deals" in f.has or c not in DEAL_FIELDS]
+        out.append(f"  {f.name}: {len(f.rows)} rows of {' and '.join(f.has)}; read {', '.join(used)}")
+        if f.unused:
+            more = f" and {len(f.unused) - 15} more" if len(f.unused) > 15 else ""
+            out.append(f"  {f.name}: columns not used: {', '.join(h[:40] for h in f.unused[:15])}{more}")
+        if "contacts" in f.has and "email" not in f.columns:
+            out.append(f"  {f.name}: no email column found, so its people are left out; name it in a mapping file")
         if f.skipped:
             out.append(f"  {f.name}: {len(f.skipped)} rows left out (a report's footer, or more cells than the "
                        f"header): first at row {f.skipped[0]}")  # fmt: skip

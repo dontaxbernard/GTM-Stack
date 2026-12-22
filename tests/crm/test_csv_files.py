@@ -62,7 +62,7 @@ def refused(folder: Path, **kw: Any) -> str:
 def test_hubspot_exports_link_by_id_and_keep_every_listed_company(tmp_path: Path) -> None:
     imp, notes = pull(tmp_path, companies=HS_COMPANIES, contacts=HS_CONTACTS, deals=HS_DEALS)
     accounts = by_id(imp, "accounts")
-    assert set(accounts) == {"9001", "9002"}  # 777 is in no file: it stays missing, so the contact is flagged
+    assert set(accounts) == {"9001", "9002", "777"}  # 777 is in no companies file: made from the contact's row
     assert accounts["9001"] | {"source_ids": ""} == {
         "account_id": "csv:9001", "domain": "birch.example", "name": "Birch Labs",
         "segment_id": "industry=computer_software", "employees": 120, "region": "United States",
@@ -149,7 +149,7 @@ def test_a_row_that_fits_two_companies_is_left_unlinked(tmp_path: Path) -> None:
               "c@gmail.com,Cobalt,\nd@cobalt.example,Other Name,\n")  # fmt: skip
     imp, notes = pull(tmp_path, companies=companies, people=people)
     assert [c["account_id"] for c in by_id(imp, "contacts").values()] == [
-        "csv:companies-row-2", "csv:companies-row-5", "", "csv:companies-row-4"]
+        "csv:companies-row-2", "csv:companies-row-5", "", "csv:people-row-5"]
     assert "  1 rows fit more than one company, so they were left unlinked (records_to_fix.csv)" in notes
 
 
@@ -172,9 +172,75 @@ def test_a_lead_list_with_deals_gives_all_three_records(tmp_path: Path) -> None:
     assert imp.blanked["opportunities.amount"] == 1 and len(imp.tables["contacts"]) == 2
 
 
-def test_closed_without_saying_won_or_lost_stays_open(tmp_path: Path) -> None:
-    imp, _ = pull(tmp_path, deals="Deal,Company,Stage,Closed\nA,Birch,Signed,1\n")
-    assert by_id(imp, "opportunities")["deals-row-2"]["outcome"] is None
+def test_closed_without_saying_won_or_lost_stays_open_and_is_reported(tmp_path: Path) -> None:
+    deals = ("Deal,Company,Stage,Closed\nA,Birch,Signed (EU (West)),1\nB,Birch,6 - Closed Won,1\n"
+             "C,Birch,Closed Lost - Price,1\n")  # fmt: skip
+    imp, notes = pull(tmp_path, deals=deals)
+    assert [d["outcome"] for d in imp.tables["opportunities"]] == [None, "won", "lost"]
+    assert any(n.startswith("  1 deals are marked closed but not won or lost") for n in notes)
+    imp, _ = pull(tmp_path, deals=deals, mapping={"stages": {"Signed": "Closed Won"}})
+    assert imp.tables["opportunities"][0]["outcome"] == "won"
+
+
+@pytest.mark.parametrize(("header", "has"), [
+    ("Id,AccountId,Name,StageName,CloseDate,ContactId", ("companies", "deals")),  # Data Loader, no Amount
+    ("Company,Stage,Close Date,Owner", ("companies", "deals")), ("Company,Stage", ("companies",)),
+    ("Name,Job Title,Company,Phone", ("companies", "contacts")), ("Name,Job Title,Website", ("companies", "contacts")),
+    ("Name,Company,Phone", ("companies", "contacts")), ("Name,Phone", ("companies",)),
+    ("Account: Account Name,Account: Website,Contact: Email", ("companies", "contacts"))])  # fmt: skip
+def test_the_header_decides_what_rows_hold(header: str, has: tuple[str, ...]) -> None:
+    cols, got = csv_files.columns(header.split(","), fieldmap.default("csv"))
+    assert got == has
+    if "Name,Job Title,Website" in header or "StageName" in header:
+        assert "name" not in cols  # a person's or a deal's name is never a company's
+
+
+def test_a_clay_company_table_with_contacts_added_keeps_the_company_name(tmp_path: Path) -> None:
+    imp, _ = pull(tmp_path, t="Name,Domain,Full Name,Find Work Email,Final Email\n"
+                  "Birch,birch.example,Ana Ruiz,No email found,Ana <ana@birch.example>\n")  # fmt: skip
+    assert imp.tables["accounts"][0]["name"] == "Birch"
+    assert imp.tables["contacts"][0]["email_hash"] == email_hash("ana@birch.example")
+
+
+def test_another_tools_company_ids_link_by_what_the_row_says(tmp_path: Path) -> None:
+    people = ("Email,Company,Company ID\na@birch.example,Birch Labs,1441\nb@gmail.com,,1441\n"
+              "c@cedar.example,Cedar,9001\nd@gmail.com,,555\n")  # fmt: skip
+    imp, _ = pull(tmp_path, companies=HS_COMPANIES, people=people)
+    assert [c["account_id"] for c in by_id(imp, "contacts").values()] == [
+        "csv:9001", "csv:9001", "csv:people-row-4", "csv:555"]  # 555 is nowhere, so the checks count it
+    assert set(by_id(imp, "accounts")) == {"9001", "9002", "people-row-4"}
+    listed = "Company,Website\nBirch Labs,birch.example\n"  # no ids, beside a CRM's contacts that have them
+    imp, _ = pull(tmp_path, listed=listed, contacts=HS_CONTACTS)
+    assert set(by_id(imp, "accounts")) == {"listed-row-2", "777"}
+
+
+def test_two_names_on_one_domain_stay_two_companies(tmp_path: Path) -> None:
+    imp, _ = pull(tmp_path, leads="Company,Email,Website\nBirch Dental,a@group.example,\nCedar Dental,b@group.example,\n"
+                  "Joe Pizza,c@gmail.com,tiktok.com/@joe\nAnn Florist,d@gmail.com,tiktok.com/@ann\n")  # fmt: skip
+    assert {(a["name"], a["domain"]) for a in imp.tables["accounts"]} == {
+        ("Birch Dental", "group.example"), ("Cedar Dental", "group.example"), ("Joe Pizza", ""), ("Ann Florist", "")}
+
+
+def test_two_files_that_number_their_rows_the_same_keep_both_records(tmp_path: Path) -> None:
+    a = "ID,Company,Website\n1,Birch,birch.example\n1,Birch,birch.example\n"
+    imp, _ = pull(tmp_path, a=a, b="ID,Company,Website\n1,Cedar,cedar.example\n2,Birch,\n",
+                  p="ID,Email\n1,x@birch.example\n", q="ID,Email\n1,y@birch.example\n", r="ID,Email\n1,x@birch.example\n")  # fmt: skip
+    assert set(by_id(imp, "accounts")) == {"1", "b-row-2", "2"} and set(by_id(imp, "contacts")) == {"1", "q-row-2"}
+    assert imp.counts["accounts:skipped:duplicate_id"] == 1 and imp.counts["contacts:skipped:duplicate_id"] == 1
+
+
+def test_an_address_used_as_an_id_is_hashed(tmp_path: Path) -> None:
+    imp, _ = pull(tmp_path, c="ID,Company Name,Employees\nbob@solo.example,Solo,many\n")
+    assert imp.tables["accounts"][0]["account_id"] == f"csv:{email_hash('bob@solo.example')[:16]}"
+    assert imp.blanked["accounts.employees"] == 1 and "bob" not in str(imp.blanked_ids)
+
+
+def test_unused_columns_and_a_missing_email_column_are_named(tmp_path: Path) -> None:
+    extra = ",".join(f"Extra {i}" for i in range(17))
+    _, notes = pull(tmp_path, p=f"First Name,Company,Stage,{extra}\nAna,Birch,Cold\n")
+    assert notes[0] == "  p.csv: 1 rows of companies and contacts; read name"
+    assert "First Name, Extra 0" in notes[1] and notes[1].endswith("Extra 13 and 3 more")
+    assert "no email column found" in notes[2]
 
 
 @pytest.mark.parametrize(("raw", "order", "want"), [
@@ -197,13 +263,16 @@ def test_a_files_own_dates_settle_the_order_and_an_unclear_file_is_refused(tmp_p
     assert "add --dates" in refused(tmp_path, deals=clear + "D,Birch,04/22/2026\n")
     imp, _ = pull(tmp_path, deals=unclear, dates="mdy")
     assert by_id(imp, "opportunities")["deals-row-2"]["created_at"] == "2026-03-04T00:00:00Z"
+    # What a file shows wins over --dates, which is only for a file that shows nothing.
+    imp, _ = pull(tmp_path, deals=clear, dates="mdy")
+    assert by_id(imp, "opportunities")["deals-row-2"]["created_at"] == "2026-04-03T00:00:00Z"
     imp, _ = pull(tmp_path, people="Email,Created\na@b.example,03/04/2026\n")  # a date nothing reads is no question
     assert len(imp.tables["contacts"]) == 1
 
 
 @pytest.mark.parametrize(("raw", "want"), [("$1,200.50", "1200.50"), ("1.200,50 €", "1200.50"), ("1 200", "1200"),
                                            ("EUR 12,5", "12.5"), ("1.200", "1200"), ("0.125", "0.125"),
-                                           ("1.5M", "1.5M"), ("-40", "-40"), ("tbd", "tbd")])  # fmt: skip
+                                           ("1.5M", "1.5M"), ("1.250,000", "1.250,000"), ("-40", "-40"), ("tbd", "tbd")])  # fmt: skip
 def test_money(raw: str, want: str) -> None:
     assert csv_files.money(raw) == want
 
@@ -258,14 +327,15 @@ def test_a_mapped_column_no_file_has_is_refused(tmp_path: Path) -> None:
 def test_csv_import_scores_a_folder_and_shows_no_record_text(tmp_path: Path) -> None:
     drop = tmp_path / "drop"
     drop.mkdir()
-    files(drop, companies=HS_COMPANIES, contacts=HS_CONTACTS, deals=HS_DEALS + "74,D,Won,abc,,2026-01-05,9001,,\n")
+    files(drop, companies=HS_COMPANIES, contacts=HS_CONTACTS, deals=HS_DEALS + "74,D,Won,abc,,2026-01-05,9001,,\n",
+          more="Email,Company ID\nzed@gmail.com,888\n")
     said: list[str] = []
     args = ["--crm", "csv", "--out", str(tmp_path / "out"), "--files", str(drop)]
     assert crm_import.main(args, say=said.append) == 0
     out = tmp_path / "out" / "crm" / "csv"
     merges = (out / "proposed_merges.csv").read_text(encoding="utf-8-sig")
     assert ",merge,csv:9001," in merges and "csv:9002" in merges
-    assert "contact,csv:53,,,,not linked to a company that was read" in (out / "records_to_fix.csv").read_text("utf-8-sig")
+    assert "contact,csv:more-row-2,,,,not linked to a company that was read" in (out / "records_to_fix.csv").read_text("utf-8-sig")
     assert (out / "scorecard.md").read_text(encoding="utf-8").startswith("CSV import: ")
     text = "\n".join(said)
     assert "opportunities.amount in 1 record(s), left empty; fix in the file: csv:74" in text
@@ -274,7 +344,7 @@ def test_csv_import_scores_a_folder_and_shows_no_record_text(tmp_path: Path) -> 
     raw = (out / "warehouse.db").read_bytes()
     assert b"ana@birch.example" not in raw and b"Ruiz" not in raw
     conn = sqlite3.connect(out / "warehouse.db")
-    assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 3
     conn.close()
 
 

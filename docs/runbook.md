@@ -175,11 +175,13 @@ them. Column order, extra columns, `;` or tab separators and a title above the h
 | A file with | Is read as |
 | --- | --- |
 | Only company columns (company name, website, industry, size, country, owner) | Companies, one per row, so duplicates are found |
-| An email, first or last name, or contact id | People, each linked to a company |
-| A deal or opportunity name, stage or id, or both a stage and an amount | Deals, each linked to a company |
+| An email, a person's name, a job title or a contact id | People, each linked to a company |
+| A deal or opportunity name or id, or a stage with an amount or close date | Deals, each linked to a company |
 
-One row can hold all three. A person or deal is linked by company id, then website, then company name, then the
-email's domain (never webmail). If no companies file lists the company, one is made from the row, and with no website it
+One row can hold all three. **To check a company list for duplicates, take out its Email column first:** with one, its
+rows are read as people, and rows with one company name are joined, not proposed as duplicates. A person or deal is linked by company id, then website, then company name, then the
+email's domain (never webmail). Two names on one domain stay two companies, proposed as `check first`. If no
+companies file lists the company, one is made from the row, and with no website it
 takes the contact's work email domain. A row that fits two
 different companies is left unlinked, in `records_to_fix.csv`.
 
@@ -196,10 +198,11 @@ different companies is left unlinked, in `records_to_fix.csv`.
 - A record with no id gets one from its file and row (`csv:leads-row-12` is row 12 of `leads.csv`).
 - A person with no email is left out (contacts are kept only as an email hash), as is a repeat of one address in rows
   with no id. Each is counted.
-- `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open. Name yours under `[csv.stages]`.
+- `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open, and the run says how many
+  of those the file calls closed. Name yours under `[csv.stages]`.
 - A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
-- Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show it, the
-  run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
+- Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
+  it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
 - The CSV files themselves hold names and addresses. Delete them when you are done; `erase` and `offboard` don't.
 
 **Columns with other names.** Rename the header, or name it in a mapping file (`IMPORT_ARGS="--mapping
@@ -208,7 +211,7 @@ crm-mapping.toml"`). Fields are those in section 3b, plus `record_id`, `company_
 
 ```toml
 [csv.fields]
-name = ["Client"]
+name = ["Firm"]
 email = ["Best Email"]
 
 [csv.stages]

@@ -9,7 +9,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
 | 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing |
-| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make csv-import`, `make crm-sync`, `make data` |
+| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make data` |
 
 ## The rules
 

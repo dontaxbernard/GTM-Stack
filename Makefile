@@ -8,7 +8,7 @@ ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import csv-import crm-sync crm-writeback outbound-run inbound-run integrations data dns-check
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback outbound-run inbound-run integrations data dns-check
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -77,6 +77,7 @@ crm-import:
 
 # The same from CSV files into out/crm/csv/: HubSpot, Salesforce or Clay exports, or a spreadsheet of leads. FILES is
 # files or a folder. Example: make csv-import FILES="companies.csv contacts.csv" IMPORT_ARGS="--out out/acme"
+.PHONY: csv-import
 csv-import:
 	$(PY) -m gtm_stack.cli.crm_import --crm csv $(IMPORT_ARGS) --files $(FILES)
 
