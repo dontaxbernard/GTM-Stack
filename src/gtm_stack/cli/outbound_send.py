@@ -1,4 +1,5 @@
-"""`make outbound-send TENANT=<t> CRM=hubspot|salesforce`: send the first email of each planned lead, after a yes.
+"""`make outbound-send TENANT=<t> CRM=hubspot|salesforce`: send each planned lead's first email, or with
+`--follow-ups` its next one, after a yes.
 
 Reads the latest plan `make outbound-run` made (`out/outbound/<crm>/plan.json`, at most 24 hours old) and checks
 each lead against the latest sync (24 hours too): the contact is still on the account, the account has no open or
@@ -15,7 +16,13 @@ A message id (account, contact, step) goes out once, ever, so running it again s
 the first send whose outcome is unknown or that the provider refuses for a reason other than the message itself, and
 at the second message refused in a row.
 Addresses are shown only on the terminal. `out/outbound/<crm>/sends/<time>.json` keeps ids, outcomes, who approved
-and the guard's decisions. Follow-ups are not sent yet. Exits 1 when refused, not approved, or a send did not succeed.
+and the guard's decisions.
+
+`--follow-ups` takes the leads whose first email was sent, in place of the plan, and sends the ones whose next email
+is due (day 3, then day 7), through the same checks and the same yes. A reply ends a sequence, so it needs
+`make integrations ARGS="... replies-checked"` within 24 hours. A draft is never followed up: nobody knows it was sent.
+
+Exits 1 when refused, not approved, or a send did not succeed.
 """
 
 from __future__ import annotations
@@ -41,10 +48,12 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
+from gtm_stack.outbound import sequences
 
 ROOT = Path(__file__).resolve().parents[3]
 MAX_AGE = timedelta(hours=24)  # for the plan and the sync
 ANSWER_WITHIN = timedelta(hours=1)  # an approval left open longer is refused: opt-outs may have come in
+ANSWERED = "the contact replied, or an email to them bounced"
 ONE_MESSAGE = ("HTTP 400", "HTTP 422")  # the provider refused this message, not the account: go on with the next
 
 
@@ -53,6 +62,12 @@ class Email:
     account_id: str
     contact_id: str
     message: mail.Message
+    lead: outbound.Lead
+    follow: sequences.Due | None = None  # None for a first email
+
+    @property
+    def step(self) -> int:
+        return self.follow.step if self.follow else 0
 
 
 def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[outbound.Lead], str]:
@@ -79,7 +94,7 @@ def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[o
 
 def keep(leads: Sequence[outbound.Lead], only: Sequence[str], without: Sequence[str]) -> list[outbound.Lead]:
     if missing := {*only, *without} - {lead.account_id for lead in leads}:
-        raise Refused(f"not in the outbound plan: {', '.join(sorted(missing))}")
+        raise Refused(f"no lead to send for: {', '.join(sorted(missing))}")
     return [x for x in leads if x.account_id not in without and (not only or x.account_id in only)]
 
 
@@ -103,29 +118,43 @@ def still_good(leads: Sequence[outbound.Lead], tables: Mapping[str, list[dict[st
     return out
 
 
+def _answered(mailer: mail.Mailer, address: str, d: sequences.Due) -> bool:
+    return mail.answered_since(mailer.conn, mailer.connection.tenant, address, d.started_at)
+
+
 def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapping[str, str],
-           found: Mapping[str, crm.Recipient], now: datetime,
+           found: Mapping[str, crm.Recipient], follow: Mapping[str, sequences.Due], now: datetime,
            skip: Callable[[outbound.Lead, str], None]) -> list[Email]:  # fmt: skip
-    """The emails to put in front of a person: each lead's first step, to the address the CRM holds now."""
+    """The emails to put in front of a person: each lead's first step, or the one due in `follow` (by contact
+    id), to the address the CRM holds now."""
     out: list[Email] = []
     for contact_id, lead in leads.items():
         who = found.get(contact_id)
         if who is None:
             skip(lead, "the contact has no email address in the CRM")
             continue
-        m = mail.Message(f"{lead.account_id}.{contact_id}.0", who.email, lead.steps[0]["subject"],
-                         lead.steps[0]["body"])  # fmt: skip
+        next_up = follow.get(contact_id)
+        step = next_up.step if next_up else 0
+        m = mail.Message(sequences.message_id(lead, step), who.email, lead.steps[step]["subject"],
+                         lead.steps[step]["body"])  # fmt: skip
         if who.opted_out:
             skip(lead, "the contact opted out of email in the CRM")
         elif crm.hashed_email(who.email) != hashes[contact_id]:
             skip(lead, "the contact's address changed since the last sync")
+        elif next_up and mail.email_hash(m.to) != next_up.to_sha256:
+            skip(lead, "the contact's address changed since the first email")
+        elif next_up and next_up.provider != mailer.connection.provider.name:
+            skip(lead, f"the email before it went out through {next_up.provider}, whose replies may not be checked")
+        elif next_up and _answered(mailer, m.to, next_up):
+            skip(lead, ANSWERED)
         elif (why := mailer.check(m, [e.message for e in out])) is not None:
             skip(lead, why)
-        elif (mail.emailed_since(mailer.conn, mailer.connection.tenant, m.to, now - outbound.TOUCH_COOLDOWN)
+        elif ((next_up is None and mail.emailed_since(mailer.conn, mailer.connection.tenant, m.to,
+                                                      now - outbound.TOUCH_COOLDOWN))
               or mail.email_hash(m.to) in {mail.email_hash(e.message.to) for e in out}):  # fmt: skip
             skip(lead, "this address was emailed in the last 30 days, or is already in this batch")
         else:
-            out.append(Email(lead.account_id, contact_id, m))
+            out.append(Email(lead.account_id, contact_id, m, lead, next_up))
     return out
 
 
@@ -141,6 +170,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--mapping", type=Path, help="the field mapping `crm-sync` uses, when it changes the email field")
     ap.add_argument("--only", action="append", default=[], metavar="ACCOUNT_ID", help="only this account's lead")
     ap.add_argument("--skip", action="append", default=[], metavar="ACCOUNT_ID", help="leave this account's lead out")
+    ap.add_argument("--follow-ups", action="store_true", help="send the follow-ups due now, not first emails")
     args = ap.parse_args(argv)
     env, transport, now = os.environ if env is None else env, transport or UrllibTransport(), clock()
     audit, monitor, ok = guard.ListAudit(), Monitor(), False
@@ -152,21 +182,33 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
     try:
         warehouse.migrate(conn)
-        leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now)
-        leads = keep(leads, args.only, args.skip)
         tables = outbound_run.live_tables(args.out / "crm" / args.crm / "warehouse.db", args.crm, (), now=now,
                                           max_age=MAX_AGE)  # fmt: skip
         mailer = mail.Mailer(conn, args.tenant, lambda c, **kw: ig.client(
             c, transport=transport, audit=audit, monitor=monitor, env=env, **kw), env=env)  # fmt: skip
         with sync.lock(args.out / "outbound" / "send.lock"):  # the limits are read, then spent: one run at a time
+            follow: dict[str, sequences.Due] = {}
+            made_at = None
+            if args.follow_ups:
+                if mailer.mode != "preview" and not mailer.replies_checked():
+                    raise Refused("record each reply (`make integrations`, email-event reply), then run "
+                                  "replies-checked: a follow-up never goes to someone who answered")
+                follow = {d.lead.contact_id: d for d in sequences.due(conn, args.tenant, args.crm, now, skip)}
+                leads = [d.lead for d in follow.values()]
+            else:
+                leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now)
+            # An account that is no longer due (it replied, say) is as good as skipped.
+            without = [a for a in args.skip if not args.follow_ups or a in {x.account_id for x in leads}]
+            leads = keep(leads, args.only, without)
             good = still_good(leads, tables, skip)
             prefix = f"{args.crm}:"
             found = crm_import.recipients(args.crm, env, [i.removeprefix(prefix) for i in good], transport, audit,
                                           monitor, mapping=fieldmap.load(args.mapping, args.crm)) if good else {}
             hashes = {c["contact_id"]: c["email_hash"] for c in tables["contacts"]}
-            batch = choose(mailer, good, hashes, {prefix + i: r for i, r in found.items()}, now, skip)
-            say(f"outbound-send: {args.crm}: {len(leads)} planned, {len(batch)} ready")
-            ok = _send(mailer, batch, folder / "sends", made_at, audit, now, say, ask, interactive, clock)
+            batch = choose(mailer, good, hashes, {prefix + i: r for i, r in found.items()}, follow, now, skip)
+            due = "due" if args.follow_ups else "planned"
+            say(f"outbound-send: {args.crm}: {len(leads)} {due}, {len(batch)} ready")
+            ok = _send(mailer, batch, args.crm, folder / "sends", made_at, audit, now, say, ask, interactive, clock)
     except (Refused, ig.IntegrationError, crm.ImportFailed, fieldmap.MappingError, sync.Busy) as err:
         say(f"outbound-send: refused: {err}")
     finally:
@@ -176,9 +218,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     return 0 if ok else 1
 
 
-def _send(mailer: mail.Mailer, batch: Sequence[Email], folder: Path, plan_made_at: str, audit: guard.ListAudit,
-          now: datetime, say: Callable[[str], None], ask: Callable[[str], str], interactive: Callable[[], bool],
-          clock: Callable[[], datetime]) -> bool:  # fmt: skip
+def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, plan_made_at: str | None,
+          audit: guard.ListAudit, now: datetime, say: Callable[[str], None], ask: Callable[[str], str],
+          interactive: Callable[[], bool], clock: Callable[[], datetime]) -> bool:  # fmt: skip
     """Show the batch, ask, and send exactly it. True when there was nothing to ask, or every email went out."""
     c, how, n = mailer.connection, mailer.mode, len(batch)
     if not batch:
@@ -189,7 +231,8 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], folder: Path, plan_made_a
         return True
     for k, e in enumerate(batch, 1):
         shown = json.loads(mail.preview_text(e.message, c.settings))
-        say(f"\n--- {k} of {n}: account {e.account_id}, contact {e.contact_id}\nFrom: {shown['from']}\n"
+        what = f"follow-up, day {e.lead.steps[e.step]['day']}" if e.step else "first email"
+        say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}\nFrom: {shown['from']}\n"
             f"To: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n")  # fmt: skip
     if how == "preview":
         say(f"outbound-send: nothing sent: {mailer.held() or f'{c.provider.name} is in preview mode'}")
@@ -212,10 +255,16 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], folder: Path, plan_made_a
             if c not in ig.connections(mailer.conn, c.tenant, "email", enabled_only=True):
                 say(f"outbound-send: stopped: {c.provider.name} was turned off or changed")
                 break
+            if e.follow and _answered(mailer, e.message.to, e.follow):  # recorded while the question was open
+                done.append((e, mail.Outcome(e.message.message_id, "skipped", ANSWERED)))
+                say(f"  skipped: account {e.account_id}: {ANSWERED}")
+                continue
             # On the record before the call: if this process dies during it, the email may still have gone out.
             done.append((e, mail.Outcome(e.message.message_id, "unknown", "interrupted: may have been sent")))
             out = mailer.send(e.message)
             done[-1] = (e, out)
+            if out.status == "sent" and e.step == 0:
+                sequences.start(mailer.conn, c.tenant, name, e.lead, e.message.to, now)
             say(f"  {out.status}: account {e.account_id}" + ("" if out.status in ("sent", "drafted") else
                                                               f": {out.detail}"))  # fmt: skip
             again = len(done) > 1 and done[-2][1].status == "failed"  # two in a row: it isn't about one message

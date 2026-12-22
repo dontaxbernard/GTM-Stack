@@ -1,7 +1,7 @@
 # Bring your own email sending
 
 GTM Stack sends the first email of each outbound lead through your own email account, after a person reads the batch
-and types yes ([Send to prospects](#step-3-send-to-prospects)). Follow-ups aren't sent yet. This guide connects the
+and types yes ([Send to prospects](#step-3-send-to-prospects)), and its follow-ups the same way. This guide connects the
 account, so that mail comes from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
 the person who runs GTM Stack for your business, usually sales or revenue operations, with a terminal on the machine
 where GTM Stack runs.
@@ -167,6 +167,23 @@ never an address.
 
 The CRM key needs no new access in HubSpot. In Salesforce, the integration user needs read access to the contact's
 Email Opt Out field. Use `ARGS="--mapping <file>"` if your sync maps `email` to another field.
+
+### Follow-ups
+
+A lead has two follow-ups, on day 3 and day 7. Once a day, open the sending mailbox and record who answered, then
+send the ones that are due:
+
+```
+make integrations ARGS="--tenant acme email-event reply person@example.com"   # each reply
+make integrations ARGS="--tenant acme replies-checked"                        # then mark the replies done
+make outbound-send TENANT=acme CRM=hubspot ARGS=--follow-ups
+```
+
+It shows them in full and asks for `yes <number>`, like the first emails, and `--only` and `--skip` work too. It
+needs a sync under 24 hours old, not a plan. It won't run unless `replies-checked` ran in the last 24 hours. A follow-up
+goes out only when the email before it was sent by GTM Stack (a draft isn't followed up), and stops when the contact
+replied, bounced, opted out or changed address, you changed email provider, or the account has an open or won deal. A late follow-up pushes the next one
+back, and a sequence ends 30 days after its first email.
 
 ## What every message is checked for
 
@@ -342,7 +359,8 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 
 ## Known limits
 
-- Only a sequence's first email is sent. Its follow-ups are in the plan and aren't sent yet.
+- A follow-up arrives as its own email, not inside the first one's thread.
+- A reply stops a sequence only once a person records it. If you change the sending mailbox, keep reading the old one.
 - A batch goes out one message after another, with no wait between them. Keep `daily_limit` low on a new domain.
 - An opt-out recorded in the CRM after the emails are shown isn't seen; an approval left open for an hour is refused.
 - Replies, opt-outs that reach your own inbox or page, and Gmail and Outlook bounces are recorded by a person

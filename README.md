@@ -113,7 +113,8 @@ pull request; not real customer results):
 - Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
   with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
 - `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
-  tested against each provider's published API and hasn't sent a live email yet. Follow-ups aren't sent.
+  tested against each provider's published API and hasn't sent a live email yet. Follow-ups (`ARGS=--follow-ups`)
+  stop on a reply only once a person records it.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.

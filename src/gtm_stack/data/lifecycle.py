@@ -23,6 +23,7 @@ PERSON_COLUMNS = {
     "inbound_leads": "email_hash",
     "email_sends": "to_sha256",
     "email_events": "to_sha256",
+    "email_sequences": "to_sha256",
 }
 HASH_LEN = 64
 
