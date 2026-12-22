@@ -25,6 +25,7 @@ from typing import Any
 
 from gtm_stack.data import lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
+from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -107,6 +108,11 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
                 rec["database"] = str(db)
                 rows = sum(rec["deleted"].values())
                 say(f"data: {db}: {rows} rows erased, 0 remain; receipt {_save(out, lifecycle.seal(rec))}")
+            # Lists contact ids, which can't be traced to a hash: drop the list, and the next import writes it again.
+            for stale in sorted({db.parent / review_lists.FIXES for db in dbs}):
+                if stale.is_file():
+                    stale.unlink()
+                    say(f"data: removed {stale}; delete the person in the CRM too, or the next import brings them back")
             if held := len(list((out / "backups").rglob("*.db"))):
                 say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
                     "person until they are pruned (see --keep) or deleted")
@@ -125,6 +131,8 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
                      if p.exists()]  # fmt: skip
         say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} CRM, inbound and outbound "
             "folder(s)")
+        for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes
+            say(f"  deletes {d}")
         if ask(f"Type the business name ({args.tenant}) to delete its data for good: ").strip() != args.tenant:
             say("data: offboarding cancelled; nothing changed")
             return 1
@@ -148,7 +156,7 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             for item in revoke:
                 say(f"  {item['provider']}: {item['setting']} (kept in {item['kept_in']})")
         say("data: also revoke the CRM token (HUBSPOT_TOKEN or the Salesforce integration user) and delete backups "
-            "in out/backups/")
+            f"in {out / 'backups'}")
         return 0
     except lifecycle.LifecycleError as err:
         say(f"data: REFUSED: {err}")

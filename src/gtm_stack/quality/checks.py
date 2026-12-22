@@ -96,10 +96,11 @@ def completeness(rows: Sequence[Row], columns: Sequence[str], *, min_rate: float
                        f"{full} of {len(rows)} rows have all {len(columns)} fields")  # fmt: skip
 
 
-def referential(child: Sequence[Row], parent: Sequence[Row], *, fk: str, pk: str) -> CheckResult:
+def referential(child: Sequence[Row], parent: Sequence[Row], *, fk: str, pk: str, name: str = "") -> CheckResult:
+    """`name` tells two tables with the same key apart on one scorecard."""
     keys = {r[pk] for r in parent}
     orphans = [r for r in child if r.get(fk) is not None and r.get(fk) not in keys]
-    return CheckResult(f"referential:{fk}->{pk}", not orphans, len(orphans), 0,
+    return CheckResult(name or f"referential:{fk}->{pk}", not orphans, len(orphans), 0,
                        f"{len(orphans)} of {len(child)} rows point at a missing {pk}")  # fmt: skip
 
 

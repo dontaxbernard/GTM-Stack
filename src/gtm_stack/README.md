@@ -29,7 +29,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | --- | --- | --- |
 | `core` | The guard (`Policy`, `guarded`, audit), retry with backoff, idempotency keys, the dead-letter queue, the one HTTP client, webhook signatures, the vendor gate | |
 | `data` | `warehouse` (schema and migrations), `sample_data` (planted problems with an answer key), `engine_link`, `lifecycle` (backup, restore, erase one person, offboarding receipts) | |
-| `quality` | `checks` (data-quality checks and the scorecard), `dedupe` (duplicate detection and guarded merges) | [README](quality/README.md) |
+| `quality` | `checks` (data-quality checks and the scorecard), `dedupe` (duplicate detection and guarded merges), `review_lists` (the proposed merges and records to fix, as CSV) | [README](quality/README.md) |
 | `evals` | Golden sets, rubric scoring, the regression gate, drift | |
 | `crm` | HubSpot and Salesforce, read-only, into the warehouse; scheduled sync and field mapping | [runbook](../../docs/runbook.md) |
 | `crm_writeback` | Scores, owners and enrichment back into HubSpot or Salesforce: off until turned on, previewed, allow-listed, journaled and undoable | [design](../../docs/designs/09-crm-writeback.md) |

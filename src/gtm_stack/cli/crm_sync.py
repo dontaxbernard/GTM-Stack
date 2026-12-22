@@ -5,7 +5,8 @@ changed, and a full run every `--full-every-hours` removes records deleted in th
 environment, as for `crm-import` (see `gtm_stack.cli.crm_import`). An optional mapping file names the company's
 own fields, including those Clay fills in the CRM (`--mapping`, see `gtm_stack.crm.mapping`).
 
-Writes `out/crm/<crm>/warehouse.db` (kept between runs), `scorecard.md` / `.json` / `.html` and `status.json`.
+Writes `out/crm/<crm>/warehouse.db` (kept between runs), `scorecard.md` / `.json` / `.html`,
+`proposed_merges.csv`, `records_to_fix.csv` and `status.json`.
 `status.json` is the contract for a monitor: every run writes it, with `last_ok_at` and `stale` (the last good
 sync is older than `--max-age-hours`, or there is none); alert on `stale`, and on `at` itself going old, which
 means runs stopped. Exits 1 when the run fails or another run holds the lock; failed data-quality checks are
@@ -90,13 +91,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return fail(str(err))
     except Exception as err:
         return fail(f"unexpected {type(err).__name__} while reading {args.crm}")
-    report = crm_import.suite(tables)
+    report, lists = crm_import.write_reports(out, f"CRM sync ({result.mode})", result.imp, tables)
     met = sum(r.passed for r in report.results)
-    card = (f"CRM sync ({result.mode}): {met} of {len(report.results)} checks meet target\n\n"
-            f"{crm_import.counts_table(result.imp)}\n{report.to_markdown()}")  # fmt: skip
-    (out / "scorecard.md").write_text(card, encoding="utf-8")
-    (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
-    (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
     calls = sum(c["calls"] for c in monitor.calls.values())
     say(f"crm-sync: {args.crm} {result.mode}: {calls} read calls, "
         f"{sum(r['decision'] != 'allow' for r in audit.records)} refused")  # fmt: skip
@@ -113,6 +109,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(f"  mapping: {f} property {p} gave no value in any record; check its name and the token's access")
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")
+    say(lists)
     # Deletes reach the warehouse only through a good full run; refused ones leave incremental runs green.
     now = clock()
     deletes_stale = full_at is None or now - sync.when(full_at) > 2 * timedelta(hours=args.full_every_hours)

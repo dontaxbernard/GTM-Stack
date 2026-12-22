@@ -117,6 +117,26 @@ def test_two_label_suffixes_and_webmail_never_merge_strangers() -> None:
     assert [m.key() for m in result.matches] == ["a6>a0:subsidiary"] and result.unusable == 2
 
 
+def test_a_missing_name_is_never_the_same_name() -> None:
+    for blank in ("", "!!!"):
+        rows = [acc("a", "alder.test", name=blank), acc("b", "alder.test", name=blank), acc("c", "birch.test", name=blank)]
+        assert [(m.key(), m.action) for m in dedupe.find_duplicates(rows).matches] == [("b>a:subsidiary", "needs_review")]
+
+
+def test_two_legal_forms_on_one_domain_are_never_folded_together_through_a_bare_name() -> None:
+    rows = [acc("a", "alder.test", name="Alder"), acc("b", "alder.test", name="Alder Inc"),
+            acc("c", "alder.test", name="Alder Ltd"), acc("d", "alder.test", name="ALDER, INC.")]  # fmt: skip
+    assert [(m.key(), m.action) for m in dedupe.find_duplicates(rows).matches] == [
+        ("b>a:subsidiary", "needs_review"), ("c>a:subsidiary", "needs_review"), ("d>b:spelling", "safe")]
+
+
+def test_an_exact_pair_is_still_found_when_a_third_company_on_the_domain_is_the_one_kept() -> None:
+    rows = [acc("a", "alder.test", name="Alder"), acc("b", "alder.test", name="Alder"),
+            acc("c", "alder.test", name="Alder Labs")]  # fmt: skip
+    assert [(m.key(), m.action) for m in dedupe.find_duplicates(rows, {"c": (9, 0)}).matches] == [
+        ("a>c:subsidiary", "needs_review"), ("b>a:spelling", "safe")]
+
+
 def test_merge_plan_applies_nothing_and_holds_no_names_or_domains() -> None:
     rows = [acc("acc-a", "alder.test"), acc("acc-b", "www.alder.test"), acc("acc-c", "alder.test", name="Other")]
     plan = dedupe.merge_plan(dedupe.find_duplicates(rows), {"acc-b": "refused"})
