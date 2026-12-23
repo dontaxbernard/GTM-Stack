@@ -18,6 +18,7 @@ from gtm_stack.email_sending.suppression import stamp
 from gtm_stack.outbound import Lead
 
 ENDS_AFTER = timedelta(days=30)
+VERSION_CHANGED = "its test or version changed after the first contact"
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,24 @@ def start(conn: sqlite3.Connection, tenant: str, crm: str, lead: Lead, address: 
         conn.execute("INSERT INTO email_sequences (tenant, crm, account_id, contact_id, to_sha256, started_at, lead) "
                      "VALUES (?, ?, ?, ?, ?, ?, ?)", (tenant, crm, lead.account_id, lead.contact_id,
                                                       mail.email_hash(address), stamp(at), json.dumps(asdict(lead))))
+
+
+def version_fits(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: Lead) -> bool:
+    """False when the lead's test or version is not the one this person was first contacted with."""
+    kept = conn.execute("SELECT test, version FROM email_test_versions WHERE tenant = ? AND to_sha256 = ?",
+                        (tenant, to_sha256)).fetchone()  # fmt: skip
+    return lead.test is None or kept is None or tuple(kept) == (lead.test, lead.version)
+
+
+def keep_version(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: Lead, at: datetime) -> bool:
+    """Keep the version of a lead being contacted for the first time. Nothing ever changes it: False when another is
+    already kept. A lead in no test has none to keep."""
+    if lead.test is not None:
+        with conn:
+            conn.execute("INSERT INTO email_test_versions (tenant, to_sha256, test, version, at) "
+                         "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                         (tenant, to_sha256, lead.test, lead.version, stamp(at)))  # fmt: skip
+    return version_fits(conn, tenant, to_sha256, lead)
 
 
 def due(conn: sqlite3.Connection, tenant: str, crm: str, now: datetime,

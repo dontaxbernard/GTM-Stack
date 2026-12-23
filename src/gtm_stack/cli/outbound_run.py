@@ -11,8 +11,10 @@ Nothing is enrolled, sent or written to the CRM. Companies the enrichment cache 
 only with `--paid-lookups`, and only those that would become a lead if they fit; without it, cached answers only.
 
 With `CRM=csv` it reads the last `make csv-import` instead of a sync. `--copy emails.toml` (CSV only) plans every
-contact in the files with the business's own three emails (`gtm_stack.outbound.own_copy`): no signal, enrichment or
-score is needed, because the business chose the list.
+contact in the files with the business's own emails (`gtm_stack.outbound.own_copy`): no signal, enrichment or
+score is needed, because the business chose the list. The emails are one text for everyone, or each lead's own from
+the files' columns. When the file names a test, a lead with no version (A or B) is left out, and so is one whose
+version changed after its first contact.
 
 Exits 1, writing no plan and paying for nothing, when no good sync exists or the last one is older than
 `--max-age-hours`, the synced data holds no signals (none mapped), no enrichment provider is on, or the list check
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,12 +35,13 @@ from typing import Any
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
+from gtm_stack import crm as crm_data
 from gtm_stack import enrichment, outbound
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
-from gtm_stack.outbound import lists, own_copy
+from gtm_stack.outbound import lists, own_copy, sequences
 
 ROOT = Path(__file__).resolve().parents[3]
 DELETABLE = ("accounts", "contacts", "opportunities")
@@ -95,6 +99,36 @@ def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta,
     return out
 
 
+def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str, Mapping[str, set[str]]],
+               data: Mapping[str, list[dict[str, Any]]], conn: sqlite3.Connection, tenant: str,
+               now: datetime) -> tuple[outbound.Result, dict[str, str]]:  # fmt: skip
+    """The leads with their own emails and test version, and why some are left out, by contact id. A lead someone has
+    already contacted (its `[after]` date has come) has its version kept here, for good."""
+    names = {a["account_id"]: a["name"] for a in data["accounts"]}
+    hashes = {c["contact_id"]: c["email_hash"] for c in data["contacts"]}
+    leads, why = [], dict[str, str]()
+    for lead in result.leads:
+        person = hashes[lead.contact_id]
+        w = copy.write(cells.get(person, {}), names[lead.account_id], lead.role, now)
+        own: dict[str, Any] = {"steps": w.steps, "test": copy.test, "version": w.version,
+                               "signal_kind": outbound.OWN if copy.per_lead else lead.signal_kind}  # fmt: skip
+        lead = outbound.Lead(**(vars(lead) | own))
+        leads.append(lead)
+        texts = [s[k] for s in w.steps for k in ("subject", "body")] if copy.per_lead else []
+        reason = w.why
+        if own_copy.other_company(texts, names[lead.account_id], names.values()):
+            reason = "its emails name another company on the list"
+        elif w.version is not None:  # nothing is kept for a row that may be another person's
+            fits = (sequences.keep_version(conn, tenant, person, lead, now) if w.touched else
+                    sequences.version_fits(conn, tenant, person, lead))  # fmt: skip
+            if not fits:
+                reason = sequences.VERSION_CHANGED
+        if reason:
+            why[lead.contact_id] = reason
+    return outbound.Result(tuple(leads), result.stale, result.counts, result.checks, result.lookups,
+                           result.warnings), why  # fmt: skip
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
          transport: Transport | None = None, say: Callable[[str], None] = print,
          clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
@@ -108,7 +142,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                     help="look up companies the enrichment cache doesn't hold (paid, up to each daily limit)")
     ap.add_argument("--allow-stale", action="store_true",
                     help="let contacts with no verified date in 180 days through (each is named as a warning)")
-    ap.add_argument("--copy", type=Path, help="with --crm csv: your own three emails (TOML), to everyone in the files")
+    ap.add_argument("--copy", type=Path, help="with --crm csv: your own emails (TOML), to everyone in the files")
     args = ap.parse_args(argv)
     if args.copy and args.crm != "csv":
         ap.error("--copy goes with --crm csv")
@@ -122,21 +156,24 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             briefs.ready(args.out)
             if (args.out / "brief-owner.json").exists():
                 briefs.bind(args.out, args.tenant)
+            copy = own_copy.load(args.copy) if args.copy else None
             data = tables(folder / "warehouse.db", args.crm, now=now, max_age=timedelta(hours=args.max_age_hours),
                           signals=not args.copy)
+            own = bool(copy and copy.columns)
+            cells = csv_send.cells(folder, copy.columns, copy.text_columns) if copy and own else {}
+            files = csv_send.fingerprint(folder) if own else None
         if args.crm == "csv":
             say = csv_send.naming(say, data)
         warehouse.migrate(integrations)
         enricher = enrichment.Enricher(integrations, args.tenant, lambda c: ig.client(
             c, transport=transport or UrllibTransport(), audit=guard.ListAudit(), monitor=monitor, env=env), now=clock)
-        write = own_copy.load(args.copy) if args.copy else None
-        if not write and not enricher.order:
+        if not copy and not enricher.order:
             raise Refused("no enrichment provider is on: connect one with `make integrations`")
 
         try:
             # Before anything is paid for: the leads there would be if every company fit. A stale contact among
             # them refuses the run here, and only their companies are worth a paid lookup.
-            maybe = (outbound.list_leads(data, write, now=now, allow_stale=args.allow_stale) if write else
+            maybe = (outbound.list_leads(data, copy.fill, now=now, allow_stale=args.allow_stale) if copy else
                      outbound.build_leads(data, lambda action, domain: FITS, now=now, allow_stale=args.allow_stale))
         except lists.StaleList as err:
             raise Refused(str(err).rpartition(": verify")[0] + ": name the field holding each contact's verified "
@@ -149,8 +186,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             except enrichment.Unavailable:
                 return None
 
-        result = maybe if write else outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
-    except (Refused, own_copy.BadCopy, sync.Busy, lifecycle.LifecycleError) as err:
+        result = maybe if copy else outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
+        why: dict[str, str] = {}
+        if copy and own:
+            result, why = own_emails(copy, result, cells, data, integrations, args.tenant, now)
+    except (Refused, own_copy.BadCopy, crm_data.ImportFailed, sync.Busy, lifecycle.LifecycleError) as err:
         say(f"outbound-run: refused: {err}")
         run_health.record(args.out, job, ok=False, monitor=monitor)
         return 1
@@ -158,15 +198,22 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         integrations.close()
     # A lead whose copy fails the checks (a very long or empty company name) is kept out of the plan and named.
     names = {a["account_id"]: a["name"] for a in data["accounts"]}
-    bad = [lead for lead in result.leads
-           if not all(c.passed for c in outbound.check_copy(lead, names[lead.account_id]))]  # fmt: skip
+    bad = []
+    for lead in result.leads:
+        failed_checks = [c.name for c in outbound.check_copy(lead, names[lead.account_id]) if not c.passed]
+        if lead.contact_id not in why and failed_checks:
+            bad.append(lead)
+            why[lead.contact_id] = "its sequence fails the copy checks" + (
+                f": {own_copy.LEAD_FIXES[failed_checks[0]]}" if lead.signal_kind == outbound.OWN else "")
     seen = {s["signal_id"]: s["seen_at"] for s in data["signals"]} | {outbound.LIST: None}
     plan = outbound.plan(result, outbound.Synced(0, 0))
     plan["leads"] = [p | {"signal_seen_at": seen[p["signal_id"]]} for p in plan["leads"]
-                     if p["contact_id"] not in {x.contact_id for x in bad}]  # fmt: skip
-    plan["counts"] |= {"qualified": len(plan["leads"]), "copy_failed": len(bad)}
+                     if p["contact_id"] not in why]
+    plan["counts"] |= {"qualified": len(plan["leads"]), "copy_failed": len(bad), "held_back": len(why) - len(bad)}
     plan |= {"crm": args.crm, "tenant": args.tenant, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
              "copy_failed": [x.account_id for x in bad]}  # fmt: skip
+    if files:  # the emails, versions and dates are the files' own: sent only while the last import holds the same
+        plan["files"] = files
     # Each run keeps its own plan, so what was planned on a given day can be looked up later; plan.json beside
     # runs/ is the latest run's.
     folder = args.out / "outbound" / args.crm
@@ -187,9 +234,16 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(f"  warning: {w}")
     if (more := len(result.warnings) - WARNINGS) > 0:
         say(f"  and {more} more warnings like these")
-    for x in bad:
+    contacts = {c["contact_id"]: c for c in data["contacts"]}
+    for p in plan["leads"]:
+        if "confirmed" in cells.get(contacts[p["contact_id"]]["email_hash"], {}).get(csv_send.SITE, ()):
+            say(f"  check: contact {p['contact_id']}: its address is on another domain, as confirmed in the file")
+    if copy and copy.test:
+        split = Counter(p["version"] for p in plan["leads"])
+        say(f"  test {copy.test}: " + ", ".join(f"{v} {split[v]}" for v in own_copy.VERSIONS))
+    for x in (lead for lead in result.leads if lead.contact_id in why):
         who = f"account {x.account_id}" + (f", contact {x.contact_id}" if args.crm == "csv" else "")
-        say(f"  left out: {who}: its sequence fails the copy checks")
+        say(f"  left out: {who}: {why[x.contact_id]}")
     run_health.record(args.out, job, ok=True, monitor=monitor)
     say(f"outbound-run: plan written to {run_dir / 'plan.json'} (and {folder / 'plan.json'})")
     return 0

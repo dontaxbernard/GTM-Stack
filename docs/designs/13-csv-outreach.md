@@ -36,7 +36,8 @@ by count, once.
 
 ## Non-goals
 
-A person's name in the copy (the import never reads names), links in the copy, different copy per row, several lists at
+A person's name in the copy (the import never reads names), links in the copy, different copy per row (added in
+[14](14-per-lead-copy.md)), several lists at
 once with different copy.
 
 ## Known limits

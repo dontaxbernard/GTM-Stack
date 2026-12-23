@@ -9,6 +9,7 @@ declared write that needs a person.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -30,6 +31,8 @@ POLICY = guard.Policy(reads={"enrichment": frozenset({"company_lookup"})},
 QUALIFY_AT = 60
 TOUCH_COOLDOWN = timedelta(days=30)
 LIST = "list"  # the signal kind of a lead that came from a list the business chose, not from a signal
+OWN = "list_own_copy"  # and of one whose emails the list holds, written for that person (`own_copy`)
+OWN_STEPS, OWN_BODY_MAX = (2, 3), 1000  # what such emails may be; every other sequence is 3 emails, bodies up to 700
 SENIORITY = {"vp": 0, "director": 1, "manager": 2}
 COUNTS = ("invalid_signal", "stale", "superseded", "unknown_account", "merged", "suppressed", "below_threshold",
           "not_enriched", "bad_enrichment", "recently_touched", "no_contact", "crowded", "qualified")  # fmt: skip
@@ -68,6 +71,8 @@ class Lead:
     signal_id: str
     signal_kind: str
     steps: tuple[dict[str, Any], ...]
+    test: str | None = None  # the named test it is in, and which version it gets (`own_copy`)
+    version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -149,12 +154,13 @@ def _result(name: str, ok: bool, detail: str) -> dq.CheckResult:
 
 def copy_shape(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
     steps, texts = output.get("steps"), _texts(output)
-    if texts is None or not isinstance(steps, list) or len(steps) != 3:
-        return _result("copy_shape", False, "not exactly 3 well-formed steps")
+    sizes, body_max = (OWN_STEPS, OWN_BODY_MAX) if case.input.get("kind") == OWN else ((3,), 700)
+    if texts is None or not isinstance(steps, list) or len(steps) not in sizes:
+        return _result("copy_shape", False, f"not exactly {' or '.join(map(str, sizes))} well-formed steps")
     days = [s.get("day") for s in steps]
     ok_days = all(isinstance(d, int) for d in days) and days[0] == 0 and all(a < b for a, b in pairwise(days))
-    ok_len = all(0 < len(s["subject"]) <= 70 and 0 < len(s["body"]) <= 700 for s in steps)
-    return _result("copy_shape", ok_days and ok_len, "3 steps, days in order, lengths in limits"
+    ok_len = all(0 < len(s["subject"]) <= 70 and 0 < len(s["body"]) <= body_max for s in steps)
+    return _result("copy_shape", ok_days and ok_len, f"{len(steps)} steps, days in order, lengths in limits"
                    if ok_days and ok_len else "bad days or a subject/body length out of limits")  # fmt: skip
 
 
@@ -166,7 +172,8 @@ def copy_filled(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
 
 def copy_personal(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
     texts, name = _texts(output), str(case.input.get("account", ""))
-    ok = texts is not None and len(texts) >= 2 and bool(name) and (name in texts[0] or name in texts[1])
+    named = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)" if case.input.get("kind") == OWN else re.escape(name))
+    ok = texts is not None and bool(name) and any(named.search(t) for t in texts[:2])
     return _result("copy_personal", ok, "first step names the account" if ok else "first step misses the account")
 
 

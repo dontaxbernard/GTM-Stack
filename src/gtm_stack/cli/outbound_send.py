@@ -19,8 +19,9 @@ Addresses are shown only on the terminal. `out/outbound/<crm>/sends/<time>.json`
 and the guard's decisions.
 
 `--follow-ups` takes the leads whose first email was sent, in place of the plan, and sends the ones whose next email
-is due (day 3, then day 7), through the same checks and the same yes. A reply ends a sequence, so it needs
-`make integrations ARGS="... replies-checked"` within 24 hours. A draft is never followed up: nobody knows it was sent.
+is due on its planned day (3, then 7, in GTM Stack's own copy), through the same checks and the same yes. A reply ends
+a sequence, so it needs `make integrations ARGS="... replies-checked"` within 24 hours. A draft is never followed up:
+nobody knows it was sent.
 
 With `CRM=csv` the address and the opt-out come from the CSV files of the last import, read again here: they must not
 have changed since (`gtm_stack.crm.csv_send`). Files with no opt-out column are refused, unless a person adds
@@ -74,7 +75,8 @@ class Email:
         return self.follow.step if self.follow else 0
 
 
-def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[outbound.Lead], str]:
+def read_plan(path: Path, name: str, tenant: str, now: datetime,
+              files: Callable[[], str]) -> tuple[list[outbound.Lead], str]:  # fmt: skip
     """The latest plan's leads, best score first, and when it was made. A plan is one business's: opt-outs, limits and
     what was already sent are kept per business, so another's plan would get around them."""
     copy = " --copy <your emails file>" if name == "csv" else ""
@@ -82,7 +84,8 @@ def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[o
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
         made_for, age = (plan["crm"], plan["tenant"]), now - sync.when(plan["made_at"])
-        leads = [outbound.Lead(**{f.name: x[f.name] for f in fields(outbound.Lead)}) for x in plan["leads"]]
+        leads = [outbound.Lead(**{f.name: x[f.name] for f in fields(outbound.Lead) if f.name in x})
+                 for x in plan["leads"]]
         if not all(isinstance(i, str) for lead in leads for i in (lead.account_id, lead.contact_id)):
             raise TypeError
         leads.sort(key=lambda lead: (-lead.score, lead.account_id))
@@ -94,6 +97,8 @@ def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[o
         raise Refused(f"the outbound plan is not for {name} and {tenant}: {again}")
     if not timedelta(0) <= age <= MAX_AGE:
         raise Refused(f"the outbound plan is older than 24 hours: {again}")
+    if plan.get("files") not in (None, files()):
+        raise Refused(f"the CSV files changed since the outbound plan was made from them: {again}")
     return leads, plan["made_at"]
 
 
@@ -149,6 +154,8 @@ def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapp
             skip(lead, "the contact opted out of email in the CRM")
         elif crm.hashed_email(who.email) != hashes[contact_id]:
             skip(lead, "the contact's address changed since the last sync")
+        elif not (next_up or sequences.version_fits(mailer.conn, mailer.connection.tenant, hashes[contact_id], lead)):
+            skip(lead, sequences.VERSION_CHANGED)
         elif next_up and mail.email_hash(m.to) != next_up.to_sha256:
             skip(lead, "the contact's address changed since the first email")
         elif next_up and next_up.provider != mailer.connection.provider.name:
@@ -216,7 +223,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 follow = {d.lead.contact_id: d for d in sequences.due(conn, args.tenant, args.crm, now, skip)}
                 leads = [d.lead for d in follow.values()]
             else:
-                leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now)
+                leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now,
+                                           lambda: csv_send.fingerprint(args.out / "crm" / "csv"))
             # An account that is no longer due (it replied, say) is as good as skipped.
             without = [a for a in args.skip if not args.follow_ups or a in {x.account_id for x in leads}]
             leads = keep(leads, args.only, without)
@@ -261,7 +269,8 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, 
     for k, e in enumerate(batch, 1):
         shown = json.loads(mail.preview_text(e.message, c.settings))
         what = f"follow-up, day {e.lead.steps[e.step]['day']}" if e.step else "first email"
-        say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}")
+        test = f", test {e.lead.test} version {e.lead.version}" if e.lead.test else ""
+        say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}{test}")
         show(f"From: {shown['from']}\nTo: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n")
     if how == "preview":
         say(f"outbound-send: nothing sent: {mailer.held() or f'{c.provider.name} is in preview mode'}")
@@ -287,6 +296,12 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, 
             if e.follow and _answered(mailer, e.message.to, e.follow):  # recorded while the question was open
                 done.append((e, mail.Outcome(e.message.message_id, "skipped", ANSWERED)))
                 say(f"  skipped: account {e.account_id}: {ANSWERED}")
+                continue
+            # Kept before the call: from here on the person may have been contacted.
+            if not e.step and not sequences.keep_version(mailer.conn, c.tenant, mail.email_hash(e.message.to), e.lead,
+                                                         now):  # fmt: skip
+                done.append((e, mail.Outcome(e.message.message_id, "skipped", sequences.VERSION_CHANGED)))
+                say(f"  skipped: account {e.account_id}: {sequences.VERSION_CHANGED}")
                 continue
             # On the record before the call: if this process dies during it, the email may still have gone out.
             done.append((e, mail.Outcome(e.message.message_id, "unknown", "interrupted: may have been sent")))
