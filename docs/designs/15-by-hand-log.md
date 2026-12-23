@@ -29,6 +29,15 @@ looked for.**
 7. The tool runs locally over standard input and output, for one business fixed at launch, on a read-only database, in
    plain Python with no new library.
 8. Erasing a person deletes their log; offboarding deletes the business's.
+9. A stop holds for the person, not the address. `person_ids` (migration 014) keeps hashes of the phone numbers and
+   LinkedIn pages seen beside each address. An id shared with anyone who asked to stop blocks every channel, in the one
+   check every email passes and in the daily list. `stopped_ids` keeps an erased person's ids. An opt-out in a file
+   reaches the other rows with the same id.
+10. With a `message` column, `accepted` lists the LinkedIn message to send, and `messaged` logs it. It is counted with
+    its note, not as a new contact.
+11. An import never drops people part way through without saying so (`outbound.unfinished`). It compares with the last
+    import only, so a person let go once is not raised again. The earlier files are added only when unchanged, read with
+    the same mapping, and with nobody in both; otherwise it refuses and names people by company and row.
 
 ## Formats agreed with the GTM Engine
 
@@ -43,4 +52,5 @@ In [by-hand.md](../by-hand.md#known-limits).
 ## Tests
 
 `tests/cli/test_by_hand.py`: 12 kinds of planted bad rows among 10 good ones, 11 planted wrong entries, and every answer
-on every channel.
+on every channel. `tests/cli/test_follow_through.py`: one person back under a new address in 10 ways, wrong messages, and
+imports that would lose people.

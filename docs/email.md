@@ -286,7 +286,9 @@ column = "Test Version"
   date (`verified_at`), or add `--allow-stale` to the plan step.
 - **Customers.** Import your deals file with the list, so people at companies you already sell to are left out.
 - **The files must stay as imported**, for up to 24 hours. Changed one? Import and plan again. For follow-ups
-  (`ARGS=--follow-ups`), import the same people again that day.
+  (`ARGS=--follow-ups`), import again that day. A file with only new people is fine under its own name: the earlier files
+  are read again while someone in them has a follow-up to come, and the import stops and names them if that can't be done
+  ([by-hand.md](by-hand.md#each-day), "The next batch").
 - Everyone in the files is planned, but one company gets 3 emails a day at most, so a bigger one takes several days.
 
 ## What every message is checked for

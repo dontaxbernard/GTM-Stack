@@ -12,7 +12,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from gtm_stack import email_sending as mail
 from gtm_stack.email_sending.suppression import stamp
@@ -76,6 +76,16 @@ def keep_version(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: In
     return version_fits(conn, tenant, to_sha256, lead)
 
 
+def next_step(conn: sqlite3.Connection, tenant: str, lead: Lead) -> tuple[int, Any]:
+    """Which of the lead's emails comes next, and the send before it; 0 when it is finished (or its first email was
+    erased)."""
+    gone = [conn.execute("SELECT status, at, provider FROM email_sends WHERE tenant = ? AND message_id = ? AND "
+                         "status IN (?, ?, ?, ?)", (tenant, message_id(lead, k), *mail.SPENT)).fetchone()
+            for k in range(len(lead.steps))]  # fmt: skip
+    step = gone.index(None) if None in gone else 0
+    return step, gone[step - 1]
+
+
 def due(conn: sqlite3.Connection, tenant: str, crm: str, now: datetime,
         skip: Callable[[Lead, str], None]) -> list[Due]:  # fmt: skip
     """Each running sequence's next step, when its day has come. One not due yet, or finished, is passed over."""
@@ -83,13 +93,9 @@ def due(conn: sqlite3.Connection, tenant: str, crm: str, now: datetime,
     for row in conn.execute("SELECT * FROM email_sequences WHERE tenant = ? AND crm = ? AND started_at >= ? "
                             "ORDER BY started_at, account_id", (tenant, crm, stamp(now - ENDS_AFTER))).fetchall():
         lead = Lead(**json.loads(row["lead"]))
-        gone = [conn.execute("SELECT status, at, provider FROM email_sends WHERE tenant = ? AND message_id = ? AND "
-                             "status IN (?, ?, ?, ?)", (tenant, message_id(lead, k), *mail.SPENT)).fetchone()
-                for k in range(len(lead.steps))]  # fmt: skip
-        step = gone.index(None) if None in gone else 0
-        if step == 0:  # finished (or its first email was erased)
+        step, last = next_step(conn, tenant, lead)
+        if step == 0:
             continue
-        last = gone[step - 1]
         wait = timedelta(days=lead.steps[step]["day"] - lead.steps[step - 1]["day"])
         if last["at"] > stamp(now - wait):
             continue

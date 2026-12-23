@@ -26,6 +26,7 @@ PERSON_COLUMNS = {
     "email_sequences": "to_sha256",
     "email_test_versions": "to_sha256",
     "outreach_log": "to_sha256",
+    "person_ids": "to_sha256",
 }
 HASH_LEN = 64
 LOCK_WAIT = 5.0  # seconds a restore waits for another run to let go of the database
@@ -74,7 +75,8 @@ def _check_hash(value: str) -> str:
 def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> dict[str, Any]:
     """Remove one person from every table, then keep their hash on the do-not-email list so the opt-out still holds.
 
-    The suppression row is the one thing kept, on purpose: without it a later import could email them again."""
+    That row and the hashes of their phone numbers and LinkedIn pages (`stopped_ids`) are all that is kept, on purpose:
+    without them a later import could contact them again."""
     h = _check_hash(email_sha256)
     tables = set(_tables(conn))
     deleted: dict[str, int] = {}
@@ -90,6 +92,9 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
                 "UPDATE inbound_leads SET duplicate_of = NULL WHERE duplicate_of IN "
                 "(SELECT submission_id FROM inbound_leads WHERE email_hash = ?)", (h,)
             )
+        if "person_ids" in tables:
+            conn.execute("INSERT INTO stopped_ids (tenant, kind, id_sha256, at) SELECT tenant, kind, id_sha256, ? "
+                         "FROM person_ids WHERE to_sha256 = ? ON CONFLICT DO NOTHING", (_now(), h))  # fmt: skip
         for table, col in PERSON_COLUMNS.items():
             if table in tables:
                 # Table and column names are this module's constants.

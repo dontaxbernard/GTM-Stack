@@ -1,19 +1,22 @@
 """`make by-hand TENANT=<t> ARGS="..."`: the steps a person does themselves, on LinkedIn and by phone.
 
     list --copy emails.toml                  who to contact today, with the text to use (`[linkedin]` and `[phone]`)
-    log EVENT EMAIL ... [--channel C]        record what happened: sent, accepted, no-answer, replied, interested,
-        [--on 2026-12-31]                    not-interested, meeting or stop; C is linkedin (default), phone or email
+    log EVENT EMAIL ... [--channel C]        record what happened: sent, accepted, messaged, no-answer, replied,
+        [--on 2026-12-31]                    interested, not-interested, meeting or stop; C is
+                                             linkedin (default), phone or email
     undo EVENT EMAIL [--channel C]           take back an event recorded by mistake (never a stop)
     checked                                  you read your LinkedIn messages and recorded every answer
     results                                  totals to date for each version of each test, one campaign per channel
 
 GTM Stack never opens LinkedIn and never dials. The list comes from the latest `make outbound-run CRM=csv` plan (at
 most 24 hours old, from the same files) and leaves out anyone who opted out in the files, asked to stop, already
-answered on any channel, or whose company became a customer; anyone whose test version changed after the first contact;
+answered on any channel, has the same phone number or LinkedIn page as someone who asked to stop, or whose company
+became a customer; anyone whose test version changed after the first contact;
 and any row whose LinkedIn address is missing, isn't a person's profile, or is on two people's rows, or whose text or
 LinkedIn address has another listed person's name. Three rows like that mean a column slid, so then none are listed.
 Text and addresses are shown only at a terminal. At most `--limit` LinkedIn notes in 24 hours (default 20), because
-LinkedIn restricts accounts that send too many.
+LinkedIn restricts accounts that send too many. With a `message` column, someone who accepted is listed again with the
+message to send them, until it is logged as `messaged` or they answer.
 
 Calls stay off, not listed, until `GTM_CALLS_MODE=live` is set where GTM Stack runs: set it only once you
 know the calling rules that apply to you. An answer is recorded either way.
@@ -41,6 +44,7 @@ from gtm_stack.cli import outbound_run, outbound_send
 from gtm_stack.cli.outbound_run import Refused
 from gtm_stack.crm import csv_send
 from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.crm.person_ids import phone_keys, profile_key
 from gtm_stack.data import warehouse
 from gtm_stack.outbound import by_hand, metrics, own_copy, sequences
 from gtm_stack.outbound import names as people
@@ -49,6 +53,11 @@ ROOT = Path(__file__).resolve().parents[3]
 DAILY_NOTES = 20
 SHORT_NOTE = 200  # what a free LinkedIn account can put in a connection note; paid ones take about 300
 CALLS_OFF = "calls are off (GTM_CALLS_MODE is not live): turn them on once you know the calling rules that apply to you"
+
+KINDS = {"phone": "phone number", "linkedin": "LinkedIn page"}
+KEPT = "is anyone with"
+# What the list calls each thing to do. A message goes to someone who accepted, so it is a second one on LinkedIn.
+WHAT = {"linkedin": "LinkedIn note", "message": "LinkedIn message", "phone": "phone"}
 
 
 def calls_on(env: Mapping[str, str]) -> bool:
@@ -88,7 +97,11 @@ def _log(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: datet
             ok = False
             say(f"  {n}: refused: {err}")
             continue
-        say(f"  {n}: {args.event} {done}" + (": on the do-not-email list for good" if event == "stop" else ""))
+        if event == "stop":
+            kinds = " and ".join(KINDS[k] for k in by_hand.known(conn, args.tenant, address))
+            done += ": on the do-not-email list for good" + (f", and so {KEPT} their {kinds}" if kinds else
+                                                             ". No phone number or LinkedIn page of theirs is known")
+        say(f"  {n}: {args.event} {done}")
     return ok
 
 
@@ -100,8 +113,8 @@ def _problem(channel: str, text: str, where: str, owners: Mapping[str, set[str]]
     if why := known.greeting(person, text)[0]:
         return why
     if channel == "phone":
-        return None if sum(ch.isdigit() for ch in where) >= 7 else "it has no phone number"
-    if (key := by_hand.profile_key(where)) is None:
+        return None if phone_keys(where) else "it has no phone number"
+    if (key := profile_key(where)) is None:
         return "its LinkedIn address is empty or not a person's profile (linkedin.com/in/...)"
     if len(owners[key]) > 1:
         return "another person's row has the same LinkedIn profile"
@@ -111,7 +124,8 @@ def _problem(channel: str, text: str, where: str, owners: Mapping[str, set[str]]
 def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: datetime, say: Callable[[str], None],
           interactive: Callable[[], bool]) -> None:  # fmt: skip
     copy = own_copy.load(args.copy)
-    wanted = {"linkedin": copy.linkedin, "phone": copy.phone}
+    wanted = {"linkedin": copy.linkedin, "phone": copy.phone,
+              "message": (copy.message, copy.linkedin[1]) if copy.linkedin and copy.message else None}  # fmt: skip
     if not any(wanted.values()):
         raise Refused(f"{args.copy.name} has no [linkedin] or [phone] table, so there is nothing to do by hand")
     folder, show = args.out / "crm" / "csv", say
@@ -125,18 +139,20 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     leads, _ = outbound_send.read_plan(args.out / "outbound" / "csv" / "plan.json", "csv", args.tenant, now,
                                        lambda: csv_send.fingerprint(folder), key="by_hand")  # fmt: skip
     good = outbound_send.still_good(leads, tables, skip)
+    numbers = (copy.phone[1],) if copy.phone else ()
+    by_hand.know(conn, args.tenant, folder, tables["contacts"], numbers)
     found = csv_send.recipients(folder, [c for c in tables["contacts"] if c["contact_id"] in good], tables["accounts"],
-                                no_column=args.no_opt_out_column)  # fmt: skip
+                                no_column=args.no_opt_out_column, numbers=numbers)  # fmt: skip
     cells = csv_send.cells(folder, copy.columns, copy.text_columns)
     known = people.Names(csv_send.names(folder))
     names = {a["account_id"]: a["name"] for a in tables["accounts"]}
     owners: dict[str, set[str]] = defaultdict(set)  # profile -> people, over everyone in the files
     for person, held in cells.items():
         for url in held[copy.linkedin[1]] if copy.linkedin else ():
-            if key := by_hand.profile_key(url):
+            if key := profile_key(url):
                 owners[key].add(person)
     day = by_hand.local_day(now)
-    due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "phone": []}
+    due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "message": [], "phone": []}
     strangers = dict.fromkeys(due, 0)  # rows with another listed person's text or page
     for contact_id, lead in good.items():
         who = found[contact_id]
@@ -149,7 +165,8 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             skip(lead, reason)
             continue
         tried = by_hand.calls(conn, args.tenant, person)
-        over = {"linkedin": "sent" in by_hand.rows(conn, args.tenant, person, "linkedin"),
+        done = by_hand.rows(conn, args.tenant, person, "linkedin")
+        over = {"linkedin": "sent" in done, "message": "accepted" not in done or "messaged" in done,
                 "phone": not calls_on(env) or day in tried or len(tried) >= by_hand.MAX_CALLS}  # fmt: skip
         for channel, columns in wanted.items():
             if columns is None or over[channel]:
@@ -160,16 +177,21 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
                 why = "its text names another company on the list"
             strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
             if why:
-                skip(lead, f"{channel}: {why}")
+                skip(lead, f"{WHAT[channel] if channel == 'message' else channel}: {why}")
             else:
                 due[channel].append((lead, who.email, where, text))
+    strangers["linkedin"] += strangers.pop("message")  # one page column serves both
     slid = [c for c, n in strangers.items() if n >= people.SLID]
     for channel in slid:
         due[channel].clear()
+        if channel == "linkedin":
+            due["message"].clear()
     room = max(0, args.limit - by_hand.sent_since(conn, args.tenant, now - timedelta(days=1)))
     held_back = len(due["linkedin"]) - room
     due["linkedin"] = due["linkedin"][:room]
-    say(f"by-hand: {len(due['linkedin'])} LinkedIn notes to send, {len(due['phone'])} calls to make")
+    say(f"by-hand: {len(due['linkedin'])} LinkedIn notes to send, "
+        + (f"{len(due['message'])} messages to people who accepted, " if copy.message else "")
+        + f"{len(due['phone'])} calls to make")  # fmt: skip
     for channel in slid:
         say(f"  {channel}: {strangers[channel]} rows hold another listed person's text or page, so a column probably "
             "slid up or down. None are listed, since other rows may be wrong too: fix the file and import again")
@@ -186,10 +208,9 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             "theirs. Add a Contact Name column and import again, or compare each one yourself")  # fmt: skip
     for channel, items in due.items():
         for n, (lead, address, where, text) in enumerate(items, 1):
-            what = "LinkedIn note" if channel == "linkedin" else "phone"
             test = f", test {lead.test} version {lead.version}" if lead.test else ""
-            say(f"\n--- {what} {n} of {len(items)}: {names[lead.account_id]}, account {lead.account_id}, contact "
-                f"{lead.contact_id}{test}")  # fmt: skip
+            say(f"\n--- {WHAT[channel]} {n} of {len(items)}: {names[lead.account_id]}, account {lead.account_id}, "
+                f"contact {lead.contact_id}{test}")  # fmt: skip
             person = mail.email_hash(address)
             before = by_hand.rows(conn, args.tenant, person, channel).get("shown")
             if before and (before["test"], before["version"]) != (lead.test, lead.version):
@@ -198,15 +219,19 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             if channel == "linkedin" and len(text) > SHORT_NOTE:
                 say(f"  check: {len(text)} characters; a free LinkedIn account takes about {SHORT_NOTE} in a "
                     "connection note, a paid one about 300")  # fmt: skip
-            key = by_hand.profile_key(where) if channel == "linkedin" else None
+            key = profile_key(where) if channel != "phone" else None
             for look in (known.greeting(person, text)[1], known.page(person, key)[1] if key else None):
                 if look:
                     say(f"  check: {look}")
-            label = "Profile" if channel == "linkedin" else "Phone"
+            label = "Phone" if channel == "phone" else "Profile"
             show(f"{label}: {where}\nEmail (for the log): {address}\n\n{text}\n")
-            by_hand.show(conn, args.tenant, person, channel, lead.test, lead.version, now)
+            if channel != "message":  # it is counted with the note before it
+                by_hand.show(conn, args.tenant, person, channel, lead.test, lead.version, now)
     if due["linkedin"]:
         say(f'Once a note is sent: make by-hand TENANT={args.tenant} ARGS="log sent <email>"')
+    if due["message"]:
+        say("Read the conversation before you send a message: they may have answered there. Once it is sent: "
+            f'make by-hand TENANT={args.tenant} ARGS="log messaged <email>"')
     if due["phone"]:
         say(f'After each call: make by-hand TENANT={args.tenant} ARGS="log no-answer <email> --channel phone"')
 

@@ -37,6 +37,7 @@ Two more name text a person uses by hand, from the daily list of `make by-hand`.
     [linkedin]
     column = "LinkedIn Note"
     profile = "LinkedIn Profile"
+    message = "LinkedIn Message"        # optional: what to send once they accept
 
     [phone]
     column = "Call Notes"
@@ -111,6 +112,7 @@ class Copy:
     after_column: str = ""
     after_days: int = 0
     linkedin: tuple[str, str] | None = None  # the columns of the note and of the profile address
+    message: str = ""  # the column of the LinkedIn message to send once they accept
     phone: tuple[str, str] | None = None  # the columns of what to say and of the phone number
     after_note: bool = False  # `after_days` count from the recorded LinkedIn note, not from a column
 
@@ -118,7 +120,7 @@ class Copy:
     def text_columns(self) -> list[str]:
         """The columns that hold one lead's own text, which must all be on one row."""
         emails = [c for _, *pair in self.emails for c in pair] if self.per_lead else []
-        return [*emails, *(self.linkedin or ()), *(self.phone or ())]
+        return [*emails, *(self.linkedin or ()), *([self.message] if self.message else ()), *(self.phone or ())]
 
     @property
     def columns(self) -> list[str]:
@@ -209,19 +211,21 @@ def load(path: Path) -> Copy:
         if pairs[0] and after is not None and not after_note:
             raise BadCopy(f"{path.name}: with [linkedin], [after] takes only days: they count from the day you record "
                           "the note as sent, so take its column out")
+        message = doc["linkedin"].get("message", "x").strip() if pairs[0] else "x"
         copy = Copy(emails, per_lead, test["name"] if test is not None else None,
                     test["column"].strip() if test is not None else "",
                     after["column"].strip() if after is not None and not after_note else "",
-                    after["days"] if after is not None else 0, pairs[0], pairs[1], after_note)  # fmt: skip
-        ok = ((test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
+                    after["days"] if after is not None else 0, pairs[0],
+                    message if pairs[0] and "message" in doc["linkedin"] else "", pairs[1], after_note)  # fmt: skip
+        ok = (bool(message) and (test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
               and (after is None or bool((copy.after_column or after_note) and type(copy.after_days) is int
                                     and 0 <= copy.after_days <= MAX_WAIT)))
     except (KeyError, TypeError, AttributeError):
         ok = False
     if not ok:
         raise BadCopy(f"{path.name}: [test] needs a name (letters, digits, spaces, - and _) and a column, [after] "
-                      f"a column and days (0 to {MAX_WAIT}), [linkedin] a column and profile, and [phone] a column "
-                      "and number")  # fmt: skip
+                      f"a column and days (0 to {MAX_WAIT}), [linkedin] a column, profile and maybe message, and "
+                      "[phone] a column and number")  # fmt: skip
     if (copy.linkedin or copy.phone) and not REF.fullmatch(copy.test or "ok"):
         raise BadCopy(f"{path.name}: with [linkedin] or [phone], the test's name has no spaces and up to 55 characters")
     keys = [csv_files.squash(c) for c in copy.columns]

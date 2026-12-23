@@ -116,7 +116,11 @@ def test_the_next_file_with_the_same_name_is_other_people(tmp_path: Path) -> Non
     world(tmp_path)
     plan(tmp_path, *ALLOW)
     assert send(tmp_path, answer="yes 3")[0] == 0
-    load(tmp_path, "Company,Email,Opt out\nElm Ltd,ed@elm.example,no\nBirch Labs,ana@birch.example,no\n")
+    lead_file = "Company,Email,Opt out\nElm Ltd,ed@elm.example,no\nBirch Labs,ana@birch.example,no\n"
+    with pytest.raises(AssertionError, match="part way through"):
+        load(tmp_path, lead_file)
+    files = ["--files", str(tmp_path / "leads.csv")]
+    assert crm_import.main(["--crm", "csv", "--out", str(tmp_path), "--end-follow-ups", *files], say=lambda _: None) == 0
     plan(tmp_path, *ALLOW)
     code, _text, fake = send(tmp_path, answer="yes 1")
     assert code == 0 and sent_to(fake) == ["ed@elm.example"]  # row 2 again, but not Ana

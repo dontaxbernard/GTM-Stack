@@ -177,6 +177,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         if args.crm == "csv":
             say = csv_send.naming(say, data)
         warehouse.migrate(integrations)
+        if args.crm == "csv":  # so a stop holds for these people under any address
+            by_hand.know(integrations, args.tenant, folder, data["contacts"],
+                         (copy.phone[1],) if copy and copy.phone else ())  # fmt: skip
         enricher = enrichment.Enricher(integrations, args.tenant, lambda c: ig.client(
             c, transport=transport or UrllibTransport(), audit=guard.ListAudit(), monitor=monitor, env=env), now=clock)
         if not copy and not enricher.order:

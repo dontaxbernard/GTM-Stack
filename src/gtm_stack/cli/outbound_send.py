@@ -237,6 +237,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                               f"by-hand TENANT={args.tenant} ARGS=checked (needed every 24 hours)")
             prefix = f"{args.crm}:"
             if args.crm == "csv":
+                by_hand.know(conn, args.tenant, args.out / "crm" / "csv", tables["contacts"])
                 found = csv_send.recipients(
                     args.out / "crm" / "csv", [c for c in tables["contacts"] if c["contact_id"] in good],
                     tables["accounts"], no_column=args.no_opt_out_column)  # fmt: skip

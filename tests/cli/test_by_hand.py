@@ -2,6 +2,7 @@
 wrong log entries planted."""
 
 import csv
+import hashlib
 import io
 import json
 import subprocess
@@ -17,7 +18,7 @@ from gtm_stack import connections as ig
 from gtm_stack import email_sending as mail
 from gtm_stack.cli import by_hand as cli
 from gtm_stack.cli import campaign_metrics, connect, outbound_send
-from gtm_stack.crm import sync
+from gtm_stack.crm import person_ids, sync
 from gtm_stack.data import lifecycle
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.email_sending import health
@@ -46,16 +47,22 @@ number = "Phone"
 CALLS = {"GTM_CALLS_MODE": "live"}
 
 
+def phone(name: str) -> str:
+    """Each lead's own: two people with one number count as one person when either asks to stop."""
+    n = int(hashlib.sha256(name.encode()).hexdigest(), 16)
+    return f"({201 + n % 700}) 555-01{n // 700 % 100:02d}"
+
+
 def lead(name: str, version: str = "A", **more: str) -> Row:
     return email_lead(name, version) | {
         "Contact Name": f"{name.title()}son Rep",
         "LinkedIn Note": f"Hi, a note for {name.title()}.", "LinkedIn Profile": f"https://www.linkedin.com/in/{name}-rep/",
-        "Call Notes": f"Ask {name.title()} about vans.", "Phone": "(212) 555-0123"} | more  # fmt: skip
+        "Call Notes": f"Ask {name.title()} about vans.", "Phone": phone(name)} | more  # fmt: skip
 
 
 def sheet(*rows: Row) -> str:
     out = io.StringIO()
-    w = csv.DictWriter(out, (*HEADER, "Contact Name", "LinkedIn Note", "LinkedIn Profile", "Call Notes", "Phone"))
+    w = csv.DictWriter(out, list(dict.fromkeys((*HEADER, *(k for r in rows for k in r)))))
     w.writeheader()
     w.writerows(rows)
     return out.getvalue()
@@ -154,7 +161,7 @@ def test_calls_are_off_until_a_person_turns_them_on(tmp_path: Path) -> None:
     code, text = hand(tmp_path, *args)
     assert code == 1 and "calls are off" in text
     code, text = show(tmp_path, env=CALLS)
-    assert "1 calls to make" in text and "Phone: (212) 555-0123" in text and "Ask Birch about vans." in text
+    assert "1 calls to make" in text and f"Phone: {phone('birch')}" in text and "Ask Birch about vans." in text
     for ago in (3, 2):
         assert log(tmp_path, "no-answer", "birch", channel="phone", on=ago)[0] == 0
     assert "1 calls" in show(tmp_path, env=CALLS)[1]
@@ -482,7 +489,9 @@ def test_only_calls_or_only_notes_can_be_listed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("copy, why", [
     (COPY.replace("days = 3", 'days = 3\ncolumn = "LinkedIn Note Sent"'), "[after] takes only days"),
-    (COPY.replace('profile = "LinkedIn Profile"', ""), "[linkedin] a column and profile"),
+    (COPY.replace('profile = "LinkedIn Profile"', ""), "[linkedin] a column, profile and maybe message"),
+    (COPY.replace("[phone]", 'message = " "\n[phone]'), "maybe message"),
+    (COPY.replace("[phone]", "message = 5\n[phone]"), "maybe message"),
     (COPY.replace('number = "Phone"', ""), "[phone] a column and number"),
     (COPY.replace('"opener"', '"my opener"'), "no spaces"),
     (EMAILS + "\n[after]\ndays = 3\n", "[after] a column and days"),
@@ -581,7 +590,7 @@ def test_a_test_name_with_spaces_still_works_for_email(tmp_path: Path) -> None:
     ("https://www.linkedin.com/in/ana-r/detail/contact", None), ("https://evil.example/linkedin.com/in/ana", None),
 ])  # fmt: skip
 def test_a_profile_address_reads_the_same_however_it_is_written(url: str, key: str | None) -> None:
-    assert by_hand.profile_key(url) == key
+    assert person_ids.profile_key(url) == key
 
 
 # --- the program the GTM Engine asks ---------------------------------------------------------------------------------
