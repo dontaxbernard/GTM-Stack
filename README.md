@@ -90,8 +90,8 @@ Details: [docs/email.md](docs/email.md).
 | --- | --- |
 | HubSpot, read-only import | Ran against a live HubSpot account: 1 company, 2 contacts, 0 deals. 6 of 8 data-quality checks passed. The 2 that failed flagged real gaps in that data: the company had no owner, and key fields were empty. |
 | HubSpot, scheduled sync | Ran against the same live account (2 companies and 2 contacts by then): a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
-| Gmail | 1 test draft created in the sender's own mailbox, and 1 test email sent (below) |
-| Outbound email | 1 sent, 0 of them to prospects. On Dec 22, one test email to an address the owner controls was planned from a one-row CSV file, approved by a typed yes, sent through Gmail and confirmed as arrived. There are no reply, bounce or meeting numbers yet. `email-health` reports them once there are. |
+| Gmail | 1 test draft created in the sender's own mailbox, and 2 test emails sent (below) |
+| Outbound email | 2 sent, 0 of them to prospects. Both were tests on Dec 22, approved by a typed yes and sent through Gmail. One was planned from a one-row CSV file, went to an address the owner controls and was confirmed as arrived. The other was `email-test`, to the sending mailbox itself. There are no reply, bounce or meeting numbers yet. `email-health` reports them once there are. |
 
 **On generated sample data** (2,000 fictional accounts with planted problems and an answer key, checked on every
 pull request; not real customer results):
@@ -122,7 +122,7 @@ pull request; not real customer results):
   webhook, which posts rows straight in, needs a public address the hosted app will serve. Neither path has run
   live yet. ZoomInfo is experimental: its access tokens expire and its sign-in isn't built.
 - Enrichment, calendars, Outlook, SendGrid and Mailgun are built and tested against each provider's published API.
-  Of the bring-your-own connections, only Gmail has run on a live account so far: one draft and one test email.
+  Of the bring-your-own connections, only Gmail has run on a live account so far: one draft and two test emails.
 - The copilot's sample score measures retrieval and prompts with a stand-in model. A business's own model is
   measured on the same golden set before it can be turned on.
 - Email is drafted or sent only with `GTM_SENDING_MODE=live` on the machine that sends ([docs/email.md](docs/email.md)).

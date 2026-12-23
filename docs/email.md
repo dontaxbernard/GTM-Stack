@@ -435,4 +435,4 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
   hard bounces, so soft bounces come only from `email-event`.
 - Outlook sends without a `List-Unsubscribe` header.
 - Requests follow each provider's published API and are tested against those shapes. Only Gmail
-  has sent through a live account so far (one test email): run `email-test` in draft mode first.
+  has sent through a live account so far (two test emails): run `email-test` in draft mode first.
