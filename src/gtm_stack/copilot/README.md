@@ -72,14 +72,14 @@ Full design and its review: [docs/designs/04-copilot-evals.md](../../../docs/des
 
 ## Run it
 
-```
-make eval              # the CI gate: every prompt version, the accepted run, lesson rules, drift
-make copilot           # three AE requests over the demo warehouse, answers in out/copilot_answers.json
-make eval-results      # after a reviewed prompt or golden change: rewrite the per-version results
-make eval-accept       # only when accepting a new version: also rewrite results/accepted.json
-make eval EVAL_ARGS="--lessons-dir <engine lessons folder>"        # check real /gtm lesson write-ups
-make eval EVAL_ARGS="--company-ai-outputs <answers.jsonl>"         # gate the company-supplied AI's answers
-```
+| Command | What it does |
+| --- | --- |
+| `make eval` | The CI gate: every prompt version, the accepted run, lesson rules, drift |
+| `make copilot` | Three AE requests over the demo warehouse, answers in `out/copilot_answers.json` |
+| `make eval-results` | After a reviewed prompt or golden change: rewrites the per-version results |
+| `make eval-accept` | Only when accepting a new version: also rewrites `results/accepted.json` |
+| `make eval EVAL_ARGS="--lessons-dir <engine lessons folder>"` | Checks real /gtm lesson write-ups |
+| `make eval EVAL_ARGS="--company-ai-outputs <answers.jsonl>"` | Gates the company-supplied AI's answers |
 
 **The business's own model.** `make integrations ARGS="... evaluate PROVIDER"` runs this golden set and gate
 live against the business's own Claude, OpenAI, Gemini, Azure OpenAI or self-hosted model, and the model can be

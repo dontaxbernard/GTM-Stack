@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 from gtm_stack import core as guard
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
 
-KINDS = ("enrichment", "calendar", "email", "llm")
+KINDS = ("enrichment", "calendar", "email", "llm", "crm_write")
 SECRET_REF = re.compile(r"env:[A-Z][A-Z0-9_]{1,63}")
 
 
@@ -136,6 +136,11 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def log_event(conn: sqlite3.Connection, tenant: str, name: str, event: str, detail: str = "") -> None:
+    """Add a row to `integration_events`. The detail is a fixed shape with names and counts, never a value."""
+    _event(conn, tenant, name, event, detail)
+
+
 def _event(conn: sqlite3.Connection, tenant: str, name: str, event: str, detail: str = "") -> None:
     # The id sorts in the order events happened (nanosecond clock first), on SQLite and Postgres alike.
     event_id = f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}"
@@ -162,6 +167,12 @@ def connect(conn: sqlite3.Connection, tenant: str, name: str, secret_refs: Mappi
                                "not a value")  # fmt: skip
     if bad := [k for k, ref in secret_refs.items() if not ref.removeprefix("env:").startswith(prefix)]:
         raise IntegrationError(f"{name}: {', '.join(sorted(bad))} must name a variable starting {prefix}")
+    # "acme" and "acme-eu" (or "acme_eu") have overlapping prefixes, so one could name the other's variables: on one
+    # machine, a business whose prefix overlaps another's is refused.
+    others = {r[0] for r in conn.execute("SELECT DISTINCT tenant FROM integrations WHERE tenant != ?", (tenant,))}
+    if clash := sorted(t for t in others if secret_prefix(t).startswith(prefix) or prefix.startswith(secret_prefix(t))):
+        raise IntegrationError(f"tenant {tenant!r} can't be used beside {clash[0]!r} on this machine: their secret "
+                               f"variable names overlap ({prefix}, {secret_prefix(clash[0])}); pick another tenant id")
     allowed = set(p.settings) | ({"base_url"} if p.custom_endpoint else set()) | ({"daily_limit"} if p.paid else set())
     if set(settings) - allowed or not all(isinstance(v, str) for v in settings.values()):
         raise IntegrationError(f"{name}: settings must be text, from {', '.join(sorted(allowed)) or 'none'}")
@@ -210,10 +221,12 @@ def get(conn: sqlite3.Connection, tenant: str, name: str) -> Connection:
 
 def connections(conn: sqlite3.Connection, tenant: str, kind: str | None = None, *,
                 enabled_only: bool = False) -> list[Connection]:  # fmt: skip
-    """This business's providers, best priority first (then by name)."""
-    rows = conn.execute("SELECT provider FROM integrations WHERE tenant = ? ORDER BY priority, provider", (tenant,))
-    out = [get(conn, tenant, r["provider"]) for r in rows.fetchall()]
-    return [c for c in out if (kind is None or c.provider.kind == kind) and (c.enabled or not enabled_only)]
+    """This business's providers, best priority first (then by name). Rows of other kinds are skipped before their
+    provider is looked up, so a command that never loads a kind (CRM write-back) still works beside it."""
+    rows = conn.execute("SELECT provider, kind FROM integrations WHERE tenant = ? ORDER BY priority, provider",
+                        (tenant,))  # fmt: skip
+    out = [get(conn, tenant, r["provider"]) for r in rows.fetchall() if kind is None or r["kind"] == kind]
+    return [c for c in out if c.enabled or not enabled_only]
 
 
 def secrets(c: Connection, env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -277,6 +290,8 @@ def access_token(c: Connection, oauth: OAuth, values: Mapping[str, str], *, tran
     except CallFailed as err:
         hint = " (sign in again: the refresh token was revoked or expired)" if err.status in (400, 401) else ""
         raise IntegrationError(f"{c.provider.name}: sign-in failed, HTTP {err.status}{hint}") from None
+    except ValueError:  # a 200 that is not JSON (a proxy's page): a failed sign-in, so callers fall back as for one
+        raise IntegrationError(f"{c.provider.name}: sign-in reply was not JSON") from None
     token = body.get("access_token") if isinstance(body, Mapping) else None
     if not isinstance(token, str) or not token:
         raise IntegrationError(f"{c.provider.name}: sign-in gave no access token")

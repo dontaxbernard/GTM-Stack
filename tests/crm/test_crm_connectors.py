@@ -16,6 +16,7 @@ from gtm_stack import crm
 from gtm_stack.cli import crm_import
 from gtm_stack.core import client as c
 from gtm_stack.crm import hubspot, salesforce
+from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import sample_data, warehouse
 
 TOKEN = "test-access-value"  # made up, so tests can prove it never leaks
@@ -293,7 +294,8 @@ def test_salesforce_refuses_a_bad_page(next_url: str | None, body: Any, message:
 
 @pytest.mark.parametrize(("value", "want"), [
     ("Acme.COM", "acme.com"), ("https://www.acme.com/about", "acme.com"), ("www.acme.com:443", "acme.com"),
-    ("  ", ""), (None, ""), ("http://", ""),
+    ("  ", ""), (None, ""), ("http://", ""), ("acme.com.", "acme.com"), ("https://www.Bücher.de./shop", "xn--bcher-kva.de"),
+    ("xn--bcher-kva.de", "xn--bcher-kva.de"), ("a..b.com", "a..b.com"),  # an empty label stays as written
 ])  # fmt: skip
 def test_domain(value: Any, want: str) -> None:
     assert crm.domain(value) == want
@@ -357,8 +359,14 @@ def test_import_cli_scores_a_hubspot_pull_and_its_card_passes_the_summary_gate(t
     assert json.loads((out / "scorecard.json").read_text())["passed"] is False and (out / "scorecard.html").exists()
     text = "\n".join(said)
     assert "hubspot: 4 read calls, 0 refused" in text and "accounts: 3 loaded of 4 returned" in text
-    assert "FAIL  referential:account_id->account_id: 1 of 2 rows point at a missing account_id" in text
+    assert "FAIL  referential:contacts: 1 of 2 rows point at a missing account_id" in text
     assert TOKEN not in text + card
+    assert "proposed merges: 0 to merge, 0 to check first (proposed_merges.csv); records to fix: 3" in text
+    fixes = (out / "records_to_fix.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert fixes == ["record,record_id,name,contacts,deals,problem",
+                     'company,hubspot:3,Birch Labs 3,0,0,"missing: industry, number of employees, owner"',
+                     "contact,hubspot:12,,,,not linked to a company that was read",
+                     "deal,hubspot:23,,,,not linked to a company that was read"]
     health = json.loads((tmp_path / "health" / "crm-import-hubspot-latest.json").read_text())
     assert health["ok"] is True and health["refused"] == 0 and health["detail"] == "4 of 8 data-quality checks meet target"
     assert sum(c["calls"] for c in health["calls"].values()) == 4 and health["alerts"] == []
@@ -392,7 +400,7 @@ def test_a_clean_crm_passes_every_check() -> None:
     crm.add_contact(imp, "2", account="1", email="p@a.test", role=None)
     crm.add_deal(imp, "3", account="1", stage="s", amount=1, created="2026-01-01", closed=None, is_closed=None,
                  is_won=None, loss_reason=None)  # fmt: skip
-    assert crm_import.suite(imp.tables).passed
+    assert crm_import.suite(imp.tables, crm_import.duplicates(imp.tables)).passed
 
 
 def test_a_record_sent_twice_is_counted_once_and_ids_are_per_object() -> None:
@@ -424,3 +432,70 @@ def test_import_cli_never_prints_record_text_on_an_unexpected_error(tmp_path: Pa
     assert said == ["crm-import: FAILED: unexpected ValueError while reading hubspot"]
     runs = (tmp_path / "health" / "runs.jsonl").read_text()
     assert '"ok": false' in runs and "unexpected ValueError" in runs and "Birch" not in runs
+
+
+# --- one contact's address, for the one send that needs it ----------------------------------------------------------
+
+
+def hs_recipients(fake: Fake, *ids: str, mapping: Any = None) -> dict[str, crm.Recipient]:
+    return hubspot.recipients(TOKEN, ids, transport=fake, audit=g.ListAudit(), monitor=c.Monitor(), mapping=mapping,
+                              sleep=lambda s: None)  # fmt: skip
+
+
+def test_hubspot_recipients_are_read_now_with_their_opt_out() -> None:
+    people = {"1": {"email": " ana@birch.test ", "hs_email_optout": None}, "2": {"email": "bo@birch.test",
+              "hs_email_optout": "true"}, "3": {"email": None}}  # fmt: skip
+    fake = Fake(lambda path, q: reply(200, {"properties": people[path[-1]]}) if path[-1] in people else reply(404, {}))
+    assert hs_recipients(fake, "1", "2", "3", "4") == {
+        "1": crm.Recipient("ana@birch.test", False), "2": crm.Recipient("bo@birch.test", True)}
+    assert {r.method for r in fake.sent} == {"GET"} and "properties=email%2Chs_email_optout" in fake.sent[0].url
+
+
+def test_hubspot_recipients_use_the_mapped_email_field() -> None:
+    mapped = fieldmap.parse({"hubspot": {"fields": {"email": ["work_email", "email"]}}}, "hubspot")
+    fake = Fake(lambda path, q: reply(200, {"properties": {"work_email": "ana@birch.test", "email": "old@birch.test",
+                                                                 "hs_email_optout": "false"}}))
+    assert hs_recipients(fake, "1", mapping=mapped)["1"].email == "ana@birch.test"
+
+
+@pytest.mark.parametrize("ident, answer, message", [
+    ("1/../2", reply(200, {}), "not letters and digits"),
+    ("1", reply(403, {}), "hubspot contacts: token refused"),
+    ("1", reply(200, {"properties": {"email": "ana@birch.test"}}), "no readable hs_email_optout"),
+    ("1", reply(200, {"properties": {"email": "ana@birch.test", "hs_email_optout": "maybe"}}), "no readable"),
+    ("1", reply(200, b"<html>"), "not JSON"),
+])  # fmt: skip
+def test_hubspot_recipients_refuse_rather_than_guess(ident: str, answer: c.Response, message: str) -> None:
+    with pytest.raises(crm.ImportFailed, match=message):
+        hs_recipients(Fake(lambda path, q: answer), ident)
+
+
+SF_ID = "003000000000001AAA"
+
+
+def sf_recipients(records: list[Any], *ids: str) -> tuple[dict[str, crm.Recipient], Fake]:
+    fake = Fake(lambda path, q: reply(200, {"access_token": "at"}) if path.endswith("token") else
+                reply(200, {"records": records, "done": True, "totalSize": len(records)}))  # fmt: skip
+    env = {"SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_CLIENT_ID": "i", "SALESFORCE_CLIENT_SECRET": "s"}
+    return crm_import.recipients("salesforce", env, ids, fake, g.ListAudit(), c.Monitor(), sleep=lambda s: None), fake
+
+
+def test_salesforce_recipients_are_read_now_with_their_opt_out() -> None:
+    found, fake = sf_recipients([{"Id": SF_ID, "Email": "ana@birch.test", "HasOptedOutOfEmail": True},
+                                 {"Id": "x", "Email": None, "HasOptedOutOfEmail": False}], SF_ID)  # fmt: skip
+    assert found == {SF_ID: crm.Recipient("ana@birch.test", True)}
+    query = parse_qs(urlsplit(fake.sent[-1].url).query)["q"][0]
+    assert query == f"SELECT Id, Email, HasOptedOutOfEmail FROM Contact WHERE Id IN ('{SF_ID}')"
+
+
+def test_salesforce_recipients_are_asked_for_100_at_a_time() -> None:
+    _, fake = sf_recipients([], *[f"{n:018d}" for n in range(101)])
+    asked = [parse_qs(urlsplit(r.url).query)["q"][0].count("'") // 2 for r in fake.sent if r.method == "GET"]
+    assert asked == [100, 1]
+
+
+def test_salesforce_recipients_refuse_a_bad_id_or_an_unknown_opt_out() -> None:
+    with pytest.raises(crm.ImportFailed, match="not 18 letters"):
+        sf_recipients([], "1' OR Id != '")
+    with pytest.raises(crm.ImportFailed, match="no HasOptedOutOfEmail"):
+        sf_recipients([{"Id": SF_ID, "Email": "ana@birch.test"}], SF_ID)

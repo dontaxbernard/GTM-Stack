@@ -98,6 +98,15 @@ def test_base_domain_cleanup() -> None:
     assert dedupe.base_domain(None) is None and dedupe.base_domain("") is None
 
 
+def test_one_spelling_per_domain_across_trailing_dots_and_international_names() -> None:
+    assert dedupe.base_domain("shop.Bücher.de.") == dedupe.base_domain("xn--bcher-kva.de") == "xn--bcher-kva.de"
+    assert dedupe.ascii_host(" Acme.COM. ") == "acme.com"
+    # IDNA 2008, as inbound's address check: ß and final ς keep their own names, never folded into another domain.
+    assert dedupe.ascii_host("faß.de") == "xn--fa-hia.de" != dedupe.ascii_host("fass.de")
+    assert dedupe.ascii_host("ελλάς.gr") == "xn--hxarsa0b.gr"
+    assert dedupe.ascii_host("x" * 64 + ".com") == "x" * 64 + ".com"  # too long for IDNA: kept as written
+
+
 def test_two_label_suffixes_and_webmail_never_merge_strangers() -> None:
     assert dedupe.base_domain("eu.acme.co.uk") == "acme.co.uk" and dedupe.base_domain("hooli.com.au") == "hooli.com.au"
     assert dedupe.base_domain("co.uk") == "co.uk" and dedupe.base_domain("Mail.GMAIL.com") is None
@@ -106,6 +115,26 @@ def test_two_label_suffixes_and_webmail_never_merge_strangers() -> None:
                                    "gmail.com", "uk.acme.co.uk"])]  # fmt: skip
     result = dedupe.find_duplicates(rows)
     assert [m.key() for m in result.matches] == ["a6>a0:subsidiary"] and result.unusable == 2
+
+
+def test_a_missing_name_is_never_the_same_name() -> None:
+    for blank in ("", "!!!"):
+        rows = [acc("a", "alder.test", name=blank), acc("b", "alder.test", name=blank), acc("c", "birch.test", name=blank)]
+        assert [(m.key(), m.action) for m in dedupe.find_duplicates(rows).matches] == [("b>a:subsidiary", "needs_review")]
+
+
+def test_two_legal_forms_on_one_domain_are_never_folded_together_through_a_bare_name() -> None:
+    rows = [acc("a", "alder.test", name="Alder"), acc("b", "alder.test", name="Alder Inc"),
+            acc("c", "alder.test", name="Alder Ltd"), acc("d", "alder.test", name="ALDER, INC.")]  # fmt: skip
+    assert [(m.key(), m.action) for m in dedupe.find_duplicates(rows).matches] == [
+        ("b>a:subsidiary", "needs_review"), ("c>a:subsidiary", "needs_review"), ("d>b:spelling", "safe")]
+
+
+def test_an_exact_pair_is_still_found_when_a_third_company_on_the_domain_is_the_one_kept() -> None:
+    rows = [acc("a", "alder.test", name="Alder"), acc("b", "alder.test", name="Alder"),
+            acc("c", "alder.test", name="Alder Labs")]  # fmt: skip
+    assert [(m.key(), m.action) for m in dedupe.find_duplicates(rows, {"c": (9, 0)}).matches] == [
+        ("a>c:subsidiary", "needs_review"), ("b>a:spelling", "safe")]
 
 
 def test_merge_plan_applies_nothing_and_holds_no_names_or_domains() -> None:

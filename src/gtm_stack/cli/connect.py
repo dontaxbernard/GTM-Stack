@@ -19,6 +19,8 @@
     email-sync                                       SendGrid, Mailgun: read their bounce, complaint and opt-out lists
     opt-outs-checked                                 Gmail, Outlook: the opt-out mailbox was read and each opt-out
                                                      recorded (live sending needs this within 24 hours)
+    replies-checked                                  the sending mailbox was read and each reply recorded with
+                                                     email-event reply (follow-ups need this within 24 hours)
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
     email-file FILE ...                              Gmail, Outlook: record the bounces and spam complaints in reports
                                                      saved from the mailbox as .eml files
@@ -52,6 +54,8 @@ from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
 from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import CallFailed, Monitor, Transport, UrllibTransport
+from gtm_stack.crm_writeback import hubspot as _hubspot_write  # noqa: F401 (registers write-back providers)
+from gtm_stack.crm_writeback import salesforce as _salesforce_write  # noqa: F401
 from gtm_stack.data import warehouse
 from gtm_stack.email_sending import dns, feedback, health
 from gtm_stack.email_sending import suppression as sup
@@ -101,7 +105,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     ev = sub.add_parser("email-event")
     ev.add_argument("kind", choices=health.KINDS)
     ev.add_argument("address")
-    for name in ("email-sync", "email-health", "resume", "opt-outs-checked"):
+    for name in ("email-sync", "email-health", "resume", "opt-outs-checked", "replies-checked"):
         sub.add_parser(name)
     sub.add_parser("sends")
     sub.add_parser("email-test")
@@ -122,7 +126,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
         if args.cmd in ("suppress", "suppress-export", "suppress-import"):
             return _suppression(args, conn, say)
         if args.cmd in ("block-domain", "email-sync", "email-event", "email-file", "email-health", "resume",
-                        "opt-outs-checked"):  # fmt: skip
+                        "opt-outs-checked", "replies-checked"):  # fmt: skip
             return _protect(args, conn, transport, audit, monitor, env, say)
         return _step(args, conn, transport, audit, monitor, env, say)
     except ig.IntegrationError as err:
@@ -229,6 +233,10 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
             with conn:
                 ig._event(conn, t, name, mail.OPT_OUTS_CHECKED)
             say(f"{name}: opt-out mailbox marked checked; live sending may run for the next 24 hours")
+        elif args.cmd == "replies-checked":
+            with conn:
+                ig._event(conn, t, name, mail.REPLIES_CHECKED)
+            say(f"{name}: replies marked recorded; follow-ups may go out for the next 24 hours")
         elif args.cmd == "email-sync":
             new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor,
                                                            env=env))  # fmt: skip

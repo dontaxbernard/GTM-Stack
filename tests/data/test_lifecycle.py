@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ def _db(path: Path) -> sqlite3.Connection:
                          [("c-ann", ANN), ("c-bob", BOB)])  # fmt: skip
         conn.executemany("INSERT INTO touches (touch_id, account_id, contact_id, channel, at) VALUES (?, 'a1', ?, "
                          "'email', '2026-12-01')", [("t1", "c-ann"), ("t2", "c-ann"), ("t3", "c-bob")])  # fmt: skip
+        conn.execute("INSERT INTO email_sequences VALUES ('acme', 'hubspot', 'a1', 'c-ann', ?, '2026-12-01', '{}')",
+                     (ANN,))  # fmt: skip
         conn.execute("INSERT INTO inbound_leads (submission_id, channel, received_at, email_hash, outcome) "
                      "VALUES ('s1', 'form', '2026-12-01', ?, 'routed')", (ANN,))  # fmt: skip
         conn.execute("INSERT INTO inbound_leads (submission_id, channel, received_at, email_hash, outcome, "
@@ -44,7 +47,8 @@ def _count(conn: sqlite3.Connection, sql: str, *args: object) -> int:
 def test_erase_removes_the_person_everywhere_and_keeps_the_opt_out(tmp_path: Path) -> None:
     conn = _db(tmp_path / "w.db")
     rec = lifecycle.erase_person(conn, "acme", ANN.upper())
-    assert rec["deleted"] == {"touches": 2, "contacts": 1, "inbound_leads": 1, "email_sends": 2, "email_events": 2}
+    assert rec["deleted"] == {"touches": 2, "contacts": 1, "inbound_leads": 1, "email_sends": 2, "email_events": 2,
+                              "email_sequences": 1}  # fmt: skip
     assert set(rec["remaining"].values()) == {0} and rec["suppression_added"] and rec["person_sha256"] == ANN
     assert _count(conn, "SELECT COUNT(*) FROM email_suppressions WHERE email_sha256 = ? AND source = 'erasure'",
                   ANN) == 1  # fmt: skip
@@ -141,6 +145,16 @@ def test_backup_keeps_only_the_newest(tmp_path: Path) -> None:
     assert len(list((tmp_path / "bk").glob("*.sha256"))) == 2
 
 
+def test_backup_prunes_only_its_own_database(tmp_path: Path) -> None:
+    for name in ("warehouse.db", "warehouse-eu.db"):
+        _db(tmp_path / name).close()
+    eu = lifecycle.backup(tmp_path / "warehouse-eu.db", tmp_path / "bk", keep=1)
+    for _ in range(2):
+        lifecycle.backup(tmp_path / "warehouse.db", tmp_path / "bk", keep=1)
+    assert Path(eu["backup"]).is_file()  # warehouse's pruning never reaches warehouse-eu's backups
+    assert len(list((tmp_path / "bk").glob("*.db"))) == 2
+
+
 def test_backup_refusals(tmp_path: Path) -> None:
     with pytest.raises(lifecycle.LifecycleError, match="no database"):
         lifecycle.backup(tmp_path / "missing.db", tmp_path / "bk")
@@ -165,3 +179,68 @@ def test_restore_refuses_a_changed_or_broken_backup(tmp_path: Path) -> None:
     junk.with_suffix(".db.sha256").write_text(f"{lifecycle.sha256_file(junk)}  junk.db\n")
     with pytest.raises(lifecycle.LifecycleError, match="integrity"):
         lifecycle.restore(junk, db)
+
+
+def test_the_copy_kept_before_a_restore_holds_writes_still_in_the_wal_file(tmp_path: Path) -> None:
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    rec = lifecycle.backup(db, tmp_path / "bk")
+    live = warehouse.connect(db)  # stays open, so its last write is still only in warehouse.db-wal
+    with live:
+        live.execute("DELETE FROM contacts")
+    try:
+        assert Path(f"{db}-wal").stat().st_size > 0
+        kept = Path(lifecycle.restore(Path(rec["backup"]), db)["previous_kept_at"])
+    finally:
+        live.close()
+    assert _count(warehouse.connect(kept), "SELECT COUNT(*) FROM contacts") == 0
+
+
+def _odd_header(db: Path) -> bytes:
+    """A header SQLite reads but will not write to."""
+    raw = bytearray(db.read_bytes())
+    raw[18] = 9
+    return bytes(raw)
+
+
+@pytest.mark.parametrize("damage", [lambda db: b"not a database" * 99, _odd_header])
+def test_restore_over_a_damaged_database_keeps_it_as_it_was(tmp_path: Path, damage: Callable[[Path], bytes]) -> None:
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    copy = Path(lifecycle.backup(db, tmp_path / "bk")["backup"])
+    kept = tmp_path / "warehouse.db.before-restore"
+    broken = damage(db)
+    db.write_bytes(broken)
+    (tmp_path / "warehouse.db-shm").write_bytes(b"old")
+    assert lifecycle.restore(copy, db)["previous_kept_at"] == str(kept) and kept.read_bytes() == broken
+    assert _contacts(db) == 2
+    (tmp_path / "warehouse.db.before-restore-wal").write_bytes(b"old")
+    lifecycle.restore(copy, db)  # now a healthy one, kept in place of the damaged file
+    assert _contacts(db) == _contacts(kept) == 2
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def _contacts(db: Path) -> int:
+    conn = warehouse.connect(db)
+    try:
+        return _count(conn, "SELECT COUNT(*) FROM contacts")
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("mode", ["WAL", "DELETE"])
+def test_restore_refuses_a_database_in_use_and_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               mode: str) -> None:
+    monkeypatch.setattr(lifecycle, "LOCK_WAIT", 0.1)
+    db = tmp_path / "warehouse.db"
+    _db(db).close()
+    copy = Path(lifecycle.backup(db, tmp_path / "bk")["backup"])
+    other = sqlite3.connect(str(db), isolation_level=None)
+    other.execute(f"PRAGMA journal_mode = {mode}")
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("DELETE FROM contacts WHERE contact_id = 'c-ann'")
+    with pytest.raises(lifecycle.LifecycleError, match="in use; stop any run"):
+        lifecycle.restore(copy, db)
+    other.execute("COMMIT")
+    other.close()
+    assert _contacts(db) == 1 and not (tmp_path / "warehouse.db.before-restore").exists()

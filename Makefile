@@ -1,16 +1,22 @@
 # Everything runs on generated sample data with no API keys.
 PY ?= .venv/bin/python
+# The Python that makes .venv; it must be 3.11 or newer.
+PYTHON ?= python3
 # The engine is installed as a pinned dependency at one exact commit, the way a real customer would use it.
 ENGINE_COMMIT := 24a7846e8ded52fd899b21538a342d63f212af11
 # To try a local checkout without verifying the Git pin: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync outbound-run inbound-run integrations data dns-check
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback outbound-run outbound-send inbound-run integrations data dns-check
 
-setup:
-	python3 -m venv .venv
+# All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
+setup-crm:
+	$(PYTHON) -c 'import sys; sys.exit("GTM Stack needs Python 3.11 or newer: make setup PYTHON=python3.13" if sys.version_info < (3, 11) else 0)'
+	$(PYTHON) -m venv .venv
 	$(PY) -m pip install --require-hashes --no-deps -r requirements.txt
+
+setup: setup-crm
 	$(PY) -m pip install --no-deps "$(ENGINE_SRC)"
 	$(PY) scripts/check_engine_pin.py $(ENGINE_COMMIT)
 
@@ -64,22 +70,41 @@ reliability:
 inbound:
 	$(PY) -m gtm_stack.cli.demo --out out --only inbound
 
-# Read a real CRM (read-only) into out/crm/$(CRM)/ and score it. Tokens come from the environment: see src/gtm_stack/cli/crm_import.py.
+# Read a real CRM (read-only) into out/crm/$(CRM)/, score it and list its proposed merges and records to fix. Tokens
+# come from the environment: see src/gtm_stack/cli/crm_import.py. One folder per business: IMPORT_ARGS="--out out/acme".
 crm-import:
-	$(PY) -m gtm_stack.cli.crm_import --crm $(CRM)
+	$(PY) -m gtm_stack.cli.crm_import --crm $(CRM) $(IMPORT_ARGS)
+
+# The same from CSV files into out/crm/csv/: HubSpot, Salesforce or Clay exports, or a spreadsheet of leads. FILES is
+# files or a folder. Example: make csv-import FILES="companies.csv contacts.csv" IMPORT_ARGS="--out out/acme"
+.PHONY: csv-import
+csv-import:
+	$(PY) -m gtm_stack.cli.crm_import --crm csv $(IMPORT_ARGS) --files $(FILES)
 
 # Keep out/crm/$(CRM)/warehouse.db current, read-only: run it from a scheduler (docs/runbook.md, section 2b).
 # Optional: MAPPING=crm-mapping.toml (the company's own and Clay-filled fields), SYNC_ARGS="--mode full".
 crm-sync:
 	$(PY) -m gtm_stack.cli.crm_sync --crm $(CRM) $(if $(MAPPING),--mapping $(MAPPING)) $(SYNC_ARGS)
 
+# Write scores, owners and enrichment back to the CRM: a preview first (nothing sent), then ARGS='--apply <run>' after
+# a typed yes; ARGS='--undo <run>' puts it back. Off until connected and turned on. See src/gtm_stack/cli/crm_writeback.py.
+# Example: make crm-writeback TENANT=acme CRM=hubspot ARGS='--from-outbound out/outbound/hubspot/plan.json'
+crm-writeback:
+	$(PY) -m gtm_stack.cli.crm_writeback --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
 # Today's outbound leads from the synced CRM, as a plan in out/outbound/<crm>/ (nothing sent or written). See
 # src/gtm_stack/cli/outbound_run.py. Example: make outbound-run CRM=hubspot ARGS=--paid-lookups
 outbound-run:
 	$(PY) -m gtm_stack.cli.outbound_run --crm $(CRM) $(ARGS)
 
+# Send the latest plan's first emails: shows each one in full, then sends exactly those after a typed yes. Nothing goes
+# out until the business's email provider is on and in draft or live mode. See src/gtm_stack/cli/outbound_send.py.
+# Example: make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123" (CRM=csv: the last csv-import)
+outbound-send:
+	$(PY) -m gtm_stack.cli.outbound_send --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
 # Route the company's real website sign-ups against the synced CRM, as a plan in out/inbound/<crm>/ (nothing
-# assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id>"
+# assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id> --sdr <rep>"
 inbound-run:
 	$(PY) -m gtm_stack.cli.inbound_run --crm $(CRM) $(ARGS)
 

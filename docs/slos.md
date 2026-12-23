@@ -25,9 +25,12 @@ there (`out/health/`, `email-health`, the inbound plan) and checked by the busin
 
 ## Checking them
 
+The first command counts the failed runs in the last 30; the second shows the email rates and whether sending is
+paused:
+
 ```
-tail -n 30 out/health/runs.jsonl | grep -c '"ok": false'    # failed runs in the last 30 lines
-make integrations ARGS="--tenant <business> email-health"   # rates and the pause state
+tail -n 30 out/health/runs.jsonl | grep -c '"ok": false'
+make integrations ARGS="--tenant <business> email-health"
 ```
 
 A scheduler's health check should alert when `crm-import-<crm>-latest.json` has `"ok": false`, or when the file is

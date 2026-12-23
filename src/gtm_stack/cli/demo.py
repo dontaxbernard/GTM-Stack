@@ -40,7 +40,6 @@ from gtm_stack import core as guard
 from gtm_stack import evals as ev
 from gtm_stack.copilot import lessons
 from gtm_stack.core.client import Monitor
-from gtm_stack.core.vendor_gate import VendorNotConfigured, require_ready
 from gtm_stack.data import sample_data, warehouse
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe
@@ -102,7 +101,7 @@ def step_audit(out: Path, n_accounts: int, say: Callable[[str], None], seed: int
     sample_data.write_csv(planted, out / "csv")
     sample_data.write_sql(planted, out / "sample.sql")
     db = out / "warehouse.db"
-    db.unlink(missing_ok=True)
+    warehouse.remove(db)
     conn = warehouse.connect(db)
     warehouse.migrate(conn)
     for name in sample_data.TABLES:
@@ -508,7 +507,7 @@ def _inbound(conn: Any, dlq_path: Path, *, plants: bool, known: Sequence[str],
 
     def run(mon: Monitor) -> inbound.Result:
         return inbound.process(conn, smp.submissions, clients=clients, clock=clock, corpus=corpus, model=model,
-                               dlq=dlq, monitor=mon, budget=budget)  # fmt: skip
+                               dlq=dlq, monitor=mon, budget=budget, allow_test_domains=True)  # fmt: skip
 
     first = run(monitor)
     rep = inbound.report(first, monitor, len(dlq.list()))
@@ -618,11 +617,6 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
     ap.add_argument("--accounts", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=sample_data.SEED, help="seed for the audit step's sample data")
     args = ap.parse_args(argv)
-    try:
-        require_ready()
-    except VendorNotConfigured as e:
-        say(f"demo: REFUSED: {e}")
-        return 1
     args.out.mkdir(parents=True, exist_ok=True)
     steps: dict[str, Callable[[], bool]] = {
         "audit": lambda: step_audit(args.out, args.accounts, say, args.seed),

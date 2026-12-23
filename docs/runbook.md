@@ -1,7 +1,7 @@
 # Runbook
 
 How to connect a CRM, run an import, keep it in sync on a schedule, read the result and fix what goes wrong.
-Everything here is read-only: the connector cannot change the CRM.
+Imports and syncs are read-only. CRM write-back (section 3d) and sending email (section 3b) each wait for a typed yes.
 
 ## 1. Make a read-only token
 
@@ -28,7 +28,7 @@ access token works the same way.
    Edit) on Account, Contact and Opportunity, and read access to these fields (plus any your mapping file names,
    section 3b). Read-only depends on this user's permissions, so give it nothing else:
    - Account: Name, Website, Industry, NumberOfEmployees, BillingCountry, OwnerId, SystemModstamp
-   - Contact: AccountId, Email, Title, SystemModstamp
+   - Contact: AccountId, Email, HasOptedOutOfEmail (for sending email), Title, SystemModstamp
    - Opportunity: AccountId, StageName, Amount, CreatedDate, CloseDate, IsClosed, IsWon, SystemModstamp
 2. Let GTM Stack sign in as that user (for scheduled syncs; it signs in again on its own when a token expires):
    1. **Setup**, search **External Client App Manager**, click **New External Client App**. Name it
@@ -56,21 +56,63 @@ line. A HubSpot service key does not expire, so rotate it on a schedule (section
 
 ## 2. Run an import
 
-Get the code (`git clone https://github.com/dontaxbernard/gtm-stack`, or **Code > Download ZIP** on GitHub).
-It needs Python 3.11 or newer and nothing else (standard library only). From the repo folder:
+It runs on a Mac or Linux machine (not Windows) with Python 3.11 or newer, git and make. Get the code
+(`git clone https://github.com/dontaxbernard/gtm-stack`), then from the repo folder, set up once:
 
 ```
-read -rs HUBSPOT_TOKEN && export HUBSPOT_TOKEN    # paste the token, press Enter (kept out of shell history)
-make crm-import PY=python3 CRM=hubspot
+make setup-crm
 ```
 
-Without `make` (Windows: set the variables with `set`):
-`PYTHONPATH=src python3 -m gtm_stack.cli.crm_import --crm hubspot`
+If it says GTM Stack needs Python 3.11 or newer, get Python 3.13 (below for a Mac) and run
+`make setup-crm PYTHON=python3.13`. Next, run this, paste the token and press Enter. Nothing shows as you paste, and
+the token stays out of your shell history:
+
+```
+read -rs HUBSPOT_TOKEN && export HUBSPOT_TOKEN
+```
+
+Then import:
+
+```
+make crm-import CRM=hubspot
+```
+
+For Salesforce, set its variables from section 1 the same way, then `make crm-import CRM=salesforce`.
 
 It reads every company, contact and deal, loads a fresh `out/crm/<crm>/warehouse.db` and writes the
-scorecard. Cost: about 1,000 API calls per 100,000 HubSpot records (100 a page), or 50 per 100,000 Salesforce
+scorecard and two review lists (section 3). Cost: about 1,000 API calls per 100,000 HubSpot records (100 a page), or 50 per 100,000 Salesforce
 records (2,000 a page), well inside both CRMs' daily limits. HubSpot allows about 10 calls a second, so
 100,000 records take a few minutes.
+
+### Get Python, git and make on a Mac
+
+A Mac's own `python3` is usually 3.9, which is too old. Check yours with `python3 --version`.
+
+1. For git and make, run `xcode-select --install` and follow the window it opens. If it says they are already
+   installed, go on.
+2. Get Python 3.13, either way:
+   - With [Homebrew](https://brew.sh): `brew install python@3.13`.
+   - Without it: open [Python releases for macOS](https://www.python.org/downloads/macos/), find the newest 3.13 release
+     that has a macOS installer, and run it. Then open the Python 3.13 folder in Applications and double-click
+     `Install Certificates.command`, or connections to your CRM fail.
+3. Open a new terminal window and run `python3.13 --version`. It should answer `Python 3.13` and a number.
+4. In the repo folder, run `make setup-crm PYTHON=python3.13` (or `make setup PYTHON=python3.13` for everything).
+   Only `make setup` and `make setup-crm` need `PYTHON=`, each time you run them.
+
+Your Mac's own Python stays as it is.
+
+### More than one business on one machine
+
+Give each its own folder, or the second import replaces the first one's data. Use the same folder in every command
+for that business, and enter that business's token first:
+
+```
+make crm-import CRM=hubspot IMPORT_ARGS="--out out/acme"
+make crm-sync CRM=hubspot SYNC_ARGS="--out out/acme"
+make data ARGS="--out out/acme backup"
+```
+
+`erase`, `restore` and `offboard` take `--out` the same way (sections 8 to 10).
 
 ## 2b. Keep it in sync on a schedule
 
@@ -84,18 +126,18 @@ each), not their contents. Once a CRM is synced, don't run `crm-import` into the
 it would replace the run history and approved merges.
 
 ```
-make crm-sync PY=python3 CRM=hubspot                              # add MAPPING=crm-mapping.toml (section 3b)
-make crm-sync PY=python3 CRM=hubspot SYNC_ARGS="--mode full"      # force a full run
+make crm-sync CRM=hubspot
 ```
 
-Run it every hour from the machine or private CI that holds the token. Use the full path of a Python 3.11 or
-newer (`which python3`; an older one fails at start).
+Add `MAPPING=crm-mapping.toml` to read your own fields (section 3b), or `SYNC_ARGS="--mode full"` to force a full run.
+
+Run it every hour from the machine or private CI that holds the token, after `make setup-crm` there.
 
 **Linux, cron** (`crontab -e`), where `/etc/gtm-stack.env` holds the `export HUBSPOT_TOKEN=...` line and only its
 owner can read it (`chmod 600`):
 
-```
-0 * * * *  cd /opt/gtm-stack && . /etc/gtm-stack.env && make crm-sync PY=/usr/bin/python3.12 CRM=hubspot >> out/crm-sync.log 2>&1
+```cron
+0 * * * *  cd /opt/gtm-stack && . /etc/gtm-stack.env && make crm-sync CRM=hubspot >> out/crm-sync.log 2>&1
 ```
 
 Rotate `out/crm-sync.log` with logrotate (each run adds about 15 lines).
@@ -111,7 +153,7 @@ then paste it), then save this as `~/Library/LaunchAgents/com.gtm-stack.crm-sync
   <key>WorkingDirectory</key><string>/Users/you/gtm-stack</string>
   <key>ProgramArguments</key><array>
     <string>/bin/zsh</string><string>-c</string>
-    <string>export HUBSPOT_TOKEN="$(security find-generic-password -s gtm-hubspot -w)" &amp;&amp; make crm-sync PY=/opt/homebrew/bin/python3 CRM=hubspot</string>
+    <string>export HUBSPOT_TOKEN="$(security find-generic-password -s gtm-hubspot -w)" &amp;&amp; make crm-sync CRM=hubspot</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Minute</key><integer>0</integer></dict>
   <key>StandardOutPath</key><string>/Users/you/gtm-stack/out/crm-sync.log</string>
@@ -144,7 +186,81 @@ removed). One failed run is not worth a page: the next run repeats it. A check t
 monitor, which exits 1 when either is true:
 
 ```
-python3 -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
+.venv/bin/python -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
+```
+
+## 2c. Import CSV files
+
+For a business with no CRM connection, or a lead list from anywhere. It needs `make setup-crm` once (section 2), no
+token, and sends nothing anywhere:
+
+```
+make csv-import FILES="companies.csv contacts.csv deals.csv"
+```
+
+Or one mixed list, into one business's folder:
+
+```
+make csv-import FILES=~/Downloads/leads.csv IMPORT_ARGS="--out out/acme"
+```
+
+Or every `.csv` in a folder:
+
+```
+make csv-import FILES=drop/
+```
+
+It writes the same files as `crm-import`, to `out/crm/csv/`. Each run replaces the last, so name every file you want
+together. For a file name with spaces, put it in a folder and name the folder.
+
+**What it takes.** The header decides what a file holds; the first lines printed say how each file was read, so check
+them. Column order, extra columns, `;` or tab separators and a title above the header are fine.
+
+| A file with | Is read as |
+| --- | --- |
+| Only company columns (company name, website, industry, size, country, owner) | Companies, one per row, so duplicates are found |
+| An email, a person's name, a job title or a contact id | People, each linked to a company |
+| A deal or opportunity name or id, or a stage with an amount or close date | Deals, each linked to a company |
+
+One row can hold all three. **To check a company list for duplicates, take out its Email column first:** with one, its
+rows are read as people, and rows with one company name are joined, not proposed as duplicates. A person or deal is linked by company id, then website, then company name, then the
+email's domain (never webmail). Two names on one domain stay two companies, proposed as `check first`. If no
+companies file lists the company, one is made from the row, and with no website it
+takes the contact's work email domain. A row that fits two
+different companies is left unlinked, in `records_to_fix.csv`.
+
+**Getting the files.** Export with ids: they are what links the files.
+
+- **HubSpot:** on Companies, Contacts and Deals, **Export**, CSV, with all properties and associations. Unzip it if it
+  arrives zipped.
+- **Salesforce:** a report exported as **Details Only**, CSV, UTF-8, with the Account ID column in each; or Data Loader.
+- **Clay:** the table's **Export**, CSV.
+- **Excel or Google Sheets:** save as **CSV UTF-8**. Don't open and re-save a CRM's export in Excel: it rounds long ids.
+
+**What to know.**
+
+- A record with no id gets one from its file and row (`csv:leads-row-12` is row 12 of `leads.csv`).
+- A person with no email is left out (contacts are kept only as an email hash), as is a repeat of one address in rows
+  with no id. Each is counted.
+- `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open, and the run says how many
+  of those the file calls closed. Name yours under `[csv.stages]`.
+- A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
+- Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
+  it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
+- To email the people in the files, see [email.md](email.md) ("Leads from a CSV file").
+- The CSV files themselves hold names and addresses. Delete them when you are done; `erase` and `offboard` don't.
+
+**Columns with other names.** Rename the header, or name it in a mapping file (`IMPORT_ARGS="--mapping
+crm-mapping.toml"`). Fields are those in section 3b, plus `record_id`, `company_id`, `created_at`, `closed_at`,
+`is_closed` and `is_won`:
+
+```toml
+[csv.fields]
+name = ["Firm"]
+email = ["Best Email"]
+
+[csv.stages]
+Signed = "Closed Won"
 ```
 
 ## 3. Read the result
@@ -163,11 +279,24 @@ failed check is a finding about the CRM's data, not a failed run: the command st
 | duplicate_rate | the company domain | Two or more accounts on one registrable domain (`eu.acme.co.uk` and `acme.co.uk`). Same name: merge. Different name: may be a parent and child, so review. Webmail domains never count | 1% or less |
 | duplicate_rate:if_safe_merges_applied | the same | The rate left after merging only the same-name pairs | 1% or less |
 | null_rate:owner_id | owner / OwnerId | Accounts with no owner, so no rep works them. Assign owners | none |
-| referential (contacts, deals) | primary company / AccountId | Contacts or deals linked to no account. Link them | none |
+| referential:contacts, referential:opportunities (deals) | primary company / AccountId | Contacts or deals linked to no account. Link them | none |
 | schema_valid_rate | every account field | A field came back in an unexpected type | all valid |
 | row_count | | No accounts came back: check the token's access | 1 or more |
 
-The scorecard gives counts, not the records behind them; a list of the affected record ids comes next.
+Two lists beside the scorecard name the records behind it. Both open in Excel, Numbers or Google Sheets, and each
+import or sync writes them again, so save a copy before you fill one in.
+
+| File | One row per | Use it to |
+| --- | --- | --- |
+| `proposed_merges.csv` | Pair of company records that look like one | Write yes or no in `decision`, then merge the approved pairs in the CRM. `suggestion` is `merge` (same name, and the same domain or a subdomain of it) or `check first` (`why` says what differs). The `keep_` columns describe the record to keep, the `merge_` columns the one to fold into it |
+| `records_to_fix.csv` | Company missing a field, or contact or deal linked to no company | Fill the gap in the CRM, starting at the top: companies with the most deals, then contacts, come first. Contacts and deals show only their record id |
+
+The record to keep is the one with the most linked contacts and deals, then the most filled fields; a record with a
+domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
+counts (the scorecard shows how many were skipped). Swap the two if the other record is the better one.
+
+The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in HubSpot, and GTM
+Stack never makes one. Duplicate contacts and deals are not looked for.
 
 ## 3b. Map your own fields (custom properties, Clay, stages, segments)
 
@@ -222,25 +351,39 @@ verified_at = ["your_email_verified_property"]  # on contacts: when the email wa
 Each signal field gives an account one signal of that kind, seen on that date; after 90 days it no longer counts.
 A value that isn't a `YYYY-MM-DD` date (or date and time), or is in the future, is skipped and counted. Then:
 
-1. Turn on an enrichment provider: `make integrations ARGS="connect apollo ..."`, then `test` and `enable`
+1. Turn on an enrichment provider: `make integrations ARGS="--tenant acme connect apollo ..."`, then `test` and
+   `enable` (`acme` is your business id, the same one in every command)
    ([integrations.md](integrations.md)).
-2. Sync with the mapping: `make crm-sync PY=python3 CRM=hubspot MAPPING=crm-mapping.toml`. Check the line
+2. Sync with the mapping: `make crm-sync CRM=hubspot MAPPING=crm-mapping.toml`. Check the line
    `signals: N loaded`; a mapped property that gave nothing is named under `mapping:`.
-3. Plan the leads:
+3. Plan the leads. This uses cached enrichment answers only, at no cost:
 
 ```sh
-make outbound-run PY=python3 CRM=hubspot                        # cached enrichment answers only: no cost
-make outbound-run PY=python3 CRM=hubspot ARGS=--paid-lookups    # also look up companies not yet cached (paid)
+make outbound-run CRM=hubspot ARGS="--tenant acme"
+```
+
+This also looks up companies not yet cached, which your enrichment provider charges for:
+
+```sh
+make outbound-run CRM=hubspot ARGS="--tenant acme --paid-lookups"
 ```
 
 The first run without `--paid-lookups` usually finds no leads, because nothing is cached yet. Paid lookups go only
 to companies that would become a lead if they fit, and none is made when the run is refused.
 
-It writes `out/outbound/<crm>/plan.json`: for each lead the account and contact ids, owner, score, the signal and
+It writes `out/outbound/<crm>/runs/<time>/plan.json` (one per run, so past plans stay) and the same file as
+`out/outbound/<crm>/plan.json` for the latest run: for each lead the account and contact ids, owner, score, the signal and
 its date, and the three-email sequence; account ids are the CRM's own record ids, so a rep can open each one.
 Nothing is enrolled, sent or written to the CRM. It refuses a sync older than 24 hours, and refuses the whole list
 when a chosen contact has no verified date in 180 days, because one stale address can hurt the sending domain for
-every list. `ARGS="--paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
+every list. `ARGS="--tenant acme --paid-lookups --allow-stale"` lets those contacts through, each named as a warning.
+
+4. Send the first emails, once your email account is connected ([email.md](email.md)). At a terminal, it shows each
+   email in full and sends exactly those after you type `yes <number>`. Start with one account:
+
+```sh
+make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"
+```
 
 ## 3c. Route your website sign-ups (inbound)
 
@@ -259,13 +402,14 @@ proposes a rep, a free slot and a call brief. It needs a good sync from the last
   A hidden spam-trap field, if the form has one, is `--honeypot-column`.
 
 ```sh
-make inbound-run PY=python3 CRM=hubspot ARGS="--form 0a1b2c3d-1111-2222-3333-444455556666"
-make inbound-run PY=python3 CRM=hubspot ARGS="--csv responses.csv --time-column Timestamp \
+make inbound-run CRM=hubspot ARGS="--form 0a1b2c3d-1111-2222-3333-444455556666 --sdr hubspot-owner-77"
+make inbound-run CRM=hubspot ARGS="--csv responses.csv --sdr hubspot-owner-77 --time-column Timestamp \
   --time-format '%m/%d/%Y %H:%M:%S' --time-zone America/Los_Angeles --email-column Email --message-column Message"
 ```
 
 A sign-up from a company with an owner in the CRM goes to that owner. Any other goes to one of the reps you name
-with `--sdr` (by default, every owner in the CRM). Reps are named the way the calendar settings name them: the CRM
+with `--sdr` (at least one; repeat it for each rep, so a sign-up never lands with an executive or a former
+employee who still owns records). Reps are named the way the calendar settings name them: the CRM
 owner id with `:` replaced by `-`. A HubSpot owner's id is in **Settings > Users & Teams** (open the user; the
 number in the URL), so owner 77 is `hubspot-owner-77`, and the calendar connection's setting is
 `reps=hubspot-owner-77=ana@example.com` (that rep's calendar address; [calendar.md](calendar.md)). With no calendar
@@ -280,13 +424,68 @@ calendar hold is made: this version proposes them, and the rep acts from the pla
 is recorded as a touch, so outbound won't cold-email someone who just wrote in. Companies not yet in the
 enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`; webmail addresses never are.
 
-Running it right after each scheduled `crm-sync` is safe: each sign-up is handled once.
+Running it right after each scheduled `crm-sync` is safe: each sign-up is handled once. A scheduled run made
+before `--sdr` was required now stops with a message saying so: add `--sdr` to it.
+
+## 3d. CRM write-back (scores, owners, enrichment)
+
+GTM Stack can write its answers into your CRM's own fields. It is **off until you turn it on**, every run is a
+preview first (nothing sent), it writes only the fields you list, and each write can be undone.
+
+1. **Make the fields** you want written (HubSpot: **Settings > Properties**, such as a number property
+   `gtm_score`; Salesforce: a custom field such as `GTM_Score__c`).
+2. **A key that can write them.** HubSpot: a service key or private-app token with, for each object written,
+   `crm.objects.<obj>.read`, `crm.objects.<obj>.write` and `crm.schemas.<obj>.read` (`companies`, `contacts`,
+   `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: an access token for a user with edit access
+   to the fields. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
+   refuses anything else. Keep it in the environment as `GTM_<TENANT>_...`, as for every connection.
+3. **Connect, test, turn on.** `fields` is the allow-list, per warehouse object (`accounts`, `contacts`,
+   `opportunities`). Contact details and record-keeping fields are refused. The test checks each listed field
+   exists and is writable.
+
+```sh
+make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:GTM_ACME_HUBSPOT_WRITE \
+  --setting fields=accounts:gtm_score,hubspot_owner_id --setting score_field=gtm_score \
+  --setting owner_field=hubspot_owner_id"
+make integrations ARGS="--tenant acme test hubspot-write"
+make integrations ARGS="--tenant acme enable hubspot-write"
+```
+
+Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.salesforce.com`.
+
+4. **Preview.** From an outbound plan (each account's best score, and the owner GTM Stack picked when the CRM had
+   none) or from a changes file (`{"crm": "hubspot", "changes": [{"object": "accounts", "record_id":
+   "hubspot:123", "field": "gtm_score", "value": 42}]}`):
+
+```sh
+make crm-writeback TENANT=acme CRM=hubspot ARGS="--from-outbound out/outbound/hubspot/plan.json"
+```
+
+   An owner is only filled in where the record has none; a rep's owner is never replaced or cleared, and a lead
+   with no score leaves the score field alone.
+   It prints what would change (the first 20 as `record field: before -> after`) and saves
+   `out/writeback/acme/hubspot/runs/<run>/preview.json`. A value already in the CRM is skipped, so running it
+   again plans nothing new. More than `max_records` changes (default 100, at most 1,000) refuses the preview.
+5. **Apply**, at a terminal, within 24 hours: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--apply <run>"`.
+   Type `yes <number of fields>` to send. A field someone changed after the preview is left alone. A preview made
+   under other settings, on another portal or org, or with any change left out is refused.
+6. **Undo**: `ARGS="--undo <run>"` previews putting each written field back (where the CRM still holds what was
+   written); apply it the same way. Undo restores values, not what a write set off in the CRM (workflows,
+   assignment rules, owner notifications).
+
+`make integrations ARGS="--tenant acme disable hubspot-write"` stops a run before its next batch; undo still works
+while it is off. Each run's rows
+are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, so writes can still be undone).
 
 ## Your data on disk
 
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that
 ran the import. `crm-import` replaces it each run; `crm-sync` keeps it current. To delete it with proof, use
 `make data ARGS="offboard ..."` (section 10); backups (section 8) are the only other copy.
+
+Every command writes its files and folders so only the user who ran it can read them (the rep packets hold raw
+emails). Files written before this rule keep their old mode, and a command that rewrites one in place keeps it
+too; lock them down once with `chmod -R go-rwx out`.
 
 ## 4. When it fails
 
@@ -343,21 +542,45 @@ is older than the schedule (a run that never started).
 
 ## 8. Back up and restore
 
+For a business with its own folder (section 2), put `--out out/<business>` first in every `make data` command below.
+
+Back up every warehouse in `out/` into `out/backups/`, each with its SHA-256:
+
 ```
-make data ARGS=backup                               # every warehouse in out/, into out/backups/, with SHA-256
-make data ARGS="restore out/backups/out/warehouse-<time>.db"
+make data ARGS=backup
 ```
+
+Each warehouse has its own folder there: `hubspot`, `salesforce` or `csv` for an imported CRM, and `out` for
+`out/warehouse.db`. To restore, stop any scheduled run, then list the backups (the newest is last in each folder):
+
+```
+ls out/backups/*/*.db
+```
+
+For a business with its own folder: `ls out/<business>/backups/*/*.db`. Restore one by its path, with your file's
+name in place of this one:
+
+```
+make data ARGS="restore out/backups/hubspot/warehouse-20261222T053000000000Z.db"
+```
+
+It goes back to the warehouse it came from, here `out/crm/hubspot/warehouse.db`. The question it asks names that file:
+check it before you type `restore`. If the backup doesn't say where it came from (one made before December 23, 2026),
+or the folder has moved since, the restore is refused until you name the file to replace: add
+`--db out/crm/hubspot/warehouse.db`, say, after the backup's path. Use `--db` to restore to a spare file too.
 
 Backups use SQLite's online backup, so they are safe while a run is going. The newest 14 are kept
 (`--keep N`). Run a backup daily from the scheduler, after the import, and copy `out/backups/` to the business's own
-encrypted storage. A restore checks the file's SHA-256 and SQLite's integrity check, asks you to type `restore`, and
-keeps the replaced database as `warehouse.db.before-restore`.
+encrypted storage, `.sha256` files included. A restore checks the file's SHA-256 and SQLite's integrity check, asks you
+to type `restore`, and keeps the replaced database as `warehouse.db.before-restore`, even one too damaged to open.
 
 ## 9. Erase one person
 
 ```
 make data ARGS="erase --tenant <business>"
 ```
+
+For a business with its own folder: `make data ARGS="--out out/<business> erase --tenant <business>"`.
 
 Type the address at the prompt (it is hashed at once and never stored, printed or kept in shell history). It
 removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
@@ -370,28 +593,34 @@ in the CRM itself: GTM Stack only reads it.
 make data ARGS="offboard --tenant <business>"
 ```
 
+For a business with its own folder: `make data ARGS="--out out/<business> offboard --tenant <business>"`.
+
+It deletes every imported CRM in the folder it works on (`out/` unless you give `--out`), whatever name you type, and
+lists them first. Check the list is this business's before you confirm.
+
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
 imported CRM folders, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
-Then revoke the listed keys and the CRM token at each provider, and delete `out/backups/`.
+Then revoke the listed keys and the CRM token at each provider, and delete the `backups` folder in the
+same place.
 
 ## Recovery and data ownership
 
-Use one output directory per business. The first inbound run records its tenant in `brief-owner.json`.
-For older exports, verify all CRM folders, historical runs and latest copies belong to that business
-before running `make data ARGS="bind --tenant <business>"`. Keep mixed roots offline until separated.
-The export lock serializes data operations, CRM imports and inbound publication. Retry a busy job later.
+Use one output folder per business. The first inbound run or erasure records the business in `brief-owner.json`, and
+commands naming another business are then refused. A folder that already holds rep briefs from before this check
+is refused until you confirm it: check that every CRM folder and run in it is that business's, then run
+`make data ARGS="bind --tenant <business>"`. Data commands, CRM imports, syncs and inbound runs on one folder take
+turns; if one says another run is using it, try again when that run ends.
 
-- If inbound publication fails, rerun with the original submissions and the same tenant. Widen the form
-  window or supply the same CSV if needed. The first retry finishes the stored run with its original
-  assignments. Run again for new sign-ups. Read the completed run under `runs/` as the canonical copy.
-- A failed or interrupted sync requires a full successful pull. Fix the source problem before retrying.
-  A large deletion still requires explicit approval.
-- Erasure removes matching briefs from the latest, archived and staged files and cancels pending packets.
-  Repeat an interrupted erasure with the same address and database selection. Keep `erased.json` with
-  the output root during restore. It prevents replay by sync, import and inbound. Use the restore command
-  so exclusions are reapplied. Remove external inputs, old backups and CRM records separately.
-- A full offboard removes the inbound directory. An explicit `--db` selection limits database cleanup
-  and leaves the shared export directory alone. Retire the output root after offboarding.
-- Email reservations use the UTC day at dispatch and the previous 24 hours for the company limit.
-  A refusal consumes no capacity. If a worker stops after reservation, reconcile the message ID with
-  the provider before any follow-up. A spent ID remains unavailable even after quota resets.
+- If an inbound run stops part-way, the briefs of every lead it handled are in that run's `packets.jsonl`, with their
+  reps. Run it again for the rest: a handled lead is not routed twice.
+- After a failed or interrupted sync, outbound and inbound runs are refused until a full sync passes. The next sync
+  runs in full by itself. Fix the cause first; a large deletion still needs `--allow-large-delete`.
+- If an erasure stops part-way, other data commands and planning runs are refused until you repeat it with the same
+  address and the same `--db`. Keep `erased.json` in the output folder: it holds the hashes of erased people, so a
+  sync, import, inbound run or restore doesn't bring them back. Delete them from the CRM, your form tool and any CSV
+  files yourself.
+- An offboard without `--db` deletes every inbound folder in the output folder. With `--db` it deletes only what
+  belongs to the databases you name.
+- Email limits are checked again at the moment of sending, after a person approves, so two runs can't both take the
+  last place. A message skipped then uses no allowance. If a run stops while a message is `sending`, check its id with
+  the email provider before following up; that id is never sent again.

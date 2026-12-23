@@ -4,13 +4,17 @@ Reads submissions from the business's own form tools (see `gtm_stack.inbound.sou
 (`--form`, repeat for each form; the HubSpot key in `HUBSPOT_TOKEN` needs the `forms` read scope) and any other
 tool's CSV export (`--csv` with its column names). Then runs inbound against the warehouse `crm-sync` keeps
 (`out/crm/<crm>/warehouse.db`), without records deleted in the CRM: each sign-up is matched to its account, scored,
-given its account's owner (or one of the reps named with `--sdr`; by default every owner in the CRM), a free slot
+given its account's owner (or one of the reps named with `--sdr`, at least one), a free slot
 on that rep's connected calendar, and a context packet. Reps are named as the calendar settings name them: the CRM
 owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@example.com`).
 
 Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (outcomes, counts and timings; no email or message),
 `packets.json` (the rep's context: who signed up, by email address, and the company's own CRM facts) and
 `audit.json` (every call the guard decided); `plan.json` and `packets.json` beside `runs/` are the latest run's.
+`packets.jsonl` gets each routed lead's packet before the lead is saved as handled, so a run that fails part-way
+still leaves every handled lead's packet. The rep briefs in a packet are written by the business's own AI model when
+one is on and passed its quality test (docs/llm.md), else by GTM Stack's built-in template. A run where any sign-up
+failed exits 1 and is recorded as failed; those sign-ups are tried again by the next run.
 Nothing is assigned in the CRM and no calendar hold is
 made: both are writes that wait for a person's yes, counted as refused. Each sign-up is recorded once in the
 warehouse (`inbound_leads`, by id), so a re-run skips what it has seen, and a known contact's sign-up is saved as
@@ -18,7 +22,7 @@ a touch, so outbound won't cold-email someone who just wrote in.
 
 Companies the enrichment cache doesn't hold are looked up (paid) only with `--paid-lookups`; a webmail address
 (gmail.com and the like) is never looked up. Exits 1 with no plan
-when no good sync is newer than `--max-age-hours`, no source is named or one can't be read, or there are no reps.
+when no good sync is newer than `--max-age-hours`, no source is named or one can't be read, or no `--sdr` is named.
 """
 
 from __future__ import annotations
@@ -29,17 +33,20 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from gtm_stack import ai_model as llm
 from gtm_stack import calendar_booking, copilot, crm, enrichment, inbound
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack.cli import outbound_run, run_health
-from gtm_stack.core.client import Monitor, Request, Response, Transport, UrllibTransport
+from gtm_stack.copilot import model_gate
+from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response, Transport, UrllibTransport
 from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
@@ -71,6 +78,37 @@ class RealClock(inbound.SimClock):
 
     def sleep(self, seconds: float) -> None:
         self._wait(seconds)
+
+
+class PacketModel:
+    """Writes the rep briefs in each packet: the business's own AI models when one is on and passed its quality test
+    (`model_gate.models`), else GTM Stack's built-in template. A brief no model can write (down, cut off, over its
+    daily limit) is written by the template, so the lead still gets one. A call the guard refuses is raised, never
+    hidden. `used` counts who wrote each brief."""
+
+    def __init__(self, conn: Any, tenant: str, client: Callable[[ig.Connection], Client]) -> None:
+        self.template = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+        self.prompt = self.template.prompt
+        try:
+            self.models: llm.Models | None = model_gate.models(conn, tenant, client)
+        except ig.IntegrationError:  # none is on, or none passes the gate now
+            self.models = None
+        self.used: Counter[str] = Counter()
+
+    def answer(self, task: str, account: Mapping[str, Any], docs: Sequence[Any], *,
+               objection: str = "") -> dict[str, Any]:  # fmt: skip
+        if self.models is not None:
+            try:
+                out = self.models.answer(task, account, docs, objection=objection)
+            except guard.GuardRefused:  # a PermissionError, so it would otherwise pass as an OSError below
+                raise
+            except (ig.IntegrationError, CallFailed, OSError):
+                pass
+            else:
+                self.used[f"your AI model ({self.models.last.get('answered_by')})"] += 1
+                return out
+        self.used["the built-in template"] += 1
+        return self.template.answer(task, account, docs, objection=objection)
 
 
 class NoCalendar:
@@ -125,8 +163,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--email-column", default="email")
     ap.add_argument("--message-column", action="append", help="CSV columns read as the message (repeat)")
     ap.add_argument("--honeypot-column", help="the CSV's hidden spam-trap field, if the form has one")
-    ap.add_argument("--sdr", action="append", help="a rep for sign-ups whose account has no owner, named as in the "
-                    "calendar settings, such as hubspot-owner-77 (repeat; default: every owner in the CRM)")
+    ap.add_argument("--sdr", action="append", default=[], help="a rep for sign-ups whose account has no owner, named "
+                    "as in the calendar settings, such as hubspot-owner-77 (repeat; at least one)")
     ap.add_argument("--paid-lookups", action="store_true",
                     help="look up companies the enrichment cache doesn't hold (paid, up to each daily limit)")
     args = ap.parse_args(argv)
@@ -138,7 +176,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     folder = args.out / "crm" / args.crm
     integrations = warehouse.connect(args.db or args.out / "warehouse.db")
     out, audit = args.out / "inbound" / args.crm, guard.ListAudit()
+    run_dir = out / "runs" / now.strftime("%Y%m%dT%H%M%S%fZ")
     try:
+        if not args.sdr:  # never every owner in the CRM: that would hand leads to executives and former staff
+            raise Refused("name who takes sign-ups from companies with no owner in the CRM: --sdr <rep>, the rep's "
+                          "name in the calendar settings, such as hubspot-owner-77 (repeat for each rep)")
         subs = submissions(args, environ, wire, monitor, now, audit)
         warehouse.migrate(integrations)
         enricher = enrichment.Enricher(integrations, args.tenant, lambda c: ig.client(
@@ -154,53 +196,56 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                           enrichment=enricher.transport(paid=args.paid_lookups))  # fmt: skip
         out.mkdir(parents=True, exist_ok=True)
         dlq = guard.DeadLetterQueue(out / "dlq.json")
-        model = copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED))
+        model = PacketModel(integrations, args.tenant, lambda c: ig.client(
+            c, transport=wire, audit=audit, monitor=monitor, env=environ))  # fmt: skip
+        # Each routed lead's packet is on disk before the lead is saved as handled, so no failure part-way can
+        # leave a lead marked handled with no packet (`packets.jsonl`, one lead a line, kept with the run).
+        emails = {str(x.get("submission_id")): str(x.get("email", "")).strip() for x in subs}
+
+        def keep(lead: inbound.Lead) -> None:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            with (run_dir / "packets.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(_packet(lead, emails)) + "\n")
         # Under the sync's lock from the read on, so the rows matched are the rows the sign-ups are saved beside.
         folder.mkdir(parents=True, exist_ok=True)
+        # The export lock is held until the packets are written, so an erasure can't run between and miss them.
         with sync.lock(folder / "sync.lock"), sync.lock(args.out / "exports.lock"):
             briefs.ready(args.out)
             briefs.bind(args.out, args.tenant)
-            excluded = briefs.erased(args.out)
-            subs = [s for s in subs if email_hash(str(s.get("email", ""))) not in excluded]
+            gone = briefs.erased(args.out)
+            subs = [x for x in subs if email_hash(str(x.get("email", ""))) not in gone]
             data = outbound_run.live_tables(folder / "warehouse.db", args.crm, ("signals", "touches"), now=now,
                                             max_age=timedelta(hours=args.max_age_hours))  # fmt: skip
             # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
             data["accounts"] = [a | {"owner_id": rep_id(a["owner_id"]) if a["owner_id"] else None}
                                 for a in data["accounts"]]  # fmt: skip
-            sdrs = [rep_id(r) for r in args.sdr or []] or sorted({a["owner_id"] for a in data["accounts"]
-                                                                  if a["owner_id"]})  # fmt: skip
-            if not sdrs:
-                raise Refused("no reps: the CRM's accounts have no owners, so name who takes sign-ups with --sdr")
+            sdrs = [rep_id(r) for r in args.sdr]
             conn = warehouse.connect(folder / "warehouse.db")
             try:
-                warehouse.migrate(conn)
-                if conn.execute("SELECT 1 FROM pending_briefs").fetchone():
-                    recovered = briefs.publish(conn, out, args.tenant, subs)
-                    say(f"inbound-run: recovered {recovered}, run again to process new submissions")
-                    run_health.record(args.out, job, ok=True, monitor=monitor)
-                    return 0
-                run = now.strftime("%Y%m%dT%H%M%S%fZ")
-                if (out / "runs" / run).exists():
-                    run += "-" + str(time.time_ns())
-                with conn:
-                    conn.execute("BEGIN")
-                    result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
-                                             corpus=copilot.build_corpus(data, [], now=now), monitor=monitor,
-                                             sdrs=sdrs, tables=data)
-                    report = inbound.report(result, monitor, len(dlq.list()))
-                    packets = []
-                    for lead in result.leads:
-                        digest = conn.execute("SELECT email_hash FROM inbound_leads WHERE submission_id = ?",
-                                              (lead.submission_id,)).fetchone()[0]
-                        packets.append({"submission_id": lead.submission_id, "digest": digest, **lead.packet})
-                    payload = json.dumps({"plan": report, "packets": packets, "audit": audit.records})
-                    conn.execute("INSERT INTO pending_briefs VALUES (1, ?, ?, ?)", (run, args.tenant, payload))
-                run_dir = briefs.publish(conn, out, args.tenant, subs)
+                result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
+                                         corpus=copilot.build_corpus(data, [], now=now), monitor=monitor,
+                                         sdrs=sdrs, tables=data, on_lead=keep)  # fmt: skip
             finally:
                 conn.close()
-    except (Refused, sync.Busy, lifecycle.LifecycleError, OSError, json.JSONDecodeError) as err:
-        why = str(err) if isinstance(err, (Refused, sync.Busy, lifecycle.LifecycleError)) else "check files and retry"
-        say(f"inbound-run: refused: {why}")
+            # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that
+            # holds it. plan.json and packets.json beside them are the latest run's.
+            report = inbound.report(result, monitor, len(dlq.list()))
+            # The address is in the brief so the rep knows who to call (the owner's choice, Dec 6 2026); only the packet
+            # files hold it, on the business's own machine. The plan, warehouse and printed lines keep only its hash.
+            run_dir.mkdir(parents=True, exist_ok=True)
+            report["packets_written_by"] = dict(sorted(model.used.items()))
+            packets = [_packet(lead, emails) for lead in result.leads]
+            for folder_ in (run_dir, out):
+                briefs.write(folder_ / "plan.json", report)
+                briefs.write(folder_ / "packets.json", packets)
+            briefs.write(run_dir / "audit.json", audit.records)
+    except (Refused, sync.Busy, lifecycle.LifecycleError) as err:
+        say(f"inbound-run: refused: {err}")
+        run_health.record(args.out, job, ok=False, monitor=monitor)
+        return 1
+    except Exception as err:  # the packets of leads already handled are in the run's packets.jsonl
+        say(f"inbound-run: FAILED: unexpected {type(err).__name__}; the packets of leads handled before it are in "
+            f"{run_dir / 'packets.jsonl'}")  # fmt: skip
         run_health.record(args.out, job, ok=False, monitor=monitor)
         return 1
     finally:
@@ -212,11 +257,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     booked = sum(1 for lead in result.leads if lead.slot)
     say(f"  {booked} with a free slot found; {result.writes['refused']} CRM assignments wait for a person's yes, "
         "and each calendar hold follows its assignment (nothing written)")
+    if model.used:
+        say("  rep briefs written: " + ", ".join(f"{v} by {k}" for k, v in sorted(model.used.items())))
     if not isinstance(calendar, calendar_booking.CalendarTransport):
         say("  no calendar is connected, so reps book by hand (see docs/calendar.md)")
-    run_health.record(args.out, job, ok=True, monitor=monitor)
+    if c["failed"]:
+        say(f"  {c['failed']} sign-up(s) FAILED and will be tried again next run (see {out / 'dlq.json'})")
+    run_health.record(args.out, job, ok=not c["failed"], monitor=monitor)
     say(f"inbound-run: plan and rep context written to {run_dir} (and {out / 'plan.json'})")
-    return 0
+    return 1 if c["failed"] else 0
+
+
+def _packet(lead: inbound.Lead, emails: Mapping[str, str]) -> dict[str, Any]:
+    return {"submission_id": lead.submission_id, "email": emails.get(lead.submission_id, ""), **lead.packet}
 
 
 if __name__ == "__main__":

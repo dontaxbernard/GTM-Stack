@@ -2,12 +2,15 @@
 
     bind --tenant T                               claim an existing single-business export root after verification
     backup [--db PATH] [--to DIR] [--keep N]      a consistent copy of each warehouse with its SHA-256
-    restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back
-    erase --tenant T [--db PATH ...]              remove one person everywhere; their hash stays on do-not-email
-    offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows and imported
-                                                  CRM folders, and write a deletion receipt
+    restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
+                                                  came from, which the backup records
+    erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
+                                                  rep packets); their hash stays on do-not-email
+    offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
+                                                  folders and their inbound and outbound runs, and write a receipt
 
-Without `--db`, each command works on `out/warehouse.db` and every imported CRM warehouse (`out/crm/*/warehouse.db`).
+Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
+(`out/crm/*/warehouse.db`).
 The person to erase is typed at a prompt (or piped in), never on the command line, which would keep it in shell
 history; it is hashed at once and never stored or printed. `restore` and `offboard` ask for a typed confirmation.
 Receipts go to `out/receipts/` and hold table names, counts and hashes only. Exits 1 when a step is refused.
@@ -27,15 +30,30 @@ from typing import Any
 from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
+from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def _dbs(out: Path, given: Sequence[str]) -> list[Path]:
+def _dbs(out: Path, given: Sequence[str], *, with_bak: bool = False) -> list[Path]:
+    """The warehouses named, else every one under `out`; `with_bak` adds the copy a sync keeps before a full run."""
     if given:
         return [Path(d) for d in given]
     found = [out / "warehouse.db", *sorted((out / "crm").glob("*/warehouse.db"))]
+    if with_bak:
+        found += sorted((out / "crm").glob("*/warehouse.db.bak"))
     return [p for p in found if p.is_file()]
+
+
+def _restore_target(out: Path, backup: Path) -> Path:
+    """The warehouse a backup was made from. Never a guess: one with no record of it (an older backup), or made from a
+    warehouse outside `out` (a moved folder, another business), needs `--db`."""
+    source = lifecycle.backup_source(backup)
+    if source is None or not source.is_relative_to(out.resolve()):
+        came = f"came from {source}, which is not in {out}" if source else "doesn't say which database it came from"
+        example = out / "crm" / "hubspot" / "warehouse.db"
+        raise lifecycle.LifecycleError(f"{backup} {came}; add --db with the file to replace, such as --db {example}")
+    return source
 
 
 def _save(out: Path, receipt: dict[str, Any]) -> Path:
@@ -71,16 +89,17 @@ def run(argv: Sequence[str], *, say: Callable[[str], None] = print, ask: Callabl
             return _locked(args, out, ask, say)
     except (lifecycle.LifecycleError, sync.Busy) as err:
         say(f"data: REFUSED: {err}")
-    except (OSError, ValueError, sqlite3.Error):
-        say("data: incomplete, check warehouse and export files and retry")
+    except (OSError, ValueError, sqlite3.Error) as err:
+        say(f"data: FAILED: unexpected {type(err).__name__}; check the warehouse and export files, then run it again")
     return 1
 
 
 def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> int:
+    marker = out / "erasing.json"
     if args.cmd == "bind":
         briefs.bind(out, args.tenant, adopt=True)
+        say(f"data: {out} belongs to {args.tenant!r}")
         return 0
-    marker = out / "erasing.json"
     if args.cmd != "erase":
         briefs.ready(out)
     if args.cmd == "backup":
@@ -88,21 +107,22 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if not dbs:
             raise lifecycle.LifecycleError("no warehouse found to back up")
         for db in dbs:
-            rec = lifecycle.backup(db, args.to or out / "backups" / db.parent.name, keep=args.keep)
+            # One folder per warehouse, under --to too: every warehouse is named warehouse.db, so sharing a folder
+            # would mix their backups and prune one's with the other's count.
+            rec = lifecycle.backup(db, (args.to or out / "backups") / db.parent.name, keep=args.keep)
             say(f"data: backed up {db} to {rec['backup']} (sha256 {rec['sha256'][:12]}, {rec['pruned']} pruned)")
         return 0
     if args.cmd == "restore":
-        db = args.db or out / "warehouse.db"
+        db = args.db or _restore_target(out, args.backup)
         if ask(f"Type restore to replace {db} with {args.backup.name}: ").strip() != "restore":
             say("data: restore cancelled; nothing changed")
             return 1
         rec = lifecycle.restore(args.backup, db)
-        for digest in briefs.erased(out):
-            tenant = json.loads((out / "brief-owner.json").read_text())
-            _erase(db, tenant, digest)
+        for digest in sorted(briefs.erased(out)):  # the backup may still hold people erased since it was made
+            _erase(db, json.loads((out / "brief-owner.json").read_text(encoding="utf-8")), digest)
         say(f"data: restored {db}; receipt {_save(out, rec)}")
         return 0
-    dbs = _dbs(out, args.db)
+    dbs = _dbs(out, args.db, with_bak=args.cmd == "erase")
     if not dbs:
         raise lifecycle.LifecycleError("no warehouse found")
     if args.cmd == "erase":
@@ -111,20 +131,35 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
             raise lifecycle.LifecycleError("that is not an email address")
         h = email_hash(address)
         briefs.bind(out, args.tenant)
-        request = [h, [str(db) for db in dbs]]
-        if marker.exists() and json.loads(marker.read_text()) != request:
-            raise lifecycle.LifecycleError("finish the previous erasure first")
+        request = [h, sorted(args.db)]
+        if marker.exists() and json.loads(marker.read_text(encoding="utf-8")) != request:
+            raise lifecycle.LifecycleError("an earlier erasure is unfinished: repeat it with the same address and --db")
         briefs.write(marker, request)
-        files = briefs.scrub(out, h)
+        briefs.exclude(out, h)
+        # Packets first: a file that can't be read refuses the erase before any warehouse changes.
+        packets = lifecycle.erase_from_packets(out / "inbound", h, email_hash)
+        rec = lifecycle.seal({"action": "erase_packets", "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              "tenant": args.tenant, "person_sha256": h, **packets})  # fmt: skip
+        say(f"data: rep packets: {packets['entries_removed']} entries removed from {packets['files_changed']} "
+            f"file(s); receipt {_save(out, rec)}")
         for db in dbs:
             rec = _erase(db, args.tenant, h)
-            rec["packet_files"] = files
             rec["database"] = str(db)
             rows = sum(rec["deleted"].values())
             say(f"data: {db}: {rows} rows erased, 0 remain; receipt {_save(out, lifecycle.seal(rec))}")
+        # Lists contact ids, which can't be traced to a hash: drop the list, and the next import writes it again.
+        for stale in sorted({db.parent / review_lists.FIXES for db in dbs}):
+            if stale.is_file():
+                stale.unlink()
+                say(f"data: removed {stale}; delete the person in the CRM too, or the next import brings them back")
+        if held := len(list((out / "backups").rglob("*.db"))):
+            say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
+                "person until they are pruned (see --keep) or deleted")
         marker.unlink()
         return 0
     # offboard
+    if not args.db or (out / "brief-owner.json").exists():
+        briefs.bind(out, args.tenant)
     revoke: list[dict[str, str]] = []
     for db in dbs:
         conn = warehouse.connect(db)
@@ -133,17 +168,21 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         finally:
             conn.close()
     crm_dirs = sorted({db.parent for db in dbs if db.parent.parent == out / "crm"})
-    say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} imported CRM folder(s)")
+    # Each imported CRM's inbound and outbound runs (plans, rep packets with addresses) go with it.
+    crm_dirs += [p for d in list(crm_dirs) for p in (out / "inbound" / d.name, out / "outbound" / d.name)
+                 if p.exists()]  # fmt: skip
+    if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
+        crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
+    say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} CRM, inbound and outbound "
+        "folder(s)")
+    for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes
+        say(f"  deletes {d}")
     if ask(f"Type the business name ({args.tenant}) to delete its data for good: ").strip() != args.tenant:
         say("data: offboarding cancelled; nothing changed")
         return 1
     purged, folders = [], []
-    if (out / "brief-owner.json").exists() or not args.db:
-        briefs.bind(out, args.tenant)
-    if not args.db and (out / "inbound").exists():
-        folders.append(lifecycle.delete_folder(out / "inbound"))
     for db in dbs:
-        if db.parent in crm_dirs:
+        if db.parent.parent == out / "crm":
             continue
         conn = warehouse.connect(db)
         try:
@@ -161,16 +200,13 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         for item in revoke:
             say(f"  {item['provider']}: {item['setting']} (kept in {item['kept_in']})")
     say("data: also revoke the CRM token (HUBSPOT_TOKEN or the Salesforce integration user) and delete backups "
-        "in out/backups/")
+        f"in {out / 'backups'}")
     return 0
 
 
 def _erase(db: Path, tenant: str, digest: str) -> dict[str, Any]:
     conn = warehouse.connect(db)
     try:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'pending_briefs'").fetchone():
-            with conn:
-                briefs.cancel(conn, digest)
         return lifecycle.erase_person(conn, tenant, digest)
     finally:
         conn.close()

@@ -655,7 +655,7 @@ def test_the_command_syncs_scores_and_writes_a_status_file(tmp_path: Path) -> No
     assert lines[1] == "  accounts: 2 loaded of 2 returned, 0 marked deleted"
     assert status(tmp_path) == {"crm": "hubspot", "status": "ok", "at": "2026-11-30T12:00:00Z",
                                 "last_ok_at": "2026-11-30T12:00:00Z", "stale": False, "mode": "full",
-                                "checks_met": 7, "checks": 8, "silent_properties": [],
+                                "checks_met": 7, "checks": 8, "silent_properties": [], "unreadable_values": {},
                                 "last_full_ok_at": "2026-11-30T12:00:00Z", "deletes_stale": False}  # fmt: skip
     card = (out / "scorecard.md").read_text(encoding="utf-8")
     assert card.startswith("CRM sync (full): ") and (out / "warehouse.db.bak").exists()
@@ -795,3 +795,78 @@ def test_signal_and_verified_fields_are_empty_until_a_mapping_names_them() -> No
     assert m.signals({"clay_funding_date": "2026-11-20"}) == dict.fromkeys(fieldmap.SIGNALS)
     assert m.pick({"clay_verified_at": "2026-11-01"}, "verified_at") is None
     assert "clay_funding_date" not in m.properties("accounts")
+
+
+BAD_VALUES = [
+    rec("90", name="Broken site", domain="http://[broken", hs_lastmodifieddate="2026-11-30T11:00:00Z"),
+    rec("91", name="Huge", domain="huge.test", numberofemployees="1e30", hs_lastmodifieddate="2026-11-30T11:00:00Z"),
+    rec("92", name="Year one", domain="one.test", hs_lastmodifieddate="0001-01-01T00:00:00+05:00"),
+]
+
+
+def test_one_unreadable_value_leaves_that_field_empty_and_the_sync_goes_on(tmp_path: Path) -> None:
+    code, lines = run_cli(tmp_path, hubspot_full([co(str(i)) for i in range(1, 8)] + BAD_VALUES))
+    assert code == 0 and "  accounts: 10 loaded of 10 returned, 0 marked deleted" in lines
+    assert "  unreadable: accounts.domain in 1 record(s), left empty; fix in the CRM: hubspot:90" in lines
+    assert "  unreadable: accounts.employees in 1 record(s), left empty; fix in the CRM: hubspot:91" in lines
+    assert status(tmp_path)["status"] == "ok"
+    assert status(tmp_path)["unreadable_values"] == {
+        "accounts.domain": {"records": 1, "first_ids": ["hubspot:90"]},
+        "accounts.employees": {"records": 1, "first_ids": ["hubspot:91"]}}
+    card = (tmp_path / "crm" / "hubspot" / "scorecard.md").read_text(encoding="utf-8")
+    assert "- unreadable: accounts.domain in 1 record(s)" in card and "[broken" not in card
+    conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")
+    got = {r["account_id"]: (r["domain"], r["employees"]) for r in warehouse.rows(conn, "accounts")}
+    conn.close()
+    assert got["hubspot:90"] == ("", None) and got["hubspot:91"] == ("huge.test", None)
+    assert got["hubspot:92"] == ("one.test", None)  # its modified time is simply not a watermark
+    assert not any("[broken" in line or "1e30" in line for line in lines)
+
+
+def test_a_fresh_import_names_unreadable_values_too(tmp_path: Path) -> None:
+    said: list[str] = []
+    assert crm_import.main(["--crm", "hubspot", "--out", str(tmp_path)], env={"HUBSPOT_TOKEN": TOKEN},
+                           transport=hubspot_full([co("1"), BAD_VALUES[0]]), say=said.append) == 0  # fmt: skip
+    assert "  unreadable: accounts.domain in 1 record(s), left empty; fix in the CRM: hubspot:90" in said
+
+
+def test_unreadable_values_are_counted_in_full_and_named_up_to_five() -> None:
+    imp = crm.Import("hubspot")
+    for i in range(7):
+        crm.add_account(imp, str(i), name="X", website="http://[broken", industry=None, employees="1e30",
+                        region=None, owner=None)  # fmt: skip
+    crm.add_contact(imp, "c1", account="0", email="a@b.example", role=None, verified="9999-12-31T23:59:59-05:00")
+    crm.add_deal(imp, "d1", account="0", stage="x", amount="9" * 30, created="2026-11-01", closed="soon",
+                 is_closed="true", is_won="false", loss_reason=None)  # fmt: skip
+    assert imp.blanked == {"accounts.domain": 7, "accounts.employees": 7, "contacts.last_verified_at": 1,
+                           "opportunities.amount": 1, "opportunities.closed_at": 1}  # fmt: skip
+    assert imp.blanked_ids["accounts.domain"] == [f"hubspot:{i}" for i in range(5)]
+    assert crm_import.blanked_lines(imp)[0] == ("  unreadable: accounts.domain in 7 record(s), left empty; fix in the "
+                                                "CRM: first 5 of 7: hubspot:0, hubspot:1, hubspot:2, hubspot:3, hubspot:4")
+    assert imp.counts["accounts:loaded"] == 7 and imp.counts["opportunities:loaded"] == 1
+
+
+@pytest.mark.parametrize(("value", "want"), [
+    ("http://[broken", ""), ("https://www.Acme.com/about", "acme.com"),
+])  # fmt: skip
+def test_a_website_that_is_not_a_host_reads_as_none(value: str, want: str) -> None:
+    assert crm.domain(value) == want
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+05:00", "9999-12-31T23:59:59-05:00"])
+def test_a_time_a_zone_pushes_out_of_range_reads_as_none(value: str) -> None:
+    assert crm.timestamp(value) is None
+
+
+@pytest.mark.parametrize(("value", "want"), [
+    ("1e30", None), (2**63, None), (-(2**63) - 1, None), (-(2**63), -(2**63)), (2**63 - 1, 2**63 - 1),
+    ("12.5", 12), (0, 0),
+])  # fmt: skip
+def test_a_number_too_large_to_store_reads_as_none(value: Any, want: int | None) -> None:
+    assert crm.whole(value) == want
+
+
+def test_a_zero_is_a_value_not_a_blank() -> None:
+    imp = crm.Import("hubspot")
+    crm.add_account(imp, "1", name="X", website="x.test", industry=None, employees="0", region=None, owner=None)
+    assert imp.blanked == {} and imp.tables["accounts"][0]["employees"] == 0

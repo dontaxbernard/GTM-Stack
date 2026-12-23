@@ -94,7 +94,10 @@ def _time(value: Any, what: str) -> str:
         raise SuppressionError(f"{what} must be an ISO 8601 time") from None
     if at.tzinfo is None:
         raise SuppressionError(f"{what} needs a time zone, such as Z")
-    return stamp(at)
+    try:
+        return stamp(at)
+    except OverflowError:  # year 1 or 9999 pushed out of range by its zone offset
+        raise SuppressionError(f"{what} is out of range") from None
 
 
 def _metadata(value: Any) -> str:

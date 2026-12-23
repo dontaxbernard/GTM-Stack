@@ -8,7 +8,7 @@ ends with a check that has to pass before the next one starts.
 | What | Who at the business | Why |
 | --- | --- | --- |
 | A machine or private CI to run it, with full-disk encryption | IT | It holds the CRM copy (see [security](security.md)) |
-| Python 3.11 or newer on it | IT | GTM Stack is a Python command-line tool |
+| Mac or Linux, with Python 3.11 or newer, git and make on it ([on a Mac](runbook.md#get-python-git-and-make-on-a-mac)) | IT | GTM Stack is a Python command-line tool |
 | A read-only CRM token (HubSpot service key or Salesforce integration user) | CRM admin | [Runbook, step 1](runbook.md#1-make-a-read-only-token) |
 | A scheduler with a secret store (cron or launchd with Keychain, or a private CI) | IT | Keys never sit in files |
 | A named GTM owner, and a security contact | GTM lead | Approvals and incidents |
@@ -26,7 +26,7 @@ full import off-peak.
 
 | Week | Work | Exit check |
 | --- | --- | --- |
-| 1. Install and read | Install a release ([delivery](delivery.md#deploying-to-a-business)), run `make crm-import`, review the scorecard with the GTM owner | The scorecard runs on the real CRM, and the owner agrees with what it flags |
+| 1. Install and read | Install a release ([delivery](delivery.md#deploying-to-a-business)), run `make crm-import`, review the scorecard, the proposed merges and the records to fix with the GTM owner | The scorecard runs on the real CRM, and the owner agrees with what it flags |
 | 2. Schedule and protect | Schedule the daily import and backup (below), turn on the health check, run one restore to a spare folder | 5 straight scheduled runs with `ok: true`, and one restore done |
 | 3. Connect | Connect enrichment, calendar, email (draft mode) and, if wanted, the business's own AI model; run each `test`; run `evaluate` on the model | Every connection passes `test`; the model passes the golden set; one draft reviewed |
 | 4. Go live, gated | Domain blocks and suppression lists loaded, then live sending turned on at a low daily cap; every send approved by a person | First live sends delivered with no bounce or complaint pause; the owner signs off |
@@ -49,7 +49,7 @@ Run as the user who owns the keys. Each job writes `out/health/`, so the schedul
 
 **cron (Linux).** Run `crontab -e` and add these lines. Keys come from a root-only file the job reads first:
 
-```
+```cron
 # 05:30 daily: import the CRM, then back up
 30 5 * * * cd /opt/gtm-stack && . /etc/gtm-stack/env && make crm-import CRM=hubspot && make data ARGS=backup
 # 05:15 daily, if sending: read SendGrid or Mailgun opt-out and bounce lists first

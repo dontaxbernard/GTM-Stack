@@ -41,7 +41,8 @@ class Run:
 
     def __call__(self, subs: Sequence[Mapping[str, Any]]) -> inbound.Result:
         return inbound.process(self.conn, subs, clients=self.clients, clock=self.clock, corpus=self.corpus,
-                               model=self.model, dlq=self.dlq, monitor=self.monitor, budget=self.budget)  # fmt: skip
+                               model=self.model, dlq=self.dlq, monitor=self.monitor, budget=self.budget,
+                               allow_test_domains=True)  # fmt: skip
 
     def row(self, sid: str) -> dict[str, Any]:
         return dict(self.conn.execute("SELECT * FROM inbound_leads WHERE submission_id = ?", (sid,)).fetchone())
@@ -172,6 +173,8 @@ def test_calendar_offers_free_working_hour_slots_and_takes_holds() -> None:
     "not a mapping", None, 5, ["submission_id"], sub(submission_id="x@y.test"), sub(submission_id=""),
     sub(submission_id="a" * 129), {"submission_id": "x"}, sub(extra="field"), sub(channel="fax"), sub(received_at="yesterday"),
     sub(received_at="2026-11-27T10:00:00"), sub(website=True), sub(submission_id=7),
+    sub(received_at="9999-12-31T20:00:00+00:00"), sub(received_at="0001-01-01T00:00:00+05:00"),
+    sub(received_at="9999-12-31T23:59:59-05:00"), sub(received_at="1999-12-31T23:59:59+00:00"),
 ])  # fmt: skip
 def test_malformed_submissions_go_to_the_queue_and_are_never_stored(conn: sqlite3.Connection, tmp_path: Path,
                                                                     bad: Any) -> None:  # fmt: skip
@@ -529,6 +532,33 @@ def test_an_address_matches_its_account_through_case_and_subdomains(conn: sqlite
     assert run.row("d")["account_id"] == "acc-zzzz"  # exact domain still matches
 
 
+def test_an_international_address_matches_its_account_stored_in_xn_form(conn: sqlite3.Connection,
+                                                                         tmp_path: Path) -> None:  # fmt: skip
+    acc = account(conn)
+    with conn:
+        conn.execute("UPDATE accounts SET domain = 'xn--bcher-kva.example' WHERE account_id = ?", (acc["account_id"],))
+    run = Run(conn, tmp_path)
+    assert [lead.account_id for lead in run([sub("a", email="jo@Bücher.example")]).leads] == [acc["account_id"]]
+    assert run.row("a")["domain"] == "xn--bcher-kva.example"
+    with conn:  # a domain synced before the xn-- form was stored as written still matches
+        conn.execute("UPDATE accounts SET domain = 'Bücher.example.' WHERE account_id = ?", (acc["account_id"],))
+    assert [lead.account_id for lead in run([sub("b", email="al@bücher.example")]).leads] == [acc["account_id"]]
+    with conn:  # IDNA 2008 on both sides: faß is not fass
+        conn.execute("UPDATE accounts SET domain = 'faß.example' WHERE account_id = ?", (acc["account_id"],))
+    assert [lead.account_id for lead in run([sub("c", email="al@FASS.example"), sub("d", email="bo@faß.example")]
+                                            ).leads][-1:] == [acc["account_id"]]  # fmt: skip
+    assert run.row("c")["account_id"] != acc["account_id"] and run.row("d")["domain"] == "xn--fa-hia.example"
+
+
+def test_real_intake_counts_a_reserved_domain_as_an_invalid_email(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    run = Run(conn, tmp_path)
+    subs = [sub("t", email="buyer@newco-0001.test"), sub("i", email="x@acme.invalid"), sub("ok", email="jo@acme.example")]
+    result = inbound.process(conn, subs, clients=run.clients, clock=run.clock, corpus=run.corpus, model=run.model,
+                             dlq=run.dlq, monitor=run.monitor)  # fmt: skip
+    assert result.counts["invalid_email"] == 2 and run.row("ok")["domain"] == "acme.example"
+    assert run.row("t")["outcome"] == run.row("i")["outcome"] == "invalid_email" and run.row("t")["email_hash"] is None
+
+
 def test_a_base_domain_two_accounts_share_matches_neither(conn: sqlite3.Connection, tmp_path: Path) -> None:
     acc = account(conn)
     with conn:
@@ -605,3 +635,46 @@ def test_a_retry_replaces_a_slot_that_is_past_and_drops_one_with_no_free_time(co
     inbound.retry_writes(conn, inbound.inbound_clients(run2.clock, inbound.Outages(calendars_down=frozenset(
         inbound.SDRS)), audit=run2.audit, monitor=run2.monitor, crm=run2.crm, approve=lambda a: True), run2.dlq, now=NOW)
     assert run.row("s2")["slot"] is None and run.row("s2")["crm_status"] == "done"  # the rep books by hand
+
+
+def test_a_sign_up_that_fails_unexpectedly_is_queued_not_marked_handled_and_the_batch_goes_on(
+        conn: sqlite3.Connection, tmp_path: Path) -> None:  # fmt: skip
+    run = Run(conn, tmp_path)
+    kept: list[str] = []
+
+    def keep(lead: inbound.Lead) -> None:
+        if lead.submission_id == "s2":
+            raise OSError("disk full")
+        kept.append(lead.submission_id)
+
+    subs = [sub("s1"), sub("s2", email="two@newco-0001.test"), sub("s3", email="three@newco-0001.test")]
+    result = inbound.process(conn, subs, clients=run.clients, clock=run.clock, corpus=run.corpus, model=run.model,
+                             dlq=run.dlq, monitor=run.monitor, on_lead=keep, allow_test_domains=True)  # fmt: skip
+    assert (result.counts["routed"], result.counts["failed"]) == (2, 1)
+    assert result.writes == {"written": 0, "refused": 2, "failed": 0}  # nothing was asked for the failed one
+    assert kept == [lead.submission_id for lead in result.leads] == ["s1", "s3"]
+    assert [(v["item"], v["reason"]) for v in run.dlq.list().values()] == [
+        ({"kind": "inbound", "submission_id": "s2"}, "unexpected OSError")]
+    assert {r["submission_id"] for r in warehouse.rows(conn, "inbound_leads")} == {"s1", "s3"}
+    # The next run picks it up: it was never marked handled.
+    again = run(subs)
+    assert (again.counts["redelivered"], again.counts["routed"]) == (2, 1) and again.leads[0].submission_id == "s2"
+    assert again.writes["refused"] == 1  # asked once, by the run that handled it
+
+
+def test_a_lead_saved_before_its_writes_is_finished_by_retry_not_routed_again(
+        conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    run = Run(conn, tmp_path, approve=lambda action: True)
+
+    def stop(*args: Any, **kw: Any) -> str:
+        raise RuntimeError("the machine went down")
+
+    with monkeypatch.context() as m:
+        m.setattr(inbound, "_assign", stop)
+        first = run([sub("s1")])
+    assert (first.counts["routed"], first.counts["failed"]) == (1, 1) and first.leads == ()
+    assert run.row("s1")["crm_status"] == "queued" and run.crm.received == []
+    again = run([sub("s1")])
+    assert again.counts["redelivered"] == 1 and run.crm.received == []  # not routed a second time
+    assert inbound.retry_writes(conn, run.clients, run.dlq, now=sample_data.AS_OF)["written"] >= 1
+    assert run.row("s1")["crm_status"] == "done" and len(run.crm.received) == 1

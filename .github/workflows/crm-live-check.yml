@@ -29,7 +29,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      # Standard library only: nothing to install. Secrets reach the script through env only.
+      # email-validator, which reads international domains, is the one package the import needs.
+      - name: Install pinned dependencies (hash-checked)
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      # Secrets reach the script through env only.
       - name: Read the CRM (read-only) and score its data quality
         env:
           CRM: ${{ inputs.crm }}

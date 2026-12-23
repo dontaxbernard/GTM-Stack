@@ -26,12 +26,27 @@ def test_migrate_is_ordered_idempotent_and_refuses_edits(tmp_path: Path) -> None
         warehouse.migrate(conn, tmp_path)
 
 
+def test_a_failing_migration_leaves_nothing_behind_and_reruns_clean(tmp_path: Path) -> None:
+    (tmp_path / "001_a.sql").write_text("CREATE TABLE a (x TEXT);")
+    (tmp_path / "002_b.sql").write_text("CREATE TABLE b (x TEXT);\nINSERT INTO b VALUES ('1');\nCREATE TABLE oops (;")
+    conn = warehouse.connect(tmp_path / "w.db")
+    with pytest.raises(warehouse.MigrationError) as err:
+        warehouse.migrate(conn, tmp_path)
+    assert str(err.value).startswith("002_b.sql failed and was rolled back: ")
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert tables == {"schema_migrations", "a"}  # 001 kept, nothing of 002
+    assert [r[0] for r in conn.execute("SELECT name FROM schema_migrations")] == ["001_a.sql"]
+    (tmp_path / "002_b.sql").write_text("CREATE TABLE b (x TEXT);\nINSERT INTO b VALUES ('1');")
+    assert warehouse.migrate(conn, tmp_path) == ["002_b.sql"]
+    assert [tuple(r) for r in conn.execute("SELECT x FROM b")] == [("1",)]
+
+
 def test_real_migrations_create_the_tables() -> None:
     conn = warehouse.connect(":memory:")
     assert warehouse.migrate(conn) == ["001_core.sql", "002_webhook_events.sql", "003_inbound_leads.sql",
                                       "004_integrations.sql", "005_llm_evals.sql", "006_email.sql",
                                       "007_crm_sync.sql", "008_email_protection.sql", "009_deliverability.sql",
-                                      "010_pending_briefs.sql"]
+                                      "010_crm_writes.sql", "011_email_sequences.sql"]
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert names >= {"segments", "accounts", "contacts", "signals", "touches", "opportunities", "usage_daily",
                      "billing", "engine_link", "webhook_events", "inbound_leads"}
@@ -173,3 +188,49 @@ def test_sealed_strategy_is_not_an_experiment(tmp_path: Path) -> None:
     lines: list[str] = []
     assert len(engine_link.read_engine(decisions, FIX / "lessons", report=lines.append)) == 4
     assert lines == ["engine: skipped 1 non-experiment decisions"]
+
+
+def test_a_file_database_waits_for_another_writer_instead_of_failing(tmp_path: Path) -> None:
+    db = tmp_path / "w.db"
+    first, second = warehouse.connect(db), warehouse.connect(db)
+    try:
+        assert first.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert second.execute("PRAGMA busy_timeout").fetchone()[0] == 30_000
+        first.execute("CREATE TABLE t (x INTEGER)")
+        first.commit()
+        first.execute("BEGIN IMMEDIATE")
+        first.execute("INSERT INTO t VALUES (1)")
+        assert second.execute("SELECT count(*) FROM t").fetchone()[0] == 0  # a reader never waits on the writer
+        second.execute("PRAGMA busy_timeout = 1")  # this test only: give up at once to show the lock is real
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            second.execute("BEGIN IMMEDIATE")
+        first.commit()
+        second.execute("BEGIN IMMEDIATE")
+        second.execute("INSERT INTO t VALUES (2)")
+        second.commit()
+    finally:
+        first.close()
+        second.close()
+
+
+def test_an_in_memory_database_stays_in_memory() -> None:
+    conn = warehouse.connect(":memory:")
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "memory"
+    conn.close()
+
+
+def test_remove_takes_the_wal_files_too_so_a_new_database_starts_empty(tmp_path: Path) -> None:
+    db = tmp_path / "w.db"
+    conn = warehouse.connect(db)
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.commit()
+    keep = sqlite3.connect(str(db))  # a second connection holds the WAL open
+    for suffix in ("-wal", "-shm"):
+        assert Path(f"{db}{suffix}").exists()
+    keep.close()
+    conn.close()
+    Path(f"{db}-journal").write_bytes(b"")
+    Path(f"{db}-wal").write_bytes(b"left over")
+    warehouse.remove(db)
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+    warehouse.remove(db)  # nothing there: no error

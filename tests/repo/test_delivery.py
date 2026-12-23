@@ -1,6 +1,9 @@
 """Release on merge, the pull request template and the code owners: what docs/delivery.md promises."""
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -77,3 +80,19 @@ def test_coderabbit_reviews_with_the_repo_rules_and_never_approves() -> None:
     rules = " ".join(p["instructions"] for p in reviews["path_instructions"])
     for rule in ("person's yes", "SHA-256 hashes", "scoped by tenant", "100% line and branch", "pinned to a full commit"):
         assert rule in rules
+
+
+def test_the_docs_install_before_the_first_import_and_never_bypass_the_environment() -> None:
+    # The import needs a pinned package, so a bare `PY=python3` fails on a clean machine.
+    for name, heading in (("README.md", "## Connect your CRM"), ("docs/runbook.md", "## 2. Run an import")):
+        doc = (ROOT / name).read_text(encoding="utf-8")
+        section = doc.split(heading, 1)[1]
+        assert "PY=" not in doc and section.index("make setup-crm") < section.index("make crm-import CRM=")
+
+
+def test_reading_a_crm_needs_only_what_setup_crm_installs() -> None:
+    code = ("import sys; before = set(sys.modules); import gtm_stack.cli.crm_sync, gtm_stack.cli.data_ops; "
+            "print(*{m.split('.')[0] for m in set(sys.modules) - before} - set(sys.stdlib_module_names) - {'gtm_stack'})")  # fmt: skip
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         env={**os.environ, "PYTHONPATH": str(ROOT / "src")})  # fmt: skip
+    assert {m for m in out.stdout.split() if not m.startswith("_")} <= {"email_validator", "idna", "dns"}

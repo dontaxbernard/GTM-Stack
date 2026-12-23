@@ -23,14 +23,14 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, ParamSpec, Protocol, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -99,7 +99,8 @@ class ListAudit:
 
 def _on_target(url: str, prefix: str) -> bool:
     got, want = urlsplit(url), urlsplit(prefix)
-    if ".." in got.path.split("/") or (got.scheme, got.netloc) != (want.scheme, want.netloc):
+    # Decoded first: a server reads "%2e%2e" as "..", so an encoded step up is refused like a plain one.
+    if ".." in unquote(got.path).split("/") or (got.scheme, got.netloc) != (want.scheme, want.netloc):
         return False
     base = want.path.rstrip("/")
     return got.path == base or got.path.startswith(base + "/")
@@ -187,6 +188,19 @@ def guarded(
         return inner
 
     return wrap
+
+
+def approver(operations: Iterable[str], budget: int) -> Callable[[Action], bool]:
+    """The person's yes for one run: only these operations, at most `budget` calls."""
+    ops, left = frozenset(operations), [budget]
+
+    def approve(action: Action) -> bool:
+        if action.operation not in ops or left[0] <= 0:
+            return False
+        left[0] -= 1
+        return True
+
+    return approve
 
 
 @dataclass(frozen=True)

@@ -84,14 +84,14 @@ Details: [docs/email.md](docs/email.md).
 
 ## Results
 
-**Live API runs (as of Dec 5, 2026):**
+**Live API runs (as of Dec 22, 2026):**
 
 | What | Result |
 | --- | --- |
 | HubSpot, read-only import | Ran against a live HubSpot account: 1 company, 2 contacts, 0 deals. 6 of 8 data-quality checks passed. The 2 that failed flagged real gaps in that data: the company had no owner, and key fields were empty. |
-| HubSpot, scheduled sync | Ran against the same live account: a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
-| Gmail | 1 test draft created in the sender's own mailbox, not sent |
-| Outbound email | 0 sent. Live sending hasn't been turned on, so there are no reply, bounce or meeting numbers yet. `email-health` reports them once it is. |
+| HubSpot, scheduled sync | Ran against the same live account (2 companies and 2 contacts by then): a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
+| Gmail | 1 test draft created in the sender's own mailbox, and 2 test emails sent (below) |
+| Outbound email | 2 sent, 0 of them to prospects. Both were tests on Dec 22, approved by a typed yes and sent through Gmail. One was planned from a one-row CSV file, went to an address the owner controls and was confirmed as arrived. The other was `email-test`, to the sending mailbox itself. There are no reply, bounce or meeting numbers yet. `email-health` reports them once there are. |
 
 **On generated sample data** (2,000 fictional accounts with planted problems and an answer key, checked on every
 pull request; not real customer results):
@@ -108,8 +108,13 @@ pull request; not real customer results):
 
 - Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b
   and 3c). The copilot's own commands still run on the sample warehouse.
-- Nothing is written to a CRM yet. Merges, assignments and enrollments are proposed, and a person applies them.
-- Only the first email of a sequence is sent; follow-ups need the scheduler.
+- CRM write-back (scores, owners and enrichment, into HubSpot or Salesforce) is built and off by default. It has not
+  written to a live CRM yet. Merges are only proposed: a person makes them in the CRM.
+- Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
+  with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
+- `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
+  tested against each provider's published API and has sent one live email, through Gmail. Follow-ups
+  (`ARGS=--follow-ups`) haven't gone out live yet, and stop on a reply only once a person records it.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.
@@ -117,13 +122,15 @@ pull request; not real customer results):
   webhook, which posts rows straight in, needs a public address the hosted app will serve. Neither path has run
   live yet. ZoomInfo is experimental: its access tokens expire and its sign-in isn't built.
 - Enrichment, calendars, Outlook, SendGrid and Mailgun are built and tested against each provider's published API.
-  Of the bring-your-own connections, only a Gmail draft has run on a live account so far.
+  Of the bring-your-own connections, only Gmail has run on a live account so far: one draft and two test emails.
 - The copilot's sample score measures retrieval and prompts with a stand-in model. A business's own model is
   measured on the same golden set before it can be turned on.
-- Email is drafted or sent only with `GTM_SENDING_MODE=live` and the vendor-name digest on the machine that sends
-  ([docs/email.md](docs/email.md)).
+- Email is drafted or sent only with `GTM_SENDING_MODE=live` on the machine that sends ([docs/email.md](docs/email.md)).
 - Billing data is still a mock, and inbound latencies are simulated from fixed timings.
-- It runs from the command line on the business's machine; there is no hosted app yet.
+- CSV files feed the scorecard, proposed merges, records to fix and outbound email in the business's own words
+  ([docs/email.md](docs/email.md)). `inbound-run` doesn't read them yet. An opt-out is only as current as the file. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
+  a mapping file names any that differ.
+- It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
 
@@ -134,7 +141,7 @@ pull request; not real customer results):
 - **Protect the domain before the first send.** Bounces and complaints are cheap to handle and expensive to
   recover from, so the pause and the limits shipped before the first live send.
 - **Measure only what is true.** Results are split into live and sample. Live reply and meeting rates stay blank
-  until real email has gone out.
+  until real email has gone out to prospects.
 
 ## Connect your CRM
 
@@ -146,20 +153,47 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | HubSpot | `HUBSPOT_TOKEN` | A service key with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
 | Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (an External Client App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
 
+On a Mac or Linux machine with Python 3.11 or newer
+([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)), set up once, then import
+(`CRM=salesforce` for Salesforce):
+
 ```
-make crm-import PY=python3 CRM=hubspot      # or CRM=salesforce; Python 3.11+ only, no `make setup` needed
+make setup-crm
+make crm-import CRM=hubspot
 ```
 
-It writes `out/crm/<crm>/warehouse.db` and the data-quality scorecard (`scorecard.md`, `.json`, `.html`).
+If `python3` is older than 3.11, the first command is `make setup-crm PYTHON=python3.13`.
+
+It writes these to `out/crm/<crm>/`:
+
+- `scorecard.html` (also `.md` and `.json`): the data-quality checks, each pass or FAIL
+- `proposed_merges.csv`: each pair of company records that look like one, which to keep and why, with an empty
+  `decision` column for the person who approves. Nothing is merged; someone does that in the CRM
+- `records_to_fix.csv`: each company with a missing field, those with the most deals first, and each contact or deal linked to no company
+- `warehouse.db`: the copy of the CRM the other commands read
+
+Duplicates are found for companies only, not contacts or deals.
+
+No CRM connection? Drop in CSV files instead: exports from HubSpot, Salesforce or Clay, or a spreadsheet of leads.
+Nothing leaves your machine, and the same scorecard and lists land in `out/crm/csv/` (runbook, section 2c).
+
+```
+make csv-import FILES="companies.csv contacts.csv deals.csv"
+```
+
+`FILES` can also be one lead list, or a folder of files.
+
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
 
-To keep the warehouse current, schedule `make crm-sync PY=python3 CRM=hubspot` (hourly, say): it reads only what
+To keep the warehouse current, schedule `make crm-sync CRM=hubspot` (hourly, say): it reads only what
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes
 `status.json` for a monitor. Add `MAPPING=crm-mapping.toml` to read your own fields, including the ones Clay
 fills in the CRM, your deal stage names and your segments. See the runbook, sections 2b and 3b.
-`make outbound-run PY=python3 CRM=hubspot` then plans today's outbound leads from the synced CRM, and
-`make inbound-run CRM=hubspot ARGS="--form <form id>"` routes your website sign-ups against it (runbook section
-3c); neither sends or writes anything.
+`make outbound-run CRM=hubspot` then plans today's outbound leads from the synced CRM, and
+`make inbound-run CRM=hubspot ARGS="--form <form id> --sdr <rep>"` routes your website sign-ups against it,
+sending those from companies with no owner to the reps you name (runbook section 3c); neither sends or writes
+anything. `make outbound-send TENANT=acme CRM=hubspot` shows the plan's first emails in full and sends exactly those
+once you type yes, through the email account you connected ([docs/email.md](docs/email.md)).
 
 ## Connect your own accounts
 
@@ -171,16 +205,32 @@ The copilot can answer with your own AI model, turned on only after it passes th
 
 ## Install and run
 
-Full setup needs Git access to the pinned GTM Engine repository. For a standalone sample audit with Python
-3.11+, run `make audit PY=python3`. The planted failures are expected. The summary confirms detection and
-checks the clean dataset. A local `ENGINE_SRC` folder is for experiments and does not verify the installed SHA.
+Full setup needs Git access to the pinned GTM Engine repository. To try the sample audit without it, run
+`make setup-crm`, then `make audit`: the planted failures are expected, and the last lines confirm each was found and
+the clean data passes. A local `ENGINE_SRC` folder is for experiments and does not verify the installed commit.
+
+Get the code:
 
 ```
-git checkout <a release tag>   # from the Releases page; see docs/delivery.md
-make setup                     # venv, hash-checked pins, the GTM Engine at its pinned commit
-make test                      # ruff, mypy strict, Bandit, pip-audit, pytest at 100% coverage
-make demo                      # every module end to end on sample data; exits 1 if any answer is wrong
+git clone https://github.com/dontaxbernard/gtm-stack
+cd gtm-stack
 ```
+
+Pick a release from the [Releases page](https://github.com/dontaxbernard/gtm-stack/releases), put its tag in place of
+`TAG` ([docs/delivery.md](docs/delivery.md)), then set up, test and run the demo:
+
+```
+git checkout TAG
+make setup
+make test
+make demo
+```
+
+- `make setup` makes the virtual environment with hash-checked pins and the GTM Engine at its pinned commit. If
+  `python3` is older than 3.11, use `make setup PYTHON=python3.13`
+  ([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)).
+- `make test` runs ruff, mypy strict, Bandit, pip-audit and pytest at 100% coverage.
+- `make demo` runs every module end to end on sample data, and exits 1 if any answer is wrong.
 
 `make setup` installs the engine from GitHub at commit `24a7846`; `make setup ENGINE_SRC=../gtm-platform` uses a
 local checkout instead. `make audit`, `make outbound`, `make reliability`, `make eval`, `make copilot` and `make inbound` run one module.
@@ -193,8 +243,8 @@ enforces it. Every folder and the rules: [src/gtm_stack/README.md](src/gtm_stack
 (sealed outreach tests and lessons) is a pinned dependency at commit `24a7846`, read only through its own schema
 and seal checks; see [OVERVIEW.md](OVERVIEW.md).
 
-Rules the code keeps: no real company data in the repository; contact emails hashed in the warehouse, readable in local rep briefs; standard library
-only in `src/` unless a dependency is approved; every refusal path tested.
+Rules the code keeps: no real company data in the repository; contact emails hashed in the
+warehouse, readable only in local rep briefs; standard library only in `src/` unless a dependency is approved; every refusal path tested.
 
 ## License
 

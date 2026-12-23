@@ -1,7 +1,8 @@
 # Bring your own email sending
 
-GTM Stack writes the first email of each outbound sequence. This guide connects your own email account so those
-emails go out from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
+GTM Stack sends the first email of each outbound lead through your own email account, after a person reads the batch
+and types yes ([Send to prospects](#step-3-send-to-prospects)), and its follow-ups the same way. This guide connects the
+account, so that mail comes from your business: Gmail (Google Workspace), Outlook (Microsoft 365), SendGrid or Mailgun. It is for
 the person who runs GTM Stack for your business, usually sales or revenue operations, with a terminal on the machine
 where GTM Stack runs.
 
@@ -14,9 +15,9 @@ where GTM Stack runs.
 | `live` | GTM Stack sends the message itself, after a person approves it. | all |
 
 **Approvals.** In draft and live mode every message waits for a person's yes before it leaves GTM Stack, and the
-person sees the message exactly as the recipient will. Today that yes comes from the code that runs the outbound
-step (your scheduled run passes an approver), and from the terminal for `email-test`. The hosted app will add an
-approval screen. Until then, start with draft mode: the person pressing Send in Gmail or Outlook is the approval.
+person sees the message exactly as the recipient will. That yes is typed at the terminal, for `outbound-send` (one
+yes for the batch on screen) and for `email-test`. Start with draft mode: the person then also presses Send in Gmail
+or Outlook.
 
 ## Before you start
 
@@ -47,7 +48,8 @@ stays in Testing, and its sign-in expires after 7 days.
 is recorded as failed (nothing is sent) and `test` says "sign in again". Repeat the sign-in, and the messages can
 be sent again.
 
-**SendGrid.** Settings > API Keys > Create API Key, with **Restricted Access** and only **Mail Send** turned on.
+**SendGrid.** Settings > API Keys > Create API Key, with **Restricted Access** and only **Mail Send** and
+**Suppressions: Read Access** turned on.
 Verify your sending domain under Settings > Sender Authentication first.
 
 **Mailgun.** Add and verify your sending domain (such as `mg.acme.example`). Then create an API key under API
@@ -73,12 +75,10 @@ make integrations ARGS="--tenant acme email-test"
 mode it lands in that mailbox's Drafts; in live mode it is sent, to that mailbox only. Either way nothing goes to
 anyone else. Run it in draft mode first.
 
-Nothing is drafted or sent unless two settings are in place where GTM Stack runs:
+Nothing is drafted or sent unless this is set where GTM Stack runs:
 
 - `GTM_SENDING_MODE=live`. Unset or `mock` (the incident runbook's kill switch), every provider acts as if it were
   in preview mode.
-- The vendor-name digest, in `GTM_BANNED_DIGESTS` or the file `~/.config/gtm/banned-digests`. Your GTM Stack
-  contact gives you this line. Without it, drafts and sends are refused with "the vendor-name gate is unset".
 
 The first live send, to the sending mailbox only (Gmail here; Outlook is the same with `outlook_mail`):
 
@@ -91,10 +91,13 @@ make integrations ARGS="--tenant acme connect gmail \
   --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701'"
 make integrations ARGS="--tenant acme test gmail"
 make integrations ARGS="--tenant acme enable gmail"
-make integrations ARGS="--tenant acme opt-outs-checked"   # live Gmail and Outlook need this within 24 hours
+make integrations ARGS="--tenant acme opt-outs-checked"
 make integrations ARGS="--tenant acme email-test"
-make integrations ARGS="--tenant acme sends"              # one row: mode live, status sent
+make integrations ARGS="--tenant acme sends"
 ```
+
+Live Gmail and Outlook need `opt-outs-checked` within the last 24 hours. The last command should list one row: mode
+live, status sent.
 
 Outlook: the same, with `connect outlook_mail` and `--setting directory_id=<Directory (tenant) ID>`.
 
@@ -108,7 +111,8 @@ make integrations ARGS="--tenant acme connect sendgrid --secret api_key=env:GTM_
 ```
 
 Mailgun: the same, with `connect mailgun`, `--secret api_key=env:GTM_ACME_MAILGUN_KEY`,
-`--setting domain=mg.acme.example`, and `--setting region=eu` for the EU region. Then `test` and `enable` as above.
+`--setting domain=mg.acme.example`, and `--setting region=eu` for the EU region. Then `test` and
+`enable` as above, `email-sync` (daily: live sending needs it), and `email-test`.
 
 | Setting | What it is | Default |
 | --- | --- | --- |
@@ -131,6 +135,113 @@ signed-in mailbox is `from`; for SendGrid, that the key has Mail Send; for Mailg
 `enable` again. The change turns email off until then, so going live is always a deliberate step.
 
 A business sends from one email provider at a time: turn one off before turning another on.
+
+## Step 3: send to prospects
+
+Sync the CRM and plan the day's leads first, with the same business id
+(`make outbound-run CRM=hubspot ARGS="--tenant acme"`; [runbook](runbook.md), sections 2b and 3b). Planning needs an
+enrichment provider turned on. Then, at a terminal, send to one account first:
+
+```
+make outbound-send TENANT=acme CRM=hubspot ARGS="--only hubspot:123"
+```
+
+Then to every lead in the plan:
+
+```
+make outbound-send TENANT=acme CRM=hubspot
+```
+
+Or to every lead but one:
+
+```
+make outbound-send TENANT=acme CRM=hubspot ARGS="--skip hubspot:456"
+```
+
+It shows each email in full: who it goes to, the subject, the body and the footer. Typing `yes 3` sends those 3 and
+nothing else; any other answer sends nothing. In draft mode they land in the sender's Drafts. In preview mode, or
+without `GTM_SENDING_MODE=live`, it shows them and doesn't ask. From a scheduler it prints counts and ids, and sends
+nothing.
+
+The plan and the sync must both be under 24 hours old. A lead is left out, with the reason, when:
+
+- its contact or account is gone from the CRM, or the account now has an open or won deal;
+- the contact opted out of email in the CRM (HubSpot's "Unsubscribed from all email", Salesforce's "Email Opt Out");
+- the contact's address changed since the sync, or was emailed in the last 30 days;
+- it fails any check below.
+
+Each contact gets a first email once, ever, so running the command again sends only what is left. A draft counts:
+going live later doesn't send it again. The best scores go first. The batch stops when the provider refuses the account
+(a rejected key, a rate limit) or two messages in a row, when an answer is lost, and when the provider is turned off
+meanwhile. `out/outbound/<crm>/sends/<time>.json` keeps the ids, outcomes and who approved,
+never an address.
+
+The CRM key needs no new access in HubSpot. In Salesforce, the integration user needs read access to the contact's
+Email Opt Out field. Use `ARGS="--mapping <file>"` if your sync maps `email` to another field.
+
+### Follow-ups
+
+A lead has two follow-ups, on day 3 and day 7. Once a day, open the sending mailbox and record who answered (the
+first command, once for each reply), mark the replies done, then send the ones that are due:
+
+```
+make integrations ARGS="--tenant acme email-event reply person@example.com"
+make integrations ARGS="--tenant acme replies-checked"
+make outbound-send TENANT=acme CRM=hubspot ARGS=--follow-ups
+```
+
+It shows them in full and asks for `yes <number>`, like the first emails, and `--only` and `--skip` work too. It
+needs a sync under 24 hours old, not a plan. It won't run unless `replies-checked` ran in the last 24 hours. A follow-up
+goes out only when the email before it was sent by GTM Stack (a draft isn't followed up), and stops when the contact
+replied, bounced, opted out or changed address, you changed email provider, or the account has an open or won deal. A late follow-up pushes the next one
+back, and a sequence ends 30 days after its first email.
+
+### Leads from a CSV file
+
+No CRM needed: email the people in your own lead list, in your own words. Opt-outs, limits, the full preview and the
+typed yes are the same.
+
+1. Write your three emails in a file, say `emails.toml`. `{account}` becomes the company's name and `{role}` the
+   person's job title. Subjects go up to 70 characters and bodies up to 700. The first email must name the company, and
+   links and email addresses aren't allowed.
+
+   ```toml
+   [[email]]
+   day = 0
+   subject = "A question for {account}"
+   body = """
+   Hi, do you still handle the vans at {account} yourselves?
+
+   As {role}, you would know."""
+
+   [[email]]
+   day = 3
+   subject = "Following up"
+   body = "Any thoughts on my last note?"
+
+   [[email]]
+   day = 7
+   subject = "Last note"
+   body = "I will leave it here. Reply any time if it comes up."
+   ```
+
+2. Give the file a column that says who opted out, such as `Unsubscribed`, with yes or no. Then import, plan and send:
+
+   ```
+   make csv-import FILES=leads.csv
+   make outbound-run CRM=csv ARGS="--tenant acme --copy emails.toml"
+   make outbound-send TENANT=acme CRM=csv
+   ```
+
+- **Opt-outs.** Any answer but a plain no (or an empty cell) counts as opted out, on any row and in any file with that
+  address, and a company marked so in a companies file covers its people. If a file has no such column, sending is
+  refused. Add `ARGS=--no-opt-out-column` only if nobody in it ever asked you to stop.
+- **Old addresses.** A list with no verified dates is refused, because old addresses bounce. Verify it first and map the
+  date (`verified_at`), or add `--allow-stale` to the plan step.
+- **Customers.** Import your deals file with the list, so people at companies you already sell to are left out.
+- **The files must stay as imported**, for up to 24 hours. Changed one? Import and plan again. For follow-ups
+  (`ARGS=--follow-ups`), import the same people again that day.
+- Everyone in the files is planned, but one company gets 3 emails a day at most, so a bigger one takes several days.
 
 ## What every message is checked for
 
@@ -157,11 +268,11 @@ because Microsoft doesn't allow that header to be set. SendGrid's open and click
 Gmail and Yahoo require an opt-out to be honored within two days. SendGrid and Mailgun keep their own opt-out
 lists: `email-sync` reads them, and live sending won't start unless they were read in the last 24 hours. Gmail and
 Outlook opt-outs reach your opt-out mailbox (`unsubscribe`), which GTM Stack doesn't read. Once a day, before
-sending:
+sending, record each opt-out in that mailbox (the first command, once for each), then mark the mailbox done:
 
 ```
-make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"   # each opt-out in the mailbox
-make integrations ARGS="--tenant acme opt-outs-checked"                             # then mark the mailbox done
+make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"
+make integrations ARGS="--tenant acme opt-outs-checked"
 ```
 
 Live Gmail or Outlook sending won't start unless `opt-outs-checked` ran in the last 24 hours. One-click
@@ -177,8 +288,10 @@ customers. GTM Stack guards it in four ways.
 refused. On the computer that runs GTM Stack:
 
 ```
-make dns-check DOMAIN=example.com SENDER=gmail     # or outlook, sendgrid, mailgun
+make dns-check DOMAIN=example.com SENDER=gmail
 ```
+
+`SENDER` can also be `outlook`, `sendgrid` or `mailgun`.
 
 It reads the domain's public MX, SPF, DKIM and DMARC records with `dig`, saves them to `out/dns/`, and prints each
 check with its fix. It exits 1 until the domain is ready: one SPF record that includes the sending platform and ends in
@@ -218,8 +331,8 @@ suppresses the address at once; three soft bounces (a full mailbox, a server dow
   ```
 
 - **Opt-outs reach your own `unsubscribe` inbox or page, with every provider.** The provider's list only holds
-  people who unsubscribed through the provider itself. Someone checks your opt-out inbox or page at least weekly
-  and records each request:
+  people who unsubscribed through the provider itself. Someone checks your opt-out inbox or page once a day,
+  before sending, and records each request:
 
   ```
   make integrations ARGS="--tenant acme email-event unsubscribe person@example.com"
@@ -306,7 +419,10 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 
 ## Known limits
 
-- Only the first sequence step is sent. Follow-ups need the scheduler, which comes with scheduled runs.
+- A follow-up arrives as its own email, not inside the first one's thread.
+- A reply stops a sequence only once a person records it. If you change the sending mailbox, keep reading the old one.
+- A batch goes out one message after another, with no wait between them. Keep `daily_limit` low on a new domain.
+- An opt-out recorded in the CRM after the emails are shown isn't seen; an approval left open for an hour is refused.
 - Replies, opt-outs that reach your own inbox or page, and Gmail and Outlook bounces are recorded by a person
   (see above; bounces and complaint reports from saved .eml files); GTM Stack doesn't read the mailbox.
 - A complaint report with the recipient removed can't be matched to an address, so it is not recorded or counted.
@@ -318,5 +434,5 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 - SendGrid's blocks, invalid-address and group-unsubscribe lists aren't read; Mailgun's bounce list is read as
   hard bounces, so soft bounces come only from `email-event`.
 - Outlook sends without a `List-Unsubscribe` header.
-- Requests follow each provider's published API and are tested against those shapes. Nothing has been sent
-  through a live account yet: run `email-test` in draft mode first.
+- Requests follow each provider's published API and are tested against those shapes. Only Gmail
+  has sent through a live account so far (two test emails): run `email-test` in draft mode first.

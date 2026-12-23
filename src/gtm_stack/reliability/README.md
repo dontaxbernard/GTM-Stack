@@ -55,10 +55,13 @@ Monitor --> out/reliability_report.json, alert rules R1-R5
 ## Run it
 
 ```
-make reliability       # this step alone (rebuilds the warehouse first, so it can be re-run)
-make demo              # every step, including this one
-make test              # ruff, mypy strict, pytest with 100% line + branch coverage
+make reliability
+make demo
+make test
 ```
+
+`make reliability` runs this step alone (it rebuilds the warehouse first, so it can be re-run), and `make demo` runs
+every step. `make test` runs ruff, mypy strict, pytest with 100% line + branch coverage.
 
 Real mode does not exist yet: both systems are mocks, no keys are read, and the webhook signing key is a fixed
 demo value. A live read-only check against the real email platform is a separate, gated step.

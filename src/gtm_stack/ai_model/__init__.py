@@ -33,7 +33,9 @@ from gtm_stack.core.client import CallFailed, Client
 
 ANTHROPIC_VERSION = "2026-10-21"
 DEFAULT_CLAUDE = "claude-opus-5-5"
-MAX_TOKENS = 2048  # Claude's answer
+# Claude's answer and its thinking share this cap; current Claude models always think first, so a small cap cuts
+# answers off. Only what is used is billed.
+MAX_TOKENS = 16_000
 # OpenAI, Azure and Gemini reasoning models spend hidden thinking tokens from the same cap; only what is used is billed.
 REASONING_MAX_TOKENS = 8192
 DAILY_LIMIT = 500  # copilot answers per model per day unless the business sets `daily_limit`
@@ -266,7 +268,11 @@ class LiveModel:
             "sources": "\n".join(f"[{d.id}] {d.text}" for d in cited)})  # fmt: skip
         if self.budget is not None:
             self.budget()  # raises ModelError once today's limit is spent
-        result = parse(SEND[self.name](self.client, self.settings, SYSTEM, user))
+        try:
+            text = SEND[self.name](self.client, self.settings, SYSTEM, user)
+        except ValueError:  # a 200 that is not JSON (a proxy's page, a cut-off body) or over 10 MB: try the next model
+            raise ModelError("the reply was not readable JSON") from None
+        result = parse(text)
         check_grounded(result, [d.id for d in cited])
         return out | result
 

@@ -3,6 +3,7 @@ import email
 import json
 import sqlite3
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,14 +12,12 @@ import pytest
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
-from gtm_stack import outbound
 from gtm_stack.cli import connect as cli
-from gtm_stack.core import vendor_gate
 from gtm_stack.core.client import Client, Monitor, Request, Response
 from gtm_stack.data import warehouse
 
 ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value",
-       "GTM_SENDING_MODE": "live", "GTM_BANNED_DIGESTS": f"{'a' * 64}:9"}  # a real-looking digest: the gate is set
+       "GTM_SENDING_MODE": "live"}
 OAUTH = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_SECRET", "refresh_token": "env:GTM_ACME_REFRESH"}
 KEY = {"api_key": "env:GTM_ACME_KEY"}
 FOOT = {"unsubscribe": "optout@acme.example", "postal_address": "1 Main St, Springfield, IL 62701"}
@@ -216,16 +215,16 @@ def test_each_message_id_is_sent_at_most_once(conn: sqlite3.Connection) -> None:
 
 
 UNSET = {k: v for k, v in ENV.items() if k != "GTM_SENDING_MODE"}
-PLACEHOLDER = {**ENV, "GTM_BANNED_DIGESTS": f"{vendor_gate.PLACEHOLDER}:10", "GTM_BANNED_DIGESTS_FILE": "/none"}
 
 
 @pytest.mark.parametrize(("env", "why"), [
     (UNSET, "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"),
     ({**ENV, "GTM_SENDING_MODE": "mock"}, "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"),
     ({**ENV, "GTM_SENDING_MODE": "off"}, "GTM_SENDING_MODE must be mock or live, not 'off'"),
-    (PLACEHOLDER, "live sending refused: the vendor-name gate is placeholder (not yet configured)"),
+    ({**ENV, "GTM_SENDING_MODE": "Live"}, "GTM_SENDING_MODE must be mock or live, not 'Live'"),
+    ({**ENV, "GTM_SENDING_MODE": ""}, "GTM_SENDING_MODE must be mock or live, not ''"),
 ])  # fmt: skip
-def test_nothing_leaves_unless_sending_mode_is_live_and_the_vendor_gate_is_set(
+def test_nothing_leaves_unless_sending_mode_is_live(
         conn: sqlite3.Connection, env: dict[str, str], why: str) -> None:  # fmt: skip
     on(conn, "gmail", **LIVE)
     fake = Fake()
@@ -315,22 +314,6 @@ def test_preview_text_shows_what_the_recipient_sees() -> None:
     assert text["subject"] == MSG.subject and "62701" in text["body"] and "List-Unsubscribe" in text["headers"]
 
 
-# --- Build 2 ---------------------------------------------------------------------------------------------------
-
-
-def test_build_2_sends_each_leads_first_step_through_the_mailer(conn: sqlite3.Connection) -> None:
-    on(conn, "gmail", **DRAFT)
-    fake = Fake()
-    enroll = mailer(conn, fake).enroll(lambda contact_id: None if contact_id == "c-x" else f"{contact_id}@example.com")
-    steps = outbound.write_sequence({"kind": "hiring", "account": "Alder", "role": "VP Sales"})["steps"]
-    leads = [outbound.Lead("acc-1", c, "VP Sales", "o-1", "crm", 80, "sig-1", "hiring", tuple(steps))
-             for c in ("c-1", "c-x")]  # fmt: skip
-    synced = outbound.sync(leads, enroll)
-    assert (synced.written, synced.refused) == (1, 0) and len(fake.writes()) == 1
-    assert enroll(guard.Action("crm", "enroll_sequence", "POST", "x"), {"account_id": "a", "contact_id": "c-1",
-                                                                         "steps": []}) is False  # fmt: skip
-
-
 # --- command line ---------------------------------------------------------------------------------------------
 
 
@@ -389,8 +372,7 @@ def test_one_click_unsubscribe_when_the_business_has_a_web_address(conn: sqlite3
 
 def test_the_approver_sees_the_message_before_saying_yes(conn: sqlite3.Connection,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
-    for key in ("GTM_SENDING_MODE", "GTM_BANNED_DIGESTS"):  # with no env given, the process environment is read
-        monkeypatch.setenv(key, ENV[key])
+    monkeypatch.setenv("GTM_SENDING_MODE", "live")  # with no env given, the process environment is read
     on(conn, "outlook_mail", **LIVE, from_name="Ana")
     fake, seen = Fake(), list[str]()
 
@@ -413,17 +395,6 @@ def test_mailgun_accepts_from_on_the_domain_itself(conn: sqlite3.Connection) -> 
     routes = {"/v3/domains/acme.example": (200, {"domain": {"state": "active"}})}
     assert ig.test(conn, "acme", "mailgun", transport=Fake(routes), audit=guard.ListAudit(), monitor=Monitor(),
                    env=ENV)[0]  # fmt: skip
-
-
-def test_build_2_counts_previews_as_not_enrolled_and_a_no_as_refused(conn: sqlite3.Connection) -> None:
-    steps = outbound.write_sequence({"kind": "hiring", "account": "Alder", "role": "VP Sales"})["steps"]
-    lead = outbound.Lead("acc-1", "c-1", "VP Sales", "o-1", "crm", 80, "sig-1", "hiring", tuple(steps))
-    on(conn, "gmail")
-    synced = outbound.sync([lead], mailer(conn, Fake()).enroll(lambda c: "p@example.com"))
-    assert (synced.written, synced.refused) == (0, 0)
-    on(conn, "gmail", **LIVE)
-    synced = outbound.sync([lead], mailer(conn, Fake(), yes=False).enroll(lambda c: "p@example.com"))
-    assert (synced.written, synced.refused) == (0, 1)
 
 
 def test_command_line_email_test_drafts_or_sends_one_message_to_the_sender(tmp_path: Any) -> None:
@@ -499,3 +470,33 @@ def test_mode_change_and_lock_timeout_prevent_dispatch(conn: sqlite3.Connection)
     conn.execute("BEGIN IMMEDIATE")
     assert mailer(conn, fake).send(MSG).status == "skipped"
     assert not fake.writes()
+
+
+@pytest.mark.parametrize("message, reason", [
+    (mail.Message("m", "=?utf-8?q?bob?=@acme.example", "s", "b"), "bad recipient address"),
+    (mail.Message("m", "p@example.com", "Alder\u2028Labs", "b"), "can't be built"),
+])  # fmt: skip
+def test_a_message_that_would_change_or_break_in_its_headers_is_skipped(conn: sqlite3.Connection,
+                                                                       message: mail.Message, reason: str) -> None:  # fmt: skip
+    on(conn, "gmail", **LIVE)
+    fake = Fake()
+    out = mailer(conn, fake).send(message)
+    assert out.status == "skipped" and reason in out.detail and fake.writes() == []
+
+
+def test_a_reply_that_is_not_json_may_have_been_sent_and_a_failed_sign_in_says_so(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    out = mailer(conn, Fake({"/gmail/v1/users/me/messages/send": (200, b"<html>")})).send(MSG)
+    assert (out.status, out.detail) == ("unknown", "JSONDecodeError")
+    out = mailer(conn, Fake({"/token": (400, {})})).send(mail.Message("m2", "p@example.com", "s", "b"))
+    assert out.status == "failed" and "sign" in out.detail
+
+
+def test_emailed_since_counts_one_business_and_not_its_own_tests(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    m, since = mailer(conn, Fake()), datetime.now(UTC) - timedelta(days=30)
+    m.send(mail.Message("email-test.1", "p@example.com", "s", "b"))
+    assert not mail.emailed_since(conn, "acme", "p@example.com", since)
+    m.send(mail.Message("m1", "p@example.com", "s", "b"))
+    assert mail.emailed_since(conn, "acme", "P@example.com", since)
+    assert not mail.emailed_since(conn, "globex", "p@example.com", since)

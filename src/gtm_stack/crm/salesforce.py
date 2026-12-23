@@ -9,8 +9,9 @@ mapping-file names checked against Salesforce's naming rules, never from record 
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -29,6 +30,7 @@ FIXED = {
     "opportunities": ["Id", "AccountId", "CreatedDate", "CloseDate", "IsClosed", "IsWon", "SystemModstamp"],
 }
 HOSTS = (".my.salesforce.com",)  # My Domain hosts, sandboxes too (<org>--<box>.sandbox.my.salesforce.com)
+OPTED_OUT = "HasOptedOutOfEmail"
 MAX_SIGN_INS = 3  # per run: a token that keeps expiring at once is a broken app, not a slow run
 
 
@@ -105,6 +107,27 @@ def sign_in(instance_url: str, client_id: str, client_secret: str, *, transport:
     if not isinstance(token, str) or not token.strip():
         raise crm.ImportFailed("sign_in_failed", "salesforce sign-in: no access token in the reply")
     return token
+
+
+def recipients(instance_url: str, token: str, ids: Sequence[str], *, transport: Transport, audit: guard.AuditSink,
+               monitor: Monitor, mapping: fieldmap.Mapping_ | None = None,
+               sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
+    """These contacts' current addresses and email opt-outs. A contact that is gone, or has no address, is left out.
+    A user who can't read the opt-out field gets an error here, never an address with its opt-out unknown."""
+    if not all(re.fullmatch(r"[A-Za-z0-9]{18}", i) for i in ids):  # they join the query
+        raise crm.ImportFailed("bad_id", "salesforce: a contact id is not 18 letters and digits")
+    client = crm.read_only_client("salesforce", instance(instance_url), {"query": API}, token,
+                                  transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
+    m = mapping or fieldmap.default("salesforce")
+    fields, out = ["Id", *m.fields["email"], OPTED_OUT], {}
+    for at in range(0, len(ids), 100):
+        some = "', '".join(ids[at:at + 100])
+        for r in _query(client, "contacts", f"{soql('contacts', fields, None)} WHERE Id IN ('{some}')", 10, None):
+            if (address := crm.text(m.pick(r, "email"))) is not None:
+                if not isinstance(r.get(OPTED_OUT), bool):
+                    raise crm.ImportFailed("no_opt_out", f"salesforce contacts: a reply has no {OPTED_OUT}")
+                out[str(r.get("Id"))] = crm.Recipient(address, r[OPTED_OUT])
+    return out
 
 
 def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.AuditSink, monitor: Monitor,

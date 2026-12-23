@@ -27,7 +27,8 @@ def test_runs_by_hand_from_main_in_its_own_environment() -> None:
 
 def test_secrets_and_inputs_reach_the_shell_only_through_env() -> None:
     runs = [s["run"] for s in JOB["steps"] if "run" in s]
-    assert runs == ['make crm-import PY=python CRM="$CRM"',
+    assert runs == ["python -m pip install --require-hashes --no-deps -r requirements.txt",
+                    'make crm-import PY=python CRM="$CRM"',
                     'make crm-sync PY=python CRM="$CRM" SYNC_ARGS="--out out/sync --mode full"\n'
                     'make crm-sync PY=python CRM="$CRM" SYNC_ARGS="--out out/sync --mode incremental"\n',
                     'python scripts/summary_gate.py "out/crm/$CRM/scorecard.md" >> "$GITHUB_STEP_SUMMARY"']

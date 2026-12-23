@@ -23,6 +23,7 @@ from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
+from gtm_stack.quality import dedupe
 
 TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
 # shortcut: every mapped signal counts at one strength (with a good fit it qualifies, see outbound.QUALIFY_AT);
@@ -42,9 +43,16 @@ ERROR_CODES = {
 
 
 # Why an import stopped, as a closed set: the run-health record keeps only this code, never the message.
-FAILURE_KINDS = frozenset({"no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
+FAILURE_KINDS = frozenset({"bad_file",
+                           "no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
                            "bad_instance_url", "cursor_repeats", "too_many_pages", "bad_sync_time",
-                           "sign_in_failed"})  # fmt: skip
+                           "sign_in_failed", "bad_id", "no_opt_out"})  # fmt: skip
+
+
+# Record ids kept per unreadable field; the count is always complete.
+BLANKED_IDS_KEPT = 5
+# SQLite stores integers as signed 64-bit; a larger number would stop the batch it is in.
+INT_RANGE = range(-(2**63), 2**63)
 
 
 class ImportFailed(RuntimeError):
@@ -73,6 +81,11 @@ class Import:
     ids: set[tuple[str, str]] = field(default_factory=set)
     # Per object, the newest last-modified time read (ISO-8601 UTC): where the next incremental sync starts.
     newest: dict[str, str] = field(default_factory=dict)
+    # "<table>.<field>": values that were present but unreadable (a website that is not a host, a number too large
+    # to store, a date out of range). The record is loaded with that field empty, so one bad value never stops a
+    # sync; `blanked_ids` keeps the first few record ids per field so someone can fix them in the CRM.
+    blanked: Counter[str] = field(default_factory=Counter)
+    blanked_ids: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.mapping is None:
@@ -100,6 +113,14 @@ class Import:
             self.counts["contacts:loaded"] -= removed
             self.counts["contacts:skipped:erased"] += removed
 
+    def blank(self, table: str, name: str, key: str) -> None:
+        """Note that record `key`'s `name` value could not be read and was left empty."""
+        where = f"{table}.{name}"
+        self.blanked[where] += 1
+        ids = self.blanked_ids.setdefault(where, [])
+        if len(ids) < BLANKED_IDS_KEPT:
+            ids.append(f"{self.crm}:{key}")
+
     def take(self) -> dict[str, list[dict[str, Any]]]:
         """The rows waiting to be written, leaving none behind. Counts, ids and `newest` are kept."""
         out, self.tables = self.tables, {t: [] for t in TABLES}
@@ -108,6 +129,14 @@ class Import:
     def added(self) -> None:
         if self.sink is not None and sum(map(len, self.tables.values())) >= self.flush_every:
             self.sink(self)
+
+
+@dataclass(frozen=True)
+class Recipient:
+    """A contact's address as the CRM holds it now, for the one send that needs it: never stored or logged."""
+
+    email: str
+    opted_out: bool  # opted out of email in the CRM
 
 
 def read_only_client(
@@ -154,14 +183,16 @@ def get_json(client: Client, operation: str, path: str, params: Mapping[str, str
                 raise
             resp = client.call(operation, "POST" if body is not None else "GET", path, params=params, body=body)
     except CallFailed as err:
-        fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
-        reason = ERROR_CODES.get(error_code(err.body) or "", fallback)
-        # from None: the chained error could carry the URL
-        raise ImportFailed("refused", f"{where}: {reason}") from None
+        raise refusal(err, where) from None  # from None: the chained error could carry the URL
     try:
         return resp.json()
     except ValueError:
         raise ImportFailed("not_json", f"{where}: reply is not JSON") from None
+
+
+def refusal(err: CallFailed, where: str) -> ImportFailed:
+    fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
+    return ImportFailed("refused", f"{where}: {ERROR_CODES.get(error_code(err.body) or '', fallback)}")
 
 
 def expired(err: CallFailed) -> bool:
@@ -218,22 +249,29 @@ def text(value: Any) -> str | None:
 
 
 def whole(value: Any) -> int | None:
-    """An integer from a number or numeric string ("12", "12.0", 12.5 -> 12), else None."""
+    """An integer from a number or numeric string ("12", "12.0", 12.5 -> 12), else None, also for one too large
+    to store."""
     if isinstance(value, bool):
         return None
+    raw = str(value).strip()
     try:
-        return int(float(str(value).strip()))
-    except (TypeError, ValueError, OverflowError):
+        out = int(raw) if raw.lstrip("+-").isdigit() else int(float(raw))  # exact for whole numbers
+    except (ValueError, OverflowError):
         return None
+    return out if out in INT_RANGE else None
 
 
 def domain(value: Any) -> str:
-    """Lower-case host from a domain or website ("https://www.Acme.com/about" -> "acme.com"); "" if none."""
+    """Lower-case host from a domain or website ("https://www.Acme.com/about" -> "acme.com"), with no trailing dot
+    and an international name in its `xn--` form; "" if none."""
     raw = text(value)
     if raw is None:
         return ""
-    host = urlsplit(raw if "//" in raw else "//" + raw).hostname or ""
-    return host.removeprefix("www.")
+    try:
+        host = urlsplit(raw if "//" in raw else "//" + raw).hostname or ""
+    except ValueError:  # "http://[broken": not a host
+        return ""
+    return dedupe.ascii_host(host).removeprefix("www.")
 
 
 def timestamp(value: Any) -> str | None:
@@ -244,9 +282,9 @@ def timestamp(value: Any) -> str | None:
         return None
     try:
         ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
+        ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
+    except (ValueError, OverflowError):  # OverflowError: a zone offset pushes year 1 or 9999 out of range
         return None
-    ts = ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
     return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -278,6 +316,14 @@ def outcome(closed: Any, won: Any) -> str | None:
     return ("won" if yes(won) else "lost") if yes(closed) or yes(won) else None
 
 
+def _read(imp: Import, table: str, name: str, key: str, value: Any, read: Callable[[Any], Any]) -> Any:
+    """`read(value)`; a value that is present but reads as empty is noted on the import (`Import.blank`)."""
+    out = read(value)
+    if not out and out != 0 and text(value) is not None:
+        imp.blank(table, name, key)
+    return out
+
+
 def _first(imp: Import, table: str, key: str) -> bool:
     """True the first time a record id is seen; a repeat is counted as `skipped:duplicate_id`."""
     if (table, key) in imp.ids:
@@ -298,8 +344,9 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
     if not _first(imp, "accounts", key):
         return
     imp.tables["accounts"].append({
-        "account_id": f"{imp.crm}:{key}", "domain": domain(website), "name": text(name) or "",
-        "segment_id": segment(imp, industry), "employees": whole(employees), "region": text(region),
+        "account_id": f"{imp.crm}:{key}", "domain": _read(imp, "accounts", "domain", key, website, domain),
+        "name": text(name) or "", "segment_id": segment(imp, industry),
+        "employees": _read(imp, "accounts", "employees", key, employees, whole), "region": text(region),
         "owner_id": f"{imp.crm}:owner:{owner_id}" if owner_id else None,
         "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None, "deleted_in_crm_at": None,
     })  # fmt: skip
@@ -331,14 +378,20 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any, v
     # An unlinked contact keeps an empty account_id, so the referential check counts it instead of it vanishing.
     imp.tables["contacts"].append({"contact_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
                                    "role": text(role), "seniority": None, "email_hash": digest,
-                                   "last_verified_at": timestamp(verified), "deleted_in_crm_at": None})  # fmt: skip
+                                   "last_verified_at": _read(imp, "contacts", "last_verified_at", key, verified,
+                                                             timestamp),
+                                   "deleted_in_crm_at": None})  # fmt: skip
     imp.counts["contacts:loaded"] += 1
     imp.added()
 
 
 def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, created: Any, closed: Any,
-             is_closed: Any, is_won: Any, loss_reason: Any) -> None:  # fmt: skip
+             is_closed: Any, is_won: Any, loss_reason: Any, undated: bool = False) -> None:  # fmt: skip
+    """`undated` keeps a deal with no created date (a spreadsheet often has none) with that field empty, because a
+    dropped deal would make a customer look like a prospect. A CRM always has the date, so there it is skipped."""
     key, created_at, acc = text(rid), timestamp(created), text(account)
+    if created_at is None and undated and key is not None:
+        created_at = _read(imp, "opportunities", "created_at", key, created, timestamp) or ""
     if key is None or created_at is None:
         imp.counts[f"opportunities:skipped:{'no_id' if key is None else 'no_created_at'}"] += 1
         return
@@ -350,7 +403,8 @@ def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, cr
     imp.tables["opportunities"].append({
         "opp_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
         "stage": "closed" if result else imp.fields.stages.get(text(stage) or "", text(stage) or ""),
-        "amount": whole(amount), "created_at": created_at, "closed_at": timestamp(closed) if result else None,
+        "amount": _read(imp, "opportunities", "amount", key, amount, whole), "created_at": created_at,
+        "closed_at": _read(imp, "opportunities", "closed_at", key, closed, timestamp) if result else None,
         "outcome": result, "loss_reason": text(loss_reason) if result == "lost" else None, "first_touch_id": None,
         "deleted_in_crm_at": None,
     })  # fmt: skip

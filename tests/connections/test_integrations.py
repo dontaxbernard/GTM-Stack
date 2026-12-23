@@ -229,7 +229,8 @@ def test_funding_stages_map_to_builds_five_stages(raw: object, stage: str | None
 
 
 @pytest.mark.parametrize(("raw", "n"), [(240, 240), (240.7, 240), ("1200", 1200), ("12k", None), (0, None),
-                                        (-5, None), (True, None), (None, None), (20_000_000, None)])  # fmt: skip
+                                        (-5, None), (True, None), (None, None), (20_000_000, None),
+                                        ("inf", None), (float("inf"), None), ("1e999", None), ("nan", None)])  # fmt: skip
 def test_headcount_takes_only_a_sane_number(raw: object, n: int | None) -> None:
     assert en.headcount(raw) == n
 
@@ -510,7 +511,8 @@ def test_build_2_and_build_5_run_on_the_businesss_own_enrichment(conn: sqlite3.C
            "email": "buyer@newco-0001.test", "message": "Can we get a demo?", "website": ""}  # fmt: skip
     res = inbound.process(conn, [sub], clients=clients, clock=clock, corpus=corpus,
                           model=copilot.MockModel(copilot.load_prompt(copilot.ACCEPTED)),
-                          dlq=guard.DeadLetterQueue(tmp_path / "dlq.json"), monitor=monitor)  # fmt: skip
+                          dlq=guard.DeadLetterQueue(tmp_path / "dlq.json"), monitor=monitor,
+                          allow_test_domains=True)  # fmt: skip
     assert res.counts["routed"] == 1 and res.leads[0].score == 45 + 25 + 15 and not res.leads[0].fallbacks
 
 
@@ -545,3 +547,20 @@ def test_the_command_line_runs_the_whole_lifecycle(tmp_path: Any) -> None:
     assert run("events") == 0 and [line.split()[2] for line in out] == [
         "connected", "tested", "enabled", "tested", "disabled", "disconnected"]  # fmt: skip
     assert all("GTM_ACME_APOLLO_KEY" not in line and "a-key" not in line for line in out)
+
+
+@pytest.mark.parametrize("second", ["acme-eu", "acme_eu"])
+def test_a_tenant_whose_secret_names_overlap_another_is_refused(conn: sqlite3.Connection, second: str) -> None:
+    ig.connect(conn, "acme", "apollo", REFS["apollo"])
+    prefix = ig.secret_prefix(second)
+    with pytest.raises(ig.IntegrationError, match="their secret variable names overlap"):
+        ig.connect(conn, second, "apollo", {"api_key": f"env:{prefix}APOLLO_KEY"})
+    ig.connect(conn, "acme", "apollo", REFS["apollo"])  # the same business again is fine
+    ig.connect(conn, "beta", "apollo", {"api_key": "env:GTM_BETA_APOLLO_KEY"})  # and one that doesn't overlap
+
+
+def test_a_shorter_overlapping_tenant_is_refused_too(conn: sqlite3.Connection) -> None:
+    ig.connect(conn, "acme-eu", "apollo", {"api_key": "env:GTM_ACME_EU_APOLLO_KEY"})
+    with pytest.raises(ig.IntegrationError, match="can't be used beside 'acme-eu'"):
+        ig.connect(conn, "acme", "apollo", {"api_key": "env:GTM_ACME_EU_APOLLO_KEY"})
+    ig.connect(conn, "ac", "apollo", {"api_key": "env:GTM_AC_APOLLO_KEY"})  # GTM_AC_ can't name GTM_ACME_EU_*

@@ -7,6 +7,7 @@ review, because a company sharing a domain may be a separate customer.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from collections import defaultdict
@@ -14,6 +15,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import quote
+
+from email_validator import EmailNotValidError, validate_email
 
 from gtm_stack import core as guard
 from gtm_stack.quality import checks as dq
@@ -24,7 +27,8 @@ POLICY = guard.Policy(reads={}, writes={"crm": frozenset({"merge_accounts"})})
 KINDS = {
     "spelling": "same name after case, spacing, punctuation and legal form, same domain: safe to merge once approved",
     "domain_alias": "same name, domain differs only below the base domain: safe to merge once approved",
-    "subsidiary": "different name on the same base domain: may be a separate company, so it needs review",
+    "subsidiary": "different or missing name, or legal form, on the same base domain: may be a separate company, so it "
+                  "needs review",
     "cross_domain": "same name on a different base domain (a country domain or a new one): may be a separate "
                     "company with the same name, so it needs review",
     "no_domain": "same name, one record has no usable domain: needs review",
@@ -50,13 +54,26 @@ class Result:
     unusable: int
 
 
+@functools.lru_cache(maxsize=4096)
+def ascii_host(host: str) -> str:
+    """One spelling per domain: lower case, no trailing dot, and an international name in its `xn--` form
+    ("Bücher.de." -> "xn--bcher-kva.de"). It encodes the way inbound's address check does (email_validator, IDNA
+    2008), so `faß.de` stays `xn--fa-hia.de` on both sides and is never read as the different domain `fass.de`.
+    A host that isn't a valid domain (an empty or over-long label, an underscore) is returned lower-cased as is."""
+    host = host.strip().lower().rstrip(".")
+    try:
+        return validate_email(f"x@{host}", check_deliverability=False, test_environment=True).ascii_domain.lower()
+    except EmailNotValidError:
+        return host
+
+
 def _host(domain: object) -> str | None:
     """Lower-case host from a domain, a website URL or an address ("https://www.Acme.com/x", "info@acme.example")."""
     if not isinstance(domain, str):
         return None
     host = domain.strip().lower()
     host = host.rsplit("@", 1)[-1].split("://", 1)[-1]
-    host = host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0].rstrip(".")
+    host = ascii_host(host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0])
     return host if "." in host else None
 
 
@@ -114,7 +131,7 @@ def _sources(value: object) -> int | None:
 LEGAL_SUFFIXES = frozenset(["inc", "incorporated", "corp", "corporation", "co", "company", "llc", "ltd", "limited"])
 
 
-def _name(value: object) -> tuple[str, str]:
+def split_name(value: object) -> tuple[str, str]:
     """(name, legal form): case, spacing, punctuation and "&" do not count, and a trailing legal form is split off."""
     words = re.sub(r"[^\w\s]", " ", str(value).casefold().replace("&", " and ")).split()
     form = ""
@@ -127,18 +144,30 @@ def _name(value: object) -> tuple[str, str]:
 
 def same_name(a: object, b: object) -> bool:
     """One name with or without its legal form ("Initech LLC" = "Initech"). Two different forms ("Acme Inc" and
-    "Acme Ltd") may be two legal entities with their own billing, so they are not the same name."""
-    (name_a, form_a), (name_b, form_b) = _name(a), _name(b)
-    return name_a == name_b and (form_a == form_b or not form_a or not form_b)
+    "Acme Ltd") may be two legal entities with their own billing, so they are not the same name, and nor are two
+    missing ones."""
+    (name_a, form_a), (name_b, form_b) = split_name(a), split_name(b)
+    return bool(name_a) and name_a == name_b and (form_a == form_b or not form_a or not form_b)
 
 
-def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
+Rank = tuple[int, int, int]
+
+
+def _rank(sources: int, row: Mapping[str, Any], weight: Mapping[str, tuple[int, int]] | None) -> Rank:
+    """Sorts the record to keep first: most source systems, then the heaviest."""
+    first, second = (weight or {}).get(row["account_id"], (0, 0))
+    return -sources, -first, -second
+
+
+def find_duplicates(accounts: Sequence[Mapping[str, Any]],
+                    weight: Mapping[str, tuple[int, int]] | None = None) -> Result:  # fmt: skip
     """Two passes. First by base domain. Then by name, across what the first pass left apart: one survivor per
-    domain, and records with no usable domain. A name match never merges on its own: it is always for review."""
+    domain, and records with no usable domain. A name match never merges on its own: it is always for review.
+    `weight` (by account id) picks the record to keep among those with equally many source systems, heaviest first."""
     # shortcut: parent and child accounts on one domain are matched (as `subsidiary`, needs review), and a renamed
     # company on a new domain is not found; add source-id matching next.
-    groups: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
-    no_domain: list[tuple[int, Mapping[str, Any]]] = []
+    groups: dict[str, list[tuple[Rank, Mapping[str, Any]]]] = defaultdict(list)
+    no_domain: list[tuple[Rank, Mapping[str, Any]]] = []
     merged = unusable = 0
     for row in accounts:
         if row.get("merged_into"):
@@ -147,44 +176,49 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]]) -> Result:
         key, sources = base_domain(row.get("domain")), _sources(row.get("source_ids"))
         if key is None or sources is None:
             unusable += 1
-            if sources is not None and _name(row.get("name"))[0]:
-                no_domain.append((sources, row))
+            if sources is not None and split_name(row.get("name"))[0]:
+                no_domain.append((_rank(sources, row, weight), row))
             continue
-        groups[key].append((sources, row))
+        groups[key].append((_rank(sources, row, weight), row))
     matches = []
     for members in groups.values():
-        # shortcut: "most source systems wins" stands in for "best record", and ties use plain string order
-        # (acc-10 before acc-2); use record completeness and recency once real feeds carry them.
-        members.sort(key=lambda m: (-m[0], m[1]["account_id"]))
-        survivor = members[0][1]
-        for _, dup in members[1:]:
+        # shortcut: "most source systems, then heaviest" stands in for "best record", and ties use plain string order
+        # (acc-10 before acc-2); add recency if reviewers often pick the other record.
+        members.sort(key=lambda m: (m[0], m[1]["account_id"]))
+        names = [split_name(row.get("name")) for _, row in members]
+        forms: dict[str, set[str]] = defaultdict(set)
+        for name, form in names:
+            forms[name] |= {form} - {""}
+        first: dict[tuple[str, str], Mapping[str, Any]] = {}  # the record to keep per company name on this domain
+        for (_, row), (name, form) in zip(members, names, strict=True):
             # shortcut: names match through case, spacing, punctuation and legal form only, so a real typo is
             # reported as `subsidiary` (needs review, never safe); add an edit-distance check if reviewers see many.
-            same = same_name(dup.get("name"), survivor.get("name"))
-            if not same:
-                kind = "subsidiary"
-            elif _host(dup["domain"]) == _host(survivor["domain"]):
-                kind = "spelling"
-            else:
-                kind = "domain_alias"
-            matches.append(Match(dup["account_id"], survivor["account_id"], kind,
-                                 "safe" if same else "needs_review"))  # fmt: skip
+            # With two legal forms here ("Acme Inc" and "Acme Ltd"), a bare "Acme" could be either: no safe merge.
+            company = (name, form if len(forms[name]) > 1 else "")
+            keep = first.get(company) if name else None  # a missing name is never the same name
+            if keep is not None:
+                kind = "spelling" if _host(row["domain"]) == _host(keep["domain"]) else "domain_alias"
+                matches.append(Match(row["account_id"], keep["account_id"], kind, "safe"))
+                continue
+            first[company] = row
+            if row is not members[0][1]:
+                matches.append(Match(row["account_id"], members[0][1]["account_id"], "subsidiary", "needs_review"))
     survivors = [members[0] for members in groups.values()]
     matches += _by_name(survivors, "cross_domain") + _by_name(survivors + no_domain, "no_domain", only=no_domain)
     return Result(tuple(sorted(matches, key=lambda m: m.duplicate_id)), merged, unusable)
 
 
-def _by_name(members: list[tuple[int, Mapping[str, Any]]], kind: str,
-             only: Sequence[tuple[int, Mapping[str, Any]]] | None = None) -> list[Match]:
-    """Records with the same name (same_name), each matched to the one with the most source systems, for review.
+def _by_name(members: list[tuple[Rank, Mapping[str, Any]]], kind: str,
+             only: Sequence[tuple[Rank, Mapping[str, Any]]] | None = None) -> list[Match]:
+    """Records with the same name (same_name), each matched to the one that ranks first, for review.
     With `only`, just those records are matched, and only to records outside `only`."""
-    by_name: dict[str, list[tuple[int, Mapping[str, Any]]]] = defaultdict(list)
+    by_name: dict[str, list[tuple[Rank, Mapping[str, Any]]]] = defaultdict(list)
     for m in members:
-        by_name[_name(m[1].get("name"))[0]].append(m)
+        by_name[split_name(m[1].get("name"))[0]].append(m)
     picked = {id(m[1]) for m in only} if only is not None else None
     out = []
     for same in by_name.values():
-        same.sort(key=lambda m: (-m[0], m[1]["account_id"]))
+        same.sort(key=lambda m: (m[0], m[1]["account_id"]))
         anchors = [m[1] for m in same if picked is None or id(m[1]) not in picked]
         for _, dup in same:
             if (picked is not None and id(dup) not in picked) or not anchors or dup is anchors[0]:

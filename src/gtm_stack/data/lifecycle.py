@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,8 +23,10 @@ PERSON_COLUMNS = {
     "inbound_leads": "email_hash",
     "email_sends": "to_sha256",
     "email_events": "to_sha256",
+    "email_sequences": "to_sha256",
 }
 HASH_LEN = 64
+LOCK_WAIT = 5.0  # seconds a restore waits for another run to let go of the database
 
 
 class LifecycleError(RuntimeError):
@@ -72,6 +76,7 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
     h = _check_hash(email_sha256)
     tables = set(_tables(conn))
     deleted: dict[str, int] = {}
+    conn.execute("PRAGMA secure_delete = ON")  # deleted rows are overwritten, not left in free pages
     with conn:
         if "contacts" in tables and "touches" in tables:
             ids = [r[0] for r in conn.execute("SELECT contact_id FROM contacts WHERE email_hash = ?", (h,))]
@@ -100,9 +105,40 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
     }
     if any(left.values()):  # e.g. a trigger that silently skips deletes
         raise LifecycleError("erasure could not be proven: rows remain")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # and the old pages leave the WAL file
     return seal({"action": "erase_person", "at": _now(), "tenant": tenant, "person_sha256": h,
                  "deleted": deleted, "remaining": left, "suppression_kept": True,
                  "suppression_added": bool(kept)})  # fmt: skip
+
+
+def erase_from_packets(folder: Path, email_sha256: str, email_hash: Callable[[str], str]) -> dict[str, int]:
+    """Remove one person's entries from every rep packet file under `folder` (`packets.json` and the run folders'
+    `packets.jsonl`), the only files GTM Stack writes an address to (plans, audits and outbound files hold hashes and
+    ids only). `email_hash` is the warehouse's own hashing. A file that can't be read is refused before any changes."""
+    h = _check_hash(email_sha256)
+    files = removed = 0
+    for half in sorted(folder.rglob("packets.*")) if folder.is_dir() else []:
+        if half.suffix in (".partial", ".tmp"):  # a copy a crash cut short, addresses and all
+            half.unlink()
+    paths = sorted(folder.rglob("packets.json")) + sorted(folder.rglob("packets.jsonl")) if folder.is_dir() else []
+    for path in paths:
+        lines = path.suffix == ".jsonl"
+        try:
+            text = path.read_text(encoding="utf-8")
+            items = [json.loads(x) for x in text.splitlines() if x.strip()] if lines else json.loads(text)
+            if not all(isinstance(i["email"], str) for i in items):
+                raise TypeError("email is not text")
+            keep = [i for i in items if email_hash(i["email"]) != h]
+        except (OSError, ValueError, TypeError, KeyError):
+            raise LifecycleError(f"{path} can't be read as rep packets; fix or remove it, then erase again") from None
+        if len(keep) == len(items):
+            continue
+        body = "".join(json.dumps(i) + "\n" for i in keep) if lines else json.dumps(keep, indent=2) + "\n"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+        files, removed = files + 1, removed + len(items) - len(keep)
+    return {"files_changed": files, "entries_removed": removed}
 
 
 def purge_tenant(conn: sqlite3.Connection, tenant: str) -> dict[str, Any]:
@@ -154,16 +190,14 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
     dest.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     target = dest / f"{db.stem}-{stamp}.db"
-    src = sqlite3.connect(str(db))
-    out = sqlite3.connect(str(target))
-    try:
-        src.backup(out)
-    finally:
-        out.close()
-        src.close()
+    _copy(db, target)
     digest = sha256_file(target)
-    target.with_suffix(".db.sha256").write_text(f"{digest}  {target.name}\n", encoding="utf-8")
-    old = sorted(dest.glob(f"{db.stem}-*.db"))[:-keep]
+    # The source goes in a comment, which `sha256sum -c` skips: every warehouse has the same name, so nothing else says
+    # for sure which one this is.
+    target.with_suffix(".db.sha256").write_text(f"# from {db.resolve()}\n{digest}  {target.name}\n", encoding="utf-8")
+    # Only this database's own backups: "warehouse-*.db" would also match warehouse-eu's, and prune them.
+    own = re.compile(re.escape(db.stem) + r"-\d{8}T\d{12}Z\.db")
+    old = sorted(p for p in dest.glob(f"{db.stem}-*.db") if own.fullmatch(p.name))[:-keep]
     for p in old:
         p.unlink()
         p.with_suffix(".db.sha256").unlink(missing_ok=True)
@@ -171,13 +205,65 @@ def backup(db: Path, dest: Path, *, keep: int = 14) -> dict[str, Any]:
                  "pruned": len(old)})  # fmt: skip
 
 
-def restore(backup_file: Path, db: Path) -> dict[str, Any]:
-    """Put a backup back after checking its SHA-256 and SQLite's integrity check. The current database is kept
-    beside it as `<name>.before-restore` until a person deletes it."""
+def backup_source(backup_file: Path) -> Path | None:
+    """The database a backup was made from, or None for a backup older than that record."""
+    first = _sidecar(backup_file).split("\n", 1)[0]
+    return Path(first.removeprefix("# from ")) if first.startswith("# from ") else None
+
+
+def _sidecar(backup_file: Path) -> str:
     sidecar = backup_file.with_suffix(".db.sha256")
     if not backup_file.is_file() or not sidecar.is_file():
         raise LifecycleError("the backup or its .sha256 file is missing")
-    want = sidecar.read_text(encoding="utf-8").split()[0]
+    return sidecar.read_text(encoding="utf-8")
+
+
+def _copy(src_path: Path, dst_path: Path) -> None:
+    """Copy one SQLite database to another through SQLite, so writes still in a WAL file are copied too."""
+    src, out = sqlite3.connect(str(src_path)), sqlite3.connect(str(dst_path))
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+
+
+def _keep_aside(db: Path) -> Path:
+    """Keep the current database as `<name>.before-restore`. One too damaged for SQLite to use is moved there as it
+    is, so a restore works when it is needed most. One in use is refused: SQLite's backup would wait forever."""
+    kept = db.with_name(db.name + ".before-restore")
+    fresh = db.with_name(db.name + ".before-restore.tmp")  # never copy onto an earlier kept file: it may be damaged
+    fresh.unlink(missing_ok=True)
+    damaged = False
+    try:
+        probe = sqlite3.connect(str(db), timeout=LOCK_WAIT, isolation_level=None)
+        try:
+            probe.execute("BEGIN EXCLUSIVE")
+            probe.execute("ROLLBACK")
+        finally:
+            probe.close()
+        _copy(db, fresh)
+    except sqlite3.DatabaseError as err:
+        fresh.unlink(missing_ok=True)
+        if err.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise LifecycleError(f"{db} is in use; stop any run that uses it, then restore again") from None
+        damaged = True
+    for side in ("-wal", "-shm"):  # an earlier kept file's own: they must not be replayed into this one
+        kept.with_name(kept.name + side).unlink(missing_ok=True)
+    if not damaged:
+        fresh.replace(kept)
+        return kept
+    db.replace(kept)
+    for side in ("-wal", "-shm"):  # nor the damaged file's into the restored one
+        if (own := db.with_name(db.name + side)).exists():
+            own.replace(kept.with_name(kept.name + side))
+    return kept
+
+
+def restore(backup_file: Path, db: Path) -> dict[str, Any]:
+    """Put a backup back after checking its SHA-256 and SQLite's integrity check. The current database is kept
+    beside it as `<name>.before-restore` until a person deletes it."""
+    want = _sidecar(backup_file).splitlines()[-1].split()[0]
     if sha256_file(backup_file) != want:
         raise LifecycleError("the backup does not match its SHA-256: it changed after it was made")
     check = sqlite3.connect(str(backup_file))
@@ -189,17 +275,8 @@ def restore(backup_file: Path, db: Path) -> dict[str, Any]:
         check.close()
     if ok != "ok":
         raise LifecycleError("the backup fails SQLite's integrity check")
-    kept = None
-    if db.exists():
-        kept = db.with_name(db.name + ".before-restore")
-        shutil.copy2(db, kept)
+    kept = _keep_aside(db) if db.exists() else None
     db.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(str(backup_file))
-    out = sqlite3.connect(str(db))
-    try:
-        src.backup(out)
-    finally:
-        out.close()
-        src.close()
+    _copy(backup_file, db)
     return seal({"action": "restore", "at": _now(), "from": str(backup_file), "sha256": want,
                  "previous_kept_at": str(kept) if kept else None})  # fmt: skip
