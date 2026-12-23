@@ -13,7 +13,7 @@ from gtm_stack.crm import csv_send, person_ids
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
-from gtm_stack.outbound import by_hand, own_copy, unfinished
+from gtm_stack.outbound import by_hand, own_copy, pitch, unfinished
 from tests.cli.test_by_hand import CALLS, COPY, hand, lead, log, phone, ready, sheet, show, totals
 from tests.cli.test_csv_outreach import ALLOW, load, plan, send
 from tests.cli.test_outbound_send import NOW, db, later, sent_to
@@ -270,6 +270,94 @@ def test_call_notes_that_slid_leave_the_messages_listed(tmp_path: Path) -> None:
     assert "3 messages to people who accepted, 0 calls to make" in text and "phone: 3 rows hold" in text
 
 
+SECOND = MESSAGE.replace("[phone]", 'second_message = "LinkedIn Message 2"\nproducts = ["Birch Router"]\n[phone]')
+
+
+def two(name: str, **more: str) -> Row:
+    return with_message(name) | {"LinkedIn Message 2": f"One more thing about {name.title()}: who plans Mondays?"} | more
+
+
+def test_the_second_message_waits_two_days_and_a_reply_ends_it(tmp_path: Path) -> None:
+    names = ("birch", "cedar", "dune", "elm")
+    ready(tmp_path, *(two(n) for n in names), copy=SECOND)
+    listed(tmp_path)
+    log(tmp_path, "sent", *names, on=9)
+    log(tmp_path, "accepted", *names, on=8)
+    assert "4 messages to people who accepted, 0 second messages" in listed(tmp_path)
+    assert "record it as messaged first" in log(tmp_path, "messaged-again", "birch")[1]
+    log(tmp_path, "messaged", "birch")
+    log(tmp_path, "messaged", "cedar", on=2)  # a whole day: it may have gone out at the end of it
+    log(tmp_path, "messaged", "dune", "elm", on=3)
+    text = listed(tmp_path)
+    assert "0 messages to people who accepted, 2 second messages" in text
+    assert "One more thing about Dune" in text and "One more thing about Cedar" not in text
+    log(tmp_path, "replied", "elm")
+    text = listed(tmp_path)
+    assert "1 second messages" in text and "1 replied on LinkedIn: answer them yourself" in text
+    assert "--- reply to answer 1 of 1: Elm" in text and "One more thing about Elm" not in text
+    log(tmp_path, "messaged-again", "dune")
+    log(tmp_path, "interested", "elm")
+    text = listed(tmp_path)
+    assert "0 second messages" in text and "replied on LinkedIn" not in text
+    assert "undo messaged-again first" in hand(tmp_path, "undo", "messaged", "rep@dune.example")[1]
+
+
+def test_two_days_are_forty_eight_hours_from_the_time_it_was_logged() -> None:
+    at = "2026-12-20T18:00:00Z"
+    row = {"messaged": {"at": at, "logged_at": at}}
+    sent = datetime(2026, 12, 20, 18, tzinfo=UTC)
+    assert by_hand.quiet(row, sent + timedelta(hours=47, minutes=59))
+    assert not by_hand.quiet(row, sent + timedelta(hours=48))
+
+
+def test_someone_who_replied_and_then_asked_to_stop_is_not_handed_over(tmp_path: Path) -> None:
+    ready(tmp_path, two("birch"), copy=SECOND)
+    listed(tmp_path)
+    log(tmp_path, "sent", "birch", on=2)
+    log(tmp_path, "replied", "birch")
+    log(tmp_path, "stop", "birch", channel="phone")
+    assert "replied on LinkedIn" not in listed(tmp_path)
+
+
+def test_a_pitch_is_held_at_import_at_planning_and_in_the_list(tmp_path: Path) -> None:
+    pitchy = two("birch", **{"LinkedIn Note": "Hi, want a demo of Birch Router?"})
+    rows = [pitchy, two("cedar", **{"LinkedIn Message": "Thanks for connecting. Can we book a call?"}), two("dune")]
+    text = ready(tmp_path, *rows, copy=SECOND)
+    assert text.count("held, since LinkedIn opens with value") == 2 and "birch router" in text
+    code, text = bring_in(tmp_path, "leads", *rows, args=("--copy", str(tmp_path / "emails.toml")))
+    assert code == 0 and "contact csv:leads-row-2: LinkedIn Note: held" in text
+    assert "contact csv:leads-row-3: LinkedIn Message: held" in text and "leads-row-4: LinkedIn" not in text
+    plan(tmp_path, *ALLOW)
+    text = listed(tmp_path)
+    assert "2 LinkedIn notes to send" in text and "want a demo" not in text.split("---", 1)[1]
+    log(tmp_path, "sent", "cedar", "dune", on=2)
+    log(tmp_path, "accepted", "cedar", "dune")
+    text = listed(tmp_path)
+    assert "1 messages to people who accepted" in text and "LinkedIn message: held" in text
+    rows[0]["LinkedIn Copy Checked"] = "want a demo of birch router?"
+    load(tmp_path, sheet(*rows))
+    plan(tmp_path, *ALLOW)
+    assert "1 LinkedIn notes to send" in listed(tmp_path)
+
+
+def test_a_file_without_products_is_told_so(tmp_path: Path) -> None:
+    assert "has no products list" in ready(tmp_path, lead("birch"))
+    said: list[str] = []
+    args = ["--crm", "csv", "--files", "x.csv", "--out", str(tmp_path), "--copy", str(tmp_path / "none.toml")]
+    assert crm_import.main(args, say=said.append) == 1 and "can't be read" in said[0]
+    assert pitch.NO_QUESTION == "no question"
+
+
+@pytest.mark.parametrize("line", [
+    'second_message = "Other"', 'message = "LinkedIn Message"\nsecond_message = " "', 'products = "Birch"',
+    'products = [""]', "products = [5]", 'mesage = "LinkedIn Message"',
+])  # fmt: skip
+def test_a_linkedin_table_with_a_mistake_is_refused(tmp_path: Path, line: str) -> None:
+    (tmp_path / "emails.toml").write_text(COPY.replace("[phone]", f"{line}\n[phone]"), encoding="utf-8")
+    with pytest.raises(own_copy.BadCopy, match="then maybe message"):
+        own_copy.load(tmp_path / "emails.toml")
+
+
 def test_without_a_message_column_nothing_changes(tmp_path: Path) -> None:
     (tmp_path / "emails.toml").write_text(COPY, encoding="utf-8")
     assert own_copy.load(tmp_path / "emails.toml").message == ""
@@ -396,6 +484,7 @@ def test_who_is_part_way_through(tmp_path: Path) -> None:
     log(tmp_path, "no-answer", "called", channel="phone")
     log(tmp_path, "accepted", "accepted", "messaged")
     log(tmp_path, "messaged", "messaged")
+    log(tmp_path, "messaged-again", "messaged")
     log(tmp_path, "interested", "answered")
     log(tmp_path, "stop", "stopped")
     assert left() == {"noted", "called", "accepted", "messaged", "emailed"}  # none of them has an email yet
@@ -435,11 +524,11 @@ def test_the_log_from_before_keeps_its_rows(tmp_path: Path) -> None:
     with conn:
         conn.execute(sql, row)
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute(sql, (*row[:3], "messaged", *row[4:]))
+        conn.execute(sql, (*row[:3], "messaged_again", *row[4:]))
     assert warehouse.migrate(conn) == ["014_person_ids.sql"]
     assert [tuple(r) for r in conn.execute("SELECT * FROM outreach_log")] == [row]
     with conn:
-        conn.execute(sql, (*row[:3], "messaged", *row[4:]))
+        conn.execute(sql, (*row[:3], "messaged_again", *row[4:]))
     conn.close()
 
 

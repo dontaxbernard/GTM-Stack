@@ -3,7 +3,7 @@
 GTM Stack never touches LinkedIn and never dials: a person does each step from the daily list (`make by-hand`), then
 records it here.
 
-    linkedin    sent, accepted, messaged, replied, interested, not-interested, meeting, stop
+    linkedin    sent, accepted, messaged, messaged-again, replied, interested, not-interested, meeting, stop
     phone       no-answer, replied (they talked), interested, not-interested, meeting, stop
     email       replied, interested, not-interested, meeting, stop
 
@@ -32,13 +32,16 @@ from gtm_stack.outbound import names as people
 from gtm_stack.outbound import sequences
 
 ANSWERS = ("replied", "interested", "not_interested", "meeting", "stop")
-EVENTS = {"linkedin": ("sent", "accepted", "messaged", *ANSWERS), "phone": ("no_answer", *ANSWERS), "email": ANSWERS}
+EVENTS = {"linkedin": ("sent", "accepted", "messaged", "messaged_again", *ANSWERS),
+          "phone": ("no_answer", *ANSWERS), "email": ANSWERS}  # fmt: skip
 IMPLIES = {"interested": ("replied",), "not_interested": ("replied",), "meeting": ("replied", "interested")}
 OPPOSITE = {"interested": "not_interested", "meeting": "not_interested", "not_interested": "interested"}
 # What must be undone first: an event is never left resting on one that is gone.
-NEEDED_BY = {"sent": ("accepted", *ANSWERS[:-1]), "accepted": ("messaged", "replied"), "replied": ANSWERS[1:-1],
+NEEDED_BY = {"sent": ("accepted", *ANSWERS[:-1]), "accepted": ("messaged", "replied"),
+             "messaged": ("messaged_again",), "replied": ANSWERS[1:-1],
              "interested": ("meeting",)}  # fmt: skip
 NO_ARM = sequences.Arm(None, None)
+QUIET = timedelta(days=2)  # after the first message, LinkedIn is left alone this long
 MAX_CALLS = 3  # unanswered calls to one person before they leave the list
 
 
@@ -89,6 +92,21 @@ def noted_at(conn: sqlite3.Connection, tenant: str, person: str) -> datetime | N
     return datetime.fromisoformat(sent["at"]) if sent else None
 
 
+def quiet(have: Mapping[str, Mapping[str, Any]], now: datetime) -> bool:
+    """Whether two days have not passed since the first LinkedIn message. One recorded for a day may have gone out at
+    the end of it."""
+    first = have["messaged"]
+    whole_day = timedelta(days=first["at"] != first["logged_at"])
+    return now < datetime.fromisoformat(first["at"]) + whole_day + QUIET
+
+
+def answer_yourself(conn: sqlite3.Connection, tenant: str, address: str) -> bool:
+    """Whether they replied on LinkedIn, nobody has recorded yet what came of it, and they may still be written to."""
+    have = rows(conn, tenant, mail.email_hash(address), "linkedin")
+    return ("replied" in have and not have.keys() & {"interested", "not_interested"}
+            and stopped(conn, tenant, address) is None)  # fmt: skip
+
+
 def sent_since(conn: sqlite3.Connection, tenant: str, since: datetime) -> int:
     """Notes that may have gone out since then: one recorded for a day may have gone out at the end of it."""
     return int(conn.execute("SELECT COUNT(*) FROM outreach_log WHERE tenant = ? AND channel = 'linkedin' AND "
@@ -105,6 +123,11 @@ def closed(conn: sqlite3.Connection, tenant: str, address: str) -> str | None:
             "SELECT 1 FROM email_events WHERE tenant = ? AND to_sha256 = ? AND kind = 'reply'",
             (tenant, person)).fetchone():  # fmt: skip
         return "they already answered"
+    return stopped(conn, tenant, address)
+
+
+def stopped(conn: sqlite3.Connection, tenant: str, address: str) -> str | None:
+    """Why nothing more may be sent to this person on any channel, or None."""
     for digest in sup.match_digests(address):
         if conn.execute("SELECT 1 FROM email_suppressions WHERE tenant = ? AND email_sha256 = ? AND scope = 'global' "
                         "AND reason IN ('unsubscribe', 'complaint', 'manual')",
@@ -163,6 +186,8 @@ def record(conn: sqlite3.Connection, tenant: str, channel: str, event: str, addr
                         "it went out)")  # fmt: skip
     if event == "messaged" and "accepted" not in have:
         raise NotLogged("they have not accepted yet, as far as the log says: record accepted first")
+    if event == "messaged_again" and "messaged" not in have:
+        raise NotLogged("no first message is recorded: record it as messaged first")
     first = email if channel == "email" else have.get("sent")
     if first and local_day(at) < local_day(datetime.fromisoformat(first["at"])):
         raise NotLogged("that day is before the first contact")

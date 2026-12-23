@@ -42,7 +42,7 @@ from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
-from gtm_stack.outbound import by_hand, lists, own_copy, sequences
+from gtm_stack.outbound import by_hand, lists, own_copy, pitch, sequences
 from gtm_stack.outbound import names as people
 from gtm_stack.quality import plausible
 
@@ -275,6 +275,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         who = f"account {x.account_id}" + (f", contact {x.contact_id}" if args.crm == "csv" else "")
         say(f"  left out: {who}: {why[x.contact_id]}")
     run_health.record(args.out, job, ok=True, monitor=monitor)
+    if copy:
+        pitch.report(copy, cells, {hashes[x.contact_id]: x.contact_id for x in result.leads}, say)
     say(f"outbound-run: plan written to {run_dir / 'plan.json'} (and {folder / 'plan.json'})")
     return 0
 

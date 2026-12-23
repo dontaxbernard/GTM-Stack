@@ -1,8 +1,8 @@
 """`make by-hand TENANT=<t> ARGS="..."`: the steps a person does themselves, on LinkedIn and by phone.
 
     list --copy emails.toml                  who to contact today, with the text to use (`[linkedin]` and `[phone]`)
-    log EVENT EMAIL ... [--channel C]        record what happened: sent, accepted, messaged, no-answer, replied,
-        [--on 2026-12-31]                    interested, not-interested, meeting or stop; C is
+    log EVENT EMAIL ... [--channel C]        record what happened: sent, accepted, messaged, messaged-again,
+        [--on 2026-12-31]                    no-answer, replied, interested, not-interested, meeting or stop; C is
                                              linkedin (default), phone or email
     undo EVENT EMAIL [--channel C]           take back an event recorded by mistake (never a stop)
     checked                                  you read your LinkedIn messages and recorded every answer
@@ -15,8 +15,12 @@ became a customer; anyone whose test version changed after the first contact;
 and any row whose LinkedIn address is missing, isn't a person's profile, or is on two people's rows, or whose text or
 LinkedIn address has another listed person's name. Three rows like that mean a column slid, so then none are listed.
 Text and addresses are shown only at a terminal. At most `--limit` LinkedIn notes in 24 hours (default 20), because
-LinkedIn restricts accounts that send too many. With a `message` column, someone who accepted is listed again with the
-message to send them, until it is logged as `messaged` or they answer.
+LinkedIn restricts accounts that send too many.
+
+LinkedIn opens with value, not a pitch (`outbound.pitch`): a note or first message that sells or asks for a meeting is
+held. With a `message` column, someone who accepted is listed again with the message to send. Then nothing more is
+listed for them on LinkedIn for two days, and after that the `second_message`, if there is one. Whoever replies gets no
+more written messages: the list names them for you to answer yourself.
 
 Calls stay off, not listed, until `GTM_CALLS_MODE=live` is set where GTM Stack runs: set it only once you
 know the calling rules that apply to you. An answer is recorded either way.
@@ -46,7 +50,7 @@ from gtm_stack.crm import csv_send
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm.person_ids import phone_keys, profile_key
 from gtm_stack.data import warehouse
-from gtm_stack.outbound import by_hand, metrics, own_copy, sequences
+from gtm_stack.outbound import by_hand, metrics, own_copy, pitch, sequences
 from gtm_stack.outbound import names as people
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -57,7 +61,10 @@ CALLS_OFF = "calls are off (GTM_CALLS_MODE is not live): turn them on once you k
 KINDS = {"phone": "phone number", "linkedin": "LinkedIn page"}
 KEPT = "is anyone with"
 # What the list calls each thing to do. A message goes to someone who accepted, so it is a second one on LinkedIn.
-WHAT = {"linkedin": "LinkedIn note", "message": "LinkedIn message", "phone": "phone"}
+WHAT = {"linkedin": "LinkedIn note", "message": "LinkedIn message", "second": "second LinkedIn message",
+        "phone": "phone"}
+
+LATER = ("message", "second")
 
 
 def calls_on(env: Mapping[str, str]) -> bool:
@@ -125,7 +132,8 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
           interactive: Callable[[], bool]) -> None:  # fmt: skip
     copy = own_copy.load(args.copy)
     wanted = {"linkedin": copy.linkedin, "phone": copy.phone,
-              "message": (copy.message, copy.linkedin[1]) if copy.linkedin and copy.message else None}  # fmt: skip
+              "message": (copy.message, copy.linkedin[1]) if copy.linkedin and copy.message else None,
+              "second": (copy.second_message, copy.linkedin[1]) if copy.linkedin and copy.second_message else None}
     if not any(wanted.values()):
         raise Refused(f"{args.copy.name} has no [linkedin] or [phone] table, so there is nothing to do by hand")
     folder, show = args.out / "crm" / "csv", say
@@ -152,8 +160,10 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             if key := profile_key(url):
                 owners[key].add(person)
     day = by_hand.local_day(now)
-    due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "message": [], "phone": []}
+    due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "message": [], "second": [],
+                                                                  "phone": []}
     strangers = dict.fromkeys(due, 0)  # rows with another listed person's text or page
+    yours: list[tuple[outbound.Lead, str, str]] = []  # replied on LinkedIn: a person answers, in their own words
     for contact_id, lead in good.items():
         who = found[contact_id]
         person = mail.email_hash(who.email)
@@ -161,12 +171,16 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
                by_hand.closed(conn, args.tenant, who.email) or
                ("" if sequences.version_fits(conn, args.tenant, person, lead) else
                 sequences.VERSION_CHANGED))  # fmt: skip
+        if copy.linkedin and not who.opted_out and by_hand.answer_yourself(conn, args.tenant, who.email):
+            yours.append((lead, who.email, next(iter(cells[person][copy.linkedin[1]]), "")))
+            continue
         if reason:
             skip(lead, reason)
             continue
         tried = by_hand.calls(conn, args.tenant, person)
         done = by_hand.rows(conn, args.tenant, person, "linkedin")
         over = {"linkedin": "sent" in done, "message": "accepted" not in done or "messaged" in done,
+                "second": "messaged" not in done or "messaged_again" in done or by_hand.quiet(done, now),
                 "phone": not calls_on(env) or day in tried or len(tried) >= by_hand.MAX_CALLS}  # fmt: skip
         for channel, columns in wanted.items():
             if columns is None or over[channel]:
@@ -175,26 +189,34 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             why = _problem(channel, text, where, owners, person, known)
             if why is None and own_copy.other_company([text], names[lead.account_id], names.values()):
                 why = "its text names another company on the list"
+            why = why or pitch.held(copy, cells[person]).get(columns[0])
             strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
             if why:
-                skip(lead, f"{WHAT[channel] if channel == 'message' else channel}: {why}")
+                skip(lead, f"{WHAT[channel] if channel in LATER else channel}: {why}")
             else:
                 due[channel].append((lead, who.email, where, text))
-    strangers["linkedin"] += strangers.pop("message")  # one page column serves both
+    strangers["linkedin"] += sum(strangers.pop(c) for c in LATER)  # one page column serves all three
     slid = [c for c, n in strangers.items() if n >= people.SLID]
     for channel in slid:
         due[channel].clear()
         if channel == "linkedin":
-            due["message"].clear()
+            for later in LATER:
+                due[later].clear()
     room = max(0, args.limit - by_hand.sent_since(conn, args.tenant, now - timedelta(days=1)))
     held_back = len(due["linkedin"]) - room
     due["linkedin"] = due["linkedin"][:room]
     say(f"by-hand: {len(due['linkedin'])} LinkedIn notes to send, "
         + (f"{len(due['message'])} messages to people who accepted, " if copy.message else "")
+        + (f"{len(due['second'])} second messages, " if copy.second_message else "")
         + f"{len(due['phone'])} calls to make")  # fmt: skip
     for channel in slid:
         say(f"  {channel}: {strangers[channel]} rows hold another listed person's text or page, so a column probably "
             "slid up or down. None are listed, since other rows may be wrong too: fix the file and import again")
+    if due["linkedin"] or due["message"]:
+        say("  read each LinkedIn text before you send it: the check holds the pitches it knows, and "
+            "new wording gets past")
+    if yours:
+        say(f"  {len(yours)} replied on LinkedIn: answer them yourself, then log interested, not-interested or stop")
     if held_back > 0:
         say(f"  {held_back} more notes wait: at most {args.limit} in 24 hours (--limit)")
     if copy.phone and not calls_on(env):
@@ -206,6 +228,10 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     if unnamed:
         say(f"  check: {unnamed} of them have no name in the files, so nothing shows whether each note and page is "
             "theirs. Add a Contact Name column and import again, or compare each one yourself")  # fmt: skip
+    for n, (lead, address, where) in enumerate(yours, 1):
+        say(f"\n--- reply to answer {n} of {len(yours)}: {names[lead.account_id]}, account {lead.account_id}, contact "
+            f"{lead.contact_id}")  # fmt: skip
+        show(f"Profile: {where}\nEmail (for the log): {address}\n")
     for channel, items in due.items():
         for n, (lead, address, where, text) in enumerate(items, 1):
             test = f", test {lead.test} version {lead.version}" if lead.test else ""
@@ -225,13 +251,13 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
                     say(f"  check: {look}")
             label = "Phone" if channel == "phone" else "Profile"
             show(f"{label}: {where}\nEmail (for the log): {address}\n\n{text}\n")
-            if channel != "message":  # it is counted with the note before it
+            if channel not in LATER:  # they are counted with the note before them
                 by_hand.show(conn, args.tenant, person, channel, lead.test, lead.version, now)
     if due["linkedin"]:
         say(f'Once a note is sent: make by-hand TENANT={args.tenant} ARGS="log sent <email>"')
-    if due["message"]:
+    if due["message"] or due["second"]:
         say("Read the conversation before you send a message: they may have answered there. Once it is sent: "
-            f'make by-hand TENANT={args.tenant} ARGS="log messaged <email>"')
+            f'make by-hand TENANT={args.tenant} ARGS="log messaged <email>" (messaged-again for a second one)')
     if due["phone"]:
         say(f'After each call: make by-hand TENANT={args.tenant} ARGS="log no-answer <email> --channel phone"')
 

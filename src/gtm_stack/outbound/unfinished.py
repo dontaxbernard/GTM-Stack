@@ -19,8 +19,8 @@ ANSWERED = ("SELECT to_sha256 FROM outreach_log WHERE event IN ('replied', 'inte
 
 def people(conn: sqlite3.Connection, now: datetime) -> set[str]:
     """By their address's hash: everyone with a follow-up email still to come, a LinkedIn note or call but no email
-    yet, or an accepted LinkedIn request and no message yet. Not anyone who answered or may not be contacted, nor
-    after `sequences.ENDS_AFTER`."""
+    yet, or an accepted LinkedIn request and a message still to send. Not anyone who answered or may not be
+    contacted, nor after `sequences.ENDS_AFTER`."""
     since = stamp(now - sequences.ENDS_AFTER)
     out, emailed = set[str](), set[str]()
     for r in conn.execute("SELECT tenant, to_sha256, started_at, lead FROM email_sequences WHERE crm = 'csv'"):
@@ -30,7 +30,7 @@ def people(conn: sqlite3.Connection, now: datetime) -> set[str]:
             out.add(r["to_sha256"])
     events: dict[str, set[str]] = {}
     for r in conn.execute("SELECT to_sha256, event FROM outreach_log WHERE event IN ('sent', 'no_answer', 'accepted', "
-                          "'messaged') AND at >= ?", (since,)):  # fmt: skip
+                          "'messaged_again') AND at >= ?", (since,)):  # fmt: skip
         events.setdefault(r["to_sha256"], set()).add(r["event"])
-    out |= {p for p, e in events.items() if p not in emailed or ("accepted" in e and "messaged" not in e)}
+    out |= {p for p, e in events.items() if p not in emailed or ("accepted" in e and "messaged_again" not in e)}
     return out - {r[0] for r in conn.execute(ANSWERED)}

@@ -489,9 +489,9 @@ def test_only_calls_or_only_notes_can_be_listed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("copy, why", [
     (COPY.replace("days = 3", 'days = 3\ncolumn = "LinkedIn Note Sent"'), "[after] takes only days"),
-    (COPY.replace('profile = "LinkedIn Profile"', ""), "[linkedin] a column, profile and maybe message"),
-    (COPY.replace("[phone]", 'message = " "\n[phone]'), "maybe message"),
-    (COPY.replace("[phone]", "message = 5\n[phone]"), "maybe message"),
+    (COPY.replace('profile = "LinkedIn Profile"', ""), "[linkedin] a column and profile"),
+    (COPY.replace("[phone]", 'message = " "\n[phone]'), "then maybe message"),
+    (COPY.replace("[phone]", "message = 5\n[phone]"), "then maybe message"),
     (COPY.replace('number = "Phone"', ""), "[phone] a column and number"),
     (COPY.replace('"opener"', '"my opener"'), "no spaces"),
     (EMAILS + "\n[after]\ndays = 3\n", "[after] a column and days"),

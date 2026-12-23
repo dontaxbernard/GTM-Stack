@@ -35,7 +35,7 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_files, csv_send, hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import briefs, warehouse
-from gtm_stack.outbound import unfinished
+from gtm_stack.outbound import own_copy, pitch, unfinished
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe, review_lists
 
@@ -226,15 +226,21 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--files", type=Path, nargs="+", default=[], help="with --crm csv: the files, or a folder of them")
     ap.add_argument("--dates", choices=csv_files.ORDERS, help="with --crm csv: how dates like 03/04/2026 read")
     ap.add_argument("--mapping", type=Path, help="the company's field mapping (TOML)")
+    ap.add_argument("--copy", type=Path, help="with --crm csv: your emails file, to say which LinkedIn texts are held")
     ap.add_argument("--db", type=Path, help="with --crm csv: the integrations database (default: <out>/warehouse.db)")
     ap.add_argument("--end-follow-ups", action="store_true",
                     help="with --crm csv: contact no further anyone who is part way through and not in these files")
     args = ap.parse_args(argv)
-    if args.crm != "csv" and (args.files or args.dates or args.db or args.end_follow_ups):
-        ap.error("--files, --dates, --db and --end-follow-ups go with --crm csv")
+    if args.crm != "csv" and (args.files or args.dates or args.db or args.copy or args.end_follow_ups):
+        ap.error("--files, --dates, --db, --copy and --end-follow-ups go with --crm csv")
     out = args.out / "crm" / args.crm
     out.mkdir(parents=True, exist_ok=True)
     db = out / "warehouse.db"
+    try:
+        copy = own_copy.load(args.copy) if args.copy else None
+    except own_copy.BadCopy as err:
+        say(f"crm-import: FAILED: {err}")
+        return 1
     audit, monitor = guard.ListAudit(), Monitor()
     notes: list[str] = []
     try:
@@ -266,6 +272,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             conn.close()
             if args.crm == "csv":
                 csv_send.remember(out, files, args.mapping, fields, sync.iso(datetime.now(UTC)))
+                if copy:
+                    pitch.report(copy, csv_send.cells(out, copy.columns, copy.text_columns),
+                                 {c["email_hash"]: c["contact_id"] for c in tables["contacts"]}, notes.append)
     except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,

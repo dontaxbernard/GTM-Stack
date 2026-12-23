@@ -94,7 +94,8 @@ def _looked(conn: sqlite3.Connection, tenant: str, channel: str, everyone: Itera
     if channel == "linkedin":
         need = {"replies": [("linkedin", mail.REPLIES_CHECKED)], "unsubscribes": [("linkedin", mail.REPLIES_CHECKED)]}
         last = max((r["logged_at"] for r in conn.execute("SELECT to_sha256, logged_at FROM outreach_log WHERE "
-                    "tenant = ? AND channel = 'linkedin' AND event IN ('sent', 'messaged')", (tenant,))
+                    "tenant = ? AND channel = 'linkedin' AND event IN ('sent', 'messaged', 'messaged_again')",
+                    (tenant,))
                     if r["to_sha256"] in people), default="")  # fmt: skip
     else:
         sends = [r for r in conn.execute("SELECT to_sha256, provider, at FROM email_sends WHERE tenant = ? AND "

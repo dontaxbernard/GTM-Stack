@@ -33,8 +33,11 @@ looked for.**
    LinkedIn pages seen beside each address. An id shared with anyone who asked to stop blocks every channel, in the one
    check every email passes and in the daily list. `stopped_ids` keeps an erased person's ids. An opt-out in a file
    reaches the other rows with the same id.
-10. With a `message` column, `accepted` lists the LinkedIn message to send, and `messaged` logs it. It is counted with
-    its note, not as a new contact.
+10. LinkedIn opens with value (`outbound.pitch`), for every business and with no switch. A pitch in the note or first
+    message is held at planning, which is the first step that knows the columns, and in the list; `csv-import --copy`
+    says so earlier. A person's yes names the words it covers. After `messaged`, two days pass before the second
+    message is listed. A reply ends the written messages and hands the person over. Messages are counted with their
+    note, not as new contacts.
 11. An import never drops people part way through without saying so (`outbound.unfinished`). It compares with the last
     import only, so a person let go once is not raised again. The earlier files are added only when unchanged, read with
     the same mapping, and with nobody in both; otherwise it refuses and names people by company and row.

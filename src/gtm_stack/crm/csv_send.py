@@ -48,6 +48,8 @@ FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|er
 # A person's yes to an address that is not on its company website's domain: that address's domain, typed here.
 # It names the domain, so a yes can't carry over to whoever's address ends up on that row.
 CONFIRMED = "Confirmed Email Domain"
+# What a person looked at in a LinkedIn text and found fine (`outbound.pitch`). The column may be missing.
+CHECKED = "LinkedIn Copy Checked"
 SITE = ""  # in `cells`, how a person's address fits their website: "same", "confirmed", "other" or "none" (no website)
 # Squashed headers of a person's whole name, best first; a first and a last name side by side do as well.
 NAMES = ("contactname", "fullname", "personname", "leadname", "prospectname", "name")
@@ -205,7 +207,7 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     `together`: columns that belong to one row (an email's parts); a row that fills some leaves the others empty, not
     unsaid, and says under `SITE` whether the person's address is on its own website's domain."""
     out: dict[str, dict[str, set[str]]] = defaultdict(lambda: {c: set() for c in columns})
-    missing = set(columns)
+    missing = set(columns) - {CHECKED}
     for f in _imported(folder):
         keys = [csv_files.squash(h) for h in f.header]
         at = {c: keys.index(k) for c in columns if (k := csv_files.squash(c)) in keys}

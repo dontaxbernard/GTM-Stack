@@ -23,12 +23,13 @@ CREATE TABLE stopped_ids (
     PRIMARY KEY (tenant, kind, id_sha256)
 );
 
--- outreach_log again, with one more event: messaged, the LinkedIn message sent after they accepted.
+-- outreach_log again, with two more events: messaged and messaged_again, the LinkedIn messages sent after they accepted.
 CREATE TABLE outreach_log_v2 (
     tenant TEXT NOT NULL,
     to_sha256 TEXT NOT NULL CHECK (length(to_sha256) = 64),
     channel TEXT NOT NULL CHECK (channel IN ('linkedin', 'phone', 'email')),
-    event TEXT NOT NULL CHECK (event IN ('shown', 'sent', 'accepted', 'messaged', 'no_answer', 'replied', 'interested',
+    event TEXT NOT NULL CHECK (event IN ('shown', 'sent', 'accepted', 'messaged', 'messaged_again', 'no_answer',
+                                         'replied', 'interested',
                                          'not_interested', 'meeting', 'stop')),
     day TEXT NOT NULL DEFAULT '',
     at TEXT NOT NULL,        -- when it happened: the start of the day, when only a day was given
