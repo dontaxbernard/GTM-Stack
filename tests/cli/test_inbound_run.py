@@ -194,6 +194,85 @@ def test_owner_ids_become_calendar_rep_names() -> None:
     assert day(0) == "2026-12-06T12:00:00Z"
 
 
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4, 5])
+def test_a_run_that_cannot_write_its_files_keeps_every_handled_lead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                    fail_at: int) -> None:  # fmt: skip
+    from gtm_stack.data import briefs
+
+    fake = setup(tmp_path)
+    briefs.bind(tmp_path, "acme")
+    write, calls = briefs.write, 0
+
+    def fail(path: Path, value: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == fail_at:
+            raise OSError("disk full")
+        write(path, value)
+
+    monkeypatch.setattr(briefs, "write", fail)
+    code, lines = run(tmp_path, fake, "--form", FORM, "--paid-lookups")
+    assert code == 1 and "unexpected OSError" in lines[0] and "packets.jsonl" in lines[0]
+    conn = warehouse.connect(tmp_path / "crm/hubspot/warehouse.db")
+    before = warehouse.rows(conn, "inbound_leads")
+    kept = [json.loads(x) for x in Path(RUN.format(tmp_path), "packets.jsonl").read_text().splitlines()]
+    assert {p["submission_id"] for p in kept} == {"hubspot-form:c-4", "hubspot-form:c-3"}
+    code, lines = run(tmp_path, fake, "--form", FORM, "--paid-lookups")
+    assert code == 0 and lines[0].endswith("0 routed to a rep")  # nobody is routed twice
+    assert warehouse.rows(conn, "inbound_leads") == before
+    conn.close()
+
+
+def test_an_erased_person_leaves_a_stopped_run_and_is_not_read_again(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    from gtm_stack.cli import data_ops
+    from gtm_stack.data import briefs
+
+    fake = setup(tmp_path)
+    briefs.bind(tmp_path, "acme")
+    write = briefs.write
+
+    def interrupt(*args: Any) -> None:
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(briefs, "write", interrupt)
+    assert run(tmp_path, fake, "--form", FORM, "--paid-lookups")[0] == 1
+    monkeypatch.setattr(briefs, "write", write)
+    assert data_ops.run(["--out", str(tmp_path), "erase", "--tenant", "acme"], ask=lambda _: "Rep@Acme.Example ") == 0
+    assert "rep@acme.example" not in Path(RUN.format(tmp_path), "packets.jsonl").read_text()
+    code, lines = run(tmp_path, fake, "--form", FORM)
+    assert code == 0 and lines[0] == "inbound-run: hubspot: 3 sign-ups read, 0 routed to a rep"
+    for path in (tmp_path / "inbound").rglob("packets.json*"):
+        assert "rep@acme.example" not in path.read_text()
+
+
+def test_another_business_can_not_run_in_this_folder(tmp_path: Path) -> None:
+    from gtm_stack.data import briefs
+    from tests.cli import test_outbound_run as outbound
+
+    fake = setup(tmp_path)
+    briefs.bind(tmp_path, "globex")
+    assert run(tmp_path, fake, "--form", FORM) == (
+        1, ["inbound-run: refused: output root belongs to another business"])  # fmt: skip
+    assert outbound.run(tmp_path, fake) == (1, ["outbound-run: refused: output root belongs to another business"])
+
+
+def test_partial_sync_stops_both_planners(tmp_path: Path) -> None:
+    from tests.cli import test_outbound_run as outbound
+
+    fake = setup(tmp_path)
+    folder = tmp_path / "crm/hubspot"
+    conn = warehouse.connect(folder / "warehouse.db")
+    with conn:
+        conn.execute("INSERT INTO crm_sync_runs (run_id, crm, mode, started_at, status) "
+                     "VALUES ('partial','hubspot','incremental','2026-12-06T12:00:00Z','running')")
+    conn.close()
+    assert "incomplete" in run(tmp_path, fake, "--form", FORM)[1][0]
+    assert "incomplete" in outbound.run(tmp_path, fake)[1][0]
+    with sync.lock(folder / "sync.lock"):
+        assert "another run" in outbound.run(tmp_path, fake)[1][0]
+
+
 class FakeLive:
     """Stands in for `ai_model.LiveModel`: answers, or fails like a model that is down or cut off."""
 

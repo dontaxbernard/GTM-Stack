@@ -205,6 +205,10 @@ The copilot can answer with your own AI model, turned on only after it passes th
 
 ## Install and run
 
+Full setup needs Git access to the pinned GTM Engine repository. To try the sample audit without it, run
+`make setup-crm`, then `make audit`: the planted failures are expected, and the last lines confirm each was found and
+the clean data passes. A local `ENGINE_SRC` folder is for experiments and does not verify the installed commit.
+
 Get the code:
 
 ```
@@ -228,7 +232,7 @@ make demo
 - `make test` runs ruff, mypy strict, Bandit, pip-audit and pytest at 100% coverage.
 - `make demo` runs every module end to end on sample data, and exits 1 if any answer is wrong.
 
-`make setup` installs the engine from GitHub at commit `8fc6f40`; `make setup ENGINE_SRC=../gtm-platform` uses a
+`make setup` installs the engine from GitHub at commit `24a7846`; `make setup ENGINE_SRC=../gtm-platform` uses a
 local checkout instead. `make audit`, `make outbound`, `make reliability`, `make eval`, `make copilot` and `make inbound` run one module.
 `make demo` writes to `out/` (never committed), including the scorecard at `out/scorecard.html`.
 
@@ -236,11 +240,11 @@ local checkout instead. `make audit`, `make outbound`, `make reliability`, `make
 
 Code lives in `src/gtm_stack/`, one folder per job, in layers that only use the layers below them; a test
 enforces it. Every folder and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md). The GTM Engine
-(sealed outreach tests and lessons) is a pinned dependency at commit `8fc6f40`, read only through its own schema
+(sealed outreach tests and lessons) is a pinned dependency at commit `24a7846`, read only through its own schema
 and seal checks; see [OVERVIEW.md](OVERVIEW.md).
 
-Rules the code keeps: no real company data in the repository; contact emails only as hashes; standard library
-only in `src/` unless a dependency is approved; every refusal path tested.
+Rules the code keeps: no real company data in the repository; contact emails hashed in the
+warehouse, readable only in local rep briefs; standard library only in `src/` unless a dependency is approved; every refusal path tested.
 
 ## License
 

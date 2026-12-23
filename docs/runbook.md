@@ -499,7 +499,7 @@ The command exits 1 and prints one line. It never prints the token or a record's
 | `salesforce sign-in: HTTP <n>` / `no access token in the reply` | Salesforce is down or the URL is not the org's My Domain; try again later |
 | `salesforce: no client id or secret given` | Set both `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (or neither, with `SALESFORCE_ACCESS_TOKEN`) |
 | `another run is using this warehouse` | A run is still going; the next hour's run goes ahead once it ends |
-| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Meanwhile hourly runs carry on incrementally and try full again every 6 hours |
+| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Both planners stop after a failed or interrupted sync. The next sync runs in full, even if incremental was requested |
 | `this computer's clock is N minutes off the CRM's` | Turn on automatic time (Mac: **System Settings > General > Date & Time**; Linux: `timedatectl set-ntp true`), then run again |
 | `deletes: no good full run for two cycles` (not a failure) | Full runs keep failing (see the last failed run's message) while incremental runs carry on; fix that so deletes show again |
 | `more than 10000 ... changed in the same millisecond; run a full sync` | A bulk update stamped more than 10,000 HubSpot records with one time: run with `SYNC_ARGS="--mode full"` |
@@ -602,3 +602,25 @@ It lists every key to revoke (names only), asks you to type the business name, d
 imported CRM folders, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
 Then revoke the listed keys and the CRM token at each provider, and delete the `backups` folder in the
 same place.
+
+## Recovery and data ownership
+
+Use one output folder per business. The first inbound run or erasure records the business in `brief-owner.json`, and
+commands naming another business are then refused. A folder that already holds rep briefs from before this check
+is refused until you confirm it: check that every CRM folder and run in it is that business's, then run
+`make data ARGS="bind --tenant <business>"`. Data commands, CRM imports, syncs and inbound runs on one folder take
+turns; if one says another run is using it, try again when that run ends.
+
+- If an inbound run stops part-way, the briefs of every lead it handled are in that run's `packets.jsonl`, with their
+  reps. Run it again for the rest: a handled lead is not routed twice.
+- After a failed or interrupted sync, outbound and inbound runs are refused until a full sync passes. The next sync
+  runs in full by itself. Fix the cause first; a large deletion still needs `--allow-large-delete`.
+- If an erasure stops part-way, other data commands and planning runs are refused until you repeat it with the same
+  address and the same `--db`. Keep `erased.json` in the output folder: it holds the hashes of erased people, so a
+  sync, import, inbound run or restore doesn't bring them back. Delete them from the CRM, your form tool and any CSV
+  files yourself.
+- An offboard without `--db` deletes every inbound folder in the output folder. With `--db` it deletes only what
+  belongs to the databases you name.
+- Email limits are checked again at the moment of sending, after a person approves, so two runs can't both take the
+  last place. A message skipped then uses no allowance. If a run stops while a message is `sending`, check its id with
+  the email provider before following up; that id is never sent again.

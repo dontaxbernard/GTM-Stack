@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dontaxbernard/gtm-platform
-          ref: 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
+          ref: 24a7846e8ded52fd899b21538a342d63f212af11
           path: .engine
           persist-credentials: false
           # The engine repo is public. The stored token is used only if it is set, in case the repo goes private
@@ -95,7 +95,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dontaxbernard/gtm-platform
-          ref: 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
+          ref: 24a7846e8ded52fd899b21538a342d63f212af11
           path: .engine
           persist-credentials: false
           token: ${{ secrets.ENGINE_READ_TOKEN || github.token }}

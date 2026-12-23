@@ -34,7 +34,7 @@ from gtm_stack.cli import crm_import
 from gtm_stack.core.client import Monitor, Request, Response, Transport, UrllibTransport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm import sync
-from gtm_stack.data import warehouse
+from gtm_stack.data import briefs, warehouse
 
 OBJECTS = crm_import.OBJECTS
 
@@ -76,7 +76,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                sleep=sleep)  # fmt: skip
 
     try:
-        with sync.lock(out / "sync.lock"):
+        with sync.lock(out / "sync.lock"), sync.lock(args.out / "exports.lock"):
             conn = warehouse.connect(out / "warehouse.db")
             try:
                 result = _run(conn, args, pull, clock, fields.digest(), lambda: wire.first)
@@ -129,6 +129,7 @@ def _run(conn: sqlite3.Connection, args: argparse.Namespace, pull: sync.Puller, 
     warehouse.migrate(conn)
     return sync.run(conn, args.crm, pull, mode=args.mode, full_every=timedelta(hours=args.full_every_hours),
                     allow_large_delete=args.allow_large_delete, mapping_id=mapping_id,
+                    excluded=frozenset(briefs.erased(args.out)),
                     backup_to=args.out / "crm" / args.crm / "warehouse.db.bak", server_time=server_time,
                     clock=clock)  # fmt: skip
 

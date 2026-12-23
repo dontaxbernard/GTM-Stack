@@ -429,6 +429,49 @@ def test_command_line_email_test_drafts_or_sends_one_message_to_the_sender(tmp_p
     assert run("y") == 1 and out[-1] == "refused: email-test makes a draft or sends one message, and gmail is in preview mode"
 
 
+@pytest.mark.parametrize("limit", ["daily_limit", "domain_daily_limit", "same_id"])
+def test_overlap_at_approval(tmp_path: Any, limit: str) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    path = tmp_path / "mail.db"
+    db = warehouse.connect(path)
+    warehouse.migrate(db)
+    on(db, "gmail", **LIVE, **({} if limit == "same_id" else {limit: "1"}))
+    db.close()
+    gate = Barrier(2, timeout=10)
+
+    def send(i: int) -> tuple[str, int]:
+        conn = warehouse.connect(path)
+        try:
+            fake = Fake()
+            sender = mailer(conn, fake)
+            sender.approve = lambda action: gate.wait() >= 0
+            msg = MSG if limit == "same_id" else mail.Message(str(i), f"rep{i}@acme.example", "Hi", "Test")
+            return sender.send(msg).status, len(fake.writes())
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(send, [1, 2])) == [("sent", 1), ("skipped", 0)]
+
+
+def test_mode_change_and_lock_timeout_prevent_dispatch(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **LIVE)
+    fake = Fake()
+    sender = mailer(conn, fake)
+    sender.env = dict(ENV)
+    def disable(action: guard.Action) -> bool:
+        sender.env = {}
+        return True
+
+    sender.approve = disable
+    assert sender.send(MSG).status == "skipped"
+    conn.execute("BEGIN IMMEDIATE")
+    assert mailer(conn, fake).send(MSG).status == "skipped"
+    assert not fake.writes()
+
+
 @pytest.mark.parametrize("message, reason", [
     (mail.Message("m", "=?utf-8?q?bob?=@acme.example", "s", "b"), "bad recipient address"),
     (mail.Message("m", "p@example.com", "Alder\u2028Labs", "b"), "can't be built"),

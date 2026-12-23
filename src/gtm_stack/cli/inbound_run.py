@@ -48,7 +48,8 @@ from gtm_stack.cli import outbound_run, run_health
 from gtm_stack.copilot import model_gate
 from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response, Transport, UrllibTransport
 from gtm_stack.crm import sync
-from gtm_stack.data import warehouse
+from gtm_stack.data import briefs, lifecycle, warehouse
+from gtm_stack.data.sample_data import email_hash
 from gtm_stack.inbound import sources
 
 Refused = outbound_run.Refused
@@ -207,7 +208,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 f.write(json.dumps(_packet(lead, emails)) + "\n")
         # Under the sync's lock from the read on, so the rows matched are the rows the sign-ups are saved beside.
         folder.mkdir(parents=True, exist_ok=True)
-        with sync.lock(folder / "sync.lock"):
+        # The export lock is held until the packets are written, so an erasure can't run between and miss them.
+        with sync.lock(folder / "sync.lock"), sync.lock(args.out / "exports.lock"):
+            briefs.ready(args.out)
+            briefs.bind(args.out, args.tenant)
+            gone = briefs.erased(args.out)
+            subs = [x for x in subs if email_hash(str(x.get("email", ""))) not in gone]
             data = outbound_run.live_tables(folder / "warehouse.db", args.crm, ("signals", "touches"), now=now,
                                             max_age=timedelta(hours=args.max_age_hours))  # fmt: skip
             # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
@@ -221,7 +227,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                                          sdrs=sdrs, tables=data, on_lead=keep)  # fmt: skip
             finally:
                 conn.close()
-    except (Refused, sync.Busy) as err:
+            # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that
+            # holds it. plan.json and packets.json beside them are the latest run's.
+            report = inbound.report(result, monitor, len(dlq.list()))
+            # The address is in the brief so the rep knows who to call (the owner's choice, Dec 6 2026); only the packet
+            # files hold it, on the business's own machine. The plan, warehouse and printed lines keep only its hash.
+            run_dir.mkdir(parents=True, exist_ok=True)
+            report["packets_written_by"] = dict(sorted(model.used.items()))
+            packets = [_packet(lead, emails) for lead in result.leads]
+            for folder_ in (run_dir, out):
+                briefs.write(folder_ / "plan.json", report)
+                briefs.write(folder_ / "packets.json", packets)
+            briefs.write(run_dir / "audit.json", audit.records)
+    except (Refused, sync.Busy, lifecycle.LifecycleError) as err:
         say(f"inbound-run: refused: {err}")
         run_health.record(args.out, job, ok=False, monitor=monitor)
         return 1
@@ -232,18 +250,6 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return 1
     finally:
         integrations.close()
-    # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that holds
-    # it. plan.json and packets.json beside them are the latest run's.
-    report = inbound.report(result, monitor, len(dlq.list()))
-    # The address is in the brief so the rep knows who to call (the owner's choice, Dec 6 2026); only packets.json
-    # holds it, on the business's own machine. The plan, the warehouse and every printed line keep only its hash.
-    run_dir.mkdir(parents=True, exist_ok=True)
-    report["packets_written_by"] = dict(sorted(model.used.items()))
-    packets = [_packet(lead, emails) for lead in result.leads]
-    for folder_ in (run_dir, out):
-        (folder_ / "plan.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        (folder_ / "packets.json").write_text(json.dumps(packets, indent=2) + "\n", encoding="utf-8")
-    (run_dir / "audit.json").write_text(json.dumps(audit.records, indent=2) + "\n", encoding="utf-8")
     c = result.counts
     say(f"inbound-run: {args.crm}: {c['submissions']} sign-ups read, {c['routed']} routed to a rep")
     if stops := ", ".join(f"{k} {c[k]}" for k in inbound.COUNTS if c[k] and k != "routed"):

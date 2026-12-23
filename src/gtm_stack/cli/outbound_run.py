@@ -36,7 +36,7 @@ from gtm_stack import enrichment, outbound
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
-from gtm_stack.data import warehouse
+from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.outbound import lists, own_copy
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -68,6 +68,8 @@ def live_tables(path: Path, crm: str, extra: Sequence[str], *, now: datetime,
             raise Refused(f"the last good {crm} sync is older than {max_age.total_seconds() / 3600:g} hours "
                           f"(or there is none): run `make crm-sync CRM={crm} MAPPING=<your mapping file>` and check "
                           "it passes")  # fmt: skip
+        if crm != "csv" and sync.needs_recovery(conn, crm):  # a CSV import replaces the file whole or fails
+            raise Refused(f"incomplete {crm} sync: run a successful full sync before planning")
         out = {t: warehouse.rows(conn, t) for t in (*DELETABLE, *extra)}
     finally:
         conn.close()
@@ -114,8 +116,14 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     now = clock()
     integrations = warehouse.connect(args.db or args.out / "warehouse.db")
     try:
-        data = tables(args.out / "crm" / args.crm / "warehouse.db", args.crm, now=now,
-                      max_age=timedelta(hours=args.max_age_hours), signals=not args.copy)  # fmt: skip
+        folder = args.out / "crm" / args.crm
+        folder.mkdir(parents=True, exist_ok=True)
+        with sync.lock(folder / "sync.lock"), sync.lock(args.out / "exports.lock"):
+            briefs.ready(args.out)
+            if (args.out / "brief-owner.json").exists():
+                briefs.bind(args.out, args.tenant)
+            data = tables(folder / "warehouse.db", args.crm, now=now, max_age=timedelta(hours=args.max_age_hours),
+                          signals=not args.copy)
         if args.crm == "csv":
             say = csv_send.naming(say, data)
         warehouse.migrate(integrations)
@@ -142,7 +150,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 return None
 
         result = maybe if write else outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
-    except (Refused, own_copy.BadCopy) as err:
+    except (Refused, own_copy.BadCopy, sync.Busy, lifecycle.LifecycleError) as err:
         say(f"outbound-run: refused: {err}")
         run_health.record(args.out, job, ok=False, monitor=monitor)
         return 1

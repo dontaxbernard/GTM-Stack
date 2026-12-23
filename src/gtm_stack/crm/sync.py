@@ -3,8 +3,8 @@
 A run is `full` (every record, then records the CRM no longer has are removed) or `incremental` (records modified
 since the last successful run, re-reading a 10-minute overlap because the CRM's search index can lag). `auto`
 runs full when there is no earlier run, the field mapping changed, or the last full one is older than
-`full_every`, else incremental. After a failed full run, `auto` waits a quarter of `full_every` before trying full
-again and runs incremental meanwhile, so one refused run doesn't turn every hour into a whole-CRM pull.
+`full_every`, else incremental. A failed or interrupted pull blocks both planners until a complete full run.
+This also applies when the next scheduler call explicitly requests an incremental run.
 
 Rows are written as they arrive (upserts, so a re-read record is updated, never doubled). A record the CRM no
 longer has is marked `deleted_in_crm_at`, never destroyed: a record that comes back is unmarked, and the merges,
@@ -79,33 +79,40 @@ def when(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
+def needs_recovery(conn: sqlite3.Connection, name: str) -> bool:
+    """Run history is the durable marker. An incremental cannot clear a partial or interrupted pull."""
+    row = conn.execute(
+        "SELECT status FROM crm_sync_runs WHERE crm = ? AND (mode = 'full' OR status != 'ok') "
+        "ORDER BY rowid DESC LIMIT 1", (name,)
+    ).fetchone()
+    return row is None or row[0] != "ok"
+
+
 def choose_mode(conn: sqlite3.Connection, name: str, mode: str, *, now: datetime, full_every: timedelta,
                 mapping_id: str = "") -> str:  # fmt: skip
     """`full` or `incremental`. Incremental needs a mark for every object, so without one any run is full."""
     state = conn.execute("SELECT count(*) FROM crm_sync_state WHERE crm = ?", (name,)).fetchone()[0]
-    if state < len(OBJECTS) or mode == "full":
+    if state < len(OBJECTS) or mode == "full" or needs_recovery(conn, name):
         return "full"
     if mode == "incremental":
         return mode
     last_ok = conn.execute("SELECT max(finished_at) FROM crm_sync_runs WHERE crm = ? AND mode = 'full' "
                            "AND status = 'ok'", (name,)).fetchone()[0]  # fmt: skip
-    last_try = conn.execute("SELECT started_at, status FROM crm_sync_runs WHERE crm = ? AND mode = 'full' "
-                            "ORDER BY started_at DESC LIMIT 1", (name,)).fetchone()  # fmt: skip
     mapped = conn.execute("SELECT mapping FROM crm_sync_runs WHERE crm = ? AND status = 'ok' "
                           "ORDER BY finished_at DESC LIMIT 1", (name,)).fetchone()  # fmt: skip
     if mapped is not None and mapped[0] != mapping_id:
         return "full"  # rows read under the old mapping must not sit beside rows read under the new one
     due = last_ok is None or now - when(last_ok) >= full_every
-    backing_off = last_try is not None and last_try[1] == "failed" and now - when(last_try[0]) < full_every / 4
-    return "full" if due and not backing_off else "incremental"
+    return "full" if due else "incremental"
 
 
-def writer(conn: sqlite3.Connection) -> Callable[[crm.Import], None]:
+def writer(conn: sqlite3.Connection, excluded: frozenset[str] = frozenset()) -> Callable[[crm.Import], None]:
     """Write the import's waiting rows: segments first (accounts point at them), each table's batch all or
     nothing. A re-read account's signals are replaced by what it holds now, so a date cleared in the CRM drops
     its signal."""
 
     def sink(imp: crm.Import) -> None:
+        imp.exclude_contacts(excluded)
         batch = imp.take()
         for table, rows in batch.items():
             if table == "signals":  # no commit here: the upsert below commits both, or rolls both back
@@ -163,6 +170,7 @@ def backup(conn: sqlite3.Connection, path: Path) -> None:
 
 def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto",
         full_every: timedelta = timedelta(hours=24), allow_large_delete: bool = False, mapping_id: str = "",
+        excluded: frozenset[str] = frozenset(),
         backup_to: Path | None = None, server_time: Callable[[], datetime | None] = lambda: None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Result:  # fmt: skip
     """One sync run. Raises `crm.ImportFailed`, `SyncRefused` or anything else after recording the run as failed.
@@ -182,7 +190,7 @@ def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto"
     since = None if mode == "full" else {o: iso(when(s) - OVERLAP) for o, s in state.items()}
     try:
         before = counts(conn, name)
-        sink = writer(conn)
+        sink = writer(conn, excluded)
         imp = pull(since, sink)
         sink(imp)
         crm_now = server_time()  # the CRM's clock when the run began (its first reply's Date header)

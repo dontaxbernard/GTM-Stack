@@ -3,8 +3,8 @@ PY ?= .venv/bin/python
 # The Python that makes .venv; it must be 3.11 or newer.
 PYTHON ?= python3
 # The engine is installed as a pinned dependency at one exact commit, the way a real customer would use it.
-ENGINE_COMMIT := 8fc6f40c121d7807ae898aa724de9aa790b7e1eb
-# shortcut: the engine repo is private, so a local checkout can stand in: make setup ENGINE_SRC=../gtm-platform
+ENGINE_COMMIT := 24a7846e8ded52fd899b21538a342d63f212af11
+# To try a local checkout without verifying the Git pin: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 

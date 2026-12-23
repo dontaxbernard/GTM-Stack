@@ -117,14 +117,19 @@ def erase_from_packets(folder: Path, email_sha256: str, email_hash: Callable[[st
     ids only). `email_hash` is the warehouse's own hashing. A file that can't be read is refused before any changes."""
     h = _check_hash(email_sha256)
     files = removed = 0
+    for half in sorted(folder.rglob("packets.*")) if folder.is_dir() else []:
+        if half.suffix in (".partial", ".tmp"):  # a copy a crash cut short, addresses and all
+            half.unlink()
     paths = sorted(folder.rglob("packets.json")) + sorted(folder.rglob("packets.jsonl")) if folder.is_dir() else []
     for path in paths:
         lines = path.suffix == ".jsonl"
         try:
             text = path.read_text(encoding="utf-8")
             items = [json.loads(x) for x in text.splitlines() if x.strip()] if lines else json.loads(text)
-            keep = [i for i in items if email_hash(str(i.get("email", ""))) != h]
-        except (OSError, ValueError, TypeError, AttributeError):
+            if not all(isinstance(i["email"], str) for i in items):
+                raise TypeError("email is not text")
+            keep = [i for i in items if email_hash(i["email"]) != h]
+        except (OSError, ValueError, TypeError, KeyError):
             raise LifecycleError(f"{path} can't be read as rep packets; fix or remove it, then erase again") from None
         if len(keep) == len(items):
             continue

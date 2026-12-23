@@ -89,6 +89,7 @@ def test_erase_reaches_rep_packets_and_a_syncs_copy_and_names_sealed_backups(tmp
     (run_dir / "packets.jsonl").write_text("".join(json.dumps(p) + "\n" for p in packets) + "\n", encoding="utf-8")
     (out / "inbound" / "salesforce").mkdir(parents=True)
     (out / "inbound" / "salesforce" / "packets.json").write_text(json.dumps(packets[1:]), encoding="utf-8")
+    assert _run(out, "bind", "--tenant", "acme")[0] == 0
     code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
     assert code == 0 and len([s for s in said if "1 rows erased" in s]) == 3  # the .bak copy too
     assert "data: rep packets: 3 entries removed from 3 file(s)" in said[0]
@@ -141,12 +142,88 @@ def test_offboard_a_business_with_no_keys(tmp_path: Path) -> None:
     assert code == 0 and not any("now revoke these keys" in s for s in said)
 
 
-@pytest.mark.parametrize("body", ["{not json", "[1, 2]", '{"a": 1}'])
+def test_clean_legacy_exports_retry_and_offboard(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    folder = out / "inbound/hubspot"
+    archive = folder / "runs/1"
+    archive.mkdir(parents=True)
+    latest = folder / "packets.json"
+    latest.write_text(json.dumps([{"email": "Ann@acme.test "}, {"email": "jo@acme.test"}]))
+    (archive / "packets.partial").write_text("partial")
+    (archive / "packets.json.tmp").write_text("cut short")
+    (archive / "packets.notes").write_text("leave alone")
+    saved = archive / "packets.json"
+    saved.write_text("[]")
+    assert _run(out, "backup")[0] == 0
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 1
+    assert _run(out, "bind", "--tenant", "acme")[0] == 0
+    assert _run(out, "bind", "--tenant", "other")[0] == 1
+    for broken in ("{", "[{}]"):
+        saved.write_text(broken)
+        assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 1
+    assert _run(out, "backup")[0] == 1
+    assert _run(out, "erase", "--tenant", "acme", answers=("jo@acme.test",))[0] == 1
+    saved.write_text(json.dumps([{"email": "ann@acme.test"}]))
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 0
+    assert json.loads(saved.read_text()) == []
+    assert not (archive / "packets.partial").exists() and not (archive / "packets.json.tmp").exists()
+    assert (archive / "packets.notes").read_text() == "leave alone"
+    assert json.loads(latest.read_text()) == [{"email": "jo@acme.test"}]
+    backup = next((out / "backups/out").glob("*.db"))
+    assert _run(out, "restore", str(backup), answers=("restore",))[0] == 0
+    conn = warehouse.connect(out / "warehouse.db")
+    assert not warehouse.rows(conn, "contacts")
+    conn.close()
+    assert _run(out, "offboard", "--tenant", "acme", answers=("acme",))[0] == 0
+    assert not folder.exists()
+
+
+def test_the_next_import_respects_an_erasure(tmp_path: Path) -> None:
+    from gtm_stack import crm
+    from gtm_stack.crm import sync
+    from gtm_stack.data import briefs
+
+    out = _out(tmp_path)
+    conn = warehouse.connect(out / "crm/hubspot/warehouse.db")
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 0
+    imp = crm.Import("hubspot")
+    crm.add_contact(imp, "1", account="a", email="ann@acme.test", role="VP")
+    crm.add_contact(imp, "2", account="a", email="jo@acme.test", role="VP")
+    sync.writer(conn, frozenset(briefs.erased(out)))(imp)
+    assert imp.counts["contacts:skipped:erased"] == imp.counts["contacts:loaded"] == 1
+    assert [row["email_hash"] for row in warehouse.rows(conn, "contacts")] == [email_hash("jo@acme.test")]
+    conn.close()
+
+
+def test_offboard_deletes_sign_up_runs_whose_crm_folder_is_gone(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    (out / "inbound" / "salesforce").mkdir(parents=True)
+    code, said = _run(out, "offboard", "--tenant", "acme", answers=("acme",))
+    assert code == 0 and f"  deletes {out / 'inbound' / 'salesforce'}" in said
+    assert not (out / "inbound" / "salesforce").exists()
+
+
+def test_a_damaged_warehouse_is_reported_and_the_erasure_can_be_repeated(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    good = (out / "warehouse.db").read_bytes()
+    (out / "warehouse.db").write_bytes(b"not a database, " * 64)
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 1 and said[-1].startswith("data: FAILED: unexpected DatabaseError")
+    assert _run(out, "backup") == (1, ["data: REFUSED: unfinished erasure: repeat data erase before resuming"])
+    (out / "warehouse.db").write_bytes(good)
+    # A sync's copy that turned up in between doesn't make it a different erasure.
+    shutil.copy(out / "crm" / "hubspot" / "warehouse.db", out / "crm" / "hubspot" / "warehouse.db.bak")
+    assert _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))[0] == 0
+    assert _run(out, "backup")[0] == 0
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1, 2]", '{"a": 1}', '[{"email": null}]'])
 def test_a_packet_file_that_cant_be_read_refuses_the_erase_before_anything_changes(tmp_path: Path,
                                                                                   body: str) -> None:
     out = _out(tmp_path)
     (out / "inbound" / "hubspot").mkdir(parents=True)
     (out / "inbound" / "hubspot" / "packets.json").write_text(body, encoding="utf-8")
+    assert _run(out, "bind", "--tenant", "acme")[0] == 0
     code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
     assert code == 1 and said == [f"data: REFUSED: {out / 'inbound' / 'hubspot' / 'packets.json'} can't be read as "
                                   "rep packets; fix or remove it, then erase again"]

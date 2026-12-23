@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from gtm import util
+from gtm.core import util
+from gtm.experiments import prereg
 
 from gtm_stack.data import engine_link, warehouse
 
@@ -174,6 +175,19 @@ def test_read_lessons_checks_every_lesson_with_the_engine_schema(tmp_path: Path)
     (les / "bad.md").write_text("---\ntitle: missing everything\n---\n")
     with pytest.raises(engine_link.EngineLinkError, match=r"bad\.md"):
         engine_link.read_lessons(les)
+
+
+def test_sealed_strategy_is_not_an_experiment(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from shutil import copytree
+
+    decisions = copytree(FIX / "decisions", tmp_path / "decisions")
+    d = dict(schema_version=1, id="dec-20261210-strategy-x123", owner="@operator", type="strategy",
+             channel="email", status="planned", prereg={"hypothesis": "Change strategy for the pilot."})
+    util.write_json(decisions / "strategy.json", prereg.lock(d, datetime(2026, 12, 10, tzinfo=UTC)))
+    lines: list[str] = []
+    assert len(engine_link.read_engine(decisions, FIX / "lessons", report=lines.append)) == 4
+    assert lines == ["engine: skipped 1 non-experiment decisions"]
 
 
 def test_a_file_database_waits_for_another_writer_instead_of_failing(tmp_path: Path) -> None:
