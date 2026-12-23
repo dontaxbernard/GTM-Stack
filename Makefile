@@ -103,6 +103,13 @@ outbound-run:
 outbound-send:
 	$(PY) -m gtm_stack.cli.outbound_send --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
+# Which leads are real enough to pay for an email or phone lookup: a list to buy from with its price, and the rest with
+# why. Reads two CSV files, buys nothing. See docs/lead-check.md and src/gtm_stack/cli/lead_check.py.
+# Example: make lead-check LEADS=leads.csv ARGS="--proof proof.csv --price email=0.02 --price phone=0.05"
+.PHONY: lead-check
+lead-check:
+	$(PY) -m gtm_stack.cli.lead_check --leads "$(LEADS)" $(ARGS)
+
 # LinkedIn notes and calls done by a person: today's list with the text, a log of what happened, and results per test
 # version. Nothing is sent. See src/gtm_stack/cli/by_hand.py. Example: make by-hand TENANT=acme ARGS="list --copy emails.toml"
 by-hand:

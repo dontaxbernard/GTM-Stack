@@ -340,6 +340,17 @@ def same_person_stopped(conn: sqlite3.Connection, tenant: str, address: str) -> 
         (tenant, email_hash(address), sup.stamp(datetime.now(UTC)))).fetchone() is not None  # fmt: skip
 
 
+def stopped_digests(conn: sqlite3.Connection) -> set[str]:
+    """The hashes of every address, phone number and LinkedIn page of people who asked to stop or were erased, for any
+    business in this database: for a check that sends nothing, where stopping one person too many costs nothing."""
+    stop = ("e.scope = 'global' AND e.reason IN ('unsubscribe', 'complaint', 'manual') AND "
+            "(e.expires_at IS NULL OR e.expires_at > :now)")  # fmt: skip
+    return {r[0] for r in conn.execute(
+        "SELECT id_sha256 FROM stopped_ids UNION SELECT e.email_sha256 FROM email_suppressions e WHERE "  # nosec B608
+        f"{stop} UNION SELECT p.id_sha256 FROM person_ids p JOIN email_suppressions e ON e.tenant = p.tenant AND "
+        f"e.email_sha256 IN (p.to_sha256, p.list_sha256) WHERE {stop}", {"now": sup.stamp(datetime.now(UTC))})}
+
+
 SAME_PERSON = "someone with the same phone number or LinkedIn page asked to stop"
 
 
