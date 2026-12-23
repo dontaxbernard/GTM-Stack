@@ -55,7 +55,8 @@ The second message isn't held.
 To see what is held when you import, add `IMPORT_ARGS="--copy emails.toml"`.
 
 **Still read each text before you send it.** The check knows many ways to pitch, not all of them. On 20 invented pitches
-it had never seen it held 9. It held none of 20 good messages.
+it had never seen it held 9. It held none of 20 good messages,
+and none of 100 real notes and first messages written for a campaign.
 
 ## Each day
 

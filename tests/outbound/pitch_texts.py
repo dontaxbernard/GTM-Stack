@@ -207,6 +207,37 @@ GOOD = (
     "Hi Uma, noticed that all your reviews mention the same driver. What does he do differently?",
 )
 
+# What people ordinarily say to a new contact, which the check once held.
+ORDINARY = (
+    "Hi Ana, your yard tour video was great. I'd love to connect.",
+    "Hi Ben, we both know Carla from the builders' association. Would be good to connect.",
+    "Hi Cy, I'd be happy to connect with another person who cares about dispatch.",
+    "Hi Di, always nice to meet people in the pump business. Hope we can connect.",
+    "Hi Ed, I would like to follow your posts on hiring.",
+    "Hi Flo, looks like we're both in Phoenix. Let's connect!",
+    "Thanks for connecting, Gus. I'd love to hear how you handled the storm season. What was the hardest week?",
+    "Hi Hal, I came across your talk and wanted to say hello.",
+    "Thanks, Ida. I could be wrong, but it looks like most of your jobs come from referrals. Is that right?",
+    "Thanks for connecting. As far as I can tell, few shops track this. Do you?",
+    "Good to connect, Jo. I'd be curious whether that matches your experience. Does it?",
+    "Hi Kai, can you tell which customers are about to leave?",
+    "Thanks for connecting. Would you say that's true for your reps too?",
+    "Hi Lu, I've been following your company since the merger and would enjoy staying in touch.",
+    "Hi Max, hope your week is going well. Your post on apprentices stuck with me.",
+    "Thanks for connecting. Let me know if that sounds familiar. Or is it different at Fern?",
+    "Hi Nia, we have a few contacts in common in Tempe. It would be nice to be connected.",
+    "Hi Omar, I'm new to Reno and trying to meet people in the trades here.",
+    "Thanks, Pia. A builder told me his quotes went out in an old format, not the customer's. Ever happen to you?",
+    "Hi Quinn, I'd like to learn from people who run big crews. Glad to be connected.",
+    "Hi Rob, keeping yards safe for kids is a job I can get behind. I'd like to connect.",
+    "Hi Sue, clean water is a cause most people would sign up for. I'd like to connect.",
+    "Hi Vi, how old barns get moved is something I'd like to learn more about. Glad to connect.",
+    "Thanks for connecting. A wholesaler watched for changes in buying and kept more orders. Can you tell early when a shop starts ordering less?",
+    "Thanks for connecting, Ty. One firm texted the day before each visit. Do canceled calls cost your team much time?",
+    "Thanks, Una. After a pest control firm changed its script, sales went from $1 million to $1.7 million in seven months. Has yours changed lately?",
+    "Thanks for connecting. A study of cold calls found one line worked six times better. Would you use that with a plant engineer?",
+)
+
 HELD_OUT_PITCHY = (
     "Hi Abby, thanks for the add. Do you use an outside vendor for your marketing?  I could take that over.",
     "Hi Brent, there is a faster way to schedule crews and it starts at 40 a month. Should we talk?",

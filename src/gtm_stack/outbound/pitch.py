@@ -22,10 +22,16 @@ MEET = r"(?:calls?|meetings?|demos?|chats?|zoom|coffee|walk-?through|conversatio
 GAP = r"(?:[\w'-]+ ){0,4}?"  # a few words between
 MINUTES = r"(?:\d+|ten|fifteen|twenty|thirty|a few|a couple of)(?:\s*(?:-|–|to)\s*\d+)?[ -]?min(?:ute)?s?\b"
 DAY = r"(?:today|tomorrow|this week|next week|(?:mon|tues|wednes|thurs|fri)day)"
+# What anyone says to a new contact: `I'd like to connect`, `I'd love to hear how you do it`. Not `connect by phone`.
+POLITE = (r" (?:to (?:connect|be connected|stay in touch|"
+          r"keep in touch|follow|learn(?! more about you)|read|know|hear)\b"
+          r"(?! (?:live|by|on|over|via|for|this week|next week))|"
+          r"to be in touch|your take|your view)")
 PITCHES = [re.compile(p) for p in (
     # Asks for a meeting, a call or a time.
-    rf"\b(?:book|schedule|set up|arrange|grab|hop on|jump on|get on|have|find|do|fancy|love|like|open to|up for|"
+    rf"\b(?:book|schedule|set up|arrange|grab|hop on|jump on|get on|fancy|love|like|open to|up for|"
     rf"against|down for|time for|worth|join me for|send) (?:a|an|some|another)? ?{GAP}{MEET}\b(?! center)",
+    rf"\b(?:have|find|do) (?:a|an|some|another|time for a) {GAP}{MEET}\b(?! center)",
     r"\b(?:quick|short|brief|intro|introductory|discovery|sales) (?:phone )?(?:call|chat|demo|meeting|zoom)\b",
     rf"\b(?:have|got|spare|for|grab|take|find|give me|need|worth|quick|free) (?:just |only |about |a )*"
     rf"(?:quick |spare )?{MINUTES}(?! (?:a|per|each|every|before|after|late) )",
@@ -49,32 +55,44 @@ PITCHES = [re.compile(p) for p in (
     r"\bwe (?:can|could|would) (?:[\w'-]+ ){1,3}?(?:you|your)\b|\b(?:do|does|did) the same for you\b|\bwant the same\b",
     r"\bwe(?:'re|'ve| are| have)? (?:just )?(?:offering|launched|launching|selling)\b",
     r"\bi (?:help|sell|offer|built|run (?:a|an) (?:agency|company|business) that)\b",
-    r"\b(?:free trial|sign up|sign you up|set you up|discount|special offer|per month|money back|buy now|budget|"
+    r"\b(?:free trial|(?<!would )sign up|sign you up|set you up|discount|special offer|per month|"
+    r"money back|buy now|budget|"
     r"proposal|partnership|partner with|pitch you|good fit|a fit|right person|decision maker|your needs)\b",
     r"\b(?:send|share|see|discuss) (?:you )?(?:our |the |some )?(?:pricing|prices|a quote|a brochure)\b",
     r"\binterested in (?:a|an|our|buying|trying|seeing|hearing|learning)\b",
-    r"\b(?:talk to|speak to|speak with|talk with) about (?:buying|using|your)\b|[$€£]\d|\d% (?:off|discount)\b",
+    r"\b(?:talk to|speak to|speak with|talk with) about (?:buying|using|your)\b|\d% (?:off|discount)\b",
     r"\b(?:your number|call you|spare (?:a|some) (?:moment|minute|time)|have a (?:minute|moment)|over lunch|"
     r"for lunch|in town)\b",
     r"\b(?:want in|ready to (?:switch|start|buy)|win your business|in charge of|your boss|a deck|what we do)\b",
     r"\b(?:for free|it free|free (?:audit|consultation|month|week)|no cost|limited time|no card|no obligation)\b",
+    # A price; not a figure from a case study, such as `sales went from $1 million to $1.7 million`.
+    r"\b(?:for|only|just|costs?|is|at|around|about|pay) "
+    r"(?:only |just )?[$€£]\d[\d,.]*"
+    r"(?![\d,.]| ?(?:million|billion|m\b|bn\b))|"
+    r"[$€£]\d[\d,.]* ?(?:a|per|/|each|every) ?(?:month|week|year|user|seat|lead|job)\b",
     # What the writer can do for them, has, or would like from them.
-    r"\b(?:i can|i could|i'll|i would|i have a|i represent|i'm with|i am with|i work for|i'm reaching out|let me)\b",
+    r"\bi (?:can|could) (?:also |easily |quickly )?(?:help|show|save|send|fix|get you|give|offer|do|take|make|"
+    r"set|walk|introduce|cut|share|bring|put|add|double|tell you|call)\b|"
+    r"\blet me\b(?! know (?:if|whether|how|what|which) (?:that|this|it|you see|you've|yours|your))",
+    r"\b(?:i'll|i have a|i represent|i'm with|i am with|i work for|i'm reaching out)\b|"
+    r"\bi would\b(?! (?:love|like|be|welcome|say|guess|think)\b)|"
+    r"\bi would be (?:grateful|thankful)\b",
     r"\bmy (?:company|firm|team|agency|website|business|services?|product|software)\b|\b(?:with|from|to) us\b",
     r"\b(?:your schedule|be better for|works? best for you|looking for (?:clients|customers|partners|more)|"
     r"if you'd be|considered (?:using|buying|outsourcing|switching|hiring)|look at another|running a promotion|"
     r"(?:handles?|approves?|signs off on|buys) (?:your |the |new )?(?:software|tools?|vendors?|purchas\w+))\b",
-    r"\bi'd (?:love|like|be happy|be glad|welcome|appreciate)\b",
+    rf"\b(?:i'd|i would) (?:love|like|be happy|be glad|welcome|appreciate)\b(?!{POLITE})",
     # Any other "we" or "our" is the seller talking about itself, unless it is about what others do or say.
-    r"\b(?<!companies )(?<!people )(?<!teams )(?<!owners )(?<!customers )(?<!clients )we(?:'re|'ve|'ll|'d)?\b"
+    r"\b(?<!companies )(?<!people )(?<!teams )(?<!owners )(?<!customers )(?<!clients )we(?:'re|'ve|'ll|'d)?\b(?!')"
     r"(?! (?:(?:often|also|both|all|keep|have) )?(?:see|saw|hear|hearing|heard|notice|noticed|met|share|know|"
-    r"work with)\b)",
+    r"work with|both|can connect(?! (?:on|by|over|live))|met)\b| have (?:[\w'-]+ ){1,4}in common\b)",
     r"\bour\b(?! (?:mutual|shared|trade|industry|last|first|chat|post))",
 )]  # fmt: skip
 # A question that wants them to do something for the writer. A good one asks about their own work.
 ASKS = re.compile(
     r"(?:^|[.!?,:] )((?:do you |are you |would you be )?(?:want|wanna|interested|curious|mind if|shall i|shall we|"
-    r"should i|should we|can i|can we|could i|could we|may i|can you|could you|will you|would you|who should i|"
+    r"should i|should we|can i|can we|could i|could we|may i|can you(?! (?:tell|see|spot|name))|could you|will you|"
+    r"would you(?! (?:use that|try it|say|agree|guess|expect|recognize|recognise|call that))|who should i|"
     r"when can|when could|where should i|need|ready|sound good|sound interesting|fancy|up for|open to|willing to|"
     rf"have you got|do you have (?:time|an hour|a few|a moment)|does {DAY} work|is {DAY} good)\b[^.!?]*\?)")
 # Offering something to read is value, not a pitch.

@@ -3,7 +3,7 @@
 import pytest
 
 from gtm_stack.outbound import own_copy, pitch
-from tests.outbound.pitch_texts import GOOD, HELD_OUT_GOOD, HELD_OUT_PITCHY, PITCHY
+from tests.outbound.pitch_texts import GOOD, HELD_OUT_GOOD, HELD_OUT_PITCHY, ORDINARY, PITCHY
 
 PRODUCTS = ("Birch Router", "Birch")
 COPY = own_copy.Copy((), linkedin=("Note", "Profile"), message="Message", products=PRODUCTS)
@@ -14,9 +14,17 @@ def test_a_pitch_is_held(text: str) -> None:
     assert pitch.flags(text, PRODUCTS)
 
 
-@pytest.mark.parametrize("text", GOOD)
+@pytest.mark.parametrize("text", [*GOOD, *ORDINARY])
 def test_a_text_that_leads_with_value_is_not(text: str) -> None:
     assert pitch.flags(text, PRODUCTS) == []
+
+
+@pytest.mark.parametrize("text", [
+    "I'd like to connect by phone.", "I'd love to connect live this week.", "Let me know if you'd like a demo.",
+    "I'd like to show you something.", "Can you introduce me to your buyer?", "Hope we can connect on a call.",
+])  # fmt: skip
+def test_a_pitch_in_ordinary_clothes_is_still_held(text: str) -> None:
+    assert pitch.flags(text, PRODUCTS)
 
 
 def test_the_score_on_texts_it_was_not_written_for() -> None:
