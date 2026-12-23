@@ -33,10 +33,6 @@ from gtm_stack.quality import dedupe
 
 ORDERS = ("mdy", "dmy")
 EMPTY = frozenset({"n/a", "#n/a", "none", "null", "-", "--", "unknown"})  # how people write "nothing" in a sheet
-# Sites that host many businesses' pages: one as a website says nothing about which company it is.
-SHARED_SITES = frozenset({"facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "linktr.ee",
-                          "yelp.com", "google.com", "tiktok.com", "youtube.com", "threads.net",
-                          "t.me", "wa.me", "etsy.com", "amazon.com", "crunchbase.com"})  # fmt: skip
 # Header text (squashed) that says whose id the record id is, or what the rows are.
 OWN_ID = {"companies": (), "contacts": ("contactid", "leadid", "recordidcontact"),
           "deals": ("dealid", "opportunityid", "recordiddeal")}  # fmt: skip
@@ -60,6 +56,7 @@ MONEY = re.compile(r"(?:[A-Z]{3}\s*)?[$€£¥]?\s*([+-]?\d[\d.,\s]*)(?:[$€£�
 SIZE = re.compile(r"(\d[\d,]*)\s*(?:(?:-|–|to)\s*\d[\d,]*|\+)?\s*(?:employees|people)?", re.IGNORECASE)
 PLAIN_NUMBER = re.compile(r"[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?")
 ADDRESS = re.compile(r"[^\s<>:;,\"'()]+@[^\s<>:;,\"'()]+")  # `Ana Ruiz <ana@birch.example>`, `mailto:...`, a list
+RUN_IN = re.compile(r"[^\s<>:;,\"'()|]\s+$")  # words, then only a space, before an address
 OBJECT_PREFIX = re.compile(r"\s*(account|contact|opportunity)\s*:", re.IGNORECASE)  # "Account: Account Name"
 
 
@@ -102,7 +99,7 @@ class Row:
 
     def site(self) -> str:
         """The company website's host, when it can tell companies apart."""
-        return own_site(self.get("domain"))
+        return crm.own_site(self.get("domain"))
 
     def company(self) -> str | None:
         """The company's name: the first, where HubSpot lists several as `Acme;Birch`."""
@@ -130,12 +127,6 @@ class Company:
     made: bool
     values: dict[str, Any] = field(default_factory=dict)
     mail: str = ""  # a contact's work domain, used when no website is given
-
-
-def own_site(value: object) -> str:
-    host = crm.domain(value)
-    base = dedupe.base_domain(host)
-    return host if base and base not in SHARED_SITES else ""
 
 
 def squash(header: str) -> str:
@@ -351,7 +342,10 @@ class Book:
         self.by_domain: dict[str, list[str]] = defaultdict(list)
         self.by_name: dict[str, list[str]] = defaultdict(list)
         self.listed = False  # a companies file with ids was read, so an id not in it is a missing company
-        self.same_as: dict[str, str] = {}  # an id from another tool -> the company it turned out to be
+        # An id no companies file lists -> the listed companies its rows turned out to be. More than one, and the id
+        # says nothing.
+        self.same_as: dict[str, set[str]] = {}
+        self.unchecked: list[str] = []  # rows whose signals were left out for their source
         self.unclear = 0
 
     def add(self, key: str, company: Company, row: Row) -> None:
@@ -361,26 +355,54 @@ class Book:
     def fill(self, key: str, row: Row) -> None:
         """Take the row's values for fields the company still lacks, and index it by any new name or domain."""
         c = self.companies[key]
+        dated = [n for n in fieldmap.SIGNALS.values() if row.get(n) is not None]
         for name in ("name", "domain", "industry", "employees", "region", "owner", *fieldmap.SIGNALS.values()):
             value = row.date(name) if name in DATES else row.company() if name == "name" and c.made else row.get(name)
             if name == "domain" and not row.site():
                 continue  # webmail or a social page is no website of its own
+            if name in dated and not crm.source_fits(c.values.get("domain") or c.mail or work_domain(row),
+                                                     row.get("signal_source"), row.get("signal_source_confirmed")):
+                self.unchecked += [row.here] if row.here not in self.unchecked else []
+                continue
             if value is not None and name not in c.values:
                 c.values[name] = value
         if c.made and not c.mail:
             c.mail = work_domain(row)
         name = dedupe.split_name(c.values.get("name", ""))[0]
-        for index, value in ((self.by_name, name), (self.by_domain, own_site(c.values.get("domain")) or c.mail)):
+        for index, value in ((self.by_name, name), (self.by_domain, crm.own_site(c.values.get("domain")) or c.mail)):
             if value and key not in index[value]:
                 index[value].append(key)
 
+    def learn(self, rows: Iterable[Row]) -> None:
+        """Which listed companies the rows of each unlisted id fit, before any of them is linked."""
+        for row in rows:
+            cid = company_id(row)
+            if cid is not None and cid not in self.companies and (found := self._listed(row)):
+                self.same_as.setdefault(cid, set()).add(found[0])
+
+    def _listed(self, row: Row) -> list[str]:
+        """The one company from a companies file that the row's own website, name or email fits, and its copies."""
+        found = [k for k in self._match(row) if not self.companies[k].made]
+        return found if len(found) == 1 or (found and self._copies(found)) else []
+
     def link(self, row: Row) -> str:
         """The row's company: found, made from the row, or "" when it names none or fits several."""
-        cid = company_id(row)
-        cid = self.same_as.get(cid, cid) if cid else None
+        cid, guessed = company_id(row), False
+        if cid is not None and cid not in self.companies and (known := self.same_as.get(cid)):
+            # What the row itself says comes first, so one wrong id can't move several companies' people to one.
+            if own := self._listed(row):
+                return own[0]
+            if len(known) > 1:
+                self.unclear += 1
+                return ""
+            (cid,) = known
+            guessed = True
         if cid in self.companies and self._contradicts(self.companies[cid], row):
             cid = None  # another tool's numbering
         if cid in self.companies:
+            if self.listed and (guessed or self.companies[cid].made) and self._elsewhere(self.companies[cid], row):
+                self.unclear += 1  # the id is missing from the companies file, and the row's domain is another's
+                return ""
             if self.companies[cid].made:
                 self.fill(cid, row)
             return cid
@@ -391,9 +413,7 @@ class Book:
             self.unclear += 1
             return ""
         if found:
-            if cid is not None:
-                self.same_as[cid] = found[0]
-            elif self.companies[found[0]].made:
+            if self.companies[found[0]].made:
                 self.fill(found[0], row)
             return found[0]
         if not (row.company() or row.site() or work_domain(row)) and (cid is None or self.listed):
@@ -406,8 +426,12 @@ class Book:
     def _contradicts(c: Company, row: Row) -> bool:
         """Both the name and the domain say the id means another company."""
         name, theirs = row.company(), c.values.get("name")
+        return bool(name and theirs and Book._elsewhere(c, row) and not dedupe.same_name(name, theirs))
+
+    @staticmethod
+    def _elsewhere(c: Company, row: Row) -> bool:
         mine, base = (dedupe.base_domain(d) for d in (row.site() or work_domain(row), c.values.get("domain") or c.mail))
-        return bool(name and theirs and mine and base and mine != base and not dedupe.same_name(name, theirs))
+        return bool(mine and base and mine != base)
 
     def _match(self, row: Row) -> list[str]:
         name, site, mail = row.company(), row.site(), work_domain(row)
@@ -438,7 +462,7 @@ class Book:
     def _fits(c: Company, site: str, mail: str) -> bool:
         """A name alone joins a row to a company unless their domains say otherwise. An address elsewhere is no
         objection to a company its own file lists, only to one made from other people's rows."""
-        own = own_site(c.values.get("domain"))
+        own = crm.own_site(c.values.get("domain"))
         if site:
             return not own and not c.mail
         known = own or c.mail
@@ -453,9 +477,11 @@ def work_domain(row: Row) -> str:
 
 
 def first_email(row: Row) -> str | None:
-    """The first address in the row's email columns, best column first; a cell may hold several, or a status."""
+    """The first address in the row's email columns, best column first; a cell may hold several, or a status. Words
+    run into the address (`ana p1@birch.example`) may be a part of it, and what is left could be a stranger's, so
+    that cell gives none; `Ana Ruiz <ana@birch.example>` does."""
     cells = (row.cells[i] for i in row.file.columns.get("email", ()) if i < len(row.cells))
-    return next((m[0] for cell in cells if (m := ADDRESS.search(cell))), None)
+    return next((m[0] for cell in cells if (m := ADDRESS.search(cell)) and not RUN_IN.search(cell[: m.start()])), None)
 
 
 def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
@@ -484,6 +510,7 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
             else:
                 book.add(key, Company(made=False), row)
     rest = [r for r in rows if r.file.has != ("companies",)]
+    book.learn(rest)
     # Rows that say most about their company first, so a bare name finds the company another row's website made.
     for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
         row.account = book.link(row)
@@ -589,6 +616,11 @@ def _notes(files: Sequence[File], book: Book, from_mail: int) -> list[str]:
         out.append(f"  {made} companies made from people's or deals' rows, because no companies file lists them")
     if from_mail:
         out.append(f"  {from_mail} of them took their website from a contact's work email")
+    if n := len(book.unchecked):
+        out.append(f"  {n} rows' signals were left out, because their source is not on the company's own website and "
+                   f"may be about another company: {', '.join(book.unchecked[:5])}{' and more' if n > 5 else ''}. "
+                   "Check each source, then type its domain in a Confirmed Source Domain column")  # fmt: skip
     if book.unclear:
-        out.append(f"  {book.unclear} rows fit more than one company, so they were left unlinked (records_to_fix.csv)")
+        out.append(f"  {book.unclear} rows fit more than one company, or name one id with another company's address, so "
+                   "they were left unlinked (records_to_fix.csv)")
     return out

@@ -101,7 +101,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             f"{result.deleted.get(o, 0)} marked deleted")  # fmt: skip
     if result.imp.returned("signals"):
         say(f"  signals: {result.imp.counts['signals:loaded']} loaded, "
-            f"{result.imp.counts['signals:skipped:bad_date']} skipped (not a date, or a future one)")  # fmt: skip
+            f"{result.imp.counts['signals:skipped:bad_date']} skipped (not a date, or a future one)"
+            + (f", {n} left out (their source is not on the company's website and nobody confirmed it)"
+               if (n := result.imp.counts["signals:skipped:source_not_checked"]) else ""))  # fmt: skip
     for line in crm_import.blanked_lines(result.imp):
         say(line)
     silent = fields.silent({o: result.imp.returned(o) for o in OBJECTS})

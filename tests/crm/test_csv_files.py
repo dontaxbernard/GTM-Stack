@@ -150,7 +150,7 @@ def test_a_row_that_fits_two_companies_is_left_unlinked(tmp_path: Path) -> None:
     imp, notes = pull(tmp_path, companies=companies, people=people)
     assert [c["account_id"] for c in by_id(imp, "contacts").values()] == [
         "csv:companies-row-2", "csv:companies-row-5", "", "csv:people-row-5"]
-    assert "  1 rows fit more than one company, so they were left unlinked (records_to_fix.csv)" in notes
+    assert "  1 rows fit more than one company, or name one id with another company's address, so they were left unlinked (records_to_fix.csv)" in notes
 
 
 def test_one_name_at_two_domains_stays_two_companies(tmp_path: Path) -> None:

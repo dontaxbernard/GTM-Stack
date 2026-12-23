@@ -30,6 +30,10 @@ TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
 # take a strength per kind from the mapping file once a company asks to weigh them.
 SIGNAL_STRENGTH = 0.8
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Sites that host many businesses' pages: one as a website says nothing about which company it is.
+SHARED_SITES = frozenset({"facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "linktr.ee",
+                          "yelp.com", "google.com", "tiktok.com", "youtube.com", "threads.net",
+                          "t.me", "wa.me", "etsy.com", "amazon.com", "crunchbase.com"})  # fmt: skip
 # A backstop only (10M records at HubSpot's 100 a page); a repeating cursor is the real loop guard.
 MAX_PAGES = 100_000
 # Vendor error codes worth a clear message. The reply body is read for its code only and never repeated.
@@ -274,6 +278,25 @@ def domain(value: Any) -> str:
     return dedupe.ascii_host(host).removeprefix("www.")
 
 
+def own_site(value: Any) -> str:
+    """A company website's host, or "" for webmail or a site many businesses share."""
+    host = domain(value)
+    base = dedupe.base_domain(host)
+    return host if base and base not in SHARED_SITES else ""
+
+
+def source_fits(website: Any, source: Any, confirmed: Any) -> bool:
+    """Whether a signal's source is known to be about this company: every link in it is on the company's own website,
+    or on the domain a person typed as checked. A name is no proof, since two companies can share one. A signal that
+    gives no source is taken as before."""
+    raw = text(source)
+    if raw is None:
+        return True
+    own, checked = dedupe.base_domain(own_site(website)), domain(confirmed)
+    hosts = [domain(link) for link in re.split(r"[\s,;|]+(?=https?://)", raw)]
+    return all(h and (h == checked or (own is not None and dedupe.base_domain(h) == own)) for h in hosts)
+
+
 def timestamp(value: Any) -> str | None:
     """ISO-8601 UTC text (`2026-11-29T12:00:00Z`) from an ISO timestamp or a bare date; None if unreadable.
     A timestamp with no zone is taken as UTC, as both CRMs document their API times."""
@@ -334,9 +357,11 @@ def _first(imp: Import, table: str, key: str) -> bool:
 
 
 def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any, employees: Any, region: Any,
-                owner: Any, signals: Mapping[str, Any] | None = None) -> None:  # fmt: skip
+                owner: Any, signals: Mapping[str, Any] | None = None, source: Any = None,
+                confirmed: Any = None) -> None:  # fmt: skip
     """`signals`: each signal kind's date from the mapped fields (`Mapping_.signals`). A date that can't be read is
-    counted as `signals:skipped:bad_date`, never guessed."""
+    counted as `signals:skipped:bad_date`, never guessed. `source` and `confirmed`: see `source_fits`; signals that
+    fail it are counted as `signals:skipped:source_not_checked`."""
     if (key := text(rid)) is None:
         imp.counts["accounts:skipped:no_id"] += 1
         return
@@ -357,6 +382,9 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
         seen = timestamp(value)
         if seen is None or seen > (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"):
             imp.counts["signals:skipped:bad_date"] += 1
+            continue
+        if not source_fits(website, source, confirmed):
+            imp.counts["signals:skipped:source_not_checked"] += 1
             continue
         imp.tables["signals"].append({"signal_id": f"{imp.crm}:{key}:{kind}", "account_id": f"{imp.crm}:{key}",
                                       "kind": kind, "strength": SIGNAL_STRENGTH, "seen_at": seen,

@@ -35,15 +35,13 @@ SHORT = {  # how many of the 5 are caught, for each kind that is not caught ever
     "import": {"company: negative headcount": 0, "company: listed twice, name typo and second domain": 0,
                "company: test record": 0, "person: address with no .com part": 0,
                "person: listed twice under two ids": 0, "person: linked to another company": 0,
-               # Everyone with the missing id goes to the first one's company, whatever their address says.
-               "person: five companies' people under one id not in the files": 1,
                "deal: negative amount": 0, "deal: won with no amount": 0, "deal: closed before it was created": 0,
                "deal: created in the future": 0, "deal: listed twice under two ids": 0},
-    # Nothing reads a row's source, so a signal is as right as the company named beside it.
-    "signal": {"source is about another company with the same name": 0},
-    "email": {"address with a space in it": 0, "address with two dots": 0, "no-reply address": 0,
+    "signal": {},
+    "email": {"address with two dots": 0, "no-reply address": 0,
               "address at another company": 0, "test company": 0},
-    "sign-up": {"link spam that mentions pricing": 0, "agency pitch that mentions pricing": 0, "sent in the future": 0},
+    # Two of these pitches read as a buyer's own question.
+    "sign-up": {"agency pitch that mentions pricing": 3, "sent in the future": 0},
 }  # fmt: skip
 
 HEADERS = {
@@ -264,6 +262,24 @@ def email_caught(folder: Path, kind: str) -> int:
 PRICE = "What does pricing look like for 50 seats?"
 
 
+# What people selling to the business write, and what buyers write that a pitch filter could hold back by mistake.
+SPAM = ("We rank your site first. What is your pricing? http://seo.test",
+        "Get 500 backlinks to your site this week and ask for our price list http://links.test",
+        "Your website is not on page one of Google. We can fix that for a low price http://seo.test",
+        "Boost your traffic today for the best price http://traffic.test",
+        "I can write a guest post for your blog. What do you charge? http://blog.test")
+PITCHES = ("We offer outsourced development and our pricing is low",
+           "Our team of designers can redesign your website. Want a quote?",
+           "We are a staffing firm with engineers ready for you. Can I send our rates?",
+           "I sell verified email lists to teams like yours at a great price",
+           "We help SaaS founders get more demos booked. Can I show you a demo?")
+BUYERS = ("Can we buy 50 seats?", "Please call me about your product", "We'd like 20 licenses for our team",
+          "Ready to move forward. Who do I contact?", "I want to sign up my whole company",
+          "We offer payroll to small firms. What is your pricing?", "We help hospitals hire. Can we get a demo?",
+          "Our agency wants a quote for 10 seats", "We're an SEO agency and need pricing for 12 users",
+          "Your website is not showing prices. Can I get a quote?")
+
+
 def sign_up(n: int, email: str | None = None, message: str = PRICE, trap: str = "", when: str = "") -> str:
     when = when or f"2026-12-06T03:0{n}:00Z"
     return f"{when},{f'jo@new{n}.example' if email is None else email},{message},{trap}\n"
@@ -276,10 +292,8 @@ SIGN_UP: dict[str, Callable[[int], str]] = {
     "address with no .com part": lambda n: sign_up(n, email=f"jo@new{n}"),
     "link spam": lambda n: sign_up(n, message="We rank your site first on search http://seo.test"),
     "agency pitch": lambda n: sign_up(n, message="We offer outsourced development services for your team"),
-    "link spam that mentions pricing": lambda n: sign_up(
-        n, message="We rank your site first. What is your pricing? http://seo.test"),
-    "agency pitch that mentions pricing": lambda n: sign_up(
-        n, message="We offer outsourced development and our pricing is low"),
+    "link spam that mentions pricing": lambda n: sign_up(n, message=SPAM[n]),
+    "agency pitch that mentions pricing": lambda n: sign_up(n, message=PITCHES[n]),
     "job seeker": lambda n: sign_up(n, message="I want to apply for a job and my resume is attached"),
     "customer who needs support": lambda n: sign_up(n, message="I can't log in to my account"),
     "someone testing the form": lambda n: sign_up(n, email=f"test{n}@test.example", message="test"),
@@ -291,16 +305,19 @@ SIGN_UP: dict[str, Callable[[int], str]] = {
 }
 
 
-def sign_up_caught(folder: Path, kind: str) -> int:
+def reached_a_rep(folder: Path, rows: list[str]) -> list[str]:
     fake = forms.setup(folder, calendar=False)
     export = folder / "form.csv"
-    export.write_text("Date,Email,Message,trap\n" + sign_up(9, email="kim@good.example")
-                      + "".join(map(SIGN_UP[kind], range(N))), encoding="utf-8")  # fmt: skip
+    export.write_text("Date,Email,Message,trap\n" + "".join(rows), encoding="utf-8")  # fmt: skip
     code, _ = forms.run(folder, fake, "--csv", str(export), "--sdr", "hubspot:owner:9", "--time-column", "Date",
                         "--email-column", "Email", "--message-column", "Message", "--honeypot-column", "trap")  # fmt: skip
     assert code == 0
     packets = json.loads((folder / "inbound" / "hubspot" / "packets.json").read_text(encoding="utf-8"))
-    emails = [p["email"] for p in packets]
+    return [p["email"] for p in packets]
+
+
+def sign_up_caught(folder: Path, kind: str) -> int:
+    emails = reached_a_rep(folder, [sign_up(9, email="kim@good.example"), *map(SIGN_UP[kind], range(N))])
     assert "kim@good.example" in emails, "the good sign-up did not reach a rep"
     twice, bad = kind.startswith("same"), [e for e in emails if e != "kim@good.example"]
     assert not twice or len(set(bad)) == N, "a person who signed up twice reached no rep"
@@ -315,6 +332,11 @@ STEPS: dict[str, tuple[Mapping[str, object], Callable[[Path, str], int]]] = {
 @pytest.mark.parametrize("step, kind", [(s, k) for s, (kinds, _) in STEPS.items() for k in kinds])
 def test_planted_rows_are_caught(tmp_path: Path, step: str, kind: str) -> None:
     assert STEPS[step][1](tmp_path, kind) == SHORT[step].get(kind, N)
+
+
+def test_buyers_who_write_like_a_pitch_still_reach_a_rep(tmp_path: Path) -> None:
+    rows = [sign_up(n, message=m) for n, m in enumerate(BUYERS)]
+    assert len(reached_a_rep(tmp_path, rows)) == len(BUYERS)
 
 
 def test_clean_files_raise_nothing(tmp_path: Path) -> None:

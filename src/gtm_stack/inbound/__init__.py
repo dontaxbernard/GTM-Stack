@@ -74,7 +74,10 @@ TOPICS = {
                 "proposal", "order form", "procurement", "per seat", "per user", "how much", "your plans",
                 "which plan", "what plan", "tier", "tiers", "rate card", "rates", "annual contract",
                 "month to month", "monthly fee", "fee", "fees", "minimum commitment", "purchase order",
-                "to buy", "how is it billed", "billed annually", "billed monthly", "what would it run",
+                "to buy", "can we buy", "can i buy", "could we buy", "buy * seats", "buy * licenses", "buy * licences",
+                "can we purchase", "can i purchase", "to purchase", "need * seats", "need * licenses",
+                "need * licences", "like * seats", "like * licenses", "like * licences",
+                "how is it billed", "billed annually", "billed monthly", "what would it run",
                 "can you beat", "match their price", "licensing", "license cost", "w-9", "msa",
                 "pay quarterly", "pay annually", "upfront", "enterprise package", "promo", "promotion",
                 "cuánto cuesta", "precio", "precios", "cotización", "was kostet", "preis", "preise", "angebot",
@@ -94,6 +97,7 @@ TOPICS = {
                 "ne fonctionne pas", "mot de passe", "connexion", "problème"),
 }
 LEANING = ("learn more", "more info", "more information", "interested in", "reach out", "contact me",
+           "call me", "call us", "about your product", "ready to move forward", "sign up my", "sign up our", "sign us up",
            "get in touch", "speak with", "speak to", "talk to", "talk with", "can we talk", "exploring",
            "explore options", "looking at tools", "looking for a solution", "looking for a tool",
            "looking for a platform", "currently using", "are you free", "free monday", "free tuesday",
@@ -103,6 +107,13 @@ OTHER = ("partner*", "resell*", "referral", "sponsor*", "journalist", "interview
          "job opening", "careers", "hiring", "resume", "internship", "student", "we help", "we offer",
          "our agency", "offshore", "outsourc*", "your logo", "press")
 ASK = ("demo", "demos", "trial", "pricing", "price", "prices", "quote", "how much")
+# Someone selling to us: said to our business or our site. Such a message is never a sales request, whatever it asks.
+PITCH = ("rank your site", "rank your website", "traffic to your site", "traffic to your website", "boost your traffic",
+         "backlinks for your", "backlinks to your", "page one of google", "first page of google", "guest post for your",
+         "guest post on your", "redesign your website", "redesign your site", "to teams like yours",
+         "to companies like yours")
+# And their own price, beside a pitch, is no question about ours.
+OWN_PRICE = re.compile(r"\b(?:my|our) (?:pricing|prices?|quotes?|rates?|fees?)\b")
 NEGATED = re.compile(r"\b(?:not interested in|not looking for|no need for|(?:do not|don't) (?:need|want))"
                      r"(?: (?:an?|the|any))? \w+(?: (?:or|and|nor)(?: (?:an?|the|any))? \w+)*")
 
@@ -113,7 +124,7 @@ def _phrases(words: Sequence[str]) -> re.Pattern[str]:
 
 
 _TOPIC_RE = {t: _phrases(words) for t, words in TOPICS.items()}
-_LEANING_RE, _OTHER_RE, _ASK_RE = _phrases(LEANING), _phrases(OTHER), _phrases(ASK)
+_LEANING_RE, _OTHER_RE, _ASK_RE, _PITCH_RE = (_phrases(p) for p in (LEANING, OTHER, ASK, PITCH))
 INTENT = {"demo": 45, "pricing": 35, "general": 15}
 QUALIFY_AT = 50
 DUPLICATE_WINDOW = timedelta(hours=24)
@@ -279,9 +290,10 @@ def inbound_clients(
 
 
 def topic(message: str) -> str:
-    """demo, pricing, support or general. A negated word ("not interested in a demo") does not count."""
+    """demo, pricing, support or general. A negated word ("not interested in a demo") does not count,
+    and nor does a pitch's own price."""
     text = NEGATED.sub(" ", " ".join(message.lower().replace("\u2019", "'").split()))
-    if _OTHER_RE.search(text) and not _ASK_RE.search(text):
+    if _PITCH_RE.search(text) or (_OTHER_RE.search(text) and not _ASK_RE.search(OWN_PRICE.sub(" ", text))):
         return "general"
     sales = next((t for t in ("demo", "pricing") if _TOPIC_RE[t].search(text)), None)
     if sales:
