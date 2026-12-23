@@ -31,6 +31,8 @@ KINDS = {
                   "needs review",
     "cross_domain": "same name on a different base domain (a country domain or a new one): may be a separate "
                     "company with the same name, so it needs review",
+    "near_name": "nearly the same name, and domains that differ only in their ending: may be a typing mistake, so it "
+                 "needs review",
     "no_domain": "same name, one record has no usable domain: needs review",
 }
 
@@ -205,6 +207,7 @@ def find_duplicates(accounts: Sequence[Mapping[str, Any]],
                 matches.append(Match(row["account_id"], members[0][1]["account_id"], "subsidiary", "needs_review"))
     survivors = [members[0] for members in groups.values()]
     matches += _by_name(survivors, "cross_domain") + _by_name(survivors + no_domain, "no_domain", only=no_domain)
+    matches += _near(survivors, {m.duplicate_id for m in matches})
     return Result(tuple(sorted(matches, key=lambda m: m.duplicate_id)), merged, unusable)
 
 
@@ -227,6 +230,40 @@ def _by_name(members: list[tuple[Rank, Mapping[str, Any]]], kind: str,
             if survivor is not None and survivor is not dup:
                 out.append(Match(dup["account_id"], survivor["account_id"], kind, "needs_review"))
     return out
+
+
+def _near(members: list[tuple[Rank, Mapping[str, Any]]], taken: set[str]) -> list[Match]:
+    """Records whose names are a slip of the keys apart and whose domains differ only in their ending (`brchlabs.com`
+    and `brchlabs.net`). Either alone is common between strangers, so both are needed."""
+    by_label: dict[str, list[tuple[Rank, Mapping[str, Any]]]] = defaultdict(list)
+    for m in members:
+        if m[1]["account_id"] not in taken:
+            by_label[str(base_domain(m[1]["domain"])).split(".")[0]].append(m)
+    out = []
+    for same in by_label.values():
+        same.sort(key=lambda m: (m[0], m[1]["account_id"]))
+        kept: list[Mapping[str, Any]] = []
+        for _, row in same:
+            twin = next((k for k in kept if typo(row.get("name"), k.get("name"))), None)
+            if twin is None:
+                kept.append(row)
+            else:
+                out.append(Match(row["account_id"], twin["account_id"], "near_name", "needs_review"))
+    return out
+
+
+def typo(a: object, b: object) -> bool:
+    """Two different names one or two letters apart (one, when they are short)."""
+    x, y = (split_name(v or "")[0].replace(" ", "") for v in (a, b))
+    room = 2 if min(len(x), len(y)) >= 8 else 1
+    if x == y or min(len(x), len(y)) < 4 or abs(len(x) - len(y)) > room:
+        return False
+    row = list(range(len(y) + 1))
+    for i, c in enumerate(x, 1):
+        last, row[0] = row[0], i
+        for j, d in enumerate(y, 1):
+            last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (c != d))
+    return row[-1] <= room
 
 
 def score(result: Result, answer_key: Sequence[str]) -> dq.CheckResult:

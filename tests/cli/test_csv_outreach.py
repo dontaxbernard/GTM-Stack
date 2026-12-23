@@ -367,3 +367,17 @@ def test_ids_stay_the_same_and_one_person_is_one_contact() -> None:
 
 def test_the_mapping_digest_changes_with_the_mapping() -> None:
     assert fieldmap.default("csv").digest() != fieldmap.parse({"csv": {"fields": {"email": ["E"]}}}, "csv").digest()
+
+
+@pytest.mark.parametrize("header, cells, want", [
+    ("Company,Website,Email,First Name,Last Name", "Birch,birch.example,a@birch.example,Ana,Ruiz", {"Ana Ruiz"}),
+    ("Company,Website,Email,Name", "Birch,birch.example,a@birch.example,Ana Ruiz", {"Ana Ruiz"}),
+    ("Company,Website,Email,Full Name,First Name", "Birch,birch.example,a@birch.example,,Ana", {"Ana"}),
+    ("Company,Website,Email,Contact Name", "Birch,birch.example,,Ana Ruiz", None),
+    ("Company,Website,Email", "Birch,birch.example,a@birch.example", None),
+    ("Name,Website,Email,Full Name", "Birch,birch.example,a@birch.example", None),  # Name is the company's here
+])  # fmt: skip
+def test_peoples_names_are_read_only_from_their_own_columns(tmp_path: Path, header: str, cells: str,
+                                                            want: set[str] | None) -> None:  # fmt: skip
+    load(tmp_path, f"{header}\n{cells}\n")
+    assert list(csv_send.names(tmp_path / "crm" / "csv").values()) == ([want] if want else [])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +21,13 @@ def contact(key: str, account: str) -> dict[str, Any]:
 
 
 def deal(key: str, account: str) -> dict[str, Any]:
-    return {"opp_id": key, "account_id": account}
+    return {"opp_id": key, "account_id": account, "amount": 5}
 
 
 def lists(out: Path, accounts: list[dict[str, Any]], contacts: list[dict[str, Any]],
           deals: list[dict[str, Any]]) -> tuple[dict[str, int], list[dict[str, str]], list[dict[str, str]]]:  # fmt: skip
     found = dedupe.find_duplicates(accounts, review_lists.links(accounts, contacts, deals)[2])
-    counts = review_lists.write(out, accounts, contacts, deals, found)
+    counts = review_lists.write(out, accounts, contacts, deals, found, now=datetime(2027, 1, 1, tzinfo=UTC))
     merges, fixes = (list(csv.DictReader((out / n).open(encoding="utf-8-sig", newline="")))
                      for n in (review_lists.MERGES, review_lists.FIXES))  # fmt: skip
     return counts, merges, fixes

@@ -233,6 +233,10 @@ typed yes are the same.
    make outbound-send TENANT=acme CRM=csv
    ```
 
+Three kinds of row are left out of the plan and named: a machine's address (`no-reply@`), a company that looks like a
+test record, and an address on another domain than its row's `Website` (if it is right, type the address's domain in a
+`Confirmed Email Domain` column).
+
 ### Each lead's own emails, and A/B tests
 
 If every person has their own text, put it in the CSV and name the columns in `emails.toml` instead of writing the text

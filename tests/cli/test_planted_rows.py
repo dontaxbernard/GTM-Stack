@@ -31,20 +31,8 @@ from tests.cli.test_outbound_send import db, sent_to
 N = 5
 Table = list[list[str]]
 Files = dict[str, Table]
-SHORT = {  # how many of the 5 are caught, for each kind that is not caught every time
-    "import": {"company: negative headcount": 0, "company: listed twice, name typo and second domain": 0,
-               "company: test record": 0, "person: address with no .com part": 0,
-               "person: listed twice under two ids": 0, "person: linked to another company": 0,
-               # Everyone with the missing id goes to the first one's company, whatever their address says.
-               "person: five companies' people under one id not in the files": 1,
-               "deal: negative amount": 0, "deal: won with no amount": 0, "deal: closed before it was created": 0,
-               "deal: created in the future": 0, "deal: listed twice under two ids": 0},
-    # Nothing reads a row's source, so a signal is as right as the company named beside it.
-    "signal": {"source is about another company with the same name": 0},
-    "email": {"address with a space in it": 0, "address with two dots": 0, "no-reply address": 0,
-              "address at another company": 0, "test company": 0},
-    "sign-up": {"link spam that mentions pricing": 0, "agency pitch that mentions pricing": 0, "sent in the future": 0},
-}  # fmt: skip
+# How many of the 5 are caught, for each kind that is not caught every time. None today.
+SHORT: dict[str, dict[str, int]] = {"import": {}, "signal": {}, "email": {}, "sign-up": {}}
 
 HEADERS = {
     "companies": ["Record ID", "Company Name", "Company Domain Name", "Industry", "Country", "Number of Employees",
@@ -132,6 +120,9 @@ IMPORT = {
     "person: listed twice under two ids": add("contacts", lambda *_: None),
     "person: linked to a company not in the files": edit("contacts", lambda n, r: r.__setitem__(3, f"c90{n}")),
     "person: five companies' people under one id not in the files": edit("contacts", put(3, "c999")),
+    "person: one id not in the files, addresses at unlisted companies": edit(
+        "contacts", lambda n, r: r.__setitem__(slice(1, 4), [f"p{n}@unlisted{n}.example", "CFO", "c999"])),
+    "person: address with a space in it": edit("contacts", lambda n, r: r.__setitem__(1, "ana " + r[1])),
     "person: linked to no company": edit("contacts", lambda n, r: r.__setitem__(slice(1, 4), [f"p{n}@gmail.com", "CFO",
                                                                                               ""])),
     "person: linked to another company": edit("contacts", lambda n, r: r.__setitem__(3, f"c{n}")),
@@ -189,6 +180,9 @@ def import_caught(folder: Path, kind: str) -> int:
 # a different company with the same name is at firmN.test.
 SIGNAL: dict[str, Callable[[int], str]] = {
     "source is about another company with the same name": lambda n: f"firm{n}.example,2026-11-20,https://firm{n}.test/news",
+    "source is about another company with the same name, no website": lambda n: f",2026-11-20,https://firm{n}.test/news",
+    "source is a news story about another company with the same name": lambda n: (
+        f"firm{n}.example,2026-11-20,https://news.test/firm{n}"),
     "website is another company's with the same name": lambda n: f"firm{n}.test,2026-11-20,https://firm{n}.test/news",
     "date that does not exist": lambda n: f"firm{n}.example,2026-02-31,https://firm{n}.example/news",
     "date in the future": lambda n: f"firm{n}.example,2036-11-20,https://firm{n}.example/news",
@@ -227,6 +221,7 @@ EMAIL: dict[str, tuple[Callable[[int], str], str]] = {
     "address with no @": (lambda n: lead(n, email="ana at firm"), ""),
     "address with no .com part": (lambda n: lead(n, email=f"p{n}@firm{n}"), ""),
     "address with a space in it": (lambda n: lead(n, email=f"ana p{n}@firm{n}.example"), ""),
+    "address with a space after it": (lambda n: lead(n, email=f"p{n}@firm{n}.example x"), ""),
     "address with two dots": (lambda n: lead(n, email=f"ana..p{n}@firm{n}.example"), ""),
     "no-reply address": (lambda n: lead(n, email=f"noreply@firm{n}.example"), ""),
     "address at another company": (lambda n: lead(n, email=f"p{n}@other{n}.example"), ""),
@@ -280,6 +275,8 @@ SIGN_UP: dict[str, Callable[[int], str]] = {
         n, message="We rank your site first. What is your pricing? http://seo.test"),
     "agency pitch that mentions pricing": lambda n: sign_up(
         n, message="We offer outsourced development and our pricing is low"),
+    "ranking pitch that asks for a price": lambda n: sign_up(
+        n, message="We can improve your rankings. How much is your ad budget?"),
     "job seeker": lambda n: sign_up(n, message="I want to apply for a job and my resume is attached"),
     "customer who needs support": lambda n: sign_up(n, message="I can't log in to my account"),
     "someone testing the form": lambda n: sign_up(n, email=f"test{n}@test.example", message="test"),
@@ -321,6 +318,46 @@ def test_clean_files_raise_nothing(tmp_path: Path) -> None:
     files = clean()
     shown, told, at = imported(tmp_path, copy.deepcopy(files))
     assert not shown and told == 0 and at == {r[0]: r[3] for r in files["contacts"]}
+
+
+# --- right rows that look odd: none may be held back ----------------------------------------------------------------
+
+ODD_ADDRESS = ("Ana Ruiz <{}>", "mailto:{}", "{}; other@else.example", "{} (work)", " {} ")
+SHORT_MESSAGE = ("Can we buy 50 seats?", "We need 20 licenses.", "Ready to purchase for a team of 12", "How do we get started?",
+                 "Please call me")  # fmt: skip
+
+
+def test_an_oddly_written_address_is_still_emailed(tmp_path: Path) -> None:
+    rows = "".join(lead(n, email=form.format(f"p{n}@firm{n}.example")) for n, form in enumerate(ODD_ADDRESS))
+    rows += lead(8, email="pat.o'neil@firm8.example")
+    mail.world(tmp_path, mail.LEADS.splitlines(keepends=True)[0] + rows)
+    mail.plan(tmp_path, *mail.ALLOW)
+    want = {f"p{n}@firm{n}.example" for n in range(N)} | {"pat.o'neil@firm8.example"}
+    assert set(sent_to(mail.send(tmp_path, answer="yes 6")[2])) == want
+
+
+def test_a_real_signal_from_elsewhere_waits_only_until_a_person_confirms_its_site(tmp_path: Path) -> None:
+    """The cost of catching a namesake's news: a page's address can't say which company it is about, so real news waits
+    too (2 of these 5) until its site is typed in."""
+    sources = ("https://news.test/a", "https://blog.firm1.example/a", "", "Web form", "https://linkedin.com/company/firm4")
+    for confirmed, kept in (("", 3), ("news.test linkedin.com", N)):
+        rows = "".join(f"Firm{n} Labs,firm{n}.example,2026-11-20,{s},{confirmed}\n" for n, s in enumerate(sources))
+        mail.load(tmp_path, "Company,Website,Raised,Source,Confirmed Source Domain\n" + rows,
+                  mapping='[csv.fields]\nfunding_at = ["Raised"]\n')  # fmt: skip
+        conn = warehouse.connect(tmp_path / "crm" / "csv" / "warehouse.db")
+        assert len(warehouse.rows(conn, "signals")) == kept
+        conn.close()
+
+
+def test_a_buyers_short_message_reaches_a_rep(tmp_path: Path) -> None:
+    fake = forms.setup(tmp_path, calendar=False)
+    export = tmp_path / "form.csv"
+    export.write_text("Date,Email,Message,trap\n" + "".join(sign_up(n, message=m) for n, m in enumerate(SHORT_MESSAGE)),
+                      encoding="utf-8")  # fmt: skip
+    forms.run(tmp_path, fake, "--csv", str(export), "--sdr", "hubspot:owner:9", "--time-column", "Date",
+              "--email-column", "Email", "--message-column", "Message", "--honeypot-column", "trap")  # fmt: skip
+    packets = json.loads((tmp_path / "inbound" / "hubspot" / "packets.json").read_text(encoding="utf-8"))
+    assert {p["email"] for p in packets} == {f"jo@new{n}.example" for n in range(N)}
 
 
 def test_the_readme_gives_these_counts() -> None:

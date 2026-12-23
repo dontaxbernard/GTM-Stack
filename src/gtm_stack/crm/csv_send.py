@@ -49,6 +49,8 @@ FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|er
 # It names the domain, so a yes can't carry over to whoever's address ends up on that row.
 CONFIRMED = "Confirmed Email Domain"
 SITE = ""  # in `cells`, how a person's address fits their website: "same", "confirmed", "other" or "none" (no website)
+# Squashed headers of a person's whole name, best first; a first and a last name side by side do as well.
+NAMES = ("contactname", "fullname", "personname", "leadname", "prospectname", "name")
 ROW_ID = re.compile(r"csv:[0-9a-f]{16}(?![0-9a-f])")
 
 
@@ -182,6 +184,18 @@ def _imported(folder: Path) -> Iterator[csv_files.File]:
         yield csv_files.read(file, fields)
 
 
+def off_site(folder: Path) -> set[str]:
+    """The people, by their address's hash, whose work address is not on their own row's website and whose row doesn't
+    confirm it. Webmail says nothing either way, so it isn't here."""
+    fits: dict[str, set[str]] = defaultdict(set)
+    for f in _imported(folder):
+        for number, cells in f.rows:
+            row = csv_files.Row(f, number, cells)
+            if (email := csv_files.first_email(row)) and dedupe.base_domain(email):
+                fits[str(crm.hashed_email(email))].add(_on_site(row, email))
+    return {person for person, found in fits.items() if "other" in found and not found & {"same", "confirmed"}}
+
+
 def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) -> dict[str, dict[str, set[str]]]:
     """What the last import's files hold in these columns for each person, by their address's hash: every different
     value over all their rows, since one person listed twice must not be emailed from whichever row came first.
@@ -210,6 +224,23 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     if missing:
         raise crm.ImportFailed("bad_file", f"no file has a column named {', '.join(sorted(missing))}: add it and "
                                f"{AGAIN}")  # fmt: skip
+    return dict(out)
+
+
+def names(folder: Path) -> dict[str, set[str]]:
+    """Each person's name in the last import's files, by their address's hash, to check that a text or a LinkedIn page
+    is theirs (`outbound.names`). Read when it is needed and never kept: the warehouse holds no names of people."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for f in _imported(folder):
+        keys = [csv_files.squash(h) for h in f.header]
+        whole = [i for n in NAMES for i, k in enumerate(keys) if k == n and i not in f.columns.get("name", ())]
+        parts = [keys.index(k) for k in ("firstname", "lastname") if k in keys]
+        for number, row in f.rows:
+            email = csv_files.first_email(csv_files.Row(f, number, row))
+            said = [row[i].strip() for i in whole if i < len(row)]
+            said.append(" ".join(row[i].strip() for i in parts if i < len(row)).strip())
+            if email is not None and (name := next(filter(None, said), "")):
+                out[str(crm.hashed_email(email))].add(name)
     return dict(out)
 
 

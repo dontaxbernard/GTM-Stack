@@ -12,7 +12,7 @@ import json
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,13 +23,17 @@ from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
-from gtm_stack.quality import dedupe
+from gtm_stack.quality import dedupe, plausible
 
 TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
 # shortcut: every mapped signal counts at one strength (with a good fit it qualifies, see outbound.QUALIFY_AT);
 # take a strength per kind from the mapping file once a company asks to weigh them.
 SIGNAL_STRENGTH = 0.8
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Sites that host many businesses' pages: one as a website says nothing about which company it is.
+SHARED_SITES = frozenset({"facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "linktr.ee",
+                          "yelp.com", "google.com", "tiktok.com", "youtube.com", "threads.net",
+                          "t.me", "wa.me", "etsy.com", "amazon.com", "crunchbase.com"})  # fmt: skip
 # A backstop only (10M records at HubSpot's 100 a page); a repeating cursor is the real loop guard.
 MAX_PAGES = 100_000
 # Vendor error codes worth a clear message. The reply body is read for its code only and never repeated.
@@ -86,6 +90,13 @@ class Import:
     # sync; `blanked_ids` keeps the first few record ids per field so someone can fix them in the CRM.
     blanked: Counter[str] = field(default_factory=Counter)
     blanked_ids: dict[str, list[str]] = field(default_factory=dict)
+    # Each contact's work-address domain, to check it against their company's. Kept in memory for one whole import and
+    # never written; a sync, which reads only what changed, keeps none.
+    mail: dict[str, str] = field(default_factory=dict)
+    # Deals the source calls both won and lost, by their id here.
+    clash: set[str] = field(default_factory=set)
+    # The first few companies whose signals were left out because their source is not known to be about them.
+    unproven_ids: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.mapping is None:
@@ -274,6 +285,36 @@ def domain(value: Any) -> str:
     return dedupe.ascii_host(host).removeprefix("www.")
 
 
+def own_site(value: Any) -> str:
+    """A company website's host, or "" for webmail or a site many businesses share."""
+    host = domain(value)
+    base = dedupe.base_domain(host)
+    return host if base and base not in SHARED_SITES else ""
+
+
+def links(value: Any) -> list[str]:
+    """The host of every link in a cell ("https://a.example/x; b.example"). Words that are no link ("Web form") give
+    none; something that starts like a link and can't be read gives ""."""
+    parts = re.split(r"[\s,;|<>()\"]+", text(value) or "")
+    return [host for p in parts for host in [domain(p.rstrip("."))]
+            if re.search(r"[^.]\.[a-z][a-z0-9-]+\Z", host) or re.match(r"https?:", p, re.IGNORECASE)]  # fmt: skip
+
+
+def unproven(own: Iterable[Any], source: Any, confirmed: Any) -> bool:
+    """Whether a signal was read on a page that may be about another company with the same name: a link that is on
+    neither one of the company's `own` sites nor a site a person `confirmed`. A name is no proof, and the page itself is
+    never read. A source with no link in it can't be checked, so it counts as before."""
+    known = {dedupe.base_domain(h) for h in (*own, *links(confirmed))} - {None}
+    return any(dedupe.base_domain(host) not in known for host in links(source))
+
+
+def unchecked(fields: fieldmap.Mapping_, record: Mapping[str, Any]) -> Collection[str]:
+    """The signal kinds to leave out for one CRM account: its one source field speaks for all of them."""
+    fails = unproven([own_site(fields.pick(record, "domain"))], fields.pick(record, "signal_source"),
+                     fields.pick(record, "signal_confirmed"))  # fmt: skip
+    return fieldmap.SIGNALS if fails else ()
+
+
 def timestamp(value: Any) -> str | None:
     """ISO-8601 UTC text (`2026-11-29T12:00:00Z`) from an ISO timestamp or a bare date; None if unreadable.
     A timestamp with no zone is taken as UTC, as both CRMs document their API times."""
@@ -334,17 +375,20 @@ def _first(imp: Import, table: str, key: str) -> bool:
 
 
 def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any, employees: Any, region: Any,
-                owner: Any, signals: Mapping[str, Any] | None = None) -> None:  # fmt: skip
+                owner: Any, signals: Mapping[str, Any] | None = None,
+                unproven_kinds: Collection[str] = ()) -> None:  # fmt: skip
     """`signals`: each signal kind's date from the mapped fields (`Mapping_.signals`). A date that can't be read is
-    counted as `signals:skipped:bad_date`, never guessed."""
+    counted as `signals:skipped:bad_date`, never guessed. `unproven_kinds`: those whose source fails `unproven`; they
+    are left out, counted, and their company named for a person to check."""
     if (key := text(rid)) is None:
         imp.counts["accounts:skipped:no_id"] += 1
         return
     owner_id = text(owner)
     if not _first(imp, "accounts", key):
         return
+    account_id = f"{imp.crm}:{key}"
     imp.tables["accounts"].append({
-        "account_id": f"{imp.crm}:{key}", "domain": _read(imp, "accounts", "domain", key, website, domain),
+        "account_id": account_id, "domain": _read(imp, "accounts", "domain", key, website, domain),
         "name": text(name) or "", "segment_id": segment(imp, industry),
         "employees": _read(imp, "accounts", "employees", key, employees, whole), "region": text(region),
         "owner_id": f"{imp.crm}:owner:{owner_id}" if owner_id else None,
@@ -358,7 +402,12 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
         if seen is None or seen > (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"):
             imp.counts["signals:skipped:bad_date"] += 1
             continue
-        imp.tables["signals"].append({"signal_id": f"{imp.crm}:{key}:{kind}", "account_id": f"{imp.crm}:{key}",
+        if kind in unproven_kinds:
+            imp.counts["signals:skipped:source_not_checked"] += 1
+            if account_id not in imp.unproven_ids and len(imp.unproven_ids) < BLANKED_IDS_KEPT:
+                imp.unproven_ids.append(account_id)
+            continue
+        imp.tables["signals"].append({"signal_id": f"{imp.crm}:{key}:{kind}", "account_id": account_id,
                                       "kind": kind, "strength": SIGNAL_STRENGTH, "seen_at": seen,
                                       "source": f"{imp.crm}:{fieldmap.SIGNALS[kind]}"})  # fmt: skip
         imp.counts["signals:loaded"] += 1
@@ -368,13 +417,21 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
 def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any, verified: Any = None) -> None:
     """A contact with no usable email is skipped: the warehouse keeps contacts only as an email hash. `verified`
     (the mapped `verified_at`) fills `last_verified_at`; unreadable or missing, it stays empty, which outbound's
-    list check treats as never verified."""
+    list check treats as never verified. A machine's address (`no-reply@`) is no person, so it is skipped too."""
     key, digest, acc = text(rid), hashed_email(email), text(account)
     if key is None or digest is None:
         imp.counts[f"contacts:skipped:{'no_id' if key is None else 'no_email'}"] += 1
         return
+    if plausible.machine_address(str(email)):
+        imp.counts["contacts:skipped:no_reply_address"] += 1
+        return
+    if plausible.placeholder_address(str(email)):
+        imp.counts["contacts:skipped:placeholder_address"] += 1
+        return
     if not _first(imp, "contacts", key):
         return
+    if imp.sink is None and (base := dedupe.base_domain(str(email))):
+        imp.mail[f"{imp.crm}:{key}"] = base
     # An unlinked contact keeps an empty account_id, so the referential check counts it instead of it vanishing.
     imp.tables["contacts"].append({"contact_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "",
                                    "role": text(role), "seniority": None, "email_hash": digest,

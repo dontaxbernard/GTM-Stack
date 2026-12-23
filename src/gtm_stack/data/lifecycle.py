@@ -115,14 +115,16 @@ def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> di
 
 def erase_from_packets(folder: Path, email_sha256: str, email_hash: Callable[[str], str]) -> dict[str, int]:
     """Remove one person's entries from every rep packet file under `folder` (`packets.json` and the run folders'
-    `packets.jsonl`), the only files GTM Stack writes an address to (plans, audits and outbound files hold hashes and
-    ids only). `email_hash` is the warehouse's own hashing. A file that can't be read is refused before any changes."""
+    `packets.jsonl` and `held.jsonl`), the only files GTM Stack writes an address to (plans, audits and outbound files
+    hold hashes and ids only). `email_hash` is the warehouse's own hashing. A file that can't be read
+    is refused before any changes."""
     h = _check_hash(email_sha256)
     files = removed = 0
-    for half in sorted(folder.rglob("packets.*")) if folder.is_dir() else []:
+    for half in [*folder.rglob("packets.*"), *folder.rglob("held.*")] if folder.is_dir() else []:
         if half.suffix in (".partial", ".tmp"):  # a copy a crash cut short, addresses and all
             half.unlink()
-    paths = sorted(folder.rglob("packets.json")) + sorted(folder.rglob("packets.jsonl")) if folder.is_dir() else []
+    names = ("packets.json", "packets.jsonl", "held.jsonl")
+    paths = [p for name in names for p in sorted(folder.rglob(name))] if folder.is_dir() else []
     for path in paths:
         lines = path.suffix == ".jsonl"
         try:

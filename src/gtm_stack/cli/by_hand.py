@@ -10,9 +10,10 @@
 GTM Stack never opens LinkedIn and never dials. The list comes from the latest `make outbound-run CRM=csv` plan (at
 most 24 hours old, from the same files) and leaves out anyone who opted out in the files, asked to stop, already
 answered on any channel, or whose company became a customer; anyone whose test version changed after the first contact;
-and any row whose LinkedIn address is missing, isn't a person's profile, or is on two people's rows. Text and addresses
-are shown only at a terminal. At most `--limit` LinkedIn notes in 24 hours (default 20), because LinkedIn restricts
-accounts that send too many.
+and any row whose LinkedIn address is missing, isn't a person's profile, or is on two people's rows, or whose text or
+LinkedIn address has another listed person's name. Three rows like that mean a column slid, so then none are listed.
+Text and addresses are shown only at a terminal. At most `--limit` LinkedIn notes in 24 hours (default 20), because
+LinkedIn restricts accounts that send too many.
 
 Calls stay off, not listed, until `GTM_CALLS_MODE=live` is set where GTM Stack runs: set it only once you
 know the calling rules that apply to you. An answer is recorded either way.
@@ -42,6 +43,7 @@ from gtm_stack.crm import csv_send
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
 from gtm_stack.outbound import by_hand, metrics, own_copy, sequences
+from gtm_stack.outbound import names as people
 
 ROOT = Path(__file__).resolve().parents[3]
 DAILY_NOTES = 20
@@ -90,15 +92,20 @@ def _log(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: datet
     return ok
 
 
-def _problem(channel: str, text: str, where: str, owners: Mapping[str, set[str]]) -> str | None:
+def _problem(channel: str, text: str, where: str, owners: Mapping[str, set[str]], person: str,
+             known: people.Names) -> str | None:  # fmt: skip
     """Why this row's own text can't be used by hand, or None."""
     if not text or "{" in text or "}" in text:
         return "its text is empty or holds { or }"
+    if why := known.greeting(person, text)[0]:
+        return why
     if channel == "phone":
         return None if sum(ch.isdigit() for ch in where) >= 7 else "it has no phone number"
     if (key := by_hand.profile_key(where)) is None:
         return "its LinkedIn address is empty or not a person's profile (linkedin.com/in/...)"
-    return "another person's row has the same LinkedIn profile" if len(owners[key]) > 1 else None
+    if len(owners[key]) > 1:
+        return "another person's row has the same LinkedIn profile"
+    return known.page(person, key)[0]
 
 
 def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: datetime, say: Callable[[str], None],
@@ -121,6 +128,7 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     found = csv_send.recipients(folder, [c for c in tables["contacts"] if c["contact_id"] in good], tables["accounts"],
                                 no_column=args.no_opt_out_column)  # fmt: skip
     cells = csv_send.cells(folder, copy.columns, copy.text_columns)
+    known = people.Names(csv_send.names(folder))
     names = {a["account_id"]: a["name"] for a in tables["accounts"]}
     owners: dict[str, set[str]] = defaultdict(set)  # profile -> people, over everyone in the files
     for person, held in cells.items():
@@ -129,6 +137,7 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
                 owners[key].add(person)
     day = by_hand.local_day(now)
     due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "phone": []}
+    strangers = dict.fromkeys(due, 0)  # rows with another listed person's text or page
     for contact_id, lead in good.items():
         who = found[contact_id]
         person = mail.email_hash(who.email)
@@ -146,17 +155,24 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             if columns is None or over[channel]:
                 continue
             text, where = (next(iter(cells[person][c]), "") for c in columns)
-            why = _problem(channel, text, where, owners)
+            why = _problem(channel, text, where, owners, person, known)
             if why is None and own_copy.other_company([text], names[lead.account_id], names.values()):
                 why = "its text names another company on the list"
+            strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
             if why:
                 skip(lead, f"{channel}: {why}")
             else:
                 due[channel].append((lead, who.email, where, text))
+    slid = [c for c, n in strangers.items() if n >= people.SLID]
+    for channel in slid:
+        due[channel].clear()
     room = max(0, args.limit - by_hand.sent_since(conn, args.tenant, now - timedelta(days=1)))
     held_back = len(due["linkedin"]) - room
     due["linkedin"] = due["linkedin"][:room]
     say(f"by-hand: {len(due['linkedin'])} LinkedIn notes to send, {len(due['phone'])} calls to make")
+    for channel in slid:
+        say(f"  {channel}: {strangers[channel]} rows hold another listed person's text or page, so a column probably "
+            "slid up or down. None are listed, since other rows may be wrong too: fix the file and import again")
     if held_back > 0:
         say(f"  {held_back} more notes wait: at most {args.limit} in 24 hours (--limit)")
     if copy.phone and not calls_on(env):
@@ -164,6 +180,10 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     if not interactive():  # names and addresses belong on a person's screen, not in a scheduler's log
         say("by-hand: run it at a terminal to read them")
         return
+    unnamed = len({x[1] for items in due.values() for x in items if not known.of(mail.email_hash(x[1]))})
+    if unnamed:
+        say(f"  check: {unnamed} of them have no name in the files, so nothing shows whether each note and page is "
+            "theirs. Add a Contact Name column and import again, or compare each one yourself")  # fmt: skip
     for channel, items in due.items():
         for n, (lead, address, where, text) in enumerate(items, 1):
             what = "LinkedIn note" if channel == "linkedin" else "phone"
@@ -178,6 +198,10 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             if channel == "linkedin" and len(text) > SHORT_NOTE:
                 say(f"  check: {len(text)} characters; a free LinkedIn account takes about {SHORT_NOTE} in a "
                     "connection note, a paid one about 300")  # fmt: skip
+            key = by_hand.profile_key(where) if channel == "linkedin" else None
+            for look in (known.greeting(person, text)[1], known.page(person, key)[1] if key else None):
+                if look:
+                    say(f"  check: {look}")
             label = "Profile" if channel == "linkedin" else "Phone"
             show(f"{label}: {where}\nEmail (for the log): {address}\n\n{text}\n")
             by_hand.show(conn, args.tenant, person, channel, lead.test, lead.version, now)

@@ -214,6 +214,82 @@ def test_another_tools_company_ids_link_by_what_the_row_says(tmp_path: Path) -> 
     assert set(by_id(imp, "accounts")) == {"listed-row-2", "777"}
 
 
+LISTED = "Record ID,Company name,Company Domain Name\n1,Birch,birch.example\n2,Cedar,cedar.example\n3,Dune,\n4,Dune,\n"
+
+
+def test_an_id_no_file_lists_says_nothing_once_its_people_are_at_different_domains(tmp_path: Path) -> None:
+    people = ("Email,Company,Website,Company ID\na@birch.example,,,999\nb@cedar.example,,,999\nc@old-birch.example,,,999\n"
+              "d@gmail.com,,,999\ne@fern.example,Fern,,999\nf@gmail.com,,gorse.example,999\ng@gmail.com,Dune,,999\n"
+              "h@birch.example,,,777\ni@gmail.com,,,777\n")  # fmt: skip
+    imp, notes = pull(tmp_path, companies=LISTED, people=people)
+    at = {i.removeprefix("people-row-"): c["account_id"].removeprefix("csv:") for i, c in by_id(imp, "contacts").items()}
+    # c may be at Birch under another domain, d could be anyone's, and two companies are named Dune: all for a person.
+    assert at == {"2": "1", "3": "2", "4": "999", "5": "999", "6": "people-row-6", "7": "people-row-7", "8": "999",
+                  "9": "1", "10": "1"}  # fmt: skip
+    assert "999" not in by_id(imp, "accounts") and not any("different domains" in n for n in notes)
+
+
+def test_an_id_whose_rows_all_name_one_company_is_that_company(tmp_path: Path) -> None:
+    people = "Email,Company,Company ID\na@birch.example,Birch,999\nb@old-birch.example,Birch,999\n"
+    imp, _ = pull(tmp_path, companies=LISTED, people=people)
+    assert {c["account_id"] for c in imp.tables["contacts"]} == {"csv:1"}
+
+
+def test_with_no_companies_file_a_shared_id_is_kept_and_said(tmp_path: Path) -> None:
+    imp, notes = pull(tmp_path, people="Email,Company ID\na@birch.example,999\nb@cedar.example,999\n")
+    assert {c["account_id"] for c in imp.tables["contacts"]} == {"csv:999"}
+    assert any("1 company ids are on people at different domains" in n for n in notes)
+
+
+@pytest.mark.parametrize("row, kept", [
+    ("Birch,birch.example,,2026-11-20,https://birch.test/news,", False),  # their website's name, another ending
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,", False),  # a news story, about which Birch?
+    ("Birch,birch.example,,2026-11-20,https://linkedin.com/company/birch,", False),
+    ("Birch,birch.example,,2026-11-20,https://birch.example/a; https://paper.test/b,", False),  # one good link of two
+    ("Birch,birch.example,,2026-11-20,paper.test/birch,", False),
+    ("Birch,birch.example,,2026-11-20,https://[broken,", False),
+    ("Solo,,,2026-11-20,https://solo.test/news,", False),  # no website to hold it against
+    (",,ana@birch.example,2026-11-20,https://birch.test/news,", False),
+    (",,ana@birch.example,2026-11-20,https://birch.example/news,", True),  # their own work address's site
+    ("Birch,birch.example,,2026-11-20,https://news.birch.example/a,", True),
+    ("Birch,birch.example,,2026-11-20,https://birch.example/a https://www.birch.example/b.,", True),
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,paper.test", True),  # a person opened it
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,other.test", False),
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,yes", False),  # says nothing about which site
+    ("Birch,birch.example,,2026-11-20,Web form,", True),  # no link to check
+    ("Birch,birch.example,,2026-11-20,,", True),
+])  # fmt: skip
+def test_a_signal_waits_for_a_person_unless_it_was_read_on_the_companys_own_site(
+        tmp_path: Path, row: str, kept: bool) -> None:  # fmt: skip
+    head = "Company,Website,Email,Raised,Source URL,Confirmed Source Domain\n"
+    imp, _ = pull(tmp_path, leads=head + row + "\n", mapping={"fields": {"funding_at": ["Raised"]}})
+    assert len(imp.tables["signals"]) == kept and imp.counts["signals:skipped:source_not_checked"] == (not kept)
+    said = crm_import.unproven_lines(imp)
+    assert imp.unproven_ids == ([] if kept else ["csv:leads-row-2"]) and len(said) == (not kept)
+    assert not any("birch" in line.lower() for line in said)
+
+
+@pytest.mark.parametrize("cell, read", [
+    ("ana ruiz@birch.example", None), ("ruiz@birch.example x", None), ("ruiz@bir ch.example", None),
+    ("Ana Ruiz ruiz@birch.example", None), ("ana\u00a0ruiz@birch.example", None), ("a..b@birch.example", None),
+    ("ana@birch", None), ("no address", None), ("", None), ("ana ruiz@birch.example; b@birch.example", None),
+    ("ana@birch.example", "ana@birch.example"), ("Ana <ana@birch.example>", "ana@birch.example"),
+    ("Email: ana@birch.example", "ana@birch.example"), ("mailto:ana@birch.example", "ana@birch.example"),
+    ("ana@birch.example, b@birch.example", "ana@birch.example"), ("ana@birch.example - CFO", "ana@birch.example"),
+    ("ana@birch.example b@birch.example", "ana@birch.example"), ("'ana@birch.example'", "ana@birch.example"),
+    ("pat.o'neil@birch.example", "pat.o'neil@birch.example"),
+])  # fmt: skip
+def test_an_address_is_read_whole_or_not_at_all(cell: str, read: str | None) -> None:
+    assert csv_files.one_address(cell) == read
+
+
+def test_unclear_addresses_are_named_by_row_and_a_second_column_can_stand_in(tmp_path: Path) -> None:
+    rows = "".join(f"Birch,ana p{n}@birch.example,\n" for n in range(7))
+    _, notes = pull(tmp_path, leads="Company,Email,Work Email\n" + rows + "Birch,ana z@birch.example,z@birch.example\n")
+    said = next(n for n in notes if "no clear address" in n)
+    assert "7 email cells" in said and "leads-row-6 and 2 more" in said and "@" not in said
+
+
 def test_two_names_on_one_domain_stay_two_companies(tmp_path: Path) -> None:
     imp, _ = pull(tmp_path, leads="Company,Email,Website\nBirch Dental,a@group.example,\nCedar Dental,b@group.example,\n"
                   "Joe Pizza,c@gmail.com,tiktok.com/@joe\nAnn Florist,d@gmail.com,tiktok.com/@ann\n")  # fmt: skip

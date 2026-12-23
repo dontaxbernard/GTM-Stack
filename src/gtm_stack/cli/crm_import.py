@@ -123,7 +123,8 @@ def write_reports(out: Path, title: str, imp: crm.Import, tables: Tables) -> tup
     (out / "scorecard.md").write_text(card, encoding="utf-8")
     (out / "scorecard.json").write_text(report.to_json(), encoding="utf-8")
     (out / "scorecard.html").write_text(report.to_html(), encoding="utf-8")
-    n = review_lists.write(out, tables["accounts"], tables["contacts"], tables["opportunities"], dupes)
+    n = review_lists.write(out, tables["accounts"], tables["contacts"], tables["opportunities"], dupes,
+                           now=datetime.now(UTC), mail=imp.mail, clash=imp.clash)  # fmt: skip
     return report, (f"  proposed merges: {n['merge']} to merge, {n['check']} to check first ({review_lists.MERGES}); "
                     f"records to fix: {n['fix']} ({review_lists.FIXES})")  # fmt: skip
 
@@ -141,6 +142,14 @@ def blanked_lines(imp: crm.Import) -> list[str]:
     return [f"  unreadable: {where} in {n} record(s), left empty; fix in the {'file' if imp.crm == 'csv' else 'CRM'}: "
             f"{'' if n <= len(ids) else f'first {len(ids)} of {n}: '}{', '.join(ids)}"
             for where, n in sorted(imp.blanked.items()) for ids in [imp.blanked_ids[where]]]  # fmt: skip
+
+
+def unproven_lines(imp: crm.Import) -> list[str]:
+    """What a person has to do before the signals left out for their source count."""
+    n, ids = imp.counts["signals:skipped:source_not_checked"], imp.unproven_ids
+    return [f"  signals: {n} left out until a person checks them: their source is not on the company's own website, so "
+            "it may be about another company with the same name. Open it; if it is right, type its site in Confirmed "
+            f"Source Domain (signal_confirmed). First: {', '.join(ids)}"] if n else []  # fmt: skip
 
 
 def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:
@@ -210,7 +219,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(line)
     for o in OBJECTS:
         say(f"  {o}: {imp.counts[o + ':loaded']} loaded of {imp.returned(o)} returned")
-    for line in blanked_lines(imp):
+    for line in blanked_lines(imp) + unproven_lines(imp):
         say(line)
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")

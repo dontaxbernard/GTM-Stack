@@ -87,17 +87,19 @@ def test_erase_reaches_rep_packets_and_a_syncs_copy_and_names_sealed_backups(tmp
     for folder in (run_dir, out / "inbound" / "hubspot"):
         (folder / "packets.json").write_text(json.dumps(packets), encoding="utf-8")
     (run_dir / "packets.jsonl").write_text("".join(json.dumps(p) + "\n" for p in packets) + "\n", encoding="utf-8")
+    (run_dir / "held.jsonl").write_text(json.dumps(packets[0]) + "\n", encoding="utf-8")
     (out / "inbound" / "salesforce").mkdir(parents=True)
     (out / "inbound" / "salesforce" / "packets.json").write_text(json.dumps(packets[1:]), encoding="utf-8")
     assert _run(out, "bind", "--tenant", "acme")[0] == 0
     code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
     assert code == 0 and len([s for s in said if "1 rows erased" in s]) == 3  # the .bak copy too
-    assert "data: rep packets: 3 entries removed from 3 file(s)" in said[0]
+    assert "data: rep packets: 4 entries removed from 4 file(s)" in said[0]
     assert said[4] == (f"data: 1 backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
                        "person until they are pruned (see --keep) or deleted")  # fmt: skip
     for path in (run_dir / "packets.json", out / "inbound" / "hubspot" / "packets.json"):
         assert json.loads(path.read_text(encoding="utf-8")) == packets[1:]
     assert (run_dir / "packets.jsonl").read_text(encoding="utf-8") == json.dumps(packets[1]) + "\n"
+    assert (run_dir / "held.jsonl").read_text(encoding="utf-8") == ""
     assert "ann@" not in "".join(p.read_text(encoding="utf-8") for p in out.rglob("packets.json*"))
     with pytest.raises(lifecycle.LifecycleError, match="64 hex"):
         lifecycle.erase_from_packets(out / "inbound", "not-a-hash", lambda a: a)

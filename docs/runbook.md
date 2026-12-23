@@ -244,6 +244,16 @@ different companies is left unlinked, in `records_to_fix.csv`.
   with no id. Each is counted.
 - `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open, and the run says how many
   of those the file calls closed. Name yours under `[csv.stages]`.
+- An email cell must hold a clear address. With words beside it (`ana ruiz@birch.example` could be two people), two dots
+  in a row, two addresses run together or no `.com` part, that person is left out, and the row is named. `Ana <ana@birch.example>`, a list and a
+  note in brackets are fine.
+- A company id that no companies file lists, on people at different domains, links no one: each goes to the listed company
+  their own address names, or is left unlinked in `records_to_fix.csv`. With no companies file they stay together, and
+  the run says how many ids are like that.
+- A signal can carry the page it came from, in a Source or Source URL column. It counts only when that page is on the
+  company's own website; see "Signals and their source" in section 3b.
+- A machine's address (`no-reply@`, `postmaster@`) and one that only fills the box (`none@none.example`) are left out and
+  counted.
 - A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
 - Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
   it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
@@ -289,7 +299,17 @@ import or sync writes them again, so save a copy before you fill one in.
 | File | One row per | Use it to |
 | --- | --- | --- |
 | `proposed_merges.csv` | Pair of company records that look like one | Write yes or no in `decision`, then merge the approved pairs in the CRM. `suggestion` is `merge` (same name, and the same domain or a subdomain of it) or `check first` (`why` says what differs). The `keep_` columns describe the record to keep, the `merge_` columns the one to fold into it |
-| `records_to_fix.csv` | Company missing a field, or contact or deal linked to no company | Fill the gap in the CRM, starting at the top: companies with the most deals, then contacts, come first. Contacts and deals show only their record id |
+| `records_to_fix.csv` | Company, contact or deal with something missing or probably wrong | Fix it in the CRM, or leave it if it is right, starting at the top: companies with the most deals, then contacts, come first. Contacts and deals show only their record id |
+
+What `records_to_fix.csv` calls probably wrong (nothing is changed or held for it):
+
+- **Company:** a headcount below zero or over 5 million, a web address as its name, or a test record by its name
+  (`Test Company 3`, `DO NOT USE`) or website.
+- **Contact:** the same address as another contact, an address on another listed company's website domain, or one a
+  letter or two from its own company's. The last two are checked by an import, not by a scheduled sync.
+- **Deal:** an amount below zero or over 500 times the middle deal's, won with no amount or no close date, won and lost at
+  once, closed before it was created, dated before 1990 or in the future, open for over 3 years, or the same company,
+  amount, stage and create date as another.
 
 The record to keep is the one with the most linked contacts and deals, then the most filled fields; a record with a
 domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
@@ -346,6 +366,18 @@ Properties**, the property's **Internal name**; Salesforce: the field's **API Na
 funding_at = ["your_funding_date_property"]   # a date: when the company last raised
 hiring_at = ["your_hiring_date_property"]     # likewise usage_at, onchain_at
 verified_at = ["your_email_verified_property"]  # on contacts: when the email was last verified
+```
+
+**Signals and their source.** Two companies can share a name, so a signal can be about the wrong one. Name the field that
+links to where each signal was read, and a signal counts only when every link in it is on the company's own website. For
+any other page, such as a news site or LinkedIn, open it; if it is about this company, type the page's site
+(`news.example`) in the confirming field. A CSV file's `Source URL` and `Confirmed Source Domain` columns are read
+without a mapping. The run counts the signals it left out and names the first companies. With no source, or one that is
+no link, a signal counts unchecked.
+
+```toml
+signal_source = ["your_signal_link_property"]
+signal_confirmed = ["your_checked_site_property"]
 ```
 
 Each signal field gives an account one signal of that kind, seen on that date; after 90 days it no longer counts.
@@ -417,9 +449,10 @@ connected, reps book by hand.
 
 Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (who, which topic, rep and slot, timings; no email
 or message), `packets.json` (each rep's call brief: who signed up, by email address, and what your CRM knows) and `audit.json`. `plan.json` and
-`packets.json` in `out/inbound/<crm>/` are the latest run's. In the plan's counts, `nurture` means not ready for a
-rep, `support` a customer problem, `duplicate` the same person again within a day, `redelivered` a sign-up an
-earlier run already handled, and `bad_shape` one that couldn't be read. Nothing is assigned in the CRM and no
+`packets.json` in `out/inbound/<crm>/` are the latest run's. `held.jsonl` is there when sign-ups were held back as low
+interest, by email address: read their messages in the form tool, since a buyer can word a request in ways the phrases
+miss. In the plan's counts, `nurture` means held back like that, `support` a customer problem, `duplicate` the same person again within a day, `redelivered` a sign-up an
+earlier run already handled, and `bad_shape` one that couldn't be read or is dated in the future. Nothing is assigned in the CRM and no
 calendar hold is made: this version proposes them, and the rep acts from the plan. A sign-up from a known contact
 is recorded as a touch, so outbound won't cold-email someone who just wrote in. Companies not yet in the
 enrichment cache are looked up (paid) only with `ARGS=--paid-lookups`; webmail addresses never are.

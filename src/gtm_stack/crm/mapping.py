@@ -22,6 +22,13 @@ Outbound reads two kinds of field no CRM has as standard, so both are empty unti
     hiring_at = ["clay_hiring_signal_date"]   # likewise hiring, usage and onchain (`usage_at`, `onchain_at`)
     verified_at = ["clay_email_verified_at"]  # a contact: when its email was last verified
 
+Where the signals were read can be named too. A page that is not on the company's own website may be about another
+company with the same name, so those signals are left out until a person opens it and types its site (`news.example`)
+in the second field:
+
+    signal_source = ["clay_funding_link"]
+    signal_confirmed = ["funding_link_site_checked"]
+
 CSV files take the same sections under `[csv]`, with column headers in place of property names.
 
 A signal field's value must be a date or time; the account gets one signal of that kind, seen at that time.
@@ -46,7 +53,10 @@ from typing import Any
 
 # Outbound's signal kinds, each read from a date field on the account (see the module docstring).
 SIGNALS = {"funding": "funding_at", "hiring": "hiring_at", "usage": "usage_at", "onchain": "onchain_at"}
-EMPTY: dict[str, tuple[str, ...]] = {**dict.fromkeys(SIGNALS.values(), ()), "verified_at": ()}
+# The page an account's signals were read on, and the site a person typed after checking it (`crm.unproven`).
+SOURCE = ("signal_source", "signal_confirmed")
+EMPTY: dict[str, tuple[str, ...]] = {**dict.fromkeys(SIGNALS.values(), ()), "verified_at": (),
+                                     **dict.fromkeys(SOURCE, ())}  # fmt: skip
 # Warehouse field -> each CRM's standard property. A mapping replaces the list for a field, so a company that
 # wants its standard field first lists it first.
 DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -88,14 +98,18 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
         "closed_at": ("Close Date", "Closed Date", "Closed At"),
         "is_closed": ("Is Closed", "Closed", "Is Deal Closed?"),
         "is_won": ("Is Closed Won", "Is Won", "Won"),
-        "loss_reason": ("Closed Lost Reason", "Loss Reason", "Lost Reason"), **EMPTY,
+        "loss_reason": ("Closed Lost Reason", "Loss Reason", "Lost Reason"),
+        **EMPTY,
+        "signal_source": ("Signal Source", "Signal Source URL", "Signal URL", "Source URL", "Source Link", "Source"),
+        "signal_confirmed": ("Confirmed Source Domain", "Confirmed Signal Source"),
     },
 }  # fmt: skip
 # Which object each mappable field is read from.
 OBJECT = {"name": "accounts", "domain": "accounts", "industry": "accounts", "employees": "accounts",
           "region": "accounts", "owner": "accounts", "email": "contacts", "role": "contacts",
           "stage": "opportunities", "amount": "opportunities", "loss_reason": "opportunities",
-          **dict.fromkeys(SIGNALS.values(), "accounts"), "verified_at": "contacts"}  # fmt: skip
+          **dict.fromkeys((*SIGNALS.values(), *SOURCE), "accounts"),
+          "verified_at": "contacts"}  # fmt: skip
 # HubSpot internal names are lower case; Salesforce API names may end in __c (custom) and are case-insensitive.
 NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}"),
          "csv": re.compile(r"[^\x00-\x1f\x7f]{1,100}")}  # fmt: skip

@@ -257,6 +257,23 @@ def test_a_name_that_may_be_another_company_still_needs_review(a: str, b: str) -
     assert (m.kind, m.action) == ("subsidiary", "needs_review")
 
 
+@pytest.mark.parametrize("a, b, flagged", [
+    (("Birch Labs", "birchlabs.example"), ("Brich Labs", "birchlabs.test"), True),
+    (("Birch Labs", "birchlabs.example"), ("Birch Lab", "birchlabs.test"), True),
+    (("Birch", "birch.example"), ("Birsh", "birch.test"), True),
+    (("Birch", "birch.example"), ("Finch", "birch.test"), False),  # two letters in a short name is another name
+    (("Elm", "elm.example"), ("Elk", "elm.test"), False),
+    (("Birch Labs", "birchlabs.example"), ("Brich Labs", "bl.test"), False),  # nothing else in common
+    (("Birch Labs", "birchlabs.example"), ("Birch Laboratories", "birchlabs.test"), False),
+    (("Birch Labs", "birchlabs.example"), ("Cedar Labs", "birchlabs.test"), False),
+    (("Birch Labs", "birchlabs.example"), (None, "birchlabs.test"), False),
+])  # fmt: skip
+def test_a_slip_of_the_keys_needs_a_twin_domain_too(a: tuple[str, str], b: tuple[str | None, str], flagged: bool) -> None:
+    rows = [{"account_id": k, "name": n, "domain": d, "source_ids": '{"crm": "x"}'} for k, (n, d) in (("a", a), ("b", b))]
+    found = [(m.duplicate_id, m.survivor_id, m.kind, m.action) for m in dedupe.find_duplicates(rows).matches]
+    assert found == ([("b", "a", "near_name", "needs_review")] if flagged else [])
+
+
 def test_held_out_key_finds_85_percent_and_merges_no_strangers() -> None:
     """Written independently of the detector and never tuned on: the honest score. Found = a duplicate linked to
     its company; a false merge = a safe match between two companies. Review flags on strangers are counted too."""
@@ -279,4 +296,4 @@ def test_held_out_key_finds_85_percent_and_merges_no_strangers() -> None:
         else:
             false_flags += 1
     planted = sum(len(ids) - 1 for ids in key["same_company"])
-    assert (planted, found, false_merges, false_flags) == (34, 31, 0, 1)  # 91%; the bar is 85% and 0 false merges
+    assert (planted, found, false_merges, false_flags) == (34, 32, 0, 1)  # 94%; the bar is 85% and 0 false merges

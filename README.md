@@ -105,16 +105,32 @@ pull request; not real customer results):
 | Inbound routing | Slowest lead under planted outages (simulated timings) gets its brief in 4.25 s and a rep and slot in 4.4 s (6 s budget), against 43.65 s with batch retry settings |
 
 **On bad rows planted in made-up CSV files** (5 of each kind, one kind at a time among rows that are right, checked on
-every pull request by `tests/cli/test_planted_rows.py`, which lists every kind). Caught means the row is listed or
-counted for a person, put right, or kept from doing harm: no signal, no email, no sales rep. The right rows around
-them all came through; the only ones flagged were the other half of a proposed merge.
+every pull request). Caught means the row is listed or counted for a person, put right, or kept from doing harm: no
+signal, no email, no sales rep. The right rows around them all came through; the only ones flagged were the other half
+of a proposed merge.
 
-| Step | Result | Not caught |
-| --- | --- | --- |
-| Import | 101 of 160 planted bad import rows caught | Readable but wrong values: a negative amount or headcount, a won deal with no amount, a deal closed before it was created or created in the future, an address with no `.com` part, a test company. A person or deal listed twice under two ids, a company listed twice with a typo and a second domain, and a person linked to the wrong company. People who share a company id that is in no file all go to the first one's company. |
-| Buying signals | 15 of 20 planted bad signal rows caught | A signal whose source is about a different company with the same name: the source is not read |
-| Outbound email | 55 of 80 planted bad email rows caught | An address with a space in it (the part after the space is emailed) or two dots, a no-reply address, a person whose address is at another company, a test company. A person still reads each email before the yes. |
-| Website sign-ups | 65 of 80 planted bad sign-up rows caught | Link spam and agency pitches that mention pricing, and a sign-up dated in the future. Pitches and tests that don't mention it are held back as low interest, not recognized; so is a buyer who writes only "Can we buy 50 seats?" |
+| Step | Mistakes the checks were built for (`tests/cli/test_planted_rows.py`) |
+| --- | --- |
+| Import | 170 of 170 planted bad import rows caught |
+| Buying signals | 30 of 30 planted bad signal rows caught |
+| Outbound email | 85 of 85 planted bad email rows caught |
+| Website sign-ups | 85 of 85 planted bad sign-up rows caught |
+
+That table shows fit, not what a new file will do. Two sets of other mistakes, by the same author, show more:
+
+- **First fresh set** (`test_fresh_rows.py`): 128 of 205 on the first try. The misses were then fixed, so today
+  205 of 205 fresh bad rows caught.
+- **Second fresh set** (`test_fresh_rows_2.py`), written after those fixes and scored once:
+  103 of 145 second-set bad rows caught. Missed: a person's address in a company's name, a menu prompt left as the industry, "out of business" in
+  a name, a person at a listed company linked to none, a letter O typed for a zero, a slash in an address, 3 of 5
+  practice companies, and 9 of 15 pitches and scams in new words.
+
+What catching them costs in rows that are right:
+
+- **Signals.** News about another company of the same name looks like news about yours, so every signal that names a
+  page off the company's own website waits until a person confirms the site, real ones too. LinkedIn pages are held.
+- **Sign-ups.** Messages are read by their phrases. A buyer who asks for a demo or a price gets through; one who doesn't
+  may be held back: 6 of 15 second-set buyers reached a rep. Each one held is named in `held.jsonl` for a person to read.
 
 ## Known limitations
 

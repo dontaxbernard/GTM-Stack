@@ -11,6 +11,7 @@ owner id with `:` as `-` (`hubspot:owner:77` is `reps=hubspot-owner-77=ana@examp
 Each run writes `out/inbound/<crm>/runs/<time>/`: `plan.json` (outcomes, counts and timings; no email or message),
 `packets.json` (the rep's context: who signed up, by email address, and the company's own CRM facts) and
 `audit.json` (every call the guard decided); `plan.json` and `packets.json` beside `runs/` are the latest run's.
+`held.jsonl` names the sign-ups held back as low interest, by email address, for a person to read.
 `packets.jsonl` gets each routed lead's packet before the lead is saved as handled, so a run that fails part-way
 still leaves every handled lead's packet. The rep briefs in a packet are written by the business's own AI model when
 one is on and passed its quality test (docs/llm.md), else by GTM Stack's built-in template. A run where any sign-up
@@ -202,10 +203,19 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         # leave a lead marked handled with no packet (`packets.jsonl`, one lead a line, kept with the run).
         emails = {str(x.get("submission_id")): str(x.get("email", "")).strip() for x in subs}
 
+        held: list[str] = []
+
         def keep(lead: inbound.Lead) -> None:
             run_dir.mkdir(parents=True, exist_ok=True)
             with (run_dir / "packets.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(_packet(lead, emails)) + "\n")
+
+        def held_back(submission_id: str) -> None:
+            held.append(submission_id)
+            run_dir.mkdir(parents=True, exist_ok=True)
+            with (run_dir / "held.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"submission_id": submission_id, "email": emails[submission_id]}) + "\n")
+
         # Under the sync's lock from the read on, so the rows matched are the rows the sign-ups are saved beside.
         folder.mkdir(parents=True, exist_ok=True)
         # The export lock is held until the packets are written, so an erasure can't run between and miss them.
@@ -224,7 +234,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             try:
                 result = inbound.process(conn, subs, clients=clients, clock=timer, model=model, dlq=dlq,
                                          corpus=copilot.build_corpus(data, [], now=now), monitor=monitor,
-                                         sdrs=sdrs, tables=data, on_lead=keep)  # fmt: skip
+                                         sdrs=sdrs, tables=data, on_lead=keep, on_held=held_back, now=now)  # fmt: skip
             finally:
                 conn.close()
             # Each run keeps its own files: a sign-up is handled once, so a later run must not replace the plan that
@@ -254,6 +264,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     say(f"inbound-run: {args.crm}: {c['submissions']} sign-ups read, {c['routed']} routed to a rep")
     if stops := ", ".join(f"{k} {c[k]}" for k in inbound.COUNTS if c[k] and k != "routed"):
         say(f"  also: {stops}")
+    if held:  # held by its words alone, and a buyer can word it in ways nobody listed
+        say(f"  {len(held)} held back as low interest: read them, a buyer may be among them ({run_dir / 'held.jsonl'})")
     booked = sum(1 for lead in result.leads if lead.slot)
     say(f"  {booked} with a free slot found; {result.writes['refused']} CRM assignments wait for a person's yes, "
         "and each calendar hold follows its assignment (nothing written)")
