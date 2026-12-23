@@ -75,7 +75,8 @@ class Email:
         return self.follow.step if self.follow else 0
 
 
-def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[outbound.Lead], str]:
+def read_plan(path: Path, name: str, tenant: str, now: datetime,
+              files: Callable[[], str]) -> tuple[list[outbound.Lead], str]:  # fmt: skip
     """The latest plan's leads, best score first, and when it was made. A plan is one business's: opt-outs, limits and
     what was already sent are kept per business, so another's plan would get around them."""
     copy = " --copy <your emails file>" if name == "csv" else ""
@@ -96,6 +97,8 @@ def read_plan(path: Path, name: str, tenant: str, now: datetime) -> tuple[list[o
         raise Refused(f"the outbound plan is not for {name} and {tenant}: {again}")
     if not timedelta(0) <= age <= MAX_AGE:
         raise Refused(f"the outbound plan is older than 24 hours: {again}")
+    if plan.get("files") not in (None, files()):
+        raise Refused(f"the CSV files changed since the outbound plan was made from them: {again}")
     return leads, plan["made_at"]
 
 
@@ -220,7 +223,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 follow = {d.lead.contact_id: d for d in sequences.due(conn, args.tenant, args.crm, now, skip)}
                 leads = [d.lead for d in follow.values()]
             else:
-                leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now)
+                leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now,
+                                           lambda: csv_send.fingerprint(args.out / "crm" / "csv"))
             # An account that is no longer due (it replied, say) is as good as skipped.
             without = [a for a in args.skip if not args.follow_ups or a in {x.account_id for x in leads}]
             leads = keep(leads, args.only, without)

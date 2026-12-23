@@ -29,7 +29,6 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -111,14 +110,20 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
     for lead in result.leads:
         person = hashes[lead.contact_id]
         w = copy.write(cells.get(person, {}), names[lead.account_id], lead.role, now)
-        lead = replace(lead, steps=w.steps, test=copy.test, version=w.version,
-                       signal_kind=outbound.OWN if copy.per_lead else lead.signal_kind)  # fmt: skip
+        own: dict[str, Any] = {"steps": w.steps, "test": copy.test, "version": w.version,
+                               "signal_kind": outbound.OWN if copy.per_lead else lead.signal_kind}  # fmt: skip
+        lead = outbound.Lead(**(vars(lead) | own))
         leads.append(lead)
         fits = (sequences.keep_version(conn, tenant, person, lead, now) if w.touched else
                 sequences.version_fits(conn, tenant, person, lead))  # fmt: skip
-        if reason := w.why if w.version is None or fits else sequences.VERSION_CHANGED:
+        reason = w.why if w.version is None or fits else sequences.VERSION_CHANGED
+        texts = [s[k] for s in w.steps for k in ("subject", "body")] if copy.per_lead else []
+        if reason is None and own_copy.other_company(texts, names[lead.account_id], names.values()):
+            reason = "its emails name another company on the list"
+        if reason:
             why[lead.contact_id] = reason
-    return replace(result, leads=tuple(leads)), why
+    return outbound.Result(tuple(leads), result.stale, result.counts, result.checks, result.lookups,
+                           result.warnings), why  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
@@ -151,7 +156,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             copy = own_copy.load(args.copy) if args.copy else None
             data = tables(folder / "warehouse.db", args.crm, now=now, max_age=timedelta(hours=args.max_age_hours),
                           signals=not args.copy)
-            cells = csv_send.cells(folder, copy.columns) if copy and copy.columns else {}
+            own = bool(copy and copy.columns)
+            cells = csv_send.cells(folder, copy.columns, copy.text_columns) if copy and own else {}
+            files = csv_send.fingerprint(folder) if own else None
         if args.crm == "csv":
             say = csv_send.naming(say, data)
         warehouse.migrate(integrations)
@@ -178,7 +185,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
         result = maybe if copy else outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
         why: dict[str, str] = {}
-        if copy and copy.columns:
+        if copy and own:
             result, why = own_emails(copy, result, cells, data, integrations, args.tenant, now)
     except (Refused, own_copy.BadCopy, crm_data.ImportFailed, sync.Busy, lifecycle.LifecycleError) as err:
         say(f"outbound-run: refused: {err}")
@@ -202,6 +209,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     plan["counts"] |= {"qualified": len(plan["leads"]), "copy_failed": len(bad), "held_back": len(why) - len(bad)}
     plan |= {"crm": args.crm, "tenant": args.tenant, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
              "copy_failed": [x.account_id for x in bad]}  # fmt: skip
+    if files:  # the emails, versions and dates are the files' own: sent only while the last import holds the same
+        plan["files"] = files
     # Each run keeps its own plan, so what was planned on a given day can be looked up later; plan.json beside
     # runs/ is the latest run's.
     folder = args.out / "outbound" / args.crm

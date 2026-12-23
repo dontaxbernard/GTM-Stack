@@ -260,10 +260,12 @@ column = "Test Version"
 ```
 
 - **Waiting.** `[after]` holds each lead back until that many days after the date you typed in the column. Write dates
-  like 2026-12-31. When you add dates, import and plan again.
+  like 2026-12-31. When you add dates, import and plan again: a plan is sent
+  only while the imported files are the same.
 - **Versions.** With `[test]`, every lead needs A or B in the column; you decide who gets which. Once a lead has been
   contacted (its `[after]` date has come, or its first email goes out) its version is kept and can't change.
-- **Left out.** The plan names each row it leaves out and says why. Someone listed twice with different emails, versions
+- **Left out.** The plan names each row it leaves out and says why. An email that names another company on your list is
+  one reason. Someone listed twice with different emails, versions
   or dates is left out until the rows agree.
 
 ### Good to know

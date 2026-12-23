@@ -95,6 +95,7 @@ def test_a_body_between_the_two_limits_is_only_for_a_leads_own_copy(tmp_path: Pa
 
 NOT_SAFE = "links, email addresses or tabs"
 DISAGREE = "its rows disagree on its emails, version or date"
+OTHER = "its emails name another company on the list"
 PLANTED: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "no version": (lambda n: [lead(n, "")], "its Test Version is not A or B"),
     "version C": (lambda n: [lead(n, "C")], "its Test Version is not A or B"),
@@ -102,6 +103,15 @@ PLANTED: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "listed twice, two texts": (lambda n: [lead(n), lead(n, **{"Email 2 Body": f"Other text for {n}."})], DISAGREE),
     "another company's email": (lambda n: [lead(n, **{"Email 1 Subject": "Elm", "Email 1 Body": "Hi Elm."})],
                                 "must name the company"),
+    "another company's first body": (lambda n: [lead(n, **{"Email 1 Body": "Hi Gooda, still at it?"})], OTHER),
+    "another company's second body": (lambda n: [lead(n, **{"Email 2 Body": "Still curious, Gooda."})], OTHER),
+    "a longer name holding its own": (lambda n: [lead(n, **{"Email 1 Body": f"Hi {n.title()}wood."}
+                                                      | {"Email 1 Subject": "Hello"})], "must name the company"),
+    "emails split over two rows": (lambda n: [lead(n, **{"Email 2 Subject": "", "Email 2 Body": ""}),
+                                              lead(n, **{"Email 1 Subject": "", "Email 1 Body": ""})], DISAGREE),
+    "a formula error": (lambda n: [lead(n, **{"Email 2 Body": "#NAME?"})], "no subject or body can be empty"),
+    "a date of 9999": (lambda n: [lead(n, **{"LinkedIn Note Sent": "9999-12-31"})], "3 days have not passed"),
+    "a date of year 1": (lambda n: [lead(n, **{"LinkedIn Note Sent": "0001-01-01"})], "empty, unclear"),
     "a body over the limit": (lambda n: [lead(n, **{"Email 1 Body": n.title() + "x" * 1000})], "bodies up to 1,000"),
     "a long subject": (lambda n: [lead(n, **{"Email 2 Subject": "x" * 71})], "subjects go up to 70"),
     "no second email": (lambda n: [lead(n, **{"Email 2 Body": " "})], "no subject or body can be empty"),
@@ -109,8 +119,8 @@ PLANTED: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "an address": (lambda n: [lead(n, **{"Email 2 Body": "Write to me@elm.example"})], NOT_SAFE),
     "an unfilled name": (lambda n: [lead(n, **{"Email 1 Body": f"Hi {{first}} at {n.title()}"})], "holds { or }"),
     "note sent two days ago": (lambda n: [lead(n, **{"LinkedIn Note Sent": day(2)})], "3 days have not passed"),
-    "no note date": (lambda n: [lead(n, **{"LinkedIn Note Sent": ""})], "date is empty or unclear"),
-    "a date that reads two ways": (lambda n: [lead(n, **{"LinkedIn Note Sent": "03/04/2026"})], "empty or unclear"),
+    "no note date": (lambda n: [lead(n, **{"LinkedIn Note Sent": ""})], "date is empty, unclear"),
+    "a date that reads two ways": (lambda n: [lead(n, **{"LinkedIn Note Sent": "03/04/2026"})], "empty, unclear"),
 }  # fmt: skip
 
 
@@ -121,11 +131,28 @@ def test_every_planted_bad_row_is_left_out_by_name_and_no_good_one_is(tmp_path: 
     code, text = plan(tmp_path, *ALLOW)
     assert code == 0 and len(leads(tmp_path)) == len(good) and "test opener: A 5, B 5" in text
     counts = json.loads((tmp_path / "outbound" / "csv" / "plan.json").read_text(encoding="utf-8"))["counts"]
-    assert counts["copy_failed"] == 7 and counts["held_back"] == 7 and "@" not in text
+    assert counts["copy_failed"] == 9 and counts["held_back"] == 12 and "@" not in text
     out = {line.split("contact csv:")[1][:16]: line for line in text.splitlines() if "left out: " in line}
     assert len(out) == len(planted)
     for name, kind in planted.items():
         assert PLANTED[kind][1] in out[email_hash(f"rep@{name}.example")[:16]], kind
+
+
+def test_a_similar_company_on_the_list_is_told_apart() -> None:
+    names = ["Birch", "Birch Building Society", "Birch, Inc.", ""]
+    assert own_copy.other_company(["Hi Birch Building Society."], "Birch", names)
+    assert not own_copy.other_company(["Hi Birch Building Society."], "Birch Building Society", names)
+    assert not own_copy.other_company(["Birch's vans", "Birch, Inc. again"], "Birch", names)
+
+
+def test_a_plan_is_not_sent_once_the_files_say_something_else(tmp_path: Path) -> None:
+    world(tmp_path, sheet(lead("birch")), copy=COPY)
+    plan(tmp_path, *ALLOW)
+    load(tmp_path, sheet(lead("birch", **{"Email 2 Body": "Corrected."})))
+    code, text, fake = send(tmp_path, answer="yes 1")
+    assert code == 1 and sent_to(fake) == [] and "the CSV files changed since the outbound plan" in text
+    load(tmp_path, sheet(lead("birch")))
+    assert send(tmp_path, answer="yes 1")[0] == 0
 
 
 def test_a_person_who_opted_out_is_not_emailed(tmp_path: Path) -> None:
@@ -234,6 +261,8 @@ def test_columns_that_are_missing_or_doubled_stop_the_plan(tmp_path: Path, heade
     (COPY.replace('body_column = "Email 2 Body"', 'body = "Hi"'), "each with day, subject_column and body_column"),
     (COPY.replace('"opener"', '"a/b"'), "[test] needs a name"),
     (COPY.replace("days = 3", "days = -1"), "[after] a column and days"),
+    (COPY.replace("days = 3", "days = 9999999"), "days (0 to 365)"),
+    (SHARED + TEST.replace("test", "tests", 1), "it doesn't know tests"),
     (COPY.replace("days = 3", ""), "[after] a column and days"),
     ("test = 5\n" + EMAILS, "[test] needs a name"),
     (COPY.replace("Email 2 Body", "Email 1 Body"), "must be a different one"),

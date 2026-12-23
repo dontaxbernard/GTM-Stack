@@ -43,6 +43,8 @@ SAYS_SO = re.compile(
 )
 # Addresses in any text, whatever stands around them: `ana@birch.example|bob@birch.example.`
 IN_TEXT = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# What a spreadsheet leaves where a formula failed. As an email's text it is an empty cell.
+FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|error!)", re.IGNORECASE)
 ROW_ID = re.compile(r"csv:[0-9a-f]{16}(?![0-9a-f])")
 
 
@@ -65,6 +67,12 @@ def last(folder: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return record
+
+
+def fingerprint(folder: Path) -> str:
+    """Says whether two imports read the same files the same way."""
+    record = last(folder) or {}
+    return _digest(json.dumps([[f["sha256"] for f in record.get("files", [])], record.get("fields")]).encode())
 
 
 def stable(tables: Tables, in_a_deal: Callable[[Sequence[Mapping[str, Any]]], set[str]]) -> Tables:
@@ -132,6 +140,11 @@ def _hashes(texts: Sequence[str]) -> set[str]:
     return {str(crm.hashed_email(a)) for t in texts for a in (*IN_TEXT.findall(t), *csv_files.ADDRESS.findall(t))}
 
 
+def _said(cell: str) -> str:
+    text = cell.replace("\r\n", "\n").strip()
+    return "" if text.lower() in csv_files.EMPTY or FAILED.fullmatch(text) else text
+
+
 def _imported(folder: Path) -> Iterator[csv_files.File]:
     """The files of the last import, read again; refused when one, or the mapping, is not what was imported."""
     record = last(folder)
@@ -153,9 +166,11 @@ def _imported(folder: Path) -> Iterator[csv_files.File]:
         yield csv_files.read(file, fields)
 
 
-def cells(folder: Path, columns: Sequence[str]) -> dict[str, dict[str, set[str]]]:
+def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) -> dict[str, dict[str, set[str]]]:
     """What the last import's files hold in these columns for each person, by their address's hash: every different
-    value over all their rows, since one person listed twice must not be emailed from whichever row came first."""
+    value over all their rows, since one person listed twice must not be emailed from whichever row came first.
+    `together`: columns that belong to one row (an email's parts); a row that fills some leaves the others empty, not
+    unsaid."""
     out: dict[str, dict[str, set[str]]] = defaultdict(lambda: {c: set() for c in columns})
     missing = set(columns)
     for f in _imported(folder):
@@ -167,9 +182,11 @@ def cells(folder: Path, columns: Sequence[str]) -> dict[str, dict[str, set[str]]
         for number, row in f.rows:
             if (email := csv_files.first_email(csv_files.Row(f, number, row))) is not None:
                 person = out[str(crm.hashed_email(email))]
-                for c, i in at.items():
-                    if i < len(row) and (value := row[i].replace("\r\n", "\n").strip()):
-                        person[c].add(value)
+                said = {c: v for c, i in at.items() if i < len(row) and (v := _said(row[i]))}
+                if any(c in said for c in together):
+                    said = dict.fromkeys(together, "") | said
+                for c, v in said.items():
+                    person[c].add(v)
     if missing:
         raise crm.ImportFailed("bad_file", f"no file has a column named {', '.join(sorted(missing))}: add it and "
                                f"{AGAIN}")  # fmt: skip

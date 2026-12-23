@@ -9,6 +9,7 @@ declared write that needs a person.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -171,7 +172,8 @@ def copy_filled(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
 
 def copy_personal(output: Mapping[str, Any], case: ev.Case) -> dq.CheckResult:
     texts, name = _texts(output), str(case.input.get("account", ""))
-    ok = texts is not None and len(texts) >= 2 and bool(name) and (name in texts[0] or name in texts[1])
+    named = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)" if case.input.get("kind") == OWN else re.escape(name))
+    ok = texts is not None and bool(name) and any(named.search(t) for t in texts[:2])
     return _result("copy_personal", ok, "first step names the account" if ok else "first step misses the account")
 
 

@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import pairwise
@@ -46,6 +46,7 @@ from typing import Any
 from gtm_stack import evals as ev
 from gtm_stack import outbound
 from gtm_stack.crm import csv_files
+from gtm_stack.quality import dedupe
 
 SAMPLE = "Birch Labs"
 FIXES = {
@@ -64,6 +65,7 @@ LEAD_FIXES = {
 }  # fmt: skip
 VERSIONS = ("A", "B")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,59}")
+MAX_WAIT = 365  # days; an [after] date older than this is no real one (1900-01-01 is an empty cell in some exports)
 LAST_DAY = 28  # a sequence ends 30 days after its first email (`sequences.ENDS_AFTER`)
 
 
@@ -91,10 +93,13 @@ class Copy:
     after_days: int = 0
 
     @property
+    def text_columns(self) -> list[str]:
+        return [c for _, *pair in self.emails for c in pair] if self.per_lead else []
+
+    @property
     def columns(self) -> list[str]:
         """Every CSV column this copy reads."""
-        own = [c for _, *pair in self.emails for c in pair] if self.per_lead else []
-        return own + [c for c in (self.version_column, self.after_column) if c]
+        return self.text_columns + [c for c in (self.version_column, self.after_column) if c]
 
     def fill(self, account: str, role: str | None) -> tuple[dict[str, Any], ...]:
         return outbound.fill(self.emails, account, role)
@@ -113,17 +118,29 @@ class Copy:
         if not self.after_column:
             return Written(steps, version)
         since = _day(row.get(self.after_column, ""))
-        if since is None:
-            return Written(why=f"its {self.after_column} date is empty or unclear (write it like 2026-12-31)")
-        early = now < since + timedelta(days=self.after_days)
+        if since is None or since < now - timedelta(days=MAX_WAIT):
+            return Written(why=f"its {self.after_column} date is empty, unclear or over a year old (write it like "
+                               "2026-12-31)")  # fmt: skip
+        early = now - timedelta(days=self.after_days) < since
         return Written(steps, version, since <= now,
                        f"{self.after_days} days have not passed since its {self.after_column} date" if early else None)
 
 
+def other_company(texts: Iterable[str], own: str, names: Iterable[str]) -> bool:
+    """Whether any text names, in whole words, a company on the list that isn't the lead's own. The longest name wins,
+    so "Birch Building Society" is not a mention of "Birch"."""
+    every = sorted({n for n in (own, *names) if n}, key=len, reverse=True)
+    found = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, every))})(?!\w)").findall("\n".join(texts))
+    return any(n != own and not dedupe.same_name(n, own) for n in found)
+
+
 def _day(raw: str) -> datetime | None:
     """A date that reads one way only: 03/04/2026 could be March or April, and a guess would email someone early."""
-    read = {t for order in csv_files.ORDERS if (t := csv_files.read_date(raw, order))}
-    return datetime.fromisoformat(read.pop()) if len(read) == 1 else None
+    try:
+        read = {datetime.fromisoformat(t) for order in csv_files.ORDERS if (t := csv_files.read_date(raw, order))}
+    except (OverflowError, ValueError):  # year 1, which some exports write for no date
+        return None
+    return read.pop() if len(read) == 1 else None
 
 
 def load(path: Path) -> Copy:
@@ -159,15 +176,18 @@ def load(path: Path) -> Copy:
                     after["column"].strip() if after is not None else "",
                     after["days"] if after is not None else 0)  # fmt: skip
         ok = ((test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
-              and (after is None or bool(copy.after_column and type(copy.after_days) is int and copy.after_days >= 0)))
+              and (after is None or bool(copy.after_column and type(copy.after_days) is int
+                                    and 0 <= copy.after_days <= MAX_WAIT)))
     except (KeyError, TypeError, AttributeError):
         ok = False
     if not ok:
         raise BadCopy(f"{path.name}: [test] needs a name (letters, digits, spaces, - and _) and a column, and [after] "
-                      "a column and days (0 or more)")  # fmt: skip
+                      f"a column and days (0 to {MAX_WAIT})")  # fmt: skip
     keys = [csv_files.squash(c) for c in copy.columns]
     if not all(keys) or len(set(keys)) != len(keys):
         raise BadCopy(f"{path.name}: each column it names must be a different one, with a letter or digit in its name")
-    if copy.columns and (extra := sorted(set(doc) - {"email", "test", "after"})):  # a misspelled [test] is no test
+    # A misspelled [test] or [after] must not be ignored. A shared text's file may hold other plain settings.
+    if extra := sorted(k for k in set(doc) - {"email", "test", "after"}
+                       if copy.columns or isinstance(doc[k], dict | list)):  # fmt: skip
         raise BadCopy(f"{path.name}: it doesn't know {', '.join(extra)} (only [[email]], [test] and [after])")
     return copy

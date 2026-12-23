@@ -1,6 +1,6 @@
 # Each lead's own emails, and its test version
 
-Status: draft 1. Builds on [13 Email leads from CSV files](13-csv-outreach.md).
+Status: draft 2, after review. Builds on [13 Email leads from CSV files](13-csv-outreach.md).
 
 ## Problem
 
@@ -30,19 +30,23 @@ is unchanged: read in full, approved by count, once.
    that a lead with another version or test name is left out, at plan time and at send time.
 6. The sequence stores the test and version, so follow-ups keep them whatever the file says later.
 7. One person on several rows must agree on every one of these columns, or is left out. A blank cell doesn't disagree,
-   so the emails and the versions may come from two files.
-8. Every lead left out is named by its file and row, with the reason.
-9. Erasing a person deletes their kept version; offboarding deletes the business's.
+   so the emails and the versions may come from two files, but all the emails must be on one row.
+8. A lead whose emails name another company on the list, in whole words, is left out: a sign of a shifted column or a
+   pasted neighbor. A formula error (`#N/A`) counts as an empty cell.
+9. A plan made from columns is sent only while the last import holds the same files.
+10. Every lead left out is named by its file and row, with the reason.
+11. Erasing a person deletes their kept version; offboarding deletes the business's.
 
 ## Known limits
 
 - GTM Stack has no LinkedIn log. It knows of a note only from the date someone types in the file, so a version changed
   after the note but before that date is first planned isn't seen.
 - The first email must name the company exactly as the company column writes it ("Birch Labs, Inc." isn't "Birch Labs").
+- An email that names no company on the list can't be told from the right one; the person reading it before the yes can.
 - An address at another company with a similar name is not caught: nothing compares it with the company's website.
 - Two addresses of one person are two people: names are never read.
 - Taking `[test]` out of the file plans the leads with no version.
 
 ## Tests
 
-`tests/cli/test_per_lead_copy.py`: 14 kinds of planted bad rows among 10 good ones, and the version rules end to end.
+`tests/cli/test_per_lead_copy.py`: 21 kinds of planted bad rows among 10 good ones, and the version rules end to end.
