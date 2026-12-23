@@ -267,6 +267,8 @@ column = "Test Version"
   only while the imported files are the same.
 - **Versions.** With `[test]`, every lead needs A or B in the column; you decide who gets which. Once a lead has been
   contacted (its `[after]` date has come, or its first email goes out) its version is kept and can't change.
+- **LinkedIn and calls.** To get a daily list of notes and calls to do by hand, record the answers and see the results per
+  version, see [by-hand.md](by-hand.md). The wait then counts from the note you recorded, not from a typed date.
 - **Left out.** The plan names each row it leaves out and says why. An email that names another company on your list is
   one reason. Someone listed twice with different emails, versions
   or dates is left out until the rows agree.

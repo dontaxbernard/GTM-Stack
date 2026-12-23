@@ -29,6 +29,7 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
-from gtm_stack.outbound import lists, own_copy, sequences
+from gtm_stack.outbound import by_hand, lists, own_copy, sequences
 
 ROOT = Path(__file__).resolve().parents[3]
 DELETABLE = ("accounts", "contacts", "opportunities")
@@ -101,15 +102,17 @@ def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta,
 
 def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str, Mapping[str, set[str]]],
                data: Mapping[str, list[dict[str, Any]]], conn: sqlite3.Connection, tenant: str,
-               now: datetime) -> tuple[outbound.Result, dict[str, str]]:  # fmt: skip
-    """The leads with their own emails and test version, and why some are left out, by contact id. A lead someone has
+               now: datetime) -> tuple[outbound.Result, dict[str, str], set[str]]:  # fmt: skip
+    """The leads with their own emails and test version, and why some are left out, by contact id, and which of
+    those only wait for their day. A lead someone has
     already contacted (its `[after]` date has come) has its version kept here, for good."""
     names = {a["account_id"]: a["name"] for a in data["accounts"]}
     hashes = {c["contact_id"]: c["email_hash"] for c in data["contacts"]}
-    leads, why = [], dict[str, str]()
+    leads, why, waiting = [], dict[str, str](), set[str]()
     for lead in result.leads:
         person = hashes[lead.contact_id]
-        w = copy.write(cells.get(person, {}), names[lead.account_id], lead.role, now)
+        w = copy.write(cells.get(person, {}), names[lead.account_id], lead.role, now,
+                       by_hand.noted_at(conn, tenant, person) if copy.after_note else None)
         own: dict[str, Any] = {"steps": w.steps, "test": copy.test, "version": w.version,
                                "signal_kind": outbound.OWN if copy.per_lead else lead.signal_kind}  # fmt: skip
         lead = outbound.Lead(**(vars(lead) | own))
@@ -125,8 +128,10 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
                 reason = sequences.VERSION_CHANGED
         if reason:
             why[lead.contact_id] = reason
+            if w.waiting and reason == w.why:
+                waiting.add(lead.contact_id)
     return outbound.Result(tuple(leads), result.stale, result.counts, result.checks, result.lookups,
-                           result.warnings), why  # fmt: skip
+                           result.warnings), why, waiting  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
@@ -188,8 +193,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 
         result = maybe if copy else outbound.build_leads(data, enrich, now=now, allow_stale=args.allow_stale)
         why: dict[str, str] = {}
+        waiting: set[str] = set()
         if copy and own:
-            result, why = own_emails(copy, result, cells, data, integrations, args.tenant, now)
+            result, why, waiting = own_emails(copy, result, cells, data, integrations, args.tenant, now)
     except (Refused, own_copy.BadCopy, crm_data.ImportFailed, sync.Busy, lifecycle.LifecycleError) as err:
         say(f"outbound-run: refused: {err}")
         run_health.record(args.out, job, ok=False, monitor=monitor)
@@ -201,7 +207,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     bad = []
     for lead in result.leads:
         failed_checks = [c.name for c in outbound.check_copy(lead, names[lead.account_id]) if not c.passed]
-        if lead.contact_id not in why and failed_checks:
+        if failed_checks and (lead.contact_id not in why or lead.contact_id in waiting):
+            waiting.discard(lead.contact_id)
             bad.append(lead)
             why[lead.contact_id] = "its sequence fails the copy checks" + (
                 f": {own_copy.LEAD_FIXES[failed_checks[0]]}" if lead.signal_kind == outbound.OWN else "")
@@ -214,6 +221,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
              "copy_failed": [x.account_id for x in bad]}  # fmt: skip
     if files:  # the emails, versions and dates are the files' own: sent only while the last import holds the same
         plan["files"] = files
+    if copy and (copy.linkedin or copy.phone):  # by hand: an email that waits doesn't hold anyone back
+        plan["by_hand"] = [asdict(x) for x in result.leads if x.contact_id not in why or x.contact_id in waiting]
     # Each run keeps its own plan, so what was planned on a given day can be looked up later; plan.json beside
     # runs/ is the latest run's.
     folder = args.out / "outbound" / args.crm
@@ -241,7 +250,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if copy and copy.test:
         split = Counter(p["version"] for p in plan["leads"])
         say(f"  test {copy.test}: " + ", ".join(f"{v} {split[v]}" for v in own_copy.VERSIONS))
-    for x in (lead for lead in result.leads if lead.contact_id in why):
+    if due := sum(r == own_copy.NOTE_DUE for r in why.values()):
+        say(f"  waiting for their LinkedIn note: {due} (make by-hand shows who to write to)")
+    for x in (lead for lead in result.leads if why.get(lead.contact_id, own_copy.NOTE_DUE) != own_copy.NOTE_DUE):
         who = f"account {x.account_id}" + (f", contact {x.contact_id}" if args.crm == "csv" else "")
         say(f"  left out: {who}: {why[x.contact_id]}")
     run_health.record(args.out, job, ok=True, monitor=monitor)

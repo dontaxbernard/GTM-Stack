@@ -43,7 +43,7 @@ is unchanged: read in full, approved by count, once.
 
 ## Known limits
 
-- GTM Stack has no LinkedIn log. It knows of a note only from the date someone types in the file, so a version changed
+- Without the log of [spec 15](15-by-hand-log.md), GTM Stack knows of a note only from the date someone types in the file, so a version changed
   after the note but before that date is first planned isn't seen.
 - The first email must name the company exactly as the company column writes it ("Birch Labs, Inc." isn't "Birch Labs").
 - An email that names no company on the list can't be told from the right one; the person reading it before the yes can.

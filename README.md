@@ -118,6 +118,8 @@ pull request; not real customer results):
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.
+- LinkedIn notes and calls are done by a person: `make by-hand` lists them, records the answers and counts them per test
+  version ([docs/by-hand.md](docs/by-hand.md)). It knows only what is recorded, and hasn't run on a live campaign yet.
 - Clay reaches GTM Stack through the CRM: map the fields Clay fills with `MAPPING=` (runbook, section 3b). Clay's
   webhook, which posts rows straight in, needs a public address the hosted app will serve. Neither path has run
   live yet. ZoomInfo is experimental: its access tokens expire and its sign-in isn't built.

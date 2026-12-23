@@ -21,6 +21,8 @@
                                                      recorded (live sending needs this within 24 hours)
     replies-checked                                  the sending mailbox was read and each reply recorded with
                                                      email-event reply (follow-ups need this within 24 hours)
+    bounces-checked                                  Gmail, Outlook: each bounce in the mailbox was recorded (only the
+                                                     results per test version need this)
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
     email-file FILE ...                              Gmail, Outlook: record the bounces and spam complaints in reports
                                                      saved from the mailbox as .eml files
@@ -105,7 +107,8 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     ev = sub.add_parser("email-event")
     ev.add_argument("kind", choices=health.KINDS)
     ev.add_argument("address")
-    for name in ("email-sync", "email-health", "resume", "opt-outs-checked", "replies-checked"):
+    for name in ("email-sync", "email-health", "resume", "opt-outs-checked", "replies-checked",
+                 "bounces-checked"):  # fmt: skip
         sub.add_parser(name)
     sub.add_parser("sends")
     sub.add_parser("email-test")
@@ -126,7 +129,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
         if args.cmd in ("suppress", "suppress-export", "suppress-import"):
             return _suppression(args, conn, say)
         if args.cmd in ("block-domain", "email-sync", "email-event", "email-file", "email-health", "resume",
-                        "opt-outs-checked", "replies-checked"):  # fmt: skip
+                        "opt-outs-checked", "replies-checked", "bounces-checked"):  # fmt: skip
             return _protect(args, conn, transport, audit, monitor, env, say)
         return _step(args, conn, transport, audit, monitor, env, say)
     except ig.IntegrationError as err:
@@ -237,6 +240,10 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
             with conn:
                 ig._event(conn, t, name, mail.REPLIES_CHECKED)
             say(f"{name}: replies marked recorded; follow-ups may go out for the next 24 hours")
+        elif args.cmd == "bounces-checked":
+            with conn:
+                ig._event(conn, t, name, mail.BOUNCES_CHECKED)
+            say(f"{name}: bounces marked recorded")
         elif args.cmd == "email-sync":
             new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor,
                                                            env=env))  # fmt: skip

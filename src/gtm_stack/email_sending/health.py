@@ -236,5 +236,5 @@ def sync(conn: sqlite3.Connection, tenant: str, client: Callable[..., Client]) -
         hint = ": the key needs read access to suppressions" if err.status in (401, 403) else ""
         raise mail.MailError(f"{c.provider.name}: reading suppression lists failed (HTTP {err.status}){hint}") from err
     with conn:
-        ig._event(conn, tenant, c.provider.name, "email synced", ", ".join(f"{n} new {k}" for k, n in new.items()))
+        ig._event(conn, tenant, c.provider.name, mail.SYNCED, ", ".join(f"{n} new {k}" for k, n in new.items()))
     return {**new, "cut_short": len(cut)}

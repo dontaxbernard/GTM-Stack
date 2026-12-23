@@ -314,6 +314,19 @@ def suppress_hash(conn: sqlite3.Connection, tenant: str, digest: str, reason: st
         sup.put(conn, tenant, sup.entry(reason=reason, digest=digest, source=source, metadata=metadata))
 
 
+def domain_blocked(conn: sqlite3.Connection, tenant: str, address: str) -> bool:
+    return any(conn.execute("SELECT 1 FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
+                            (tenant, d)).fetchone() for d in _parents(address))  # fmt: skip
+
+
+def answered_by_hand(conn: sqlite3.Connection, tenant: str, address: str) -> bool:
+    """Whether a person recorded an answer from them on LinkedIn, by phone or by email (`outbound.by_hand`): it ends
+    their emails."""
+    return conn.execute("SELECT 1 FROM outreach_log WHERE tenant = ? AND to_sha256 = ? AND event IN ('replied', "
+                        "'interested', 'not_interested', 'meeting', 'stop')",
+                        (tenant, email_hash(address))).fetchone() is not None  # fmt: skip
+
+
 def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Sequence[Message] = ()) -> str | None:
     """Why this message may not go out now, or None. `batch`: messages already chosen to go out before it, which
     count toward both limits."""
@@ -327,8 +340,9 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Seque
         return "the body must be 1 to 20,000 characters"
     if sup.blocked(conn, c.tenant, m.to, campaign=m.campaign, list_id=m.list_id):
         return "the recipient is on the do-not-email list"
-    if any(conn.execute("SELECT 1 FROM email_domain_blocks WHERE tenant = ? AND domain_sha256 = ?",
-                        (c.tenant, d)).fetchone() for d in _parents(m.to)):  # fmt: skip
+    if answered_by_hand(conn, c.tenant, m.to):
+        return "the recipient already answered (recorded with make by-hand)"
+    if domain_blocked(conn, c.tenant, m.to):
         return "the recipient's domain is on the do-not-email list"
     try:
         rfc822(m, c.settings)
@@ -367,9 +381,11 @@ LISTS = ("sendgrid", "mailgun")  # providers that keep bounce, complaint and opt
 # two-day rule for honoring an opt-out.
 OPT_OUTS_CHECKED = "opt-outs checked"
 REPLIES_CHECKED = "replies checked"  # the same for replies, which no provider reports: follow-ups need it
+BOUNCES_CHECKED = "bounces checked"  # and for Gmail and Outlook bounces: only the results per version need it
+SYNCED = "email synced"
 
 
-def _fresh(conn: sqlite3.Connection, c: ig.Connection, event: str = "email synced") -> bool:
+def _fresh(conn: sqlite3.Connection, c: ig.Connection, event: str = SYNCED) -> bool:
     since = (datetime.now(UTC) - LISTS_FRESH).strftime("%Y-%m-%dT%H:%M:%SZ")
     return conn.execute("SELECT 1 FROM integration_events WHERE tenant = ? AND provider = ? AND event = ? AND at >= ?",
                         (c.tenant, c.provider.name, event, since)).fetchone() is not None  # fmt: skip
