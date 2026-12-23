@@ -45,12 +45,15 @@ CHANNELS = ("form", "email")
 SUBMISSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")  # an id, never free text (it is stored and sent to the CRM)
 SDRS = ("sdr-01", "sdr-02", "sdr-03", "sdr-04")
 # Whole words or phrases (a trailing `*` matches any ending). The order of the checks, first match wins:
-#   1. general, when the message is plainly something else (OTHER: a partner, vendor, applicant, journalist or
+#   1. general, when the message sells to the business instead of buying from it: work on its website's ranking or
+#      links (PITCH), or the sender's own services and prices (SELLING) with nothing asked for (REQUEST);
+#   2. general, when the message is plainly something else (OTHER: a partner, vendor, applicant, journalist or
 #      opt-out) and names no product ask (ASK: demo, trial, pricing, quote);
-#   2. a sales ask (TOPICS demo, then pricing);
-#   3. a customer problem (TOPICS support);
-#   4. softer buying words (LEANING: "learn more", "can we talk") as demo;
-#   5. general.
+#   3. a sales ask (TOPICS demo, then pricing);
+#   4. a customer problem (TOPICS support);
+#   5. an order in few words (ORDER: "Can we buy 50 seats?") as pricing;
+#   6. softer buying words (LEANING: "learn more", "can we talk", "call me") as demo;
+#   7. general.
 # Sales intent is checked before support: a message with both goes to a rep, because a sales request sent to
 # support is lost and a misrouted ticket is not.
 # shortcut: English phrases only; measured on held-out messages it was never tuned on (tests/inbound). Replace with
@@ -97,12 +100,32 @@ LEANING = ("learn more", "more info", "more information", "interested in", "reac
            "get in touch", "speak with", "speak to", "talk to", "talk with", "can we talk", "exploring",
            "explore options", "looking at tools", "looking for a solution", "looking for a tool",
            "looking for a platform", "currently using", "are you free", "free monday", "free tuesday",
-           "free wednesday", "free thursday", "free friday", "could help our")
+           "free wednesday", "free thursday", "free friday", "could help our", "call me", "call us", "get started",
+           "sign us up", "sign me up", "sign up our")
 OTHER = ("partner*", "resell*", "referral", "sponsor*", "journalist", "interview", "article", "podcast",
          "investor", "investors", "unsubscribe", "remove me", "mailing list", "opt out", "applied for",
          "job opening", "careers", "hiring", "resume", "internship", "student", "we help", "we offer",
          "our agency", "offshore", "outsourc*", "your logo", "press")
 ASK = ("demo", "demos", "trial", "pricing", "price", "prices", "quote", "how much")
+# Both kinds of message below can name a price or a demo, so the words around it decide. A pitch is only held back as
+# low interest, like any general message, and still reaches the rep of a company that has one.
+PITCH = ("rank your", "ranks your", "ranking your", "your ranking", "your rankings", "your seo", "backlink*",
+         "link building", "guest post*", "sponsored post*", "first page of google", "top of google", "your traffic",
+         "your site traffic", "your website traffic", "redesign your")
+SELLING = ("we help", "we offer", "we provide", "we sell", "we build", "we design", "we develop", "we supply",
+           "we specialize", "we specialise", "our agency", "our services", "our service", "offshore", "outsourc*",
+           "our pricing is", "our price is", "our prices are", "our prices start", "our pricing starts", "our rates",
+           "demo of our", "trial of our", "best price", "best prices", "lowest price", "lowest prices",
+           "special offer", "companies like yours", "businesses like yours")
+REQUEST = re.compile(
+    r"\b(?:(?:can|could|may) (?:we|i|you|someone)(?: \w+)? (?:get|see|have|try|buy|book|start|quote|order|purchase)"
+    r"|(?:we|i|we'd|i'd|team|and)(?: would| also)? (?:want|wants|need|needs|like)(?: to \w+)? (?:an?|your|the|\d+)"
+    r"|how much (?:is|does|do|for)|what (?:is|are|does|do) (?:your |the )?(?:pric\w+|costs?|plans?)"
+    r"|looking to (?:buy|purchase|try|switch|replace))\b")
+ORDER = re.compile(
+    r"\b(?:(?:can|could|may|how do|how can|where do|where can|want|wants|like|ready|looking|need|hoping)(?: we| i)?"
+    r"(?: to)? (?:buy|purchase|order|subscribe)|about (?:buying|purchasing)"
+    r"|\d+ (?:more )?(?:seats?|users?|licen[sc]es?|reps?)|team of \d+)\b")
 NEGATED = re.compile(r"\b(?:not interested in|not looking for|no need for|(?:do not|don't) (?:need|want))"
                      r"(?: (?:an?|the|any))? \w+(?: (?:or|and|nor)(?: (?:an?|the|any))? \w+)*")
 
@@ -114,6 +137,7 @@ def _phrases(words: Sequence[str]) -> re.Pattern[str]:
 
 _TOPIC_RE = {t: _phrases(words) for t, words in TOPICS.items()}
 _LEANING_RE, _OTHER_RE, _ASK_RE = _phrases(LEANING), _phrases(OTHER), _phrases(ASK)
+_PITCH_RE, _SELLING_RE = _phrases(PITCH), _phrases(SELLING)
 INTENT = {"demo": 45, "pricing": 35, "general": 15}
 QUALIFY_AT = 50
 DUPLICATE_WINDOW = timedelta(hours=24)
@@ -281,6 +305,8 @@ def inbound_clients(
 def topic(message: str) -> str:
     """demo, pricing, support or general. A negated word ("not interested in a demo") does not count."""
     text = NEGATED.sub(" ", " ".join(message.lower().replace("\u2019", "'").split()))
+    if _PITCH_RE.search(text) or (_SELLING_RE.search(text) and not REQUEST.search(text)):
+        return "general"
     if _OTHER_RE.search(text) and not _ASK_RE.search(text):
         return "general"
     sales = next((t for t in ("demo", "pricing") if _TOPIC_RE[t].search(text)), None)
@@ -288,6 +314,8 @@ def topic(message: str) -> str:
         return sales
     if _TOPIC_RE["support"].search(text):
         return "support"
+    if ORDER.search(text):
+        return "pricing"
     return "demo" if _LEANING_RE.search(text) else "general"
 
 

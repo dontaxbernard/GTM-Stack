@@ -46,6 +46,7 @@ from typing import Any
 
 # Outbound's signal kinds, each read from a date field on the account (see the module docstring).
 SIGNALS = {"funding": "funding_at", "hiring": "hiring_at", "usage": "usage_at", "onchain": "onchain_at"}
+# (`signal_source`, CSV files only: the page a row's signal was read from.)
 EMPTY: dict[str, tuple[str, ...]] = {**dict.fromkeys(SIGNALS.values(), ()), "verified_at": ()}
 # Warehouse field -> each CRM's standard property. A mapping replaces the list for a field, so a company that
 # wants its standard field first lists it first.
@@ -88,14 +89,17 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
         "closed_at": ("Close Date", "Closed Date", "Closed At"),
         "is_closed": ("Is Closed", "Closed", "Is Deal Closed?"),
         "is_won": ("Is Closed Won", "Is Won", "Won"),
-        "loss_reason": ("Closed Lost Reason", "Loss Reason", "Lost Reason"), **EMPTY,
+        "loss_reason": ("Closed Lost Reason", "Loss Reason", "Lost Reason"),
+        "signal_source": ("Signal Source", "Signal Source URL", "Signal URL", "Source URL", "Source Link", "Source"),
+        **EMPTY,
     },
 }  # fmt: skip
 # Which object each mappable field is read from.
 OBJECT = {"name": "accounts", "domain": "accounts", "industry": "accounts", "employees": "accounts",
           "region": "accounts", "owner": "accounts", "email": "contacts", "role": "contacts",
           "stage": "opportunities", "amount": "opportunities", "loss_reason": "opportunities",
-          **dict.fromkeys(SIGNALS.values(), "accounts"), "verified_at": "contacts"}  # fmt: skip
+          **dict.fromkeys(SIGNALS.values(), "accounts"), "signal_source": "accounts",
+          "verified_at": "contacts"}  # fmt: skip
 # HubSpot internal names are lower case; Salesforce API names may end in __c (custom) and are case-insensitive.
 NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.compile(r"[A-Za-z][A-Za-z0-9_]{0,79}"),
          "csv": re.compile(r"[^\x00-\x1f\x7f]{1,100}")}  # fmt: skip

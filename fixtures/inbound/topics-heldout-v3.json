@@ -1,0 +1,208 @@
+{
+  "synthetic": true,
+  "provenance": "Written by hand by an AI author on 2026-12-23; fictional, with no customer, CRM or export data.",
+  "version": 3,
+  "note": "Sales pitches that use buying words, short messages from buyers, and buyers whose own business sounds like a pitch. Written before the rules for them (inbound.SELLING and ORDER), by the same author, and never tuned on: the floor in tests/inbound/test_inbound.py only rises.",
+  "messages": [
+    {
+      "message": "We rank dental and legal sites on page one. Reply for pricing.",
+      "topic": "general"
+    },
+    {
+      "message": "Hi, I looked at your website and found 14 errors hurting your rankings. Want a free quote to fix them?",
+      "topic": "general"
+    },
+    {
+      "message": "Our prices for mobile app development start at $15/hour. Interested?",
+      "topic": "general"
+    },
+    {
+      "message": "I run a content studio and would love to send you a quote for blog articles.",
+      "topic": "general"
+    },
+    {
+      "message": "Get 5,000 verified buyer emails for your industry. Special price this week only.",
+      "topic": "general"
+    },
+    {
+      "message": "We're a video production company. Can I show you a demo of our latest explainer videos?",
+      "topic": "general"
+    },
+    {
+      "message": "Do you need more leads? We book meetings for companies like yours, pay per appointment pricing.",
+      "topic": "general"
+    },
+    {
+      "message": "Dear sir, we are manufacturer of promotional gifts, best price, please see catalog http://gifts.test",
+      "topic": "general"
+    },
+    {
+      "message": "Your site loads slowly. I can speed it up, how much would that be worth to you?",
+      "topic": "general"
+    },
+    {
+      "message": "We provide virtual assistants from $6 an hour. Shall I send over our price list?",
+      "topic": "general"
+    },
+    {
+      "message": "Quick question: are you happy with your current payroll provider? Our quote takes two minutes.",
+      "topic": "general"
+    },
+    {
+      "message": "I noticed you're not on Google Maps' first page. Our local search trial is free for 14 days.",
+      "topic": "general"
+    },
+    {
+      "message": "Buy cheap followers and likes, instant delivery, lowest prices http://boost.test",
+      "topic": "general"
+    },
+    {
+      "message": "We would like to place a sponsored post on your blog. What is your price for a dofollow link?",
+      "topic": "general"
+    },
+    {
+      "message": "Our team of 80 engineers can extend yours. Ask for our rate card and a trial developer.",
+      "topic": "general"
+    },
+    {
+      "message": "Would you be open to a 15 minute demo of our cold calling service?",
+      "topic": "general"
+    },
+    {
+      "message": "Business loans up to $500k, no credit check, get a quote today.",
+      "topic": "general"
+    },
+    {
+      "message": "We sell refurbished laptops in bulk, prices attached.",
+      "topic": "general"
+    },
+    {
+      "message": "Hello, I do logo design and branding, can I send a price?",
+      "topic": "general"
+    },
+    {
+      "message": "Increase your traffic by 300% with our proven method, trial available.",
+      "topic": "general"
+    },
+    {
+      "message": "Need 25 licenses by Friday.",
+      "topic": "pricing"
+    },
+    {
+      "message": "Do you sell to nonprofits?",
+      "topic": "pricing"
+    },
+    {
+      "message": "How do we get started?",
+      "topic": "demo"
+    },
+    {
+      "message": "Ready to buy.",
+      "topic": "pricing"
+    },
+    {
+      "message": "Call me please, 40 reps here.",
+      "topic": "demo"
+    },
+    {
+      "message": "Is this available for a team of 12?",
+      "topic": "demo"
+    },
+    {
+      "message": "Want to sign up our whole sales floor",
+      "topic": "demo"
+    },
+    {
+      "message": "Can I purchase this online?",
+      "topic": "pricing"
+    },
+    {
+      "message": "We want this for our Denver office.",
+      "topic": "demo"
+    },
+    {
+      "message": "Who do I contact about buying?",
+      "topic": "pricing"
+    },
+    {
+      "message": "Interested, please call.",
+      "topic": "demo"
+    },
+    {
+      "message": "What's the smallest plan you sell?",
+      "topic": "pricing"
+    },
+    {
+      "message": "we need 10 seats",
+      "topic": "pricing"
+    },
+    {
+      "message": "Could you invoice us for a year?",
+      "topic": "pricing"
+    },
+    {
+      "message": "Please have a rep call me.",
+      "topic": "demo"
+    },
+    {
+      "message": "Can we start next month?",
+      "topic": "demo"
+    },
+    {
+      "message": "Do you work with Salesforce? We have 30 users.",
+      "topic": "demo"
+    },
+    {
+      "message": "Looking to replace our current vendor.",
+      "topic": "demo"
+    },
+    {
+      "message": "Send me a contract.",
+      "topic": "pricing"
+    },
+    {
+      "message": "Can I add 5 more people to the order?",
+      "topic": "pricing"
+    },
+    {
+      "message": "We offer outsourced accounting to clinics and want a demo for our own sales team.",
+      "topic": "demo"
+    },
+    {
+      "message": "We're an SEO agency with 12 reps. What does pricing look like for us?",
+      "topic": "pricing"
+    },
+    {
+      "message": "Our agency runs outbound for clients, can we get a trial?",
+      "topic": "demo"
+    },
+    {
+      "message": "We help hospitals hire nurses. How much is it for 20 users?",
+      "topic": "pricing"
+    },
+    {
+      "message": "I saw your website and would like a quote for 15 seats.",
+      "topic": "pricing"
+    },
+    {
+      "message": "Our pricing team wants a demo of the reporting.",
+      "topic": "demo"
+    },
+    {
+      "message": "We build websites for restaurants and need your tool for our sales team, can we see a demo?",
+      "topic": "demo"
+    },
+    {
+      "message": "We are an offshore development shop looking to buy 10 seats.",
+      "topic": "pricing"
+    },
+    {
+      "message": "Your site says there is a free trial, how do I start it?",
+      "topic": "demo"
+    },
+    {
+      "message": "We sell software to banks. Can you quote us for 60 users?",
+      "topic": "pricing"
+    }
+  ]
+}

@@ -49,6 +49,8 @@ FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|er
 # It names the domain, so a yes can't carry over to whoever's address ends up on that row.
 CONFIRMED = "Confirmed Email Domain"
 SITE = ""  # in `cells`, how a person's address fits their website: "same", "confirmed", "other" or "none" (no website)
+# Squashed headers of a person's whole name, best first; a first and a last name side by side do as well.
+NAMES = ("contactname", "fullname", "personname", "leadname", "prospectname", "name")
 ROW_ID = re.compile(r"csv:[0-9a-f]{16}(?![0-9a-f])")
 
 
@@ -210,6 +212,23 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     if missing:
         raise crm.ImportFailed("bad_file", f"no file has a column named {', '.join(sorted(missing))}: add it and "
                                f"{AGAIN}")  # fmt: skip
+    return dict(out)
+
+
+def names(folder: Path) -> dict[str, set[str]]:
+    """Each person's name in the last import's files, by their address's hash, to check that a text or a LinkedIn page
+    is theirs (`outbound.names`). Read when it is needed and never kept: the warehouse holds no names of people."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for f in _imported(folder):
+        keys = [csv_files.squash(h) for h in f.header]
+        whole = [i for n in NAMES for i, k in enumerate(keys) if k == n and i not in f.columns.get("name", ())]
+        parts = [keys.index(k) for k in ("firstname", "lastname") if k in keys]
+        for number, row in f.rows:
+            email = csv_files.first_email(csv_files.Row(f, number, row))
+            said = [row[i].strip() for i in whole if i < len(row)]
+            said.append(" ".join(row[i].strip() for i in parts if i < len(row)).strip())
+            if email is not None and (name := next(filter(None, said), "")):
+                out[str(crm.hashed_email(email))].add(name)
     return dict(out)
 
 

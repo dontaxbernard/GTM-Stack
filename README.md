@@ -107,14 +107,15 @@ pull request; not real customer results):
 **On bad rows planted in made-up CSV files** (5 of each kind, one kind at a time among rows that are right, checked on
 every pull request by `tests/cli/test_planted_rows.py`, which lists every kind). Caught means the row is listed or
 counted for a person, put right, or kept from doing harm: no signal, no email, no sales rep. The right rows around
-them all came through; the only ones flagged were the other half of a proposed merge.
+them all came through; the only ones flagged were the other half of a proposed merge. The same file checks that oddly
+written addresses, news sources and short buyer messages are not held back.
 
 | Step | Result | Not caught |
 | --- | --- | --- |
-| Import | 101 of 160 planted bad import rows caught | Readable but wrong values: a negative amount or headcount, a won deal with no amount, a deal closed before it was created or created in the future, an address with no `.com` part, a test company. A person or deal listed twice under two ids, a company listed twice with a typo and a second domain, and a person linked to the wrong company. People who share a company id that is in no file all go to the first one's company. |
-| Buying signals | 15 of 20 planted bad signal rows caught | A signal whose source is about a different company with the same name: the source is not read |
-| Outbound email | 55 of 80 planted bad email rows caught | An address with a space in it (the part after the space is emailed) or two dots, a no-reply address, a person whose address is at another company, a test company. A person still reads each email before the yes. |
-| Website sign-ups | 65 of 80 planted bad sign-up rows caught | Link spam and agency pitches that mention pricing, and a sign-up dated in the future. Pitches and tests that don't mention it are held back as low interest, not recognized; so is a buyer who writes only "Can we buy 50 seats?" |
+| Import | 120 of 170 planted bad import rows caught | Readable but wrong values: a negative amount or headcount, a won deal with no amount, a deal closed before it was created or created in the future, a test company. A person or deal listed twice under two ids, a company listed twice with a typo and a second domain, and a person linked to the wrong listed company. |
+| Buying signals | 25 of 30 planted bad signal rows caught | A signal whose source is a news story about a different company with the same name: only the source's address is read, not the page |
+| Outbound email | 70 of 85 planted bad email rows caught | A no-reply address, a person whose address is at another company, a test company. A person still reads each email before the yes. |
+| Website sign-ups | 80 of 85 planted bad sign-up rows caught | A sign-up dated in the future. Pitches and tests are held back as low interest by their wording, not recognized: on 50 made-up messages written before the rules, half of the 20 pitches still reach a rep and 9 of the 30 buyers are still held (19 before) |
 
 ## Known limitations
 

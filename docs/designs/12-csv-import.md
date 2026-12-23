@@ -12,7 +12,8 @@ import gives: the scorecard, proposed merges and records to fix.
 - A file holds companies, people, deals or a mix, decided by its header. Only a file with nothing but company columns
   gives one account per row; from other files, rows naming one company share an account.
 - Linking order: company id, website, name, email domain. Two names on one domain stay two companies.
-  An id no companies file has is matched the other ways first, since lists carry other tools' ids. Two equal candidates mean no link, unless they are
+  An id no companies file has, on rows at different domains, is ignored when a companies file was read.
+  Otherwise such an id is matched the other ways first, since lists carry other tools' ids. Two equal candidates mean no link, unless they are
   copies of one company (same name and domain). A name alone never joins
   people whose work domains differ, except to a company its own file lists.
 

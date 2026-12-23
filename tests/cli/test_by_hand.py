@@ -48,13 +48,14 @@ CALLS = {"GTM_CALLS_MODE": "live"}
 
 def lead(name: str, version: str = "A", **more: str) -> Row:
     return email_lead(name, version) | {
+        "Contact Name": f"{name.title()}son Rep",
         "LinkedIn Note": f"Hi, a note for {name.title()}.", "LinkedIn Profile": f"https://www.linkedin.com/in/{name}-rep/",
         "Call Notes": f"Ask {name.title()} about vans.", "Phone": "(212) 555-0123"} | more  # fmt: skip
 
 
 def sheet(*rows: Row) -> str:
     out = io.StringIO()
-    w = csv.DictWriter(out, (*HEADER, "LinkedIn Note", "LinkedIn Profile", "Call Notes", "Phone"))
+    w = csv.DictWriter(out, (*HEADER, "Contact Name", "LinkedIn Note", "LinkedIn Profile", "Call Notes", "Phone"))
     w.writeheader()
     w.writerows(rows)
     return out.getvalue()
@@ -281,6 +282,12 @@ BAD_ROWS: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "listed twice, two notes": (lambda n: [lead(n), lead(n, **{"LinkedIn Note": "Hello"})], "its rows disagree"),
     "no version": (lambda n: [lead(n, "")], "is not A or B"),
     "an address at a similar name": (lambda n: [lead(n, Email=f"rep@{n}.test")], "not on its website's domain"),
+    "a note that greets someone else": (lambda n: [lead(n, **{"LinkedIn Note": "Hi Goodbson, quick question."})],
+                                        "greets another person on the list"),
+    "someone else's LinkedIn page": (lambda n: [lead(n, **{"LinkedIn Profile": "linkedin.com/in/goodcson-rep-1a2b"})],
+                                     "has another person's name"),
+    "an email that greets someone else": (lambda n: [lead(n, **{"Email 2 Body": f"Hello Gooddson,\nstill curious, {n.title()}."})],
+                                          "its emails greet another person"),
     "an email that can't be sent": (lambda n: [lead(n, **{"Email 2 Body": ""})], "no subject or body can be empty"),
 }  # fmt: skip
 
@@ -297,6 +304,51 @@ def test_every_planted_bad_row_stays_off_the_list_and_every_good_one_is_on_it(tm
     for name, kind in planted.items():
         for address in {r["Email"] for r in rows[name]}:
             assert any(email_hash(address)[:16] in x and BAD_ROWS[kind][1] in x for x in out), kind
+
+
+PEOPLE = ("Ana Ruiz", "Ben Mason", "Benjamin Shour", "David Smith", "David Jones", "José Pérez", "Li Wei", "Mary Ann Cole")
+
+
+def person(name: str, n: int, **more: str) -> Row:
+    first, slug = name.split()[0], name.replace("é", "e").lower().replace(" ", "-")
+    return lead(f"firm{'abcdefgh'[n]}", "AB"[n % 2]) | {
+        "Contact Name": name, "LinkedIn Note": f"Hi {first}, how do you test emails?",
+        "LinkedIn Profile": f"https://www.linkedin.com/in/{slug}-{n}a{n}/"} | more  # fmt: skip
+
+
+def slid(rows: list[Row], column: str, by: int) -> list[Row]:
+    return [r | {column: rows[(i - by) % len(rows)][column]} for i, r in enumerate(rows)]
+
+
+@pytest.mark.parametrize("by", [1, -1, 3])
+@pytest.mark.parametrize("column", ["LinkedIn Note", "LinkedIn Profile"])
+def test_a_column_that_slid_lists_no_one(tmp_path: Path, column: str, by: int) -> None:
+    rows = [person(name, n) for n, name in enumerate(PEOPLE)]
+    ready(tmp_path, *rows)
+    text = show(tmp_path)[1]
+    assert "8 LinkedIn notes to send" in text and "left out" not in text and "check:" not in text  # as they should be
+    load(tmp_path, sheet(*slid(rows, column, by)))
+    plan(tmp_path, *ALLOW)
+    code, text = show(tmp_path)
+    assert code == 0 and "0 LinkedIn notes to send" in text and "a column probably slid" in text and "@" not in text
+
+
+def test_one_or_two_wrong_rows_do_not_hold_the_rest(tmp_path: Path) -> None:
+    rows = [person(name, n) for n, name in enumerate(PEOPLE)]
+    rows[0]["LinkedIn Note"], rows[1]["LinkedIn Note"] = rows[1]["LinkedIn Note"], rows[0]["LinkedIn Note"]
+    ready(tmp_path, *rows)
+    text = show(tmp_path)[1]
+    assert "6 LinkedIn notes to send" in text and text.count("greets another person") == 2 and "slid" not in text
+
+
+def test_a_name_that_fits_no_one_is_shown_to_check(tmp_path: Path) -> None:
+    ready(tmp_path, person("Ana Ruiz", 0, **{"LinkedIn Profile": "linkedin.com/in/ar1984"}),
+          person("Michael Cole", 1, **{"LinkedIn Note": "Hey Mike, a question"}),
+          person("Dan Vale", 2, **{"Contact Name": ""}))  # fmt: skip
+    text = show(tmp_path)[1]
+    assert "3 LinkedIn notes to send" in text and text.count("check:") == 3
+    assert "check: 1 of them have no name in the files" in text
+    assert "doesn't hold this contact's name" in text and "greets a name that isn't this contact's" in text
 
 
 def test_people_who_answered_or_asked_to_stop_stay_off_the_list(tmp_path: Path) -> None:

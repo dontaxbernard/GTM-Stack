@@ -85,6 +85,15 @@ customer or a blocked domain, and anyone whose test version changed after the fi
 with an empty note, with a LinkedIn address that isn't a person's page or is on another person's row, with a note that
 names another company on the list, or with emails that couldn't be sent later.
 
+**Columns that slid.** Sorting or pasting part of a sheet can give everyone their neighbour's note or page. With a Contact
+Name (or Full Name, or First Name and Last Name) column, the list holds each greeting and LinkedIn address against the
+contact's name:
+
+- One that has another listed person's name leaves the row out. Three such rows, and nothing on that channel is listed
+  until you fix the file. Emails that greet another listed person are left out of the plan the same way.
+- One that fits nobody may be a nickname or a number, so the row is listed with a line starting `check:`.
+- A contact with no name in the file can't be checked, and the list says how many there are.
+
 ## Results per version
 
 ```
@@ -125,6 +134,7 @@ campaign only when every count is there, so mark everything checked first.
 - GTM Stack knows only what you record. A note you sent and didn't record is listed again.
 - If you change someone's version after seeing their note but before recording it as sent, the new version is kept. The
   list warns you when that happens.
+- A phone number that slid to another row isn't noticed: nothing in it says whose it is.
 - One person with two addresses is noticed only when both rows have the same LinkedIn page.
 - An email left as a draft isn't counted: nobody knows it was sent. After a change of email provider, only contacts and
   the current provider's checks are known, so the other email counts are left out.

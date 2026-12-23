@@ -43,6 +43,7 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.outbound import by_hand, lists, own_copy, sequences
+from gtm_stack.outbound import names as people
 
 ROOT = Path(__file__).resolve().parents[3]
 DELETABLE = ("accounts", "contacts", "opportunities")
@@ -102,7 +103,7 @@ def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta,
 
 def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str, Mapping[str, set[str]]],
                data: Mapping[str, list[dict[str, Any]]], conn: sqlite3.Connection, tenant: str,
-               now: datetime) -> tuple[outbound.Result, dict[str, str], set[str]]:  # fmt: skip
+               now: datetime, known: people.Names) -> tuple[outbound.Result, dict[str, str], set[str]]:  # fmt: skip
     """The leads with their own emails and test version, and why some are left out, by contact id, and which of
     those only wait for their day. A lead someone has
     already contacted (its `[after]` date has come) has its version kept here, for good."""
@@ -121,6 +122,8 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
         reason = w.why
         if own_copy.other_company(texts, names[lead.account_id], names.values()):
             reason = "its emails name another company on the list"
+        elif any(known.greeting(person, t)[0] for t in texts):
+            reason = "its emails greet another person on the list"
         elif w.version is not None:  # nothing is kept for a row that may be another person's
             fits = (sequences.keep_version(conn, tenant, person, lead, now) if w.touched else
                     sequences.version_fits(conn, tenant, person, lead))  # fmt: skip
@@ -166,6 +169,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                           signals=not args.copy)
             own = bool(copy and copy.columns)
             cells = csv_send.cells(folder, copy.columns, copy.text_columns) if copy and own else {}
+            known = people.Names(csv_send.names(folder) if own else {})
             files = csv_send.fingerprint(folder) if own else None
         if args.crm == "csv":
             say = csv_send.naming(say, data)
@@ -195,7 +199,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         why: dict[str, str] = {}
         waiting: set[str] = set()
         if copy and own:
-            result, why, waiting = own_emails(copy, result, cells, data, integrations, args.tenant, now)
+            result, why, waiting = own_emails(copy, result, cells, data, integrations, args.tenant, now,
+                                             known)  # fmt: skip
     except (Refused, own_copy.BadCopy, crm_data.ImportFailed, sync.Busy, lifecycle.LifecycleError) as err:
         say(f"outbound-run: refused: {err}")
         run_health.record(args.out, job, ok=False, monitor=monitor)

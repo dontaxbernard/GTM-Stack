@@ -8,6 +8,10 @@ section). One row can hold a company, a person and a deal at once, as a lead lis
   company id, then website, then name, then the email's domain; two names on one domain stay two companies.
   A company none of the files holds is made from the row. A row that fits two different companies equally is left
   unlinked for a person to fix, never guessed; one that fits two copies of one company goes to the first.
+  An id no companies file lists says nothing once its people's websites or addresses differ: each then goes to the
+  listed company their own address names, or is left unlinked.
+- **A signal's source**: a page on the website of another company with the same name (`Nationwide`) is no news about
+  this one, so that signal is left out and its row is named.
 
 Files are read on this machine and never changed. An address is hashed before a row exists; contacts' names are never
 read into a row. A value that can't be read is left empty and counted, and a file that can't be read safely (no known
@@ -59,7 +63,10 @@ WRITTEN_DATES = ("%Y/%m/%d", "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y", "
 MONEY = re.compile(r"(?:[A-Z]{3}\s*)?[$€£¥]?\s*([+-]?\d[\d.,\s]*)(?:[$€£¥]|\s*[A-Z]{3})?")
 SIZE = re.compile(r"(\d[\d,]*)\s*(?:(?:-|–|to)\s*\d[\d,]*|\+)?\s*(?:employees|people)?", re.IGNORECASE)
 PLAIN_NUMBER = re.compile(r"[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?")
-ADDRESS = re.compile(r"[^\s<>:;,\"'()]+@[^\s<>:;,\"'()]+")  # `Ana Ruiz <ana@birch.example>`, `mailto:...`, a list
+# `Ana Ruiz <ana@birch.example>`, `mailto:...`, a list. An apostrophe inside is part of it (`pat.o'neil@`).
+ADDRESS = re.compile(r"(?:[^\s<>:;,\"'()]|(?<=\w)')+@[^\s<>:;,\"'()]+")
+# Text around an address that a space joins to it: `ana ruiz@birch.example` may be ana.ruiz@ or ruiz@, two people.
+TOUCHING = re.compile(r"[^\s<>:;,|/\"'()\[\]-]")
 OBJECT_PREFIX = re.compile(r"\s*(account|contact|opportunity)\s*:", re.IGNORECASE)  # "Account: Account Name"
 
 
@@ -130,6 +137,7 @@ class Company:
     made: bool
     values: dict[str, Any] = field(default_factory=dict)
     mail: str = ""  # a contact's work domain, used when no website is given
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict)  # signal -> its source page's host, and its row
 
 
 def own_site(value: object) -> str:
@@ -353,6 +361,24 @@ class Book:
         self.listed = False  # a companies file with ids was read, so an id not in it is a missing company
         self.same_as: dict[str, str] = {}  # an id from another tool -> the company it turned out to be
         self.unclear = 0
+        self.from_file = False  # a companies file was read, with ids or without
+        self.mixed: set[str] = set()  # ids in no file whose rows belong to different companies
+
+    def find_mixed(self, rows: Iterable[Row]) -> int:
+        """Note each id that no file lists and whose rows sit on different domains, unless all name one company. With
+        no companies file, that id is still the best link there is, so it is kept: returns how many of those there
+        are, to say so."""
+        seen: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for row in rows:
+            cid = company_id(row)
+            if cid and cid not in self.companies and (base := dedupe.base_domain(row.site() or work_domain(row))):
+                seen[cid].append((row.company() or "", base))
+        mixed = {cid for cid, found in seen.items() if len({base for _, base in found}) > 1
+                 and not all(dedupe.same_name(found[0][0], name) for name, _ in found)}  # fmt: skip
+        if not self.from_file:
+            return len(mixed)
+        self.mixed = mixed
+        return 0
 
     def add(self, key: str, company: Company, row: Row) -> None:
         self.companies[key] = company
@@ -367,6 +393,8 @@ class Book:
                 continue  # webmail or a social page is no website of its own
             if value is not None and name not in c.values:
                 c.values[name] = value
+                if name in fieldmap.SIGNALS.values():
+                    c.sources[name] = own_site(row.get("signal_source")), row.here
         if c.made and not c.mail:
             c.mail = work_domain(row)
         name = dedupe.split_name(c.values.get("name", ""))[0]
@@ -377,6 +405,8 @@ class Book:
     def link(self, row: Row) -> str:
         """The row's company: found, made from the row, or "" when it names none or fits several."""
         cid = company_id(row)
+        if cid in self.mixed:
+            return self._own(row, cid or "")
         cid = self.same_as.get(cid, cid) if cid else None
         if cid in self.companies and self._contradicts(self.companies[cid], row):
             cid = None  # another tool's numbering
@@ -401,6 +431,29 @@ class Book:
         key = cid or row.here
         self.add(key, Company(made=True), row)
         return key
+
+    def _own(self, row: Row, cid: str) -> str:
+        """The company for a row whose id means nothing: a listed one its own values name, or one made from its name or
+        website. Its address alone makes none, since that company may be a customer under another domain."""
+        found = [k for k in self._match(row) if not self.companies[k].made or row.company() or row.site()]
+        if len(found) == 1 or (found and self._copies(found)):
+            return found[0]
+        if found or not (row.company() or row.site()):
+            return cid  # stays an id nobody has, so it is listed to fix
+        self.add(row.here, Company(made=True), row)
+        return row.here
+
+    def namesake(self, c: Company, source: str) -> bool:
+        """Whether a signal's source page is on the website of another company with this one's name: a domain spelled
+        like the company's name or website but not its own, or the website of a company listed under the same name."""
+        base, name = dedupe.base_domain(source), c.values.get("name", "")
+        own = {dedupe.base_domain(own_site(c.values.get("domain"))), dedupe.base_domain(c.mail)} - {None}
+        if base is None or not own or base in own:
+            return False
+        spelled = {str(o).split(".")[0] for o in own} | {squash(dedupe.split_name(name)[0])}
+        return base.split(".")[0].replace("-", "") in {s.replace("-", "") for s in spelled} or any(
+            dedupe.same_name(name, self.companies[k].values.get("name", ""))
+            for host, keys in self.by_domain.items() if dedupe.base_domain(host) == base for k in keys)  # fmt: skip
 
     @staticmethod
     def _contradicts(c: Company, row: Row) -> bool:
@@ -452,10 +505,26 @@ def work_domain(row: Row) -> str:
     return host if dedupe.base_domain(host) else ""
 
 
+def one_address(cell: str) -> str | None:
+    """The first address in a cell, or None when it can't be read for sure: words a space joins to it (it may be cut
+    short, and what is left is someone else's), two dots in a row, or no `.com` part. `Ana <ana@birch.example>`,
+    `mailto:`, a list and a note in brackets are clear."""
+    m = ADDRESS.search(cell)
+    if m is None:
+        return None
+    before, after = cell[: m.start()].rstrip(), cell[m.end() :].lstrip()
+    joined = (before and TOUCHING.match(before[-1])) or (
+        after and TOUCHING.match(after[0]) and not ADDRESS.match(after))  # fmt: skip
+    return None if joined or ".." in m[0] or "." not in m[0].rsplit("@", 1)[1].strip(".") else m[0]
+
+
+def email_cells(row: Row) -> list[str]:
+    return [row.cells[i] for i in row.file.columns.get("email", ()) if i < len(row.cells)]
+
+
 def first_email(row: Row) -> str | None:
-    """The first address in the row's email columns, best column first; a cell may hold several, or a status."""
-    cells = (row.cells[i] for i in row.file.columns.get("email", ()) if i < len(row.cells))
-    return next((m[0] for cell in cells if (m := ADDRESS.search(cell))), None)
+    """The first clear address in the row's email columns, best column first; a cell may hold several, or a status."""
+    return next((a for cell in email_cells(row) if (a := one_address(cell))), None)
 
 
 def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
@@ -483,11 +552,13 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
                 imp.counts["accounts:skipped:duplicate_id"] += 1
             else:
                 book.add(key, Company(made=False), row)
+            book.from_file = True
     rest = [r for r in rows if r.file.has != ("companies",)]
+    shared = book.find_mixed(rest)
     # Rows that say most about their company first, so a bare name finds the company another row's website made.
     for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
         row.account = book.link(row)
-    from_mail = _accounts(imp, book)
+    from_mail, elsewhere = _accounts(imp, book)
     # People with an id first, so a lead list's copy of someone in a CRM export is the one left out.
     _contacts(imp, sorted((r for r in rest if "contacts" in r.file.has),
                           key=lambda r: r.file.kind != "contacts" or r.record_id() is None))  # fmt: skip
@@ -498,22 +569,40 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
             unsaid += _deal(imp, row, ids)
     left = [f"  {unsaid} deals are marked closed but not won or lost, so they count as open; name their stages under "
             "[csv.stages] (runbook section 2c)"] if unsaid else []  # fmt: skip
+    if shared:
+        left.append(f"  {shared} company ids are on people at different domains: they were kept together, because no "
+                    "companies file lists those ids; add one to check")  # fmt: skip
+    if elsewhere:
+        left.append(f"  signals whose source is another company's website with the same name: {_first(elsewhere)}; "
+                    "correct the company or the source, or empty the source if the website is theirs too")  # fmt: skip
     left += [f"  {t} left out: {n} ({why.replace('_', ' ')})" for k, n in sorted(imp.counts.items())
             if n and ":skipped:" in k for t, _, why in [k.split(":")]]  # fmt: skip
     return imp, _notes(files, book, from_mail) + left
 
 
-def _accounts(imp: crm.Import, book: Book) -> int:
-    """Load the companies; returns how many took their website from a contact's work email."""
-    from_mail = 0
+def _first(rows: Sequence[str]) -> str:
+    """The first few rows, as a person finds them, and how many more there are."""
+    kept, more = rows[: crm.BLANKED_IDS_KEPT], len(rows) - crm.BLANKED_IDS_KEPT
+    return ", ".join(kept) + (f" and {more} more" if more > 0 else "")
+
+
+def _accounts(imp: crm.Import, book: Book) -> tuple[int, list[str]]:
+    """Load the companies; returns how many took their website from a contact's work email, and the rows whose signal
+    is left out because its source is about a company of the same name."""
+    from_mail, elsewhere = 0, []
     for key, c in book.companies.items():
         v = c.values
         from_mail += (borrowed := not v.get("domain") and bool(c.mail))
+        for name, (source, row) in c.sources.items():
+            if book.namesake(c, source):
+                del v[name]
+                imp.counts["signals:skipped:source_is_a_namesake"] += 1
+                elsewhere.append(row)
         crm.add_account(imp, key, name=v.get("name"), website=c.mail if borrowed else v.get("domain"),
                         industry=v.get("industry"), employees=headcount(v["employees"]) if "employees" in v else None,
                         region=v.get("region"), owner=owner_key(v.get("owner")),
                         signals={kind: v.get(name) for kind, name in fieldmap.SIGNALS.items()})  # fmt: skip
-    return from_mail
+    return from_mail, elsewhere
 
 
 class Ids:
@@ -580,6 +669,10 @@ def _notes(files: Sequence[File], book: Book, from_mail: int) -> list[str]:
             out.append(f"  {f.name}: columns not used: {', '.join(h[:40] for h in f.unused[:15])}{more}")
         if "contacts" in f.has and "email" not in f.columns:
             out.append(f"  {f.name}: no email column found, so its people are left out; name it in a mapping file")
+        if unclear := [row.here for number, cells in f.rows if first_email(row := Row(f, number, cells)) is None
+                       and any(ADDRESS.search(cell) for cell in email_cells(row))]:  # fmt: skip
+            out.append(f"  {f.name}: {len(unclear)} email cells are no clear address (words beside it, two dots or "
+                       f"no .com part), so no one there is emailed: {_first(unclear)}")  # fmt: skip
         if f.skipped:
             out.append(f"  {f.name}: {len(f.skipped)} rows left out (a report's footer, or more cells than the "
                        f"header): first at row {f.skipped[0]}")  # fmt: skip

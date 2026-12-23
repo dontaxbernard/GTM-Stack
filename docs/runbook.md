@@ -244,6 +244,15 @@ different companies is left unlinked, in `records_to_fix.csv`.
   with no id. Each is counted.
 - `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open, and the run says how many
   of those the file calls closed. Name yours under `[csv.stages]`.
+- An email cell must hold a clear address. With words beside it (`ana ruiz@birch.example` could be two people), two dots
+  in a row or no `.com` part, that person is left out, and the row is named. `Ana <ana@birch.example>`, a list and a
+  note in brackets are fine.
+- A company id that no companies file lists, on people at different domains, links no one: each goes to the listed company
+  their own address names, or is left unlinked in `records_to_fix.csv`. With no companies file they stay together, and
+  the run says how many ids are like that.
+- A signal can carry the page it came from, in a Source or Source URL column (`signal_source` under `[csv.fields]`). If that
+  page is on the website of another company with the same name, the signal is left out and its row is named. A news
+  story about the other company is not noticed.
 - A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
 - Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
   it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
