@@ -31,17 +31,8 @@ from tests.cli.test_outbound_send import db, sent_to
 N = 5
 Table = list[list[str]]
 Files = dict[str, Table]
-SHORT = {  # how many of the 5 are caught, for each kind that is not caught every time
-    "import": {"company: negative headcount": 0, "company: listed twice, name typo and second domain": 0,
-               "company: test record": 0,
-               "person: listed twice under two ids": 0, "person: linked to another company": 0,
-               "deal: negative amount": 0, "deal: won with no amount": 0, "deal: closed before it was created": 0,
-               "deal: created in the future": 0, "deal: listed twice under two ids": 0},
-    # Only the source's address is read, never the page: a news story about a namesake looks like one about this company.
-    "signal": {"source is a news story about another company with the same name": 0},
-    "email": {"no-reply address": 0, "address at another company": 0, "test company": 0},
-    "sign-up": {"sent in the future": 0},
-}  # fmt: skip
+# How many of the 5 are caught, for each kind that is not caught every time. None today.
+SHORT: dict[str, dict[str, int]] = {"import": {}, "signal": {}, "email": {}, "sign-up": {}}
 
 HEADERS = {
     "companies": ["Record ID", "Company Name", "Company Domain Name", "Industry", "Country", "Number of Employees",
@@ -345,13 +336,17 @@ def test_an_oddly_written_address_is_still_emailed(tmp_path: Path) -> None:
     assert set(sent_to(mail.send(tmp_path, answer="yes 6")[2])) == want
 
 
-def test_a_signal_from_the_news_or_the_companys_own_site_is_kept(tmp_path: Path) -> None:
+def test_a_real_signal_from_elsewhere_waits_only_until_a_person_confirms_its_site(tmp_path: Path) -> None:
+    """The cost of catching a namesake's news: a page's address can't say which company it is about, so real news waits
+    too (2 of these 5) until its site is typed in."""
     sources = ("https://news.test/a", "https://blog.firm1.example/a", "", "Web form", "https://linkedin.com/company/firm4")
-    rows = "".join(f"Firm{n} Labs,firm{n}.example,2026-11-20,{s}\n" for n, s in enumerate(sources))
-    mail.load(tmp_path, "Company,Website,Raised,Source\n" + rows, mapping='[csv.fields]\nfunding_at = ["Raised"]\n')
-    conn = warehouse.connect(tmp_path / "crm" / "csv" / "warehouse.db")
-    assert len(warehouse.rows(conn, "signals")) == N
-    conn.close()
+    for confirmed, kept in (("", 3), ("news.test linkedin.com", N)):
+        rows = "".join(f"Firm{n} Labs,firm{n}.example,2026-11-20,{s},{confirmed}\n" for n, s in enumerate(sources))
+        mail.load(tmp_path, "Company,Website,Raised,Source,Confirmed Source Domain\n" + rows,
+                  mapping='[csv.fields]\nfunding_at = ["Raised"]\n')  # fmt: skip
+        conn = warehouse.connect(tmp_path / "crm" / "csv" / "warehouse.db")
+        assert len(warehouse.rows(conn, "signals")) == kept
+        conn.close()
 
 
 def test_a_buyers_short_message_reaches_a_rep(tmp_path: Path) -> None:

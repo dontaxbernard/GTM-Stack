@@ -1,5 +1,6 @@
 """The records behind the scorecard, as two lists a person works through: `proposed_merges.csv` (which companies look
-like one, which record to keep, and an empty `decision` column) and `records_to_fix.csv` (what each record is missing).
+like one, which record to keep, and an empty `decision` column) and `records_to_fix.csv` (what each record is missing,
+and what in it is probably wrong: `quality.plausible`).
 
 Nothing here changes the CRM or the warehouse. The lists hold company names and domains, so they stay beside the
 warehouse in the git-ignored out folder; people appear only as a contact's record id.
@@ -9,11 +10,12 @@ from __future__ import annotations
 
 import csv
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from gtm_stack.quality import dedupe
+from gtm_stack.quality import dedupe, plausible
 
 Rows = Sequence[Mapping[str, Any]]
 MERGES, FIXES = "proposed_merges.csv", "records_to_fix.csv"
@@ -28,6 +30,7 @@ WHY = {
     "domain_alias": "same name; the domains differ only by a subdomain",
     "subsidiary": "one domain, but the names or legal forms differ or one is missing: may be separate companies",
     "cross_domain": "same name on different domains: may be two separate companies",
+    "near_name": "nearly the same name, and websites that differ only in their ending: may be a typing mistake",
     "no_domain": "same name; one record has no usable domain",
 }
 
@@ -41,7 +44,8 @@ def links(accounts: Rows, contacts: Rows, deals: Rows) -> tuple[Counter[str], Co
     return people, money, weight
 
 
-def write(out: Path, accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.Result) -> dict[str, int]:
+def write(out: Path, accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.Result, *, now: datetime,
+          mail: Mapping[str, str] | None = None, clash: Collection[str] = ()) -> dict[str, int]:  # fmt: skip
     """Write both lists into `out` and return how many merges look safe, how many need a check, and how many records
     have something to fix."""
     people, money, _ = links(accounts, contacts, deals)
@@ -56,12 +60,13 @@ def write(out: Path, accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.
     fixes: list[tuple[object, ...]] = []
     # Companies with the most deals, then contacts, first: those gaps cost the most.
     for a in sorted(accounts, key=lambda a: (-money[a["account_id"]], -people[a["account_id"]])):
-        if missing := [label for f, label in LABELS.items() if a.get(f) in (None, "")]:
+        missing = [label for f, label in LABELS.items() if a.get(f) in (None, "")]
+        if why := ["missing: " + ", ".join(missing)] * bool(missing) + plausible.account(a):
             key = a["account_id"]
-            fixes.append(("company", key, a["name"], people[key], money[key], "missing: " + ", ".join(missing)))
-    for record, id_field, rows in (("contact", "contact_id", contacts), ("deal", "opp_id", deals)):
-        fixes += [(record, r[id_field], "", "", "", "not linked to a company that was read") for r in rows
-                  if r["account_id"] not in by_id]  # fmt: skip
+            fixes.append(("company", key, a["name"], people[key], money[key], "; ".join(why)))
+    for record, wrong in (("contact", plausible.contacts(contacts, accounts, mail or {})),
+                          ("deal", plausible.deals(deals, accounts, now, clash))):  # fmt: skip
+        fixes += [(record, key, "", "", "", "; ".join(why)) for key, why in wrong.items()]
     _save(out / MERGES, MERGE_HEADER, merges)
     _save(out / FIXES, FIX_HEADER, fixes)
     safe = sum(m.action == "safe" for m in found.matches)

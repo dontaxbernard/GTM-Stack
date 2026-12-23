@@ -29,7 +29,7 @@ from gtm_stack import core as guard
 from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response, TransientError
 from gtm_stack.data import sample_data, warehouse
 from gtm_stack.quality import checks as dq
-from gtm_stack.quality import dedupe
+from gtm_stack.quality import dedupe, plausible
 
 ENRICH_BASE, CALENDAR_BASE, CRM_BASE = "https://enrich.test", "https://calendar.test", "https://crm.test"
 POLICY = guard.Policy(
@@ -64,7 +64,8 @@ TOPICS = {
              "book time", "book a call", "talk to sales", "speak to sales", "speak with sales", "talk to someone",
              "switch from", "switching from", "proof of concept", "poc", "security review", "before we buy",
              "before we decide", "tour", "pilot", "sandbox", "test account", "free version", "try it",
-             "try it out", "test drive", "account executive", "sales rep", "set up a call", "set up a meeting",
+             "try it out", "test drive", "account executive", "sales rep", "how do i get it", "how do i get this",
+             "how do we get this", "set up a call", "set up a meeting",
              "schedule a call", "schedule a meeting", "schedule a session", "meeting with your team",
              "comparing", "compare", "replace our", "replacing our", "migrating off", "migrate off", "move off",
              "who should i talk to", "who can i speak", "who can i talk", "roll this out", "rolling this out",
@@ -79,7 +80,8 @@ TOPICS = {
                 "month to month", "monthly fee", "fee", "fees", "minimum commitment", "purchase order",
                 "to buy", "how is it billed", "billed annually", "billed monthly", "what would it run",
                 "can you beat", "match their price", "licensing", "license cost", "w-9", "msa",
-                "pay quarterly", "pay annually", "upfront", "enterprise package", "promo", "promotion",
+                "pay quarterly", "pay annually", "upfront", "setup charge", "annual option",
+                "enterprise package", "promo", "promotion",
                 "cuánto cuesta", "precio", "precios", "cotización", "was kostet", "preis", "preise", "angebot",
                 "tarif", "tarifs", "devis", "combien", "prix"),
     "support": ("log in", "login", "sign in", "password", "bug", "error", "errors", "support ticket", "broken",
@@ -101,30 +103,102 @@ LEANING = ("learn more", "more info", "more information", "interested in", "reac
            "explore options", "looking at tools", "looking for a solution", "looking for a tool",
            "looking for a platform", "currently using", "are you free", "free monday", "free tuesday",
            "free wednesday", "free thursday", "free friday", "could help our", "call me", "call us", "get started",
-           "sign us up", "sign me up", "sign up our")
+           "sign us up", "sign me up", "sign up our", "sign up my", "move forward", "moving forward",
+           "who do i contact", "who do we contact", "who should i contact", "who should we contact")
 OTHER = ("partner*", "resell*", "referral", "sponsor*", "journalist", "interview", "article", "podcast",
          "investor", "investors", "unsubscribe", "remove me", "mailing list", "opt out", "applied for",
-         "job opening", "careers", "hiring", "resume", "internship", "student", "we help", "we offer",
-         "our agency", "offshore", "outsourc*", "your logo", "press")
+         "job opening", "careers", "you hiring", "you're hiring", "hiring for", "hiring manager", "resume",
+         "internship", "student", "your logo", "press")
 ASK = ("demo", "demos", "trial", "pricing", "price", "prices", "quote", "how much")
 # Both kinds of message below can name a price or a demo, so the words around it decide. A pitch is only held back as
 # low interest, like any general message, and still reaches the rep of a company that has one.
-PITCH = ("rank your", "ranks your", "ranking your", "your ranking", "your rankings", "your seo", "backlink*",
-         "link building", "guest post*", "sponsored post*", "first page of google", "top of google", "your traffic",
-         "your site traffic", "your website traffic", "redesign your")
-SELLING = ("we help", "we offer", "we provide", "we sell", "we build", "we design", "we develop", "we supply",
-           "we specialize", "we specialise", "our agency", "our services", "our service", "offshore", "outsourc*",
-           "our pricing is", "our price is", "our prices are", "our prices start", "our pricing starts", "our rates",
-           "demo of our", "trial of our", "best price", "best prices", "lowest price", "lowest prices",
-           "special offer", "companies like yours", "businesses like yours")
+PITCH = (*(f"{r} your {it}" for r in ("rank", "ranks", "ranking")
+           for it in ("site", "website", "web", "page", "pages", "business", "company", "store", "brand", "keywords")),
+         "your ranking", "your rankings", "your seo", "backlink*",
+         "link building", "guest post*", "sponsored post*", "dofollow", "first page of google", "top of google",
+         "your traffic", "your site traffic", "your website traffic", "web traffic", "redesign your", "followers",
+         "your domain authority", "your search results", "crypto", "forex", "casino", "business loan", "business loans",
+         "working capital", "merchant cash", "shall i send", "line of credit", "pre-approved", "preapproved",
+         "gift card", "inheritance", "lottery", "you have won", "you've won", "renewal fee", "domain expires", "my cv",
+         "cv attached", "resume attached", "my resume", "role still open", "position still open", "my next job",
+         "my next role")
+# The sender's own offer: what they do or charge, a price in money, or a question a seller opens with.
+SELLING = re.compile(
+    r"\b(?:our (?:own )?(?:\w+ )?(?:services?|agency|rates?|catalog(?:ue)?|portfolio|freelancers?|developers?"
+    r"|engineers?|designers?|writers?|agents|experts|packages?)"
+    r"|(?:our|my|best|lowest|low|special|great|good|cheap|competitive|affordable|unbeatable) (?:\w+ )?"
+    r"(?:pric\w+|quotes?|fees?|costs?|offers?|deals?|discounts?)"
+    r"|(?:we|i)(?: \w+)? (?:help|offer|provide|sell|build|design|develop|supply|speciali[sz]e|write|do)"
+    r"|we(?: \w+)? (?:manufacture|produce|make|create|deliver|run|manage|handle|ship|print|install|clean|recruit|place"
+    r"|connect|rent|lease|fund|translate|repair|cut|reduce|lower|save|guarantee|buy and)"
+    r"|(?:we|i) (?:have|own) an? (?:\w+ ){0,3}(?:list|database) of|i represent|our (?:team|people|staff) (?:can|will)"
+    r"|how (?:we|ours)(?: \w+)? (?:reduce|cut|save|help|boost|grow|compares?|increase|double)|costing you"
+    r"|came across your|our (?!current|old|existing|own)\w+ (?:\w+ )?(?:network|platform|training|programs?"
+    r"|solutions?|panel)|ours (?:costs?|is|are|does)"
+    r"|(?:free|no cost|no-cost|complimentary) (?:audit|report|review|consultation|assessment|sample)|audit of your"
+    r"|(?:shall|may|should) i send|(?:reply|ask) (?:for|about) (?:a|an|the|our)? ?(?:quote|price|pricing|plans?"
+    r"|rates?|details)"
+    r"|how many do you need|your (?:\w+ )?budget|what do you (?:pay|spend)|(?:will|'ll) beat|we insure|wholesale"
+    r"|factory (?:cost|price|direct)|my (?:last|previous) (?:note|email|message)|any interest|has your team"
+    r"|have you (?:considered|looked|thought|ever)|without lifting|(?:walk|take) you through"
+    r"|\d+ (?:new )?leads (?:every|a|per)"
+    r"|(?:boost|grow|increase|double|triple|cut|lower|reduce|improve|fix) your|are you the right person|with our proven"
+    r"|(?:handles|looks after|manages|in charge of|responsible for) your"
+    r"|(?:we|i) (?:can|could|will|would love to|would like to|'d love to|'d like to) (?:also )?(?:help|offer|provide"
+    r"|put|pitch|discuss your|send|show|give|save|increase|boost|grow|improve|double|cut|reduce|get|bring|build|write"
+    r"|fix|set up|introduce)"
+    r"|(?:we are|we're|i am|i'm) an? (?:\w+ ){0,3}(?:agency|studio|firm|supplier|manufacturer|freelancer|consultant"
+    r"|provider|developer|designer|writer|vendor|company)"
+    r"|(?:shall|can|may|could|should) (?:i|we) (?:send|show|share|give|offer|introduce|quote) (?:you|over)"
+    r"|(?:demo|trial|sample) of (?:our|my)|are you (?:happy|satisfied) with"
+    r"|(?:companies|businesses|teams|firms|shops) like yours"
+    r"|(?:do|would) you (?:need|want|like) (?:more|better|new|help|a free|cheaper|some)"
+    r"|(?:noticed|saw|found|looked at|visited|checked)(?: \w+){0,2} your (?:web)?(?:site|page|blog|store"
+    r"|listing|profile)"
+    r"|offshore|outsourc\w+|white label|verified (?:leads|emails|contacts)|per (?:hour|lead|appointment)|bulk"
+    r"|limited time|today only|this week only|no obligation|act now|\d+% off)\b"
+    r"|[$€£]\s?\d[\d,.]*k?(?: ?(?:/|per|an|a) ?\w+)|(?:from|at|for|to|only) [$€£]\s?\d")
+# The sender wants the business's product: their own ask or need, or a word only a buyer of it uses.
 REQUEST = re.compile(
-    r"\b(?:(?:can|could|may) (?:we|i|you|someone)(?: \w+)? (?:get|see|have|try|buy|book|start|quote|order|purchase)"
-    r"|(?:we|i|we'd|i'd|team|and)(?: would| also)? (?:want|wants|need|needs|like)(?: to \w+)? (?:an?|your|the|\d+)"
-    r"|how much (?:is|does|do|for)|what (?:is|are|does|do) (?:your |the )?(?:pric\w+|costs?|plans?)"
-    r"|looking to (?:buy|purchase|try|switch|replace))\b")
+    r"\b(?:(?:can|could|may|how do|how can) (?:we|i)(?: \w+)? (?:get|see|have|try|buy|book|start|order|purchase"
+    r"|schedule)"
+    r"|(?:can|could|would) (?:you|someone|somebody)(?: \w+)? (?:quote|show|tell|send|walk|call|share|give|explain"
+    r"|help)"
+    r"|(?:we|i|we'd|i'd|team|and|our \w+)(?: would| also| still| really)?"
+    r" (?:want|wants|need|needs|like)(?: to (?!discuss|talk|show|offer|introduce|improve)\w+)?"
+    r" (?:an?|your|the|this|pricing|\d+)"
+    r"|(?:we|i|and) (?:want|need)(?: some)? help"
+    r"|(?:we|i|and) want to (?:test|try|track|improve|clean|send|keep|stop|automate|see|find|get)(?! (?:\w+ )?your)"
+    r"|how much (?:is|does|do|for|are)|what (?:is|are|does|do"
+    r"|would) (?:your |the |a )?(?:pric\w+|costs?|plans?)"
+    r"|looking (?:to (?:buy|purchase|try|switch|replace)|for (?:pricing|a (?:demo|quote|trial|tool|platform)))"
+    r"|your (?:pricing|plans?|product|tool|platform|software|demo|(?:free )?trial)"
+    r"|\d+ (?:more )?(?:seats?|users?|licen[sc]es?|reps?)|(?:seats?|licen[sc]es) for)\b")
+# Words a possible customer uses about their own sales team, or asks about having the product.
+INTEREST = re.compile(
+    r"\b(?:next steps?|(?:move|go) (?:ahead|forward)|become a customer|new customers|up and running|get(?:ting)? going"
+    r"|(?:a|the|your|send(?: \w+)?|sign(?: \w+)?) contract|(?:invoice|bill|onboard|train) us"
+    r"|set ?up (?:for (?:our|my|us)|before|by)"
+    r"|(?:do|does|can|will|would|could) (?:you|it|this|that|your \w+)(?: also| really)? (?:work|connect|integrate|sync"
+    r"|support|import|export|handle|clean|suit|fit|plug|run|replace|track|remove|read)"
+    r"|(?:is|are) there an? (?:\w+ )?(?:version|plan|option|charge|package|app|limit|minimum|contract|api|integration)"
+    r"|(?:do|does) (?:you|it) (?:have an? (?:\w+ )?(?:plan|version|app|api|integration|option|discount)"
+    r"|come with|include)"
+    r"|how (?:fast|soon|quickly|long|easy|hard) (?:can|could|is|does|would|will|until|before)"
+    r"|what (?:does|would|do)(?: \w+){1,3} (?:involve|take|include|need|look like)"
+    r"|switch(?:ing)? (?:over|to you|to your|tools)|outgr(?:ew|own|owing)|(?:choosing|picking|deciding on|shortlist\w*)"
+    r"|(?:our|my) (?:\w+ )?(?:reps?|salespeople|sales ?(?:team|force|people)|crm|pipeline|spreadsheets?|leads|deals"
+    r"|boss|manager|director)|\d+ (?:sales ?people|sales ?reps?|sellers|people|staff|employees)|team of \w+"
+    r"|(?:track|chase|lose|losing track) of|something like (?:this|that|yours)"
+    r"|about the (?:product|tool|platform|software)|follow(?:ing)? up with|(?:call|ring|phone|text) (?:me|us"
+    r"|\d)|have (?:someone|somebody)|recommended you"
+    r"|(?:uses?|using) you\b|fit us in|interested|(?:signing|sign) up|paperwork|where do (?:i|we) sign"
+    r"|go with you|(?:lose|losing|lost) (?:leads|deals)"
+    r"|do you offer|(?:can|could) you help|what would you charge|the damage|want to (?:test|track|clean|improve"
+    r"|automate) (?!your)|(?:like|love|want) to see what|two person|small teams?)\b")
 ORDER = re.compile(
     r"\b(?:(?:can|could|may|how do|how can|where do|where can|want|wants|like|ready|looking|need|hoping)(?: we| i)?"
-    r"(?: to)? (?:buy|purchase|order|subscribe)|about (?:buying|purchasing)"
+    r"(?: to)? (?:buy|purchase|order|subscribe|try)|about (?:buying|purchasing)"
     r"|\d+ (?:more )?(?:seats?|users?|licen[sc]es?|reps?)|team of \d+)\b")
 NEGATED = re.compile(r"\b(?:not interested in|not looking for|no need for|(?:do not|don't) (?:need|want))"
                      r"(?: (?:an?|the|any))? \w+(?: (?:or|and|nor)(?: (?:an?|the|any))? \w+)*")
@@ -137,7 +211,7 @@ def _phrases(words: Sequence[str]) -> re.Pattern[str]:
 
 _TOPIC_RE = {t: _phrases(words) for t, words in TOPICS.items()}
 _LEANING_RE, _OTHER_RE, _ASK_RE = _phrases(LEANING), _phrases(OTHER), _phrases(ASK)
-_PITCH_RE, _SELLING_RE = _phrases(PITCH), _phrases(SELLING)
+_PITCH_RE = _phrases(PITCH)
 INTENT = {"demo": 45, "pricing": 35, "general": 15}
 QUALIFY_AT = 50
 DUPLICATE_WINDOW = timedelta(hours=24)
@@ -305,7 +379,7 @@ def inbound_clients(
 def topic(message: str) -> str:
     """demo, pricing, support or general. A negated word ("not interested in a demo") does not count."""
     text = NEGATED.sub(" ", " ".join(message.lower().replace("\u2019", "'").split()))
-    if _PITCH_RE.search(text) or (_SELLING_RE.search(text) and not REQUEST.search(text)):
+    if _PITCH_RE.search(text) or (SELLING.search(text) and not REQUEST.search(text)):
         return "general"
     if _OTHER_RE.search(text) and not _ASK_RE.search(text):
         return "general"
@@ -316,7 +390,7 @@ def topic(message: str) -> str:
         return "support"
     if ORDER.search(text):
         return "pricing"
-    return "demo" if _LEANING_RE.search(text) else "general"
+    return "demo" if _LEANING_RE.search(text) or INTEREST.search(text) else "general"
 
 
 def score(kind: str, company: Mapping[str, Any] | None, employees: int | None) -> int:
@@ -437,18 +511,22 @@ def _save(conn: sqlite3.Connection, row: Mapping[str, Any], touch: Mapping[str, 
         warehouse.load(conn, "touches", [touch], skip_existing=True)
 
 
-def _intake(submissions: Sequence[Any], dlq: guard.DeadLetterQueue, monitor: Monitor) -> list[dict[str, Any]]:
+def _intake(submissions: Sequence[Any], dlq: guard.DeadLetterQueue, monitor: Monitor,
+            now: datetime | None = None) -> list[dict[str, Any]]:  # fmt: skip
     """The well-formed submissions, oldest first, with the received time in one UTC form. The rest go to the DLQ
-    (by id only). An empty batch fails the seam too: a form feed that delivers nothing is usually broken."""
+    (by id only), and so does one received over a day after `now`: its date is wrong, and a wrong zone is never a day
+    out. An empty batch fails the seam too: a form feed that delivers nothing is usually broken."""
     valid: list[dict[str, Any]] = []
     for s in submissions:
         ok = isinstance(s, Mapping) and dq.matches_schema(s, SUBMISSION_SCHEMA) and s["channel"] in CHANNELS \
             and SUBMISSION_ID.fullmatch(s["submission_id"]) is not None
         when = _when(s["received_at"]) if ok else None
-        if when is None:
+        ahead = when is not None and now is not None and when > now + timedelta(days=1)
+        if when is None or ahead:
             sid = s.get("submission_id") if isinstance(s, Mapping) else None
             sid = sid if isinstance(sid, str) and SUBMISSION_ID.fullmatch(sid) else None  # never queue free text
-            dlq.put({"kind": "inbound", "submission_id": sid}, "bad submission shape")
+            why = "received in the future" if ahead else "bad submission shape"
+            dlq.put({"kind": "inbound", "submission_id": sid}, why)
         else:
             valid.append(dict(s, received_at=_ts(when)))
     ok = bool(submissions) and len(valid) == len(submissions)
@@ -531,6 +609,8 @@ def process(
     tables: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     on_lead: Callable[[Lead], None] | None = None,
     allow_test_domains: bool = False,
+    now: datetime | None = None,
+    on_held: Callable[[str], None] | None = None,
 ) -> Result:
     """Handle each submission once, oldest first. Every outcome is saved in `inbound_leads`, so a redelivery is
     recognised and a re-run changes nothing. A known contact's submission is saved as a touch, which keeps
@@ -541,7 +621,9 @@ def process(
     in any unexpected way (or whose `on_lead` fails) is counted as `failed` and queued by id, and the batch goes
     on; before it is saved nothing has been written for it, so the next run handles it afresh.
     `allow_test_domains`: accept addresses at reserved names such as `.test` (the sample data only); real intake
-    counts them as `invalid_email`."""
+    counts them as `invalid_email`. `now`: a sign-up dated over a day after it is counted as `bad_shape`.
+    `on_held` gets the id of each sign-up held back as low interest, before it is saved as handled, so a person can be
+    told."""
     # shortcut: one writer at a time (check, then call, then save, with no claim row); claim each submission
     # first with an insert once a live webhook handler runs more than one worker.
     tables = {**{t: warehouse.rows(conn, t) for t in ("accounts", "contacts", "opportunities")}, **(tables or {}),
@@ -569,7 +651,7 @@ def process(
     counts["submissions"] = len(submissions)
     writes = {"written": 0, "refused": 0, "failed": 0}
     leads: list[Lead] = []
-    valid = _intake(submissions, dlq, monitor)
+    valid = _intake(submissions, dlq, monitor, now)
     counts["bad_shape"] = len(submissions) - len(valid)
     for s in valid:
         sid, received = s["submission_id"], s["received_at"]
@@ -590,11 +672,14 @@ def process(
                 # need allow_test_domains.
                 checked = validate_email(s["email"], check_deliverability=False,
                                          test_environment=allow_test_domains)  # fmt: skip
+                address = checked.normalized.lower()
             except EmailNotValidError:
+                address = ""
+            # Nobody reads a rep's reply at a machine's address, or at one that only fills the box.
+            if not address or plausible.machine_address(address) or plausible.placeholder_address(address):
                 counts["invalid_email"] += 1
                 _save(conn, row | {"outcome": "invalid_email"}, None)
                 continue
-            address = checked.normalized.lower()
             # The domain spelled as the CRM's account domains are (xn-- form), so an international name matches.
             email_hash, domain = sample_data.email_hash(address), dedupe.ascii_host(checked.domain)
             kind = topic(s["message"])
@@ -630,6 +715,8 @@ def process(
             # A demo or pricing request is never nurtured just because enrichment had no answer: a rep sees it.
             if not existing and points < QUALIFY_AT and not (unknown and kind != "general"):
                 counts["nurture"] += 1
+                if on_held is not None:
+                    on_held(sid)
                 _save(conn, row | {"outcome": "nurture"}, touch)
                 continue
 

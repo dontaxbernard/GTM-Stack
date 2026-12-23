@@ -44,9 +44,11 @@ from gtm_stack.crm import csv_send, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.outbound import by_hand, lists, own_copy, sequences
 from gtm_stack.outbound import names as people
+from gtm_stack.quality import plausible
 
 ROOT = Path(__file__).resolve().parents[3]
 DELETABLE = ("accounts", "contacts", "opportunities")
+TEST_COMPANY = "its company looks like a test record"
 WARNINGS = 20  # printed; a long list nobody verified would warn once per person
 FITS = {"headcount": 100, "funding_stage": "series_a"}  # the best fit there is (see scoring.fit_timing)
 
@@ -169,6 +171,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                           signals=not args.copy)
             own = bool(copy and copy.columns)
             cells = csv_send.cells(folder, copy.columns, copy.text_columns) if copy and own else {}
+            astray = csv_send.off_site(folder) if args.crm == "csv" and not (copy and copy.text_columns) else set()
             known = people.Names(csv_send.names(folder) if own else {})
             files = csv_send.fingerprint(folder) if own else None
         if args.crm == "csv":
@@ -187,7 +190,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         except lists.StaleList as err:
             raise Refused(str(err).rpartition(": verify")[0] + ": name the field holding each contact's verified "
                           "date (verified_at) in the mapping file, or add ARGS=--allow-stale") from None  # fmt: skip
-        worth = {a["domain"] for a in data["accounts"] if a["account_id"] in {m.account_id for m in maybe.leads}}
+        maybe_ids = {m.account_id for m in maybe.leads}
+        worth = {a["domain"] for a in data["accounts"] if a["account_id"] in maybe_ids
+                 and not plausible.test_record(a["name"], a["domain"])}  # fmt: skip
 
         def enrich(action: guard.Action, domain: str) -> dict[str, Any] | None:
             try:  # a budget of 0 starts no paid lookup: cached answers only
@@ -207,6 +212,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return 1
     finally:
         integrations.close()
+    held = {a["account_id"] for a in data["accounts"] if plausible.test_record(a["name"], a["domain"])}
+    hashes = {c["contact_id"]: c["email_hash"] for c in data["contacts"]}
+    for lead in result.leads:
+        if lead.account_id in held or hashes[lead.contact_id] in astray:
+            waiting.discard(lead.contact_id)
+            why[lead.contact_id] = TEST_COMPANY if lead.account_id in held else own_copy.OFF_SITE["other"]
     # A lead whose copy fails the checks (a very long or empty company name) is kept out of the plan and named.
     names = {a["account_id"]: a["name"] for a in data["accounts"]}
     bad = []

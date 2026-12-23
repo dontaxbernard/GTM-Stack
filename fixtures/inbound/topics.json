@@ -471,6 +471,334 @@
   {
    "message": "Wrong person, please stop emailing me.",
    "topic": "general"
+  },
+  {
+   "message": "We can put your company in front of 50,000 decision makers for a small fee.",
+   "topic": "general"
+  },
+  {
+   "message": "I came across your website and noticed a few errors that hurt your Google position. Want a free report?",
+   "topic": "general"
+  },
+  {
+   "message": "Need more customers? We guarantee 20 booked calls a month.",
+   "topic": "general"
+  },
+  {
+   "message": "Hire vetted remote assistants from $6 an hour.",
+   "topic": "general"
+  },
+  {
+   "message": "I represent a payroll firm and would like to discuss your payroll costs.",
+   "topic": "general"
+  },
+  {
+   "message": "Are you the right person to talk to about your phone system?",
+   "topic": "general"
+  },
+  {
+   "message": "We buy and sell used office furniture. Send us your list for a quote.",
+   "topic": "general"
+  },
+  {
+   "message": "Can I get 15 minutes to show you our analytics dashboard?",
+   "topic": "general"
+  },
+  {
+   "message": "Our team can build you a mobile app at half the price of local agencies.",
+   "topic": "general"
+  },
+  {
+   "message": "Your invoice software is costing you money. See how ours compares.",
+   "topic": "general"
+  },
+  {
+   "message": "Get your business funded in 24 hours, up to $250k.",
+   "topic": "general"
+  },
+  {
+   "message": "We have an email list of 10,000 HR managers for sale, want a sample?",
+   "topic": "general"
+  },
+  {
+   "message": "Looking for a reliable packaging partner? Our prices start low.",
+   "topic": "general"
+  },
+  {
+   "message": "I can write blog posts for you, first one free.",
+   "topic": "general"
+  },
+  {
+   "message": "Quick question: who handles your IT support? We cut costs for firms your size.",
+   "topic": "general"
+  },
+  {
+   "message": "Would you be open to a call about how we reduce shipping costs?",
+   "topic": "general"
+  },
+  {
+   "message": "Boost your sales with our proven cold calling team. Ask about pricing.",
+   "topic": "general"
+  },
+  {
+   "message": "We're a video production studio and we'd love to pitch an idea for your brand.",
+   "topic": "general"
+  },
+  {
+   "message": "We print custom t-shirts and mugs for company events, lowest price guaranteed.",
+   "topic": "general"
+  },
+  {
+   "message": "I'm a freelance copywriter and can write your newsletters for $80 each.",
+   "topic": "general"
+  },
+  {
+   "message": "Are you satisfied with your cleaning company? We clean offices, get a free quote.",
+   "topic": "general"
+  },
+  {
+   "message": "We recruit SDRs for software companies and only charge per hire, can I send you our pricing?",
+   "topic": "general"
+  },
+  {
+   "message": "Noticed your website has no chat. Our chatbot has a free trial.",
+   "topic": "general"
+  },
+  {
+   "message": "Our developers cost half of what you pay now, want a demo of our work?",
+   "topic": "general"
+  },
+  {
+   "message": "We can double your booked meetings. Pricing starts at $500 a month.",
+   "topic": "general"
+  },
+  {
+   "message": "Would you like more reviews on Google? Special price for new clients.",
+   "topic": "general"
+  },
+  {
+   "message": "We supply office furniture in bulk. Prices on request.",
+   "topic": "general"
+  },
+  {
+   "message": "Hello sir, I can fix the errors on your page, my price is low.",
+   "topic": "general"
+  },
+  {
+   "message": "Merchant cash advance approved, get your quote now",
+   "topic": "general"
+  },
+  {
+   "message": "Win back lost customers with our SMS service, demo here http://sms.test",
+   "topic": "general"
+  },
+  {
+   "message": "Our agency handles paid ads, 20% off this month",
+   "topic": "general"
+  },
+  {
+   "message": "Can we show you a demo of how we cut shipping costs for shops like yours?",
+   "topic": "general"
+  },
+  {
+   "message": "We translate documents into 40 languages, affordable prices.",
+   "topic": "general"
+  },
+  {
+   "message": "We sell medical devices and need a tool like this, how much is it?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Our agency has 8 closers. Can you show us the product?",
+   "topic": "demo"
+  },
+  {
+   "message": "We provide IT support to schools. Could someone walk us through your plans?",
+   "topic": "demo"
+  },
+  {
+   "message": "I run a cleaning company and want to try your software.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can I get a quote for 40 users? We build homes in Texas.",
+   "topic": "pricing"
+  },
+  {
+   "message": "I'm a consultant and my client needs 15 licenses.",
+   "topic": "pricing"
+  },
+  {
+   "message": "We help dentists get patients and would like a demo of your platform.",
+   "topic": "demo"
+  },
+  {
+   "message": "Do you offer a discount for 100 seats?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Is there a trial we can use this week?",
+   "topic": "demo"
+  },
+  {
+   "message": "What does it cost per user?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Our budget is $5,000 a year. Does that cover 20 reps?",
+   "topic": "pricing"
+  },
+  {
+   "message": "Need pricing today please",
+   "topic": "pricing"
+  },
+  {
+   "message": "We develop games and are looking for a tool to track deals.",
+   "topic": "demo"
+  },
+  {
+   "message": "I saw your website and want a demo.",
+   "topic": "demo"
+  },
+  {
+   "message": "Ready to move forward. Who do I contact?",
+   "topic": "demo"
+  },
+  {
+   "message": "I want to sign up my whole company",
+   "topic": "demo"
+  },
+  {
+   "message": "Our agency wants a quote for 10 seats",
+   "topic": "pricing"
+  },
+  {
+   "message": "How do you rank your leads? Demo please",
+   "topic": "demo"
+  },
+  {
+   "message": "We are hiring five reps in January and need this set up before then.",
+   "topic": "demo"
+  },
+  {
+   "message": "What are the next steps to get going?",
+   "topic": "demo"
+  },
+  {
+   "message": "Please have someone ring me this afternoon.",
+   "topic": "demo"
+  },
+  {
+   "message": "Is there a version for small teams?",
+   "topic": "demo"
+  },
+  {
+   "message": "We'd like to move ahead with the annual option.",
+   "topic": "pricing"
+  },
+  {
+   "message": "Can you invoice us instead of using a card?",
+   "topic": "demo"
+  },
+  {
+   "message": "Does it work with Salesforce? If so we want it.",
+   "topic": "demo"
+  },
+  {
+   "message": "Do you connect to HubSpot?",
+   "topic": "demo"
+  },
+  {
+   "message": "My boss told me to get this set up for our sales team.",
+   "topic": "demo"
+  },
+  {
+   "message": "We have 15 salespeople and our spreadsheet is a mess.",
+   "topic": "demo"
+  },
+  {
+   "message": "Our CRM is full of duplicates. Can your tool clean it?",
+   "topic": "demo"
+  },
+  {
+   "message": "Saw your talk last week, would love to know more about the product.",
+   "topic": "demo"
+  },
+  {
+   "message": "What does implementation involve?",
+   "topic": "demo"
+  },
+  {
+   "message": "Need something like this by the end of the quarter.",
+   "topic": "demo"
+  },
+  {
+   "message": "Send me a contract and I'll sign it.",
+   "topic": "demo"
+  },
+  {
+   "message": "Who handles new customers?",
+   "topic": "demo"
+  },
+  {
+   "message": "How fast can we be up and running?",
+   "topic": "demo"
+  },
+  {
+   "message": "Is a contract required or can we go monthly?",
+   "topic": "demo"
+  },
+  {
+   "message": "A friend at another company uses you and loves it. How do I get it?",
+   "topic": "demo"
+  },
+  {
+   "message": "We outgrew our current tool and are choosing a new one this month.",
+   "topic": "demo"
+  },
+  {
+   "message": "Could you fit us in for a chat on Thursday?",
+   "topic": "demo"
+  },
+  {
+   "message": "Can I put 12 people on this?",
+   "topic": "demo"
+  },
+  {
+   "message": "Interested. Call 555-0143.",
+   "topic": "demo"
+  },
+  {
+   "message": "We want to become a customer.",
+   "topic": "demo"
+  },
+  {
+   "message": "Do you have a plan for nonprofits?",
+   "topic": "demo"
+  },
+  {
+   "message": "Is there a setup charge?",
+   "topic": "pricing"
+  },
+  {
+   "message": "We run a roofing company and want help following up with leads.",
+   "topic": "demo"
+  },
+  {
+   "message": "I manage a team of nine and we keep losing track of deals.",
+   "topic": "demo"
+  },
+  {
+   "message": "What would it take to switch over from our current CRM?",
+   "topic": "demo"
+  },
+  {
+   "message": "Looking to get our reps on a better system.",
+   "topic": "demo"
+  },
+  {
+   "message": "Would this suit a two person sales team?",
+   "topic": "demo"
   }
  ]
 }

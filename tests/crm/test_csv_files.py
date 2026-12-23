@@ -241,24 +241,32 @@ def test_with_no_companies_file_a_shared_id_is_kept_and_said(tmp_path: Path) -> 
     assert any("1 company ids are on people at different domains" in n for n in notes)
 
 
-SIGNAL = "Company,Website,Email,Raised,Source URL\n"
-
-
 @pytest.mark.parametrize("row, kept", [
-    ("Birch,birch.example,,2026-11-20,https://birch.test/news", False),  # their website's name, another ending
-    ("Birch Labs,bl.example,,2026-11-20,https://www.birch-labs.test/news", False),  # their own name as a website
-    ("Birch,birch.example,,2026-11-20,https://elsewhere.test/news", False),  # the other Birch in the file
-    (",,ana@birch.example,2026-11-20,https://birch.test/news", False),
-    ("Birch,birch.example,,2026-11-20,https://news.birch.example/a", True),
-    ("Birch,birch.example,,2026-11-20,https://paper.test/birch", True),
-    ("Solo,,,2026-11-20,https://solo.test/news", True),  # no website to hold it against
-    ("Birch,birch.example,,2026-11-20,a friend", True),
+    ("Birch,birch.example,,2026-11-20,https://birch.test/news,", False),  # their website's name, another ending
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,", False),  # a news story, about which Birch?
+    ("Birch,birch.example,,2026-11-20,https://linkedin.com/company/birch,", False),
+    ("Birch,birch.example,,2026-11-20,https://birch.example/a; https://paper.test/b,", False),  # one good link of two
+    ("Birch,birch.example,,2026-11-20,paper.test/birch,", False),
+    ("Birch,birch.example,,2026-11-20,https://[broken,", False),
+    ("Solo,,,2026-11-20,https://solo.test/news,", False),  # no website to hold it against
+    (",,ana@birch.example,2026-11-20,https://birch.test/news,", False),
+    (",,ana@birch.example,2026-11-20,https://birch.example/news,", True),  # their own work address's site
+    ("Birch,birch.example,,2026-11-20,https://news.birch.example/a,", True),
+    ("Birch,birch.example,,2026-11-20,https://birch.example/a https://www.birch.example/b.,", True),
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,paper.test", True),  # a person opened it
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,other.test", False),
+    ("Birch,birch.example,,2026-11-20,https://paper.test/birch,yes", False),  # says nothing about which site
+    ("Birch,birch.example,,2026-11-20,Web form,", True),  # no link to check
+    ("Birch,birch.example,,2026-11-20,,", True),
 ])  # fmt: skip
-def test_a_signal_read_on_a_namesakes_website_is_left_out(tmp_path: Path, row: str, kept: bool) -> None:
-    others = "Birch,elsewhere.test,,,\nPaper,paper.test,,,\n"
-    imp, notes = pull(tmp_path, leads=SIGNAL + row + "\n" + others, mapping={"fields": {"funding_at": ["Raised"]}})
-    assert len(imp.tables["signals"]) == kept and imp.counts["signals:skipped:source_is_a_namesake"] == (not kept)
-    assert any("same name: leads-row-2;" in n for n in notes) != kept and not any("birch" in n.lower() for n in notes)
+def test_a_signal_waits_for_a_person_unless_it_was_read_on_the_companys_own_site(
+        tmp_path: Path, row: str, kept: bool) -> None:  # fmt: skip
+    head = "Company,Website,Email,Raised,Source URL,Confirmed Source Domain\n"
+    imp, _ = pull(tmp_path, leads=head + row + "\n", mapping={"fields": {"funding_at": ["Raised"]}})
+    assert len(imp.tables["signals"]) == kept and imp.counts["signals:skipped:source_not_checked"] == (not kept)
+    said = crm_import.unproven_lines(imp)
+    assert imp.unproven_ids == ([] if kept else ["csv:leads-row-2"]) and len(said) == (not kept)
+    assert not any("birch" in line.lower() for line in said)
 
 
 @pytest.mark.parametrize("cell, read", [

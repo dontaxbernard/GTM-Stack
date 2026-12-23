@@ -107,9 +107,11 @@ Outputs: `out/inbound_plan.json` (counts, latency, fallbacks, monitor report, le
 - An offered slot is not reserved until its hold is approved; `retry_writes` re-checks it then.
 - Email arrives already parsed into the form's fields. Topic is phrase matching (English, plus common Spanish,
   German and French words). On messages it was never tuned on it is right on 26 of 30
-  (`fixtures/inbound/topics-heldout.json`, 87%) and 63 of 80 (`topics-heldout-v2.json`, written independently,
-  79%). On 50 pitches and short buyer messages written before the rules for them (`topics-heldout-v3.json`), it is
-  right on 28: 10 of 20 pitches still reach a rep, and 9 of 30 buyers are still held as low interest. Sales intent wins over support, so no held-out sales request goes to support. The score weights and the
+  (`fixtures/inbound/topics-heldout.json`, 87%) and 64 of 80 (`topics-heldout-v2.json`, written independently,
+  80%). On 50 pitches and short buyer messages written before the rules for them (`topics-heldout-v3.json`), it is
+  right on 37: 3 of 20 pitches still reach a rep, and 5 of 30 buyers are still held as low interest. On a newer set
+  (`tests/cli/test_fresh_rows_2.py`, scored once) 9 of 15 pitches and scams reach a rep and 9 of 15 buyers are held, so
+  read the ones it names as held. Sales intent wins over support, so no held-out sales request goes to support. The score weights and the
   6 s budget are hand-picked.
 - An address matches its account by exact domain, then by base domain (`jo@eu.acme.example`), unless two live
   accounts share that base domain.

@@ -102,10 +102,10 @@ def test_topic_matches_whole_words_and_puts_sales_first(message: str, kind: str)
 
 
 @pytest.mark.parametrize(("name", "size", "floor"), [
-    ("topics.json", 117, 117),  # the set the phrases were written against: proves fit, not accuracy
+    ("topics.json", 199, 199),  # the set the phrases were written against: proves fit, not accuracy
     ("topics-heldout.json", 30, 26),  # never tuned on: 87%
-    ("topics-heldout-v2.json", 80, 63),  # written independently of the classifier, never tuned on: 79%, under 85%
-    ("topics-heldout-v3.json", 50, 28),  # pitches and short buyers, written before their rules: 11 before them
+    ("topics-heldout-v2.json", 80, 64),  # written independently of the classifier, never tuned on: 80%, under 85%
+    ("topics-heldout-v3.json", 50, 37),  # pitches and short buyers, written before their rules: 11 before them
 ])  # fmt: skip
 def test_topic_keeps_its_floor_on_the_labeled_messages(name: str, size: int, floor: int) -> None:
     labeled = json.loads((Path(__file__).parents[2] / "fixtures/inbound" / name).read_text(encoding="utf-8"))

@@ -184,6 +184,18 @@ def _imported(folder: Path) -> Iterator[csv_files.File]:
         yield csv_files.read(file, fields)
 
 
+def off_site(folder: Path) -> set[str]:
+    """The people, by their address's hash, whose work address is not on their own row's website and whose row doesn't
+    confirm it. Webmail says nothing either way, so it isn't here."""
+    fits: dict[str, set[str]] = defaultdict(set)
+    for f in _imported(folder):
+        for number, cells in f.rows:
+            row = csv_files.Row(f, number, cells)
+            if (email := csv_files.first_email(row)) and dedupe.base_domain(email):
+                fits[str(crm.hashed_email(email))].add(_on_site(row, email))
+    return {person for person, found in fits.items() if "other" in found and not found & {"same", "confirmed"}}
+
+
 def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) -> dict[str, dict[str, set[str]]]:
     """What the last import's files hold in these columns for each person, by their address's hash: every different
     value over all their rows, since one person listed twice must not be emailed from whichever row came first.

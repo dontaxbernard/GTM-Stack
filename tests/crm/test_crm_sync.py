@@ -790,6 +790,29 @@ def test_mapped_signal_and_verified_dates_reach_the_warehouse_and_a_cleared_date
     conn.close()
 
 
+@pytest.mark.parametrize("source, confirmed, kept", [
+    ("https://b1.test/news", "", True), ("https://paper.test/b1", "", False), ("https://paper.test/b1", "paper.test", True),
+    ("", "", True),
+])  # fmt: skip
+def test_a_signal_read_elsewhere_waits_for_a_person_in_hubspot_and_salesforce(
+        tmp_path: Path, source: str, confirmed: str, kept: bool) -> None:  # fmt: skip
+    values = {"funded": "2026-11-20", "hired": "2026-11-21", "page": source, "ok": confirmed}
+    wanted = {"funding_at": ["funded"], "hiring_at": ["hired"], "signal_source": ["page"], "signal_confirmed": ["ok"]}
+    path = tmp_path / "crm-mapping.toml"
+    path.write_text("[hubspot.fields]\n" + "".join(f'{k} = ["{v[0]}"]\n' for k, v in wanted.items()), encoding="utf-8")
+    company = co("1")
+    company["properties"] |= values | {"domain": "b1.test"}
+    code, lines = run_cli(tmp_path, hubspot_full([company], []), "--mapping", str(path))
+    conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")
+    assert code == 0 and len(warehouse.rows(conn, "signals")) == 2 * kept
+    conn.close()
+    assert any("2 left out until a person checks them" in x and x.endswith("First: hubspot:1") for x in lines) != kept
+    for name in ("hubspot", "salesforce"):
+        m = fieldmap.parse({name: {"fields": wanted}}, name)
+        website = {"domain": "b1.test", "Website": "https://www.b1.test"}
+        assert set(crm.unchecked(m, values | website)) == (set() if kept else set(fieldmap.SIGNALS))
+
+
 def test_signal_and_verified_fields_are_empty_until_a_mapping_names_them() -> None:
     m = fieldmap.default("hubspot")
     assert m.signals({"clay_funding_date": "2026-11-20"}) == dict.fromkeys(fieldmap.SIGNALS)

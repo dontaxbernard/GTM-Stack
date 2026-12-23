@@ -37,10 +37,6 @@ from gtm_stack.quality import dedupe
 
 ORDERS = ("mdy", "dmy")
 EMPTY = frozenset({"n/a", "#n/a", "none", "null", "-", "--", "unknown"})  # how people write "nothing" in a sheet
-# Sites that host many businesses' pages: one as a website says nothing about which company it is.
-SHARED_SITES = frozenset({"facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "linktr.ee",
-                          "yelp.com", "google.com", "tiktok.com", "youtube.com", "threads.net",
-                          "t.me", "wa.me", "etsy.com", "amazon.com", "crunchbase.com"})  # fmt: skip
 # Header text (squashed) that says whose id the record id is, or what the rows are.
 OWN_ID = {"companies": (), "contacts": ("contactid", "leadid", "recordidcontact"),
           "deals": ("dealid", "opportunityid", "recordiddeal")}  # fmt: skip
@@ -109,7 +105,7 @@ class Row:
 
     def site(self) -> str:
         """The company website's host, when it can tell companies apart."""
-        return own_site(self.get("domain"))
+        return crm.own_site(self.get("domain"))
 
     def company(self) -> str | None:
         """The company's name: the first, where HubSpot lists several as `Acme;Birch`."""
@@ -137,13 +133,7 @@ class Company:
     made: bool
     values: dict[str, Any] = field(default_factory=dict)
     mail: str = ""  # a contact's work domain, used when no website is given
-    sources: dict[str, tuple[str, str]] = field(default_factory=dict)  # signal -> its source page's host, and its row
-
-
-def own_site(value: object) -> str:
-    host = crm.domain(value)
-    base = dedupe.base_domain(host)
-    return host if base and base not in SHARED_SITES else ""
+    sources: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)  # signal -> its page, and the site
 
 
 def squash(header: str) -> str:
@@ -226,6 +216,8 @@ def money(raw: str) -> str:
 
 def headcount(raw: str) -> str:
     """A number of employees; a size band (`51-200`, `10,001+`) counts as its lower end."""
+    if re.fullmatch(r"\d*\.\d*[1-9]\d*", raw):
+        return "part of a person"  # not a number, so it is counted as unreadable
     m = SIZE.fullmatch(raw)
     return m[1].replace(",", "") if m else raw
 
@@ -394,11 +386,11 @@ class Book:
             if value is not None and name not in c.values:
                 c.values[name] = value
                 if name in fieldmap.SIGNALS.values():
-                    c.sources[name] = own_site(row.get("signal_source")), row.here
+                    c.sources[name] = row.get("signal_source"), row.get("signal_confirmed")
         if c.made and not c.mail:
             c.mail = work_domain(row)
         name = dedupe.split_name(c.values.get("name", ""))[0]
-        for index, value in ((self.by_name, name), (self.by_domain, own_site(c.values.get("domain")) or c.mail)):
+        for index, value in ((self.by_name, name), (self.by_domain, crm.own_site(c.values.get("domain")) or c.mail)):
             if value and key not in index[value]:
                 index[value].append(key)
 
@@ -443,18 +435,6 @@ class Book:
         self.add(row.here, Company(made=True), row)
         return row.here
 
-    def namesake(self, c: Company, source: str) -> bool:
-        """Whether a signal's source page is on the website of another company with this one's name: a domain spelled
-        like the company's name or website but not its own, or the website of a company listed under the same name."""
-        base, name = dedupe.base_domain(source), c.values.get("name", "")
-        own = {dedupe.base_domain(own_site(c.values.get("domain"))), dedupe.base_domain(c.mail)} - {None}
-        if base is None or not own or base in own:
-            return False
-        spelled = {str(o).split(".")[0] for o in own} | {squash(dedupe.split_name(name)[0])}
-        return base.split(".")[0].replace("-", "") in {s.replace("-", "") for s in spelled} or any(
-            dedupe.same_name(name, self.companies[k].values.get("name", ""))
-            for host, keys in self.by_domain.items() if dedupe.base_domain(host) == base for k in keys)  # fmt: skip
-
     @staticmethod
     def _contradicts(c: Company, row: Row) -> bool:
         """Both the name and the domain say the id means another company."""
@@ -491,7 +471,7 @@ class Book:
     def _fits(c: Company, site: str, mail: str) -> bool:
         """A name alone joins a row to a company unless their domains say otherwise. An address elsewhere is no
         objection to a company its own file lists, only to one made from other people's rows."""
-        own = own_site(c.values.get("domain"))
+        own = crm.own_site(c.values.get("domain"))
         if site:
             return not own and not c.mail
         known = own or c.mail
@@ -515,7 +495,9 @@ def one_address(cell: str) -> str | None:
     before, after = cell[: m.start()].rstrip(), cell[m.end() :].lstrip()
     joined = (before and TOUCHING.match(before[-1])) or (
         after and TOUCHING.match(after[0]) and not ADDRESS.match(after))  # fmt: skip
-    return None if joined or ".." in m[0] or "." not in m[0].rsplit("@", 1)[1].strip(".") else m[0]
+    if joined or m[0].count("@") > 1 or ".." in m[0]:
+        return None
+    return m[0] if "." in m[0].rsplit("@", 1)[1].strip(".") else None
 
 
 def email_cells(row: Row) -> list[str]:
@@ -558,7 +540,7 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
     # Rows that say most about their company first, so a bare name finds the company another row's website made.
     for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
         row.account = book.link(row)
-    from_mail, elsewhere = _accounts(imp, book)
+    from_mail = _accounts(imp, book)
     # People with an id first, so a lead list's copy of someone in a CRM export is the one left out.
     _contacts(imp, sorted((r for r in rest if "contacts" in r.file.has),
                           key=lambda r: r.file.kind != "contacts" or r.record_id() is None))  # fmt: skip
@@ -572,9 +554,6 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
     if shared:
         left.append(f"  {shared} company ids are on people at different domains: they were kept together, because no "
                     "companies file lists those ids; add one to check")  # fmt: skip
-    if elsewhere:
-        left.append(f"  signals whose source is another company's website with the same name: {_first(elsewhere)}; "
-                    "correct the company or the source, or empty the source if the website is theirs too")  # fmt: skip
     left += [f"  {t} left out: {n} ({why.replace('_', ' ')})" for k, n in sorted(imp.counts.items())
             if n and ":skipped:" in k for t, _, why in [k.split(":")]]  # fmt: skip
     return imp, _notes(files, book, from_mail) + left
@@ -586,23 +565,19 @@ def _first(rows: Sequence[str]) -> str:
     return ", ".join(kept) + (f" and {more} more" if more > 0 else "")
 
 
-def _accounts(imp: crm.Import, book: Book) -> tuple[int, list[str]]:
-    """Load the companies; returns how many took their website from a contact's work email, and the rows whose signal
-    is left out because its source is about a company of the same name."""
-    from_mail, elsewhere = 0, []
+def _accounts(imp: crm.Import, book: Book) -> int:
+    """Load the companies; returns how many took their website from a contact's work email."""
+    from_mail = 0
     for key, c in book.companies.items():
         v = c.values
         from_mail += (borrowed := not v.get("domain") and bool(c.mail))
-        for name, (source, row) in c.sources.items():
-            if book.namesake(c, source):
-                del v[name]
-                imp.counts["signals:skipped:source_is_a_namesake"] += 1
-                elsewhere.append(row)
         crm.add_account(imp, key, name=v.get("name"), website=c.mail if borrowed else v.get("domain"),
                         industry=v.get("industry"), employees=headcount(v["employees"]) if "employees" in v else None,
                         region=v.get("region"), owner=owner_key(v.get("owner")),
-                        signals={kind: v.get(name) for kind, name in fieldmap.SIGNALS.items()})  # fmt: skip
-    return from_mail, elsewhere
+                        signals={kind: v.get(name) for kind, name in fieldmap.SIGNALS.items()},
+                        unproven_kinds=[kind for kind, name in fieldmap.SIGNALS.items() if name in c.sources
+                                        and crm.unproven([crm.own_site(v.get("domain")), c.mail], *c.sources[name])])
+    return from_mail
 
 
 class Ids:
@@ -648,7 +623,10 @@ def _deal(imp: crm.Import, row: Row, ids: Ids) -> bool:
     # Closed but not won is lost only when the file says which it was; a guess would drop a customer's deal.
     said = _yes(row.get("is_closed"))
     closed = won or lost or (said and row.get("is_won") is not None)
-    crm.add_deal(imp, ids.key(row, row.account), account=row.account, stage=named,
+    key = ids.key(row, row.account)
+    if won and (end == "lost" or "closedlost" in end or (row.get("is_won") or "").lower() in {"false", "0", "no", "n"}):
+        imp.clash.add(f"{imp.crm}:{key}")
+    crm.add_deal(imp, key, account=row.account, stage=named,
                  amount=money(amount) if amount else None, created=row.date("created_at"),
                  closed=row.date("closed_at"), is_closed=closed, is_won=won, loss_reason=row.get("loss_reason"),
                  undated=True)  # fmt: skip
