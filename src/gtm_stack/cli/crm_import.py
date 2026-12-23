@@ -10,7 +10,9 @@ environment, never the command line (a token on the command line ends up in shel
   SALESFORCE_ACCESS_TOKEN                               a ready access token (expires within hours)
 Writes `out/crm/<crm>/warehouse.db`, the scorecard (`scorecard.md`, `.json`, `.html`), the records behind it
 (`proposed_merges.csv` and `records_to_fix.csv`, see `quality.review_lists`) and a run-health record in
-`out/health/` (see `run_health`). The out folder is gitignored:
+`out/health/` (see `run_health`). A CSV import that leaves out someone the last one held, and who is part way through
+being emailed, noted or called, reads the last one's files again too, or refuses and says who it is
+(`outbound.unfinished`); `--end-follow-ups` contacts them no further. The out folder is gitignored:
 it holds the company's real data. Exits 1 if the import fails; failed data-quality checks are
 findings, shown on the scorecard, not a failed run.
 """
@@ -33,6 +35,7 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_files, csv_send, hubspot, salesforce, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import briefs, warehouse
+from gtm_stack.outbound import own_copy, pitch, unfinished
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe, review_lists
 
@@ -48,6 +51,7 @@ ACCOUNT_SCHEMA: dq.Schema = {
     "deleted_in_crm_at": (str, type(None)),
 }  # fmt: skip
 OBJECTS = ("accounts", "contacts", "opportunities")
+NAMED = 10  # people a message names before "and N more"
 
 
 Tables = Mapping[str, Sequence[Mapping[str, Any]]]
@@ -157,6 +161,63 @@ def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:
     return {where: {"records": n, "first_ids": imp.blanked_ids[where]} for where, n in sorted(imp.blanked.items())}
 
 
+def part_way(integrations: Path, before: Path, imp: crm.Import) -> dict[str, str]:
+    """Who the last import held, is part way through being contacted, and is not in this one: their address's hash, and
+    the company and row they were on."""
+    if not integrations.is_file() or not before.is_file():
+        return {}
+    conn, old = warehouse.connect(integrations), warehouse.connect(before)
+    try:
+        warehouse.migrate(conn)
+        lost = unfinished.people(conn, datetime.now(UTC)) - {c["email_hash"] for c in imp.tables["contacts"]}
+        return {r["email_hash"]: f"{r['name'] or 'no company'} ({r['contact_id'].removeprefix('csv:')})"
+                for r in old.execute("SELECT c.email_hash, c.contact_id, a.name FROM contacts c LEFT JOIN accounts a "
+                                     "ON a.account_id = c.account_id ORDER BY c.contact_id")
+                if r["email_hash"] in lost}  # fmt: skip
+    finally:
+        conn.close()
+        old.close()
+
+
+def some(people: Mapping[str, str]) -> str:
+    named = list(dict.fromkeys(people.values()))
+    return ", ".join(named[:NAMED]) + (f" and {len(named) - NAMED} more" if len(named) > NAMED else "")
+
+
+def with_earlier(out: Path, files: list[Path], fields: fieldmap.Mapping_, dates: str | None,
+                 lost: Mapping[str, str]) -> tuple[list[Path], crm.Import, list[str]]:  # fmt: skip
+    """The import with the last one's files read again too, so the people in `lost` keep their follow-ups, and any
+    opt-outs and deals in those files still count. Refused, naming them, when that can't be done safely."""
+
+    def refuse(why: str) -> crm.ImportFailed:
+        return crm.ImportFailed("follow_ups", (
+            f"{len(lost)} people are part way through being contacted and are not in these files, so they would get "
+            f"nothing more: {some(lost)}. Their earlier file can't be added for you: {why}. Put their rows back and "
+            "import again, or add IMPORT_ARGS=--end-follow-ups to contact them no further"))  # fmt: skip
+
+    new = {p.resolve() for p in files}
+    record = csv_send.last(out) or {"files": [], "fields": None}
+    kept = {Path(f["path"]): f["sha256"] for f in record["files"]}
+    earlier = [p for p in kept if p not in new]
+    if record["fields"] != fields.digest():
+        raise refuse("the mapping file is not the one it was imported with")
+    if moved := [p.name for p in earlier if not csv_send.unchanged(p, kept[p])]:
+        raise refuse(f"{moved[0]} changed or moved since")
+    before = set[str]().union(*(csv_send.people(p, fields) for p in earlier))
+    if not before >= set(lost):
+        raise refuse("it was replaced by a file with the same name")
+    if before & set[str]().union(*(csv_send.people(p, fields) for p in files)):
+        raise refuse("some people are in both, and these files may be a newer version of it")
+    try:
+        both = [*files, *earlier]
+        imp, notes = csv_files.pull(both, mapping=fields, dates=dates)
+    except crm.ImportFailed as err:
+        raise refuse(str(err)) from None
+    names = ", ".join(p.name for p in earlier)
+    return both, imp, [*notes, f"  also read again: {names}, since {len(lost)} people in it are part way through being "
+                       f"contacted: {some(lost)}. They stay on your list and keep their follow-ups"]  # fmt: skip
+
+
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None, transport: Transport | None = None,
          say: Callable[[str], None] = print) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -165,12 +226,21 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--files", type=Path, nargs="+", default=[], help="with --crm csv: the files, or a folder of them")
     ap.add_argument("--dates", choices=csv_files.ORDERS, help="with --crm csv: how dates like 03/04/2026 read")
     ap.add_argument("--mapping", type=Path, help="the company's field mapping (TOML)")
+    ap.add_argument("--copy", type=Path, help="with --crm csv: your emails file, to say which LinkedIn texts are held")
+    ap.add_argument("--db", type=Path, help="with --crm csv: the integrations database (default: <out>/warehouse.db)")
+    ap.add_argument("--end-follow-ups", action="store_true",
+                    help="with --crm csv: contact no further anyone who is part way through and not in these files")
     args = ap.parse_args(argv)
-    if args.crm != "csv" and (args.files or args.dates):
-        ap.error("--files and --dates go with --crm csv")
+    if args.crm != "csv" and (args.files or args.dates or args.db or args.copy or args.end_follow_ups):
+        ap.error("--files, --dates, --db, --copy and --end-follow-ups go with --crm csv")
     out = args.out / "crm" / args.crm
     out.mkdir(parents=True, exist_ok=True)
     db = out / "warehouse.db"
+    try:
+        copy = own_copy.load(args.copy) if args.copy else None
+    except own_copy.BadCopy as err:
+        say(f"crm-import: FAILED: {err}")
+        return 1
     audit, monitor = guard.ListAudit(), Monitor()
     notes: list[str] = []
     try:
@@ -181,7 +251,14 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 return 1
             fields = fieldmap.load(args.mapping, args.crm)
             if args.crm == "csv":
-                imp, notes = csv_files.pull(args.files, mapping=fields, dates=args.dates)
+                files = csv_files.find(args.files)
+                imp, notes = csv_files.pull(files, mapping=fields, dates=args.dates)
+                if lost := part_way(args.db or args.out / "warehouse.db", db, imp):
+                    if args.end_follow_ups:
+                        notes.append(f"  {len(lost)} people part way through will not be contacted further (they are "
+                                     f"not in these files): {some(lost)}")  # fmt: skip
+                    else:
+                        files, imp, notes = with_earlier(out, files, fields, args.dates, lost)
             else:
                 imp = pull(args.crm, os.environ if env is None else env, transport or UrllibTransport(), audit,
                            monitor, mapping=fields)  # fmt: skip
@@ -194,7 +271,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
             conn.close()
             if args.crm == "csv":
-                csv_send.remember(out, csv_files.find(args.files), args.mapping, fields, sync.iso(datetime.now(UTC)))
+                csv_send.remember(out, files, args.mapping, fields, sync.iso(datetime.now(UTC)))
+                if copy:
+                    pitch.report(copy, csv_send.cells(out, copy.columns, copy.text_columns),
+                                 {c["email_hash"]: c["contact_id"] for c in tables["contacts"]}, notes.append)
     except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,

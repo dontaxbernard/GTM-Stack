@@ -211,7 +211,8 @@ make csv-import FILES=drop/
 ```
 
 It writes the same files as `crm-import`, to `out/crm/csv/`. Each run replaces the last, so name every file you want
-together. For a file name with spaces, put it in a folder and name the folder.
+together. The exception: while people in the last run's files are part way through being emailed, noted or called, those
+files are read again too, or the import stops and names them ([by-hand.md](by-hand.md#each-day)). For a file name with spaces, put it in a folder and name the folder.
 
 **What it takes.** The header decides what a file holds; the first lines printed say how each file was read, so check
 them. Column order, extra columns, `;` or tab separators and a title above the header are fine.
@@ -617,7 +618,8 @@ For a business with its own folder: `make data ARGS="--out out/<business> erase 
 
 Type the address at the prompt (it is hashed at once and never stored, printed or kept in shell history). It
 removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
-the do-not-email list so they are never emailed again, and writes a receipt to `out/receipts/`. Also delete them
+the do-not-email list, and the hashes of the phone numbers and LinkedIn pages seen beside it, so they are never contacted
+again, and writes a receipt to `out/receipts/`. Also delete them
 in the CRM itself: GTM Stack only reads it.
 
 ## 10. Offboard a business

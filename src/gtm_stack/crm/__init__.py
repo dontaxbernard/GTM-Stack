@@ -50,7 +50,7 @@ ERROR_CODES = {
 FAILURE_KINDS = frozenset({"bad_file",
                            "no_token", "refused", "not_json", "no_records_list", "bad_next_page", "count_mismatch",
                            "bad_instance_url", "cursor_repeats", "too_many_pages", "bad_sync_time",
-                           "sign_in_failed", "bad_id", "no_opt_out"})  # fmt: skip
+                           "sign_in_failed", "bad_id", "no_opt_out", "follow_ups"})  # fmt: skip
 
 
 # Record ids kept per unreadable field; the count is always complete.

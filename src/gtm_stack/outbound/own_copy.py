@@ -37,6 +37,9 @@ Two more name text a person uses by hand, from the daily list of `make by-hand`.
     [linkedin]
     column = "LinkedIn Note"
     profile = "LinkedIn Profile"
+    message = "LinkedIn Message"          # optional: what to send once they accept
+    second_message = "LinkedIn Message 2" # optional: what to send if two days bring no answer
+    products = ["Your Product"]           # what you sell: a note or first message that names one is held (`pitch`)
 
     [phone]
     column = "Call Notes"
@@ -87,6 +90,10 @@ NOTE_DUE = "its LinkedIn note is not recorded as sent yet"
 LAST_DAY = 28  # a sequence ends 30 days after its first email (`sequences.ENDS_AFTER`)
 
 
+CHECKED = csv_send.CHECKED
+ON_LINKEDIN = {"column", "profile", "message", "second_message", "products"}
+
+
 class BadCopy(ValueError):
     """The file can't be used; the message says what to change."""
 
@@ -111,6 +118,9 @@ class Copy:
     after_column: str = ""
     after_days: int = 0
     linkedin: tuple[str, str] | None = None  # the columns of the note and of the profile address
+    message: str = ""  # the column of the LinkedIn message to send once they accept
+    second_message: str = ""  # and the one for when they don't answer it
+    products: tuple[str, ...] = ()  # what the business sells, which LinkedIn never opens with
     phone: tuple[str, str] | None = None  # the columns of what to say and of the phone number
     after_note: bool = False  # `after_days` count from the recorded LinkedIn note, not from a column
 
@@ -118,12 +128,14 @@ class Copy:
     def text_columns(self) -> list[str]:
         """The columns that hold one lead's own text, which must all be on one row."""
         emails = [c for _, *pair in self.emails for c in pair] if self.per_lead else []
-        return [*emails, *(self.linkedin or ()), *(self.phone or ())]
+        later = filter(None, (self.message, self.second_message))
+        return [*emails, *(self.linkedin or ()), *later, *(self.phone or ())]
 
     @property
     def columns(self) -> list[str]:
         """Every CSV column this copy reads."""
-        return self.text_columns + [c for c in (self.version_column, self.after_column) if c]
+        return self.text_columns + [
+            c for c in (self.version_column, self.after_column, CHECKED if self.linkedin else "") if c]
 
     def fill(self, account: str, role: str | None) -> tuple[dict[str, Any], ...]:
         return outbound.fill(self.emails, account, role)
@@ -209,18 +221,26 @@ def load(path: Path) -> Copy:
         if pairs[0] and after is not None and not after_note:
             raise BadCopy(f"{path.name}: with [linkedin], [after] takes only days: they count from the day you record "
                           "the note as sent, so take its column out")
+        more = doc["linkedin"] if pairs[0] else {}
+        first, second = (more[k].strip() if k in more else "" for k in ("message", "second_message"))
+        products = tuple(p.strip() for p in more.get("products", ()))
+        fits = (bool(first) == ("message" in more) and bool(second) == ("second_message" in more)
+                and bool(first or not second) and set(more) <= ON_LINKEDIN
+                and all(products) and not isinstance(more.get("products"), str))  # fmt: skip
         copy = Copy(emails, per_lead, test["name"] if test is not None else None,
                     test["column"].strip() if test is not None else "",
                     after["column"].strip() if after is not None and not after_note else "",
-                    after["days"] if after is not None else 0, pairs[0], pairs[1], after_note)  # fmt: skip
-        ok = ((test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
+                    after["days"] if after is not None else 0, pairs[0],
+                    first, second, products, pairs[1], after_note)  # fmt: skip
+        ok = (fits and (test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
               and (after is None or bool((copy.after_column or after_note) and type(copy.after_days) is int
                                     and 0 <= copy.after_days <= MAX_WAIT)))
     except (KeyError, TypeError, AttributeError):
         ok = False
     if not ok:
         raise BadCopy(f"{path.name}: [test] needs a name (letters, digits, spaces, - and _) and a column, [after] "
-                      f"a column and days (0 to {MAX_WAIT}), [linkedin] a column and profile, and [phone] a column "
+                      f"a column and days (0 to {MAX_WAIT}), [linkedin] a column and profile, then maybe "
+                      "message, second_message (after message) and products (a list), and [phone] a column "
                       "and number")  # fmt: skip
     if (copy.linkedin or copy.phone) and not REF.fullmatch(copy.test or "ok"):
         raise BadCopy(f"{path.name}: with [linkedin] or [phone], the test's name has no spaces and up to 55 characters")

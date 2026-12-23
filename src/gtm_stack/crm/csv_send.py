@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from gtm_stack import crm
-from gtm_stack.crm import csv_files
+from gtm_stack.crm import csv_files, person_ids
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.quality import dedupe
 
@@ -48,6 +48,8 @@ FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|er
 # A person's yes to an address that is not on its company website's domain: that address's domain, typed here.
 # It names the domain, so a yes can't carry over to whoever's address ends up on that row.
 CONFIRMED = "Confirmed Email Domain"
+# What a person looked at in a LinkedIn text and found fine (`outbound.pitch`). The column may be missing.
+CHECKED = "LinkedIn Copy Checked"
 SITE = ""  # in `cells`, how a person's address fits their website: "same", "confirmed", "other" or "none" (no website)
 # Squashed headers of a person's whole name, best first; a first and a last name side by side do as well.
 NAMES = ("contactname", "fullname", "personname", "leadname", "prospectname", "name")
@@ -163,6 +165,13 @@ def _on_site(row: csv_files.Row, email: str) -> str:
     return "confirmed" if typed.removeprefix("@") == host else "other"
 
 
+def unchanged(file: Path, sha256: str) -> bool:
+    try:
+        return _digest(file.read_bytes()) == sha256
+    except OSError:
+        return False
+
+
 def _imported(folder: Path) -> Iterator[csv_files.File]:
     """The files of the last import, read again; refused when one, or the mapping, is not what was imported."""
     record = last(folder)
@@ -175,11 +184,7 @@ def _imported(folder: Path) -> Iterator[csv_files.File]:
     csv.field_size_limit(csv_files.MAX_CELL)
     for kept in record["files"]:
         file = Path(kept["path"])
-        try:
-            same = _digest(file.read_bytes()) == kept["sha256"]
-        except OSError:
-            same = False
-        if not same:
+        if not unchanged(file, kept["sha256"]):
             raise crm.ImportFailed("bad_file", f"{file.name} changed or moved since the CSV import: {AGAIN}")
         yield csv_files.read(file, fields)
 
@@ -202,7 +207,7 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     `together`: columns that belong to one row (an email's parts); a row that fills some leaves the others empty, not
     unsaid, and says under `SITE` whether the person's address is on its own website's domain."""
     out: dict[str, dict[str, set[str]]] = defaultdict(lambda: {c: set() for c in columns})
-    missing = set(columns)
+    missing = set(columns) - {CHECKED}
     for f in _imported(folder):
         keys = [csv_files.squash(h) for h in f.header]
         at = {c: keys.index(k) for c in columns if (k := csv_files.squash(c)) in keys}
@@ -227,6 +232,29 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     return dict(out)
 
 
+def _ids(f: csv_files.File, cells: Sequence[str], numbers: Sequence[str] = ()) -> set[person_ids.Id]:
+    row = zip(map(csv_files.squash, f.header), cells, strict=False)
+    return person_ids.of(row, [csv_files.squash(n) for n in numbers])
+
+
+def ids(folder: Path, numbers: Sequence[str] = ()) -> dict[str, set[person_ids.Id]]:
+    """The phone numbers and LinkedIn pages beside each address in the last import's files (`person_ids`).
+    `numbers`: columns that hold one whatever they are called."""
+    out: dict[str, set[person_ids.Id]] = defaultdict(set)
+    for f in _imported(folder):
+        for number, row in f.rows:
+            if (email := csv_files.first_email(csv_files.Row(f, number, row))) is not None:
+                out[email] |= _ids(f, row, numbers)
+    return dict(out)
+
+
+def people(path: Path, fields: fieldmap.Mapping_) -> set[str]:
+    """Everyone in one file, by their address's hash."""
+    f = csv_files.read(path, fields)
+    found = (csv_files.first_email(csv_files.Row(f, number, row)) for number, row in f.rows)
+    return {str(crm.hashed_email(email)) for email in found if email is not None}
+
+
 def names(folder: Path) -> dict[str, set[str]]:
     """Each person's name in the last import's files, by their address's hash, to check that a text or a LinkedIn page
     is theirs (`outbound.names`). Read when it is needed and never kept: the warehouse holds no names of people."""
@@ -245,13 +273,15 @@ def names(folder: Path) -> dict[str, set[str]]:
 
 
 def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]], *,
-               no_column: bool = False) -> dict[str, crm.Recipient]:  # fmt: skip
+               no_column: bool = False, numbers: Sequence[str] = ()) -> dict[str, crm.Recipient]:  # fmt: skip
     """The address and opt-out of each `wanted` contact by id, from the files of the last import. An opt-out in any
-    file counts: for every address on its row, or, on a company's own row, for everyone at the company. A row the
+    file counts: for every address on its row and every row with the same phone number (`numbers`: columns that hold
+    one) or LinkedIn page, or, on a company's own row, for everyone at the company. A row the
     import couldn't read counts as one, since its cells may be in the wrong columns. Refused when a wanted address is
     only in files that have no opt-out column, unless a person says nobody in them asked to stop (`no_column`)."""
     found: dict[str, str] = {}
     out, asked, silent = set[str](), set[str](), dict[str, str]()
+    theirs, stopped = defaultdict[str, set[person_ids.Id]](set), set[person_ids.Id]()
     companies = set[str]()  # names and websites that opted out as a company
     for f in _imported(folder):
         out |= _hashes([c for cells in f.left for c in cells])
@@ -264,12 +294,15 @@ def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequ
                 out |= _hashes(cells)
                 if f.has == ("companies",):
                     companies |= {dedupe.split_name(row.company() or "")[0], dedupe.base_domain(row.site()) or ""}
+                else:
+                    stopped |= _ids(f, cells, numbers)
             if has_column:
                 asked |= hashes
             else:
                 silent |= dict.fromkeys(hashes, f.name)
             if first is not None:
                 found.setdefault(str(crm.hashed_email(first)), first)
+                theirs[str(crm.hashed_email(first))] |= _ids(f, cells, numbers)
     companies.discard("")
     at = {a["account_id"]: {dedupe.split_name(a["name"])[0], dedupe.base_domain(a["domain"])} for a in accounts}
     hashed = {c["contact_id"]: c["email_hash"] for c in wanted}
@@ -278,7 +311,8 @@ def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequ
         raise crm.ImportFailed("no_opt_out", f"{', '.join(unsaid)} has no opt-out column, so nothing shows who asked "
                                "not to be emailed: add an Unsubscribed column (yes or no) and import again, or, if "
                                "nobody in it ever asked, add --no-opt-out-column")  # fmt: skip
-    return {c["contact_id"]: crm.Recipient(found[h], bool(_hashes([found[h]]) & out or at[c["account_id"]] & companies))
+    return {c["contact_id"]: crm.Recipient(found[h], bool(_hashes([found[h]]) & out or theirs[h] & stopped
+                                                                or at[c["account_id"]] & companies))
             for c in wanted if (h := c["email_hash"]) in found}  # fmt: skip
 
 

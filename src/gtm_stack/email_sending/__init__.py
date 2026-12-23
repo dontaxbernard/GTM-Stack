@@ -327,6 +327,22 @@ def answered_by_hand(conn: sqlite3.Connection, tenant: str, address: str) -> boo
                         (tenant, email_hash(address))).fetchone() is not None  # fmt: skip
 
 
+def same_person_stopped(conn: sqlite3.Connection, tenant: str, address: str) -> bool:
+    """Whether someone with the same phone number or LinkedIn page asked to stop, under any address: most likely this
+    person in a later file. Two people who share a number count as one here, since the wrong guess can't be undone."""
+    return conn.execute(
+        "SELECT 1 FROM person_ids mine WHERE mine.tenant = ? AND mine.to_sha256 = ? AND (EXISTS (SELECT 1 FROM "
+        "stopped_ids s WHERE s.tenant = mine.tenant AND s.kind = mine.kind AND s.id_sha256 = mine.id_sha256) OR "
+        "EXISTS (SELECT 1 FROM person_ids other JOIN email_suppressions e ON e.tenant = other.tenant AND "
+        "e.email_sha256 IN (other.to_sha256, other.list_sha256) WHERE other.tenant = mine.tenant AND "
+        "other.kind = mine.kind AND other.id_sha256 = mine.id_sha256 AND e.scope = 'global' AND e.reason IN "
+        "('unsubscribe', 'complaint', 'manual') AND (e.expires_at IS NULL OR e.expires_at > ?)))",
+        (tenant, email_hash(address), sup.stamp(datetime.now(UTC)))).fetchone() is not None  # fmt: skip
+
+
+SAME_PERSON = "someone with the same phone number or LinkedIn page asked to stop"
+
+
 def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Sequence[Message] = ()) -> str | None:
     """Why this message may not go out now, or None. `batch`: messages already chosen to go out before it, which
     count toward both limits."""
@@ -340,6 +356,8 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Seque
         return "the body must be 1 to 20,000 characters"
     if sup.blocked(conn, c.tenant, m.to, campaign=m.campaign, list_id=m.list_id):
         return "the recipient is on the do-not-email list"
+    if same_person_stopped(conn, c.tenant, m.to):
+        return SAME_PERSON
     if answered_by_hand(conn, c.tenant, m.to):
         return "the recipient already answered (recorded with make by-hand)"
     if domain_blocked(conn, c.tenant, m.to):

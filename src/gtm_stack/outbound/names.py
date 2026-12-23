@@ -55,7 +55,7 @@ class Names:
         return None, "the text greets a name that isn't this contact's"
 
     def page(self, person: str, key: str) -> tuple[str | None, str | None]:
-        """The same for a LinkedIn page, by its address (`by_hand.profile_key`)."""
+        """The same for a LinkedIn page, by its address (`crm.person_ids.profile_key`)."""
         page, own = "".join(words(unquote(key))), self.of(person)
         if not own or any(ws[0] in page and ws[-1] in page for ws in own):
             return None, None
