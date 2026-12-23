@@ -1,10 +1,8 @@
-"""The vendor-name gate's configuration, and a startup check that refuses a live run while it is only a placeholder.
+"""The vendor-name gate: the names that must never appear in this repository or its pull requests, as digests.
 
 The gate's banned names are SHA-256 digests kept outside the repo: `GTM_BANNED_DIGESTS` (a GitHub Actions secret in
 CI) or the file named by `GTM_BANNED_DIGESTS_FILE` (default `~/.config/gtm/banned-digests`), one `<sha256>:<length>`
-per line or comma-separated. It checks the repository and pull request bodies. `require_ready` is the switch for
-live runs: the demo and email sending (`email_sending.Mailer`) call it, and it refuses `GTM_SENDING_MODE=live`
-while the gate holds only the placeholder digest.
+per line or comma-separated. It checks the repository and pull request bodies, in CI. Sending email doesn't need it.
 """
 
 from __future__ import annotations
@@ -18,14 +16,8 @@ from pathlib import Path
 # sha256 of the 10-letter stand-in word put in the CI secret until a real vendor is onboarded.
 PLACEHOLDER = "d73961cb9e817517dafc14e424b8823f0eeae0d22204a4543894dd536242a825"
 DIGEST_RE = re.compile(r"^([0-9a-f]{64}):([1-9][0-9]?)$")
-MODES = ("mock", "live")
-# shortcut: a business's own machine needs the digest line too before it can send; the hosted app will carry it.
 # shortcut: any well-formed digest other than the placeholder counts as configured (it cannot be checked against a
 # name the repo never holds); the neutrality test in CI is what proves the digest matches nothing in the repo.
-
-
-class VendorNotConfigured(RuntimeError):
-    """A live run was asked for while the vendor-name gate holds no real digest."""
 
 
 def load_banned(env: Mapping[str, str] | None = None) -> dict[str, int]:
@@ -74,22 +66,3 @@ def status(banned: Mapping[str, int]) -> str:
     if not banned:
         return "unset"
     return "placeholder" if set(banned) == {PLACEHOLDER} else "configured"
-
-
-def require_ready(env: Mapping[str, str] | None = None) -> str:
-    """The sending mode. Raises VendorNotConfigured when it is live and the gate has no real digest."""
-    env = os.environ if env is None else env
-    mode = env.get("GTM_SENDING_MODE", "mock")
-    if mode not in MODES:
-        raise VendorNotConfigured(f"GTM_SENDING_MODE must be mock or live, not {mode!r}")
-    if mode == "live":
-        try:
-            state = status(load_banned(env))
-        except ValueError as e:
-            raise VendorNotConfigured(f"live sending refused: the vendor-name gate is unreadable ({e})") from e
-        if state != "configured":
-            raise VendorNotConfigured(
-                f"live sending refused: the vendor-name gate is {state} (not yet configured). Put the real "
-                "vendor's digest in GTM_BANNED_DIGESTS before any live run."
-            )
-    return mode

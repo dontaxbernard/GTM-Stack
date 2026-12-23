@@ -13,12 +13,11 @@ from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import email_sending as mail
 from gtm_stack.cli import connect as cli
-from gtm_stack.core import vendor_gate
 from gtm_stack.core.client import Client, Monitor, Request, Response
 from gtm_stack.data import warehouse
 
 ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value",
-       "GTM_SENDING_MODE": "live", "GTM_BANNED_DIGESTS": f"{'a' * 64}:9"}  # a real-looking digest: the gate is set
+       "GTM_SENDING_MODE": "live"}
 OAUTH = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_SECRET", "refresh_token": "env:GTM_ACME_REFRESH"}
 KEY = {"api_key": "env:GTM_ACME_KEY"}
 FOOT = {"unsubscribe": "optout@acme.example", "postal_address": "1 Main St, Springfield, IL 62701"}
@@ -216,16 +215,16 @@ def test_each_message_id_is_sent_at_most_once(conn: sqlite3.Connection) -> None:
 
 
 UNSET = {k: v for k, v in ENV.items() if k != "GTM_SENDING_MODE"}
-PLACEHOLDER = {**ENV, "GTM_BANNED_DIGESTS": f"{vendor_gate.PLACEHOLDER}:10", "GTM_BANNED_DIGESTS_FILE": "/none"}
 
 
 @pytest.mark.parametrize(("env", "why"), [
     (UNSET, "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"),
     ({**ENV, "GTM_SENDING_MODE": "mock"}, "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"),
     ({**ENV, "GTM_SENDING_MODE": "off"}, "GTM_SENDING_MODE must be mock or live, not 'off'"),
-    (PLACEHOLDER, "live sending refused: the vendor-name gate is placeholder (not yet configured)"),
+    ({**ENV, "GTM_SENDING_MODE": "Live"}, "GTM_SENDING_MODE must be mock or live, not 'Live'"),
+    ({**ENV, "GTM_SENDING_MODE": ""}, "GTM_SENDING_MODE must be mock or live, not ''"),
 ])  # fmt: skip
-def test_nothing_leaves_unless_sending_mode_is_live_and_the_vendor_gate_is_set(
+def test_nothing_leaves_unless_sending_mode_is_live(
         conn: sqlite3.Connection, env: dict[str, str], why: str) -> None:  # fmt: skip
     on(conn, "gmail", **LIVE)
     fake = Fake()
@@ -373,8 +372,7 @@ def test_one_click_unsubscribe_when_the_business_has_a_web_address(conn: sqlite3
 
 def test_the_approver_sees_the_message_before_saying_yes(conn: sqlite3.Connection,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
-    for key in ("GTM_SENDING_MODE", "GTM_BANNED_DIGESTS"):  # with no env given, the process environment is read
-        monkeypatch.setenv(key, ENV[key])
+    monkeypatch.setenv("GTM_SENDING_MODE", "live")  # with no env given, the process environment is read
     on(conn, "outlook_mail", **LIVE, from_name="Ana")
     fake, seen = Fake(), list[str]()
 

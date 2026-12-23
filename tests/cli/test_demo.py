@@ -12,6 +12,7 @@ from gtm_stack import copilot, enrichment, inbound, outbound, reliability
 from gtm_stack import core as guard
 from gtm_stack import evals as ev
 from gtm_stack.cli import demo
+from gtm_stack.core.client import UrllibTransport
 from gtm_stack.data import engine_link, sample_data
 from gtm_stack.quality import dedupe
 
@@ -20,6 +21,17 @@ def run(tmp_path: Path, *args: str) -> tuple[int, list[str]]:
     lines: list[str] = []
     code = demo.main(["--out", str(tmp_path), "--accounts", "200", *args], say=lines.append)
     return code, lines
+
+
+def test_the_demo_sends_nothing_even_with_live_sending_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_network(*_: Any) -> Any:
+        raise AssertionError("the demo reached for the network")
+
+    monkeypatch.setenv("GTM_SENDING_MODE", "live")
+    monkeypatch.setattr(UrllibTransport, "send", no_network)
+    monkeypatch.setattr(UrllibTransport, "__init__", no_network)
+    code, lines = run(tmp_path, "--only", "outbound")
+    assert code == 0 and "outbound: plan written to outbound_plan.json (nothing applied)" in lines
 
 
 RELIABILITY_LINES = {

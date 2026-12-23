@@ -14,9 +14,8 @@ before (so a retry can never send twice). Bounces, complaints and opt-outs come 
 address on the do-not-email list. Live mode also needs the business's postal
 address and an unsubscribe address, which go into every message's footer and its List-Unsubscribe header.
 
-The switch over all of it: drafts and sends leave only while `GTM_SENDING_MODE=live` and the vendor-name gate holds
-a real digest (`core.vendor_gate.require_ready`). Unset or `mock` (the incident runbook's kill switch), every
-provider acts as if it were in preview mode, whatever its own mode says.
+The switch over all of it: drafts and sends leave only while `GTM_SENDING_MODE=live`. Unset or `mock` (the incident
+runbook's kill switch), every provider acts as if it were in preview mode, whatever its own mode says.
 
 Recipient addresses are used only in memory, for the one call that sends: GTM Stack records a hash of each.
 """
@@ -38,7 +37,6 @@ from typing import Any
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
-from gtm_stack.core import vendor_gate
 from gtm_stack.core.client import CallFailed, Client
 from gtm_stack.email_sending import suppression as sup
 from gtm_stack.quality.dedupe import base_domain
@@ -437,12 +435,12 @@ class Mailer:
 
     def held(self) -> str | None:
         """Why nothing may be drafted or sent right now (the switch over all providers), or None."""
-        try:
-            if vendor_gate.require_ready(self.env) == "live":
-                return None
-        except vendor_gate.VendorNotConfigured as err:
-            return str(err)
-        return "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"
+        switch = self.env.get("GTM_SENDING_MODE", "mock")
+        if switch == "live":
+            return None
+        if switch == "mock":
+            return "GTM_SENDING_MODE is not live (unset or mock: the kill switch)"
+        return f"GTM_SENDING_MODE must be mock or live, not {switch!r}"
 
     @property
     def mode(self) -> str:
