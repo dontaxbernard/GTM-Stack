@@ -21,7 +21,8 @@ and the guard's decisions.
 `--follow-ups` takes the leads whose first email was sent, in place of the plan, and sends the ones whose next email
 is due on its planned day (3, then 7, in GTM Stack's own copy), through the same checks and the same yes. A reply ends
 a sequence, so it needs `make integrations ARGS="... replies-checked"` within 24 hours. A draft is never followed up:
-nobody knows it was sent.
+nobody knows it was sent. When someone in the batch got a LinkedIn note, LinkedIn must be marked checked within 24
+hours too (`make by-hand ... ARGS=checked`), because an answer there ends the emails.
 
 With `CRM=csv` the address and the opt-out come from the CSV files of the last import, read again here: they must not
 have changed since (`gtm_stack.crm.csv_send`). Files with no opt-out column are refused, unless a person adds
@@ -53,7 +54,7 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
-from gtm_stack.outbound import sequences
+from gtm_stack.outbound import by_hand, sequences
 
 ROOT = Path(__file__).resolve().parents[3]
 MAX_AGE = timedelta(hours=24)  # for the plan and the sync
@@ -76,8 +77,9 @@ class Email:
 
 
 def read_plan(path: Path, name: str, tenant: str, now: datetime,
-              files: Callable[[], str]) -> tuple[list[outbound.Lead], str]:  # fmt: skip
-    """The latest plan's leads, best score first, and when it was made. A plan is one business's: opt-outs, limits and
+              files: Callable[[], str], key: str = "leads") -> tuple[list[outbound.Lead], str]:  # fmt: skip
+    """The latest plan's leads, best score first, and when it was made (`key`: "by_hand" for
+    the ones to contact by hand). A plan is one business's: opt-outs, limits and
     what was already sent are kept per business, so another's plan would get around them."""
     copy = " --copy <your emails file>" if name == "csv" else ""
     again = f"make a new one with `make outbound-run CRM={name} ARGS='--tenant {tenant}{copy}'`"
@@ -85,7 +87,7 @@ def read_plan(path: Path, name: str, tenant: str, now: datetime,
         plan = json.loads(path.read_text(encoding="utf-8"))
         made_for, age = (plan["crm"], plan["tenant"]), now - sync.when(plan["made_at"])
         leads = [outbound.Lead(**{f.name: x[f.name] for f in fields(outbound.Lead) if f.name in x})
-                 for x in plan["leads"]]
+                 for x in plan[key]]
         if not all(isinstance(i, str) for lead in leads for i in (lead.account_id, lead.contact_id)):
             raise TypeError
         leads.sort(key=lambda lead: (-lead.score, lead.account_id))
@@ -230,6 +232,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             leads = keep(leads, args.only, without)
             good = still_good(leads, tables, skip)
             hashes = {c["contact_id"]: c["email_hash"] for c in tables["contacts"]}
+            if mailer.mode != "preview" and by_hand.must_check(conn, args.tenant, [hashes[i] for i in good], now):
+                raise Refused("some of these people got a LinkedIn note: record who answered there, then run make "
+                              f"by-hand TENANT={args.tenant} ARGS=checked (needed every 24 hours)")
             prefix = f"{args.crm}:"
             if args.crm == "csv":
                 found = csv_send.recipients(

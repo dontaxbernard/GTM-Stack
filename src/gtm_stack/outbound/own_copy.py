@@ -30,6 +30,17 @@ LinkedIn note was sent by hand.
     [after]
     column = "LinkedIn Note Sent"
     days = 3
+
+Two more name text a person uses by hand, from the daily list of `make by-hand`. With `[linkedin]`, `[after]` takes only
+`days`, counted from the day the note was recorded as sent.
+
+    [linkedin]
+    column = "LinkedIn Note"
+    profile = "LinkedIn Profile"
+
+    [phone]
+    column = "Call Notes"
+    number = "Phone"
 """
 
 from __future__ import annotations
@@ -70,7 +81,9 @@ OFF_SITE = {
 }  # fmt: skip
 VERSIONS = ("A", "B")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,59}")
+REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,54}")  # with ":linkedin" it is a campaign_ref (`metrics`)
 MAX_WAIT = 365  # days; an [after] date older than this is no real one (1900-01-01 is an empty cell in some exports)
+NOTE_DUE = "its LinkedIn note is not recorded as sent yet"
 LAST_DAY = 28  # a sequence ends 30 days after its first email (`sequences.ENDS_AFTER`)
 
 
@@ -86,6 +99,7 @@ class Written:
     version: str | None = None
     touched: bool = False  # the `[after]` date has come: the lead was already contacted
     why: str | None = None
+    waiting: bool = False  # `why` is only that its day hasn't come: everything else about it is right
 
 
 @dataclass(frozen=True)
@@ -96,10 +110,15 @@ class Copy:
     version_column: str = ""
     after_column: str = ""
     after_days: int = 0
+    linkedin: tuple[str, str] | None = None  # the columns of the note and of the profile address
+    phone: tuple[str, str] | None = None  # the columns of what to say and of the phone number
+    after_note: bool = False  # `after_days` count from the recorded LinkedIn note, not from a column
 
     @property
     def text_columns(self) -> list[str]:
-        return [c for _, *pair in self.emails for c in pair] if self.per_lead else []
+        """The columns that hold one lead's own text, which must all be on one row."""
+        emails = [c for _, *pair in self.emails for c in pair] if self.per_lead else []
+        return [*emails, *(self.linkedin or ()), *(self.phone or ())]
 
     @property
     def columns(self) -> list[str]:
@@ -109,8 +128,10 @@ class Copy:
     def fill(self, account: str, role: str | None) -> tuple[dict[str, Any], ...]:
         return outbound.fill(self.emails, account, role)
 
-    def write(self, cells: Mapping[str, set[str]], account: str, role: str | None, now: datetime) -> Written:
-        """One lead's emails. `cells`: the values each column holds for this person, over all their rows."""
+    def write(self, cells: Mapping[str, set[str]], account: str, role: str | None, now: datetime,
+              noted: datetime | None = None) -> Written:  # fmt: skip
+        """One lead's emails. `cells`: the values each column holds for this person, over all their rows. `noted`: when
+        their LinkedIn note was recorded as sent."""
         if any(len(v) > 1 for v in cells.values()):
             return Written(why="its rows disagree on its emails, version, date or website")
         row = {c: next(iter(v), "") for c, v in cells.items()}
@@ -118,20 +139,23 @@ class Copy:
         if self.per_lead:
             steps = tuple({"day": day, "subject": row.get(s, ""), "body": row.get(b, "")} for day, s, b in self.emails)
         # Before anything about versions: a wrong address is another person's, whose version must not be kept.
-        if self.per_lead and (off := OFF_SITE.get(row.get(csv_send.SITE, "none"))):
+        if self.text_columns and (off := OFF_SITE.get(row.get(csv_send.SITE, "none"))):
             return Written(why=off)
         version = row.get(self.version_column, "").upper() or None
         if self.test and version not in VERSIONS:
             return Written(why=f"its {self.version_column} is not A or B")
-        if not self.after_column:
+        if not (self.after_column or self.after_note):
             return Written(steps, version)
-        since = _day(row.get(self.after_column, ""))
+        if self.after_note and noted is None:
+            return Written(steps, version, why=NOTE_DUE, waiting=True)
+        since = noted if self.after_note else _day(row.get(self.after_column, ""))
+        what = "LinkedIn note" if self.after_note else f"{self.after_column} date"
         if since is None or since < now - timedelta(days=MAX_WAIT):
-            return Written(why=f"its {self.after_column} date is empty, unclear or over a year old (write it like "
+            return Written(why=f"its {what} is empty, unclear or over a year old (write it like "
                                "2026-12-31)")  # fmt: skip
         early = now - timedelta(days=self.after_days) < since
         return Written(steps, version, since <= now,
-                       f"{self.after_days} days have not passed since its {self.after_column} date" if early else None)
+                       f"{self.after_days} days have not passed since its {what}" if early else None, early)
 
 
 def other_company(texts: Iterable[str], own: str, names: Iterable[str]) -> bool:
@@ -179,23 +203,33 @@ def load(path: Path) -> Copy:
                 raise BadCopy(f"{path.name}: {FIXES[c.name]}")
     try:
         test, after = doc.get("test"), doc.get("after")
+        pairs = [None if (t := doc.get(k)) is None else (t["column"].strip(), t[other].strip())
+                 for k, other in (("linkedin", "profile"), ("phone", "number"))]
+        after_note = bool(after is not None and pairs[0] and "column" not in after)
+        if pairs[0] and after is not None and not after_note:
+            raise BadCopy(f"{path.name}: with [linkedin], [after] takes only days: they count from the day you record "
+                          "the note as sent, so take its column out")
         copy = Copy(emails, per_lead, test["name"] if test is not None else None,
                     test["column"].strip() if test is not None else "",
-                    after["column"].strip() if after is not None else "",
-                    after["days"] if after is not None else 0)  # fmt: skip
+                    after["column"].strip() if after is not None and not after_note else "",
+                    after["days"] if after is not None else 0, pairs[0], pairs[1], after_note)  # fmt: skip
         ok = ((test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
-              and (after is None or bool(copy.after_column and type(copy.after_days) is int
+              and (after is None or bool((copy.after_column or after_note) and type(copy.after_days) is int
                                     and 0 <= copy.after_days <= MAX_WAIT)))
     except (KeyError, TypeError, AttributeError):
         ok = False
     if not ok:
-        raise BadCopy(f"{path.name}: [test] needs a name (letters, digits, spaces, - and _) and a column, and [after] "
-                      f"a column and days (0 to {MAX_WAIT})")  # fmt: skip
+        raise BadCopy(f"{path.name}: [test] needs a name (letters, digits, spaces, - and _) and a column, [after] "
+                      f"a column and days (0 to {MAX_WAIT}), [linkedin] a column and profile, and [phone] a column "
+                      "and number")  # fmt: skip
+    if (copy.linkedin or copy.phone) and not REF.fullmatch(copy.test or "ok"):
+        raise BadCopy(f"{path.name}: with [linkedin] or [phone], the test's name has no spaces and up to 55 characters")
     keys = [csv_files.squash(c) for c in copy.columns]
     if not all(keys) or len(set(keys)) != len(keys):
         raise BadCopy(f"{path.name}: each column it names must be a different one, with a letter or digit in its name")
     # A misspelled [test] or [after] must not be ignored. A shared text's file may hold other plain settings.
-    if extra := sorted(k for k in set(doc) - {"email", "test", "after"}
+    if extra := sorted(k for k in set(doc) - {"email", "test", "after", "linkedin", "phone"}
                        if copy.columns or isinstance(doc[k], dict | list)):  # fmt: skip
-        raise BadCopy(f"{path.name}: it doesn't know {', '.join(extra)} (only [[email]], [test] and [after])")
+        raise BadCopy(f"{path.name}: it doesn't know {', '.join(extra)} (only [[email]], [test], [after], [linkedin] "
+                      "and [phone])")  # fmt: skip
     return copy

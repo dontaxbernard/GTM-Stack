@@ -54,7 +54,8 @@ make test
 That is the sample run: the enrichment vendor and CRM are mocks, and no keys are read. On real data,
 `make outbound-run` plans leads from the synced CRM, or everyone in imported CSV files with the business's own emails
 (`own_copy.py`: one text for all, or each lead's own, with an A/B version), and `make outbound-send` sends their first emails after a typed
-yes ([docs/email.md](../../../docs/email.md)).
+yes ([docs/email.md](../../../docs/email.md)). `make by-hand` lists the LinkedIn notes and calls a person does, and records
+the answers ([docs/by-hand.md](../../../docs/by-hand.md)).
 
 ## Why this and not X
 

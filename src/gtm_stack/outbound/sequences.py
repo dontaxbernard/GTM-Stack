@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from gtm_stack import email_sending as mail
 from gtm_stack.email_sending.suppression import stamp
@@ -19,6 +20,21 @@ from gtm_stack.outbound import Lead
 
 ENDS_AFTER = timedelta(days=30)
 VERSION_CHANGED = "its test or version changed after the first contact"
+
+
+class InTest(Protocol):
+    """Whatever has a test and a version: a lead, or a row of the by-hand log."""
+
+    @property
+    def test(self) -> str | None: ...
+    @property
+    def version(self) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class Arm:
+    test: str | None
+    version: str | None
 
 
 @dataclass(frozen=True)
@@ -42,14 +58,14 @@ def start(conn: sqlite3.Connection, tenant: str, crm: str, lead: Lead, address: 
                                                       mail.email_hash(address), stamp(at), json.dumps(asdict(lead))))
 
 
-def version_fits(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: Lead) -> bool:
+def version_fits(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: InTest) -> bool:
     """False when the lead's test or version is not the one this person was first contacted with."""
     kept = conn.execute("SELECT test, version FROM email_test_versions WHERE tenant = ? AND to_sha256 = ?",
                         (tenant, to_sha256)).fetchone()  # fmt: skip
     return lead.test is None or kept is None or tuple(kept) == (lead.test, lead.version)
 
 
-def keep_version(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: Lead, at: datetime) -> bool:
+def keep_version(conn: sqlite3.Connection, tenant: str, to_sha256: str, lead: InTest, at: datetime) -> bool:
     """Keep the version of a lead being contacted for the first time. Nothing ever changes it: False when another is
     already kept. A lead in no test has none to keep."""
     if lead.test is not None:

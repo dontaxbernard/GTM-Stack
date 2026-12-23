@@ -1,0 +1,264 @@
+"""`make by-hand TENANT=<t> ARGS="..."`: the steps a person does themselves, on LinkedIn and by phone.
+
+    list --copy emails.toml                  who to contact today, with the text to use (`[linkedin]` and `[phone]`)
+    log EVENT EMAIL ... [--channel C]        record what happened: sent, accepted, no-answer, replied, interested,
+        [--on 2026-12-31]                    not-interested, meeting or stop; C is linkedin (default), phone or email
+    undo EVENT EMAIL [--channel C]           take back an event recorded by mistake (never a stop)
+    checked                                  you read your LinkedIn messages and recorded every answer
+    results                                  totals to date for each version of each test, one campaign per channel
+
+GTM Stack never opens LinkedIn and never dials. The list comes from the latest `make outbound-run CRM=csv` plan (at
+most 24 hours old, from the same files) and leaves out anyone who opted out in the files, asked to stop, already
+answered on any channel, or whose company became a customer; anyone whose test version changed after the first contact;
+and any row whose LinkedIn address is missing, isn't a person's profile, or is on two people's rows. Text and addresses
+are shown only at a terminal. At most `--limit` LinkedIn notes in 24 hours (default 20), because LinkedIn restricts
+accounts that send too many.
+
+Calls stay off, not listed, until `GTM_CALLS_MODE=live` is set where GTM Stack runs: set it only once you
+know the calling rules that apply to you. An answer is recorded either way.
+
+An answer on any channel ends the person's emails; a stop also puts them on the do-not-email list for good. Exits 1 when
+something was refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import sys
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from gtm_stack import connections as ig
+from gtm_stack import crm, outbound
+from gtm_stack import email_sending as mail
+from gtm_stack.cli import outbound_run, outbound_send
+from gtm_stack.cli.outbound_run import Refused
+from gtm_stack.crm import csv_send
+from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.data import warehouse
+from gtm_stack.outbound import by_hand, metrics, own_copy, sequences
+
+ROOT = Path(__file__).resolve().parents[3]
+DAILY_NOTES = 20
+SHORT_NOTE = 200  # what a free LinkedIn account can put in a connection note; paid ones take about 300
+CALLS_OFF = "calls are off (GTM_CALLS_MODE is not live): turn them on once you know the calling rules that apply to you"
+
+
+def calls_on(env: Mapping[str, str]) -> bool:
+    return env.get("GTM_CALLS_MODE") == "live"
+
+
+def _when(typed: str | None, now: datetime) -> datetime:
+    """The day an event happened, where GTM Stack runs, from its first minute."""
+    if typed is None:
+        return now
+    try:
+        day = datetime.strptime(typed, "%Y-%m-%d").astimezone()
+    except ValueError:
+        raise Refused("write the day like 2026-12-31") from None
+    if not now - timedelta(days=own_copy.MAX_WAIT) <= day <= now:
+        raise Refused("the day must be in the past year, not in the future")
+    return day.astimezone(UTC)
+
+
+def _log(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: datetime,
+         say: Callable[[str], None]) -> bool:  # fmt: skip
+    """Each address on its own: one that is refused doesn't lose the rest."""
+    event, ok = args.event.replace("-", "_"), True
+    if event == "no_answer" and not calls_on(env):  # an answer is taken either way: it ends their emails
+        raise Refused(CALLS_OFF)
+    try:
+        at = _when(args.on, now)
+    except Refused as err:
+        if event != "stop":
+            raise
+        at = now  # a stop is never lost to a mistyped day
+        say(f"  {err}: recorded as of now")
+    for n, address in enumerate(args.address, 1):
+        try:
+            done = by_hand.record(conn, args.tenant, args.channel, event, address, at)
+        except by_hand.NotLogged as err:
+            ok = False
+            say(f"  {n}: refused: {err}")
+            continue
+        say(f"  {n}: {args.event} {done}" + (": on the do-not-email list for good" if event == "stop" else ""))
+    return ok
+
+
+def _problem(channel: str, text: str, where: str, owners: Mapping[str, set[str]]) -> str | None:
+    """Why this row's own text can't be used by hand, or None."""
+    if not text or "{" in text or "}" in text:
+        return "its text is empty or holds { or }"
+    if channel == "phone":
+        return None if sum(ch.isdigit() for ch in where) >= 7 else "it has no phone number"
+    if (key := by_hand.profile_key(where)) is None:
+        return "its LinkedIn address is empty or not a person's profile (linkedin.com/in/...)"
+    return "another person's row has the same LinkedIn profile" if len(owners[key]) > 1 else None
+
+
+def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: datetime, say: Callable[[str], None],
+          interactive: Callable[[], bool]) -> None:  # fmt: skip
+    copy = own_copy.load(args.copy)
+    wanted = {"linkedin": copy.linkedin, "phone": copy.phone}
+    if not any(wanted.values()):
+        raise Refused(f"{args.copy.name} has no [linkedin] or [phone] table, so there is nothing to do by hand")
+    folder, show = args.out / "crm" / "csv", say
+    tables = outbound_run.live_tables(folder / "warehouse.db", "csv", (), now=now, max_age=outbound_send.MAX_AGE)
+    say = csv_send.naming(say, tables)
+
+    def skip(lead: outbound.Lead, why: str) -> None:
+        why = why.replace("in the CRM", "in the files")
+        say(f"  left out: account {lead.account_id}, contact {lead.contact_id}: {why}")
+
+    leads, _ = outbound_send.read_plan(args.out / "outbound" / "csv" / "plan.json", "csv", args.tenant, now,
+                                       lambda: csv_send.fingerprint(folder), key="by_hand")  # fmt: skip
+    good = outbound_send.still_good(leads, tables, skip)
+    found = csv_send.recipients(folder, [c for c in tables["contacts"] if c["contact_id"] in good], tables["accounts"],
+                                no_column=args.no_opt_out_column)  # fmt: skip
+    cells = csv_send.cells(folder, copy.columns, copy.text_columns)
+    names = {a["account_id"]: a["name"] for a in tables["accounts"]}
+    owners: dict[str, set[str]] = defaultdict(set)  # profile -> people, over everyone in the files
+    for person, held in cells.items():
+        for url in held[copy.linkedin[1]] if copy.linkedin else ():
+            if key := by_hand.profile_key(url):
+                owners[key].add(person)
+    day = by_hand.local_day(now)
+    due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "phone": []}
+    for contact_id, lead in good.items():
+        who = found[contact_id]
+        person = mail.email_hash(who.email)
+        reason = ("they opted out in the files" if who.opted_out else
+               by_hand.closed(conn, args.tenant, who.email) or
+               ("" if sequences.version_fits(conn, args.tenant, person, lead) else
+                sequences.VERSION_CHANGED))  # fmt: skip
+        if reason:
+            skip(lead, reason)
+            continue
+        tried = by_hand.calls(conn, args.tenant, person)
+        over = {"linkedin": "sent" in by_hand.rows(conn, args.tenant, person, "linkedin"),
+                "phone": not calls_on(env) or day in tried or len(tried) >= by_hand.MAX_CALLS}  # fmt: skip
+        for channel, columns in wanted.items():
+            if columns is None or over[channel]:
+                continue
+            text, where = (next(iter(cells[person][c]), "") for c in columns)
+            why = _problem(channel, text, where, owners)
+            if why is None and own_copy.other_company([text], names[lead.account_id], names.values()):
+                why = "its text names another company on the list"
+            if why:
+                skip(lead, f"{channel}: {why}")
+            else:
+                due[channel].append((lead, who.email, where, text))
+    room = max(0, args.limit - by_hand.sent_since(conn, args.tenant, now - timedelta(days=1)))
+    held_back = len(due["linkedin"]) - room
+    due["linkedin"] = due["linkedin"][:room]
+    say(f"by-hand: {len(due['linkedin'])} LinkedIn notes to send, {len(due['phone'])} calls to make")
+    if held_back > 0:
+        say(f"  {held_back} more notes wait: at most {args.limit} in 24 hours (--limit)")
+    if copy.phone and not calls_on(env):
+        say(f"  {CALLS_OFF}")
+    if not interactive():  # names and addresses belong on a person's screen, not in a scheduler's log
+        say("by-hand: run it at a terminal to read them")
+        return
+    for channel, items in due.items():
+        for n, (lead, address, where, text) in enumerate(items, 1):
+            what = "LinkedIn note" if channel == "linkedin" else "phone"
+            test = f", test {lead.test} version {lead.version}" if lead.test else ""
+            say(f"\n--- {what} {n} of {len(items)}: {names[lead.account_id]}, account {lead.account_id}, contact "
+                f"{lead.contact_id}{test}")  # fmt: skip
+            person = mail.email_hash(address)
+            before = by_hand.rows(conn, args.tenant, person, channel).get("shown")
+            if before and (before["test"], before["version"]) != (lead.test, lead.version):
+                say(f"  check: this was version {before['version']} when you last saw it. If that text already went "
+                    "out, put the file back to that version")  # fmt: skip
+            if channel == "linkedin" and len(text) > SHORT_NOTE:
+                say(f"  check: {len(text)} characters; a free LinkedIn account takes about {SHORT_NOTE} in a "
+                    "connection note, a paid one about 300")  # fmt: skip
+            label = "Profile" if channel == "linkedin" else "Phone"
+            show(f"{label}: {where}\nEmail (for the log): {address}\n\n{text}\n")
+            by_hand.show(conn, args.tenant, person, channel, lead.test, lead.version, now)
+    if due["linkedin"]:
+        say(f'Once a note is sent: make by-hand TENANT={args.tenant} ARGS="log sent <email>"')
+    if due["phone"]:
+        say(f'After each call: make by-hand TENANT={args.tenant} ARGS="log no-answer <email> --channel phone"')
+
+
+def _results(conn: sqlite3.Connection, tenant: str, now: datetime, say: Callable[[str], None]) -> None:
+    refs = metrics.campaigns(conn, tenant)
+    if not refs:
+        say("by-hand: nobody in a test has been contacted yet")
+    for ref in refs:
+        say(ref)
+        channel = ref.rpartition(":")[2]
+        for arm in metrics.totals(conn, tenant, ref, now)["arms"]:
+            say(f"  {arm['arm_ref']}: " + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in arm.items()
+                                                    if k != "arm_ref"))  # fmt: skip
+        if gone := [k.replace("_", " ") for k in metrics.FIELDS[channel] if k not in arm]:
+            marks = ("ARGS=checked here" if channel == "linkedin" else
+                     "replies-checked, bounces-checked and opt-outs-checked with make integrations")  # fmt: skip
+            say(f"  not counted yet: {', '.join(gone)}. Record what came in, mark each reply interested or "
+                f"not-interested, then run {marks}")  # fmt: skip
+
+
+def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+         say: Callable[[str], None] = print,
+         interactive: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty(),
+         clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tenant", required=True)
+    ap.add_argument("--out", type=Path, default=ROOT / "out")
+    ap.add_argument("--db", type=Path, help="the integrations database (default: <out>/warehouse.db)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ls = sub.add_parser("list")
+    ls.add_argument("--copy", type=Path, required=True, help="the emails file the plan was made with")
+    ls.add_argument("--limit", type=int, default=DAILY_NOTES, help="most LinkedIn notes in 24 hours")
+    ls.add_argument("--no-opt-out-column", action="store_true",
+                    help="nobody in the files that lack an opt-out column ever asked not to be contacted")
+    events = sorted({e.replace("_", "-") for known in by_hand.EVENTS.values() for e in known})
+    for name in ("log", "undo"):
+        p = sub.add_parser(name)
+        p.add_argument("event", choices=events)
+        p.add_argument("address", nargs="+")
+        p.add_argument("--channel", choices=tuple(by_hand.EVENTS), default="linkedin")
+        if name == "log":
+            p.add_argument("--on", metavar="DAY", help="the day it happened, like 2026-12-31 (default: now)")
+    sub.add_parser("checked")
+    sub.add_parser("results")
+    args = ap.parse_args(argv)
+    env, now, ok = os.environ if env is None else env, clock(), True
+    args.out.mkdir(parents=True, exist_ok=True)
+    conn = warehouse.connect(args.db or args.out / "warehouse.db")
+    try:
+        warehouse.migrate(conn)
+        if args.cmd == "list":
+            _list(conn, args, env, now, say, interactive)
+        elif args.cmd == "log":
+            ok = _log(conn, args, env, now, say)
+        elif args.cmd == "undo":
+            for n, address in enumerate(args.address, 1):
+                try:
+                    by_hand.undo(conn, args.tenant, args.channel, args.event.replace("-", "_"), address)
+                    say(f"  {n}: {args.event} taken back")
+                except by_hand.NotLogged as err:
+                    ok = False
+                    say(f"  {n}: refused: {err}")
+        elif args.cmd == "checked":
+            by_hand.mark_checked(conn, args.tenant)
+            say("LinkedIn marked checked: emails to people who got a note may go out for the next 24 hours")
+        else:
+            _results(conn, args.tenant, now, say)
+    except (Refused, own_copy.BadCopy, crm.ImportFailed, fieldmap.MappingError,
+            ig.IntegrationError) as err:  # fmt: skip
+        say(f"by-hand: refused: {err}")
+        ok = False
+    finally:
+        conn.close()
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

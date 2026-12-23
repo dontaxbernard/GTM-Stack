@@ -1,0 +1,131 @@
+# LinkedIn and calls done by hand, and results per version
+
+GTM Stack doesn't open LinkedIn or make calls. It tells you who to contact today and what to say, you do it, and you
+record what happened. That record starts the wait for the first email, ends the emails when someone answers, and feeds
+the counts for each version of an A/B test. It works with leads from a CSV file
+([email.md](email.md#each-leads-own-emails-and-ab-tests)).
+
+## Set it up
+
+Add these to `emails.toml`, naming the columns of your file:
+
+```toml
+[test]
+name = "opener"
+column = "Test Version"
+
+[linkedin]
+column = "LinkedIn Note"
+profile = "LinkedIn Profile"
+
+[after]
+days = 3
+
+[phone]
+column = "Call Notes"
+number = "Phone"
+```
+
+- With `[linkedin]`, `[after]` takes only `days`. They count from the day you record the note as sent, so you no longer
+  type that date in the file.
+- `[phone]` is optional, and calls stay off until `GTM_CALLS_MODE=live` is set where GTM Stack runs. Set it only once you
+  know the calling rules that apply to you.
+- The test name has letters, digits, `-` and `_`, no spaces, and up to 55 characters.
+
+## Each day
+
+Import and plan, then see today's list at a terminal:
+
+```
+make csv-import FILES=leads.csv
+make outbound-run CRM=csv ARGS="--tenant acme --copy emails.toml"
+make by-hand TENANT=acme ARGS="list --copy emails.toml"
+```
+
+It shows each person's LinkedIn page, the note, and the email address to use in the log. At most 20 notes in 24 hours
+(`--limit` changes it), because LinkedIn restricts accounts that send too many. After you send one, record it:
+
+```
+make by-hand TENANT=acme ARGS="log sent person@example.com"
+```
+
+Several addresses can go in one command, and `--on 2026-12-31` records an earlier day. Then record what comes back:
+
+| What happened | LinkedIn | Phone (`--channel phone`) | Email (`--channel email`) |
+| --- | --- | --- | --- |
+| You sent the note | `sent` | | recorded for you |
+| They accepted the request | `accepted` | | |
+| Nobody picked up | | `no-answer` | |
+| They replied, or you talked | `replied` | `replied` | `replied` |
+| They are interested, or not | `interested`, `not-interested` | the same | the same |
+| They booked a meeting | `meeting` | `meeting` | `meeting` |
+| They asked you to stop | `stop` | `stop` | `stop` |
+
+- **Any answer, on any channel, ends that person's emails.** They also leave your lists.
+- An answer that doesn't fit a version, such as a LinkedIn reply when no note was recorded as sent, still ends the emails.
+  It is left out of the counts, and the log says so.
+- **A stop is for good.** It goes on the do-not-email list, is taken for any address, and can't be undone.
+- A meeting counts as interested, and both count as a reply. A LinkedIn reply counts as accepted. A meeting belongs to
+  one channel.
+- Days are those of the computer GTM Stack runs on.
+- A mistake: `make by-hand TENANT=acme ARGS="undo replied person@example.com"`.
+- Someone who doesn't pick up is listed again the next day, for three calls in all.
+
+Before emails go to anyone who got a LinkedIn note, read your LinkedIn messages, record the answers, then run this. It
+is needed every 24 hours:
+
+```
+make by-hand TENANT=acme ARGS=checked
+```
+
+## Who is left out, and why
+
+The list names each row it leaves out. It leaves out anyone who opted out, asked to stop or already answered, anyone at a
+customer or a blocked domain, and anyone whose test version changed after the first contact. It also leaves out a row
+with an empty note, with a LinkedIn address that isn't a person's page or is on another person's row, with a note that
+names another company on the list, or with emails that couldn't be sent later.
+
+## Results per version
+
+```
+make by-hand TENANT=acme ARGS=results
+```
+
+One block per test and channel, such as `opener:email`, with counts of people for A and B. It doesn't say which one won.
+
+A count that nobody has looked for is left out, never shown as 0. "Looked" means marked checked after the last message
+on that channel went out, and in the last 7 days. For email, record what came in and then mark each one
+checked; for SendGrid and Mailgun, `email-sync` takes the place of `bounces-checked`:
+
+```
+make integrations ARGS="--tenant acme replies-checked"
+make integrations ARGS="--tenant acme bounces-checked"
+make integrations ARGS="--tenant acme opt-outs-checked"
+```
+
+For LinkedIn, it is `ARGS=checked` above. Interested replies are counted once every reply is marked interested or
+not-interested. Delivered emails and spam complaints are never shown: no provider reports the first to GTM Stack, and
+Gmail doesn't report the second.
+
+## Let the GTM Engine read the counts
+
+Write a launcher outside the Engine's and the company's folders:
+
+```
+make metrics-launcher TENANT=acme TO=$HOME/gtm-stack-metrics
+```
+
+Give its path to `gtm connect`. It starts a local, read-only program (MCP over standard input and output) for that one
+business, with one tool, `campaign_metrics`. The tool takes a `campaign_ref`, such as `opener:email`, and returns the
+counts above for A and B: no names, addresses or messages. It ignores the key the Engine passes. The Engine imports a
+campaign only when every count is there, so mark everything checked first.
+
+## Known limits
+
+- GTM Stack knows only what you record. A note you sent and didn't record is listed again.
+- If you change someone's version after seeing their note but before recording it as sent, the new version is kept. The
+  list warns you when that happens.
+- One person with two addresses is noticed only when both rows have the same LinkedIn page.
+- An email left as a draft isn't counted: nobody knows it was sent. After a change of email provider, only contacts and
+  the current provider's checks are known, so the other email counts are left out.
+- Erasing a person removes them from the counts too.
