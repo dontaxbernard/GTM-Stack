@@ -11,14 +11,16 @@ prove the harness works; they say nothing yet about how a real model writes.
 
 All copilot numbers are from the stand-in model. It never reads the prompt text, only its settings, so v1 to v3
 compare retrieval settings, and the pass rate is retrieval on golden wording written by the same author.
-MockJudge gives every answer 0.9 against a 0.7 bar: it is part of every pass but never decides one.
+The judge compares every amount, date, outcome, reason, stage, signal and job title with the cited source; it can
+fail an answer, never pass one the checks failed.
 
 | | Result |
 | --- | --- |
 | Accepted prompt `copilot-v3` on 36 golden cases (stand-in model) | **94.4% (34 of 36)**; floor 85%, at most 5 points under the accepted run (one case is 2.8 points, so one regressed case passes and two do not) |
 | Earlier prompt settings, gated against the accepted run | `copilot-v2` 88.9% (32 of 36), blocked (5.6 points down); `copilot-v1` 55.6% (20 of 36), blocked |
 | Lesson write-ups vs the engine's rules (as the brief states them) | 8 of 14 golden write-ups pass; the checks match their labels on 12 of 12 (labels written by the same author); 2 seller-side write-ups built to game the word lists get through (known misses) |
-| Drift on 4 weeks of simulated traffic (400 requests) | 1 alert, in the planted week only: `2026-W48 refusal_rate moved 31 points`; clean traffic: 0. Judge score and schema-valid rate can't move under the stand-ins, so drift watches refusals and length today |
+| The judge on 37 answers with a known verdict | Caught **24 of 27** known-wrong answers and passed 10 of 10 known-right. The 3 misses are facts invented in plain words, which only an AI judge can catch (answers and judge written by the same author) |
+| Drift on 4 weeks of simulated traffic (400 requests) | 1 alert, in the planted week only: `2026-W48 refusal_rate moved 31 points`; clean traffic: 0. The judge score is 1.0 under the stand-in, which copies its sources; a test changes the amounts in one week and the judge score is the only metric that alerts |
 | The company-supplied AI | not yet configured (no seat yet); nothing counted as a pass |
 
 ## The problem
@@ -40,8 +42,8 @@ request {task, account_id, objection?} --> unknown account or failed corpus? -->
                                        --> retrieve --> MockModel (follows the prompt version's settings)
                                        --> {"task", "account_id", "answer", "citations", "refused"}
 
-golden set (36) --> 6 checks + MockJudge --> pass rate --> gate vs results/accepted.json --> CI red or green
-exported answers of the company-supplied AI --> the same 6 checks and gate
+golden set (36) --> 7 checks + source judge --> pass rate --> gate vs results/accepted.json --> CI red or green
+exported answers of the company-supplied AI --> the same checks, judge and gate
 lesson write-ups --> 3 engine-rule checks --> pass rate + agreement with the labels
 simulated traffic log (week + 4 numbers) --> each week vs the reference week --> alerts (out/drift_report.json)
 ```
@@ -58,9 +60,13 @@ simulated traffic log (week + 4 numbers) --> each week vs the reference week -->
   only `make eval-accept` does, in a reviewed PR that accepts a new version. A missing or unreadable
   `accepted.json` fails the run. A PR can still edit `accepted.json` by hand: the diff and the person who
   merges are the control (CI warns on any PR that changes it; no CODEOWNERS file yet).
-- **Six checks per case:** exact output shape; every citation is a real source and every `[id]` in the answer is
+- **Seven checks per case:** exact output shape; every citation is a real source and every `[id]` in the answer is
   cited; refused exactly when the label says so; cites what the label expects; cites nothing the label does not
-  allow (so citing everything fails); mentions the expected words. Then `MockJudge` (a fixed score).
+  allow (so citing everything fails); mentions the expected words; says nothing the label forbids. Then the source judge.
+- **Two judges** ([judge.py](judge.py)). The source judge is code: it needs no key and runs on every eval. The AI judge
+  runs in `evaluate`, when a business tests its own model, and reads plain words too. Its word is not taken on trust:
+  the 37 [known answers](../../../fixtures/eval/copilot-judge-v1.json) are mixed in unmarked with the real ones, and
+  its verdicts count only if it gets all 37 right.
 - **Golden labels** come from the tables by fixed rules in
   [scripts/make_copilot_golden.py](../../../scripts/make_copilot_golden.py), not from the copilot's retrieval,
   plus two hand-picked hard objections ("Feels pricey to me", "Leadership has other priorities") that word
@@ -96,7 +102,7 @@ in the five-field shape>}`. A missing answer is a failed case; an unreadable fil
 | --- | --- | --- |
 | Retrieval | Code: filters plus BM25 in plain Python | Embeddings would catch the two hard objections, but need a new library and a model to make them, neither approved. |
 | Writing the answer | A deterministic stand-in model | A real model needs an approved provider and keys, and its output changes run to run; the stand-in makes the harness provable. |
-| Judging | Deterministic checks first, `MockJudge` second | Checks are free, exact and explainable. A fixed-score judge keeps the seam for a real one without pretending to grade. |
+| Judging | Checks and a judge in code; an AI judge only in `evaluate`, and only once it passes the known answers | Code is free, exact and explainable. An AI judge reads plain words but can be wrong or say what it thinks is wanted, so it can only take passes away. |
 | Golden labels | Rules over the tables, plus hand-picked hard cases | Reproducible and reviewable; the hard cases catch what the rules share with the copilot. |
 | Gate baseline | A frozen accepted run | Comparing a run with its own fresh result can never fail; a frozen run makes "at most 5 points down" real. |
 | Drift baseline | A reference week of traffic | The golden set is curated (planned refusals), so its numbers differ from real traffic before anything drifts. |
@@ -107,7 +113,8 @@ in the five-field shape>}`. A missing answer is a failed case; an unreadable fil
 - Proves: the gate blocks a worse prompt; a regression can't re-baseline itself; invented or extra citations fail;
   drift flags the planted week and nothing else; the lesson checks reach their labels.
 - Doesn't prove: how a real model writes or reasons. Judge score and schema-valid rate never move under the
-  stand-in, so drift today really watches refusals and length. The lesson rules are the brief's wording, not
+  stand-in, so on the demo's traffic drift watches refusals and length. 37 known answers show that a judge is careless,
+  not that it is honest: one that goes wrong once in a thousand answers would pass. The lesson rules are the brief's wording, not
   read from the engine (named in code as a shortcut). The lesson labels and checks share one author, and the
   buyer-side check is a word list. Objection wording in the golden set shares vocabulary with the corpus.
 - Engine pin: built on `70bbce4`, now `24a7846`. The committed results depend on the

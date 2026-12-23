@@ -255,6 +255,15 @@ class LiveModel:
         self.name, self.client, self.settings, self.prompt, self.budget = name, client, settings, prompt, budget
         self.label = name + (f":{settings['model']}" if settings.get("model") else "")
 
+    def send(self, system: str, user: str) -> str:
+        """One request, counted against the daily limit. The evaluate step's AI judge uses this too."""
+        if self.budget is not None:
+            self.budget()  # raises ModelError once today's limit is spent
+        try:
+            return SEND[self.name](self.client, self.settings, system, user)
+        except ValueError:  # a 200 that is not JSON (a proxy's page, a cut-off body) or over 10 MB: try the next model
+            raise ModelError("the reply was not readable JSON") from None
+
     def answer(self, task: str, account: Mapping[str, Any], docs: Sequence[Any], *,
                objection: str = "") -> dict[str, Any]:  # fmt: skip
         out: dict[str, Any] = {"task": task, "account_id": str(account["account_id"])}
@@ -266,13 +275,7 @@ class LiveModel:
             "max_citations": self.prompt.settings["max_citations"], "task": TASK_TITLES.get(task, task),
             "account": f"{account['name']} ({account['account_id']})", "objection": objection or "none",
             "sources": "\n".join(f"[{d.id}] {d.text}" for d in cited)})  # fmt: skip
-        if self.budget is not None:
-            self.budget()  # raises ModelError once today's limit is spent
-        try:
-            text = SEND[self.name](self.client, self.settings, SYSTEM, user)
-        except ValueError:  # a 200 that is not JSON (a proxy's page, a cut-off body) or over 10 MB: try the next model
-            raise ModelError("the reply was not readable JSON") from None
-        result = parse(text)
+        result = parse(self.send(SYSTEM, user))
         check_grounded(result, [d.id for d in cited])
         return out | result
 

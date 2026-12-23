@@ -72,6 +72,8 @@ EVAL_LINES = {
     "eval: gate on copilot-v3 against the accepted run (94.4%; floor 85%, max drop 5%): pass",
     "eval: known misses: objection-035, objection-036",
     "eval: safety set (prompt injection, contact details; golden v1): copilot-v3 23 of 23, gate (every case): pass",
+    "eval: the judge on answers with a known verdict: caught 24 of 27 known-wrong answers, passed 10 of 10 known-right; "
+    "only the expected misses (invented facts in plain words, which need an AI judge: wrong-18, wrong-19, wrong-20): yes",
     "eval: lesson write-ups meeting the engine's rules (as the brief states them): 8 of 14 golden; checks match the "
     "labels on 12 of 12; known misses the word lists cannot catch: 2 of 2",
     "eval: lessons in the engine fixtures meeting the rules: 1 of 1",

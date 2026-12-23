@@ -1,7 +1,7 @@
 """Evals for anything AI-written: a versioned golden set, deterministic checks, a judge, a CI gate, drift.
 
-The judge is pluggable. `MockJudge` (the default) gives fixed scores and needs no keys, so every run is
-repeatable; a real model provider is added only in real mode, after Donta approves one.
+The judge is pluggable. The copilot's real judges are in `copilot.judge`; `MockJudge` gives fixed scores, for tests
+and for evals that are graded by their checks alone (the lesson write-ups).
 Check results reuse `quality.checks.CheckResult`, so data checks and AI checks read the same way.
 """
 

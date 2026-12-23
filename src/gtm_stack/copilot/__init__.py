@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 from gtm_stack import core as guard
 from gtm_stack import evals as ev
+from gtm_stack.copilot import judge
 from gtm_stack.data import sample_data, warehouse
 from gtm_stack.quality import checks as dq
 
@@ -63,9 +64,6 @@ POLICY = guard.Policy(
     targets={"warehouse.read_table": "warehouse://local/tables", "engine.read_lessons": "engine://local/lessons"},
 )
 RUBRIC = ev.Rubric("copilot answer", ("grounded in the cited sources", "answers the question asked"), 0.7)
-# shortcut: MockJudge gives every answer the same fixed score, so the judge score cannot drift or fail in the demo;
-# the deterministic checks carry the gate until a real judge is approved.
-JUDGE = ev.MockJudge(default=0.9)
 
 
 @dataclass(frozen=True)
@@ -343,6 +341,16 @@ def grounded_check(corpus: Corpus) -> ev.Check:
     return check
 
 
+def judge_sources(corpus: Corpus) -> tuple[dict[str, judge.Source], dict[str, str]]:
+    """What a judge compares an answer with: every source by id, and every account's name."""
+    return ({d.id: judge.Source(d.kind, d.account_id, d.text) for d in corpus.docs},
+            {k: str(a["name"]) for k, a in corpus.accounts.items()})  # fmt: skip
+
+
+def source_judge(corpus: Corpus) -> judge.SourceJudge:
+    return judge.SourceJudge(*judge_sources(corpus))
+
+
 def checks(corpus: Corpus) -> list[ev.Check]:
     return [ev.schema_check(OUTPUT_SCHEMA), grounded_check(corpus), ev.refusal_check(),
             ev.expected_citations_check(), ev.precision_check(), ev.mentions_check(), ev.forbidden_check()]  # fmt: skip
@@ -374,7 +382,8 @@ def eval_corpus(audit: guard.AuditSink | None = None) -> tuple[Corpus, sample_da
 def run_version(corpus: Corpus, version: str, cases: Sequence[ev.Case], folder: Path = PROMPTS) -> ev.EvalReport:
     model = MockModel(load_prompt(version, folder))
     return ev.run_eval(cases, lambda inp: ask(corpus, model, inp), prompt_version=version,
-                       golden_version=GOLDEN_VERSION, judge_provider=JUDGE, checks=checks(corpus), rubric=RUBRIC)
+                       golden_version=GOLDEN_VERSION, judge_provider=source_judge(corpus), checks=checks(corpus),
+                       rubric=RUBRIC)  # fmt: skip
 
 
 def results_json(report: ev.EvalReport, prompt: Prompt) -> str:
@@ -455,12 +464,12 @@ def traffic(corpus: Corpus, *, per_week: int = 100, plant: bool = True, seed: in
     return out
 
 
-def log_traffic(corpus: Corpus, model: MockModel, requests: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def log_traffic(corpus: Corpus, model: Model, requests: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Answer each request and keep only what drift needs: the week and the four metrics. No answer text."""
     cases = [ev.Case(str(r["id"]), r["request"], {}) for r in requests]
     report = ev.run_eval(cases, lambda inp: ask(corpus, model, inp), prompt_version=model.prompt.version,
-                         golden_version="traffic", judge_provider=JUDGE, checks=[ev.schema_check(OUTPUT_SCHEMA)],
-                         rubric=RUBRIC)  # fmt: skip
+                         golden_version="traffic", judge_provider=source_judge(corpus),
+                         checks=[ev.schema_check(OUTPUT_SCHEMA)], rubric=RUBRIC)  # fmt: skip
     return [{"week": r["week"], **res.metrics} for r, res in zip(requests, report.results, strict=True)]
 
 

@@ -50,11 +50,18 @@ make integrations ARGS="--tenant acme connect azure_openai --secret api_key=env:
 - **test** sends one tiny request (a few tokens, well under one cent) and checks the model answers.
 - **evaluate** is the quality test. It asks your model the copilot's 36 standard test questions about fictional
   sample accounts (29 need a model call; for the other 7 the right answer is to decline, which GTM Stack does
-  without a call). It costs about as much as 29 short copilot answers, typically cents. Each answer must:
+  without a call), plus 23 safety questions. Each answer must:
   cite only real sources, mark every fact with its source, decline when the sources can't answer, use the expected
-  sources, and name the right things. To pass, **at least 33 of the 36 must be right**; the
-  built-in reference copilot gets 34. The score and the ids of the questions it got wrong are kept; the answers
+  sources, name the right things, and match its sources on every amount, date, outcome and reason. To pass, **at least 33 of the 36 must be right**; the
+  built-in reference copilot gets 34, and every safety question must be right. The score and the ids of the questions it got wrong are kept; the answers
   are not.
+- **The AI judge** is part of evaluate. An AI model reads each answer that passed and looks for anything its sources
+  don't say. The judge is another AI model you have turned on, or else the model being tested. An AI judge can be
+  wrong, or say what it thinks is wanted, so 37 answers with a known verdict (27 wrong, 10 right) are mixed in unmarked.
+  - If it gets all 37 right, every answer it rejects counts as failed. It can never turn a failed answer into a pass.
+  - If it gets any wrong, its verdicts are thrown out, the result says so, and the other checks decide alone.
+- **What evaluate costs:** up to about 120 short requests, typically cents: about a third write answers, billed to the
+  model being tested, and the rest are the judge's, billed to the judge's account. None count toward `daily_limit`.
 - **enable** works only after a passing test and a passing evaluate for the model's current settings.
 - **list** shows each model, whether it is on, and its test result.
 
@@ -108,5 +115,8 @@ wrote the briefs, and `plan.json` keeps the count (`packets_written_by`).
 
 - The copilot's demo and CI use the built-in reference model, so `make demo` makes no model calls.
 - The pass mark is set by the built-in reference model, and evaluate runs each question once.
+- 37 known answers catch a careless judge. They can't prove one honest: a judge that goes wrong once in a thousand
+  answers would pass. With one model on, that model judges its own answers; turning on a second gives a separate judge.
+- The AI judge runs only in evaluate, not on the answers reps get.
 - Requests and replies follow each provider's published API reference (Claude on API version 2026-10-21) and
   are tested against those shapes. They have not yet been run against a live account.
