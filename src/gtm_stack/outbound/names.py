@@ -48,7 +48,7 @@ class Names:
         """(why the text is someone else's, or None; what to check about it, or None)."""
         found, own = GREETING.match(text), self.of(person)
         name = words(found[1])[:1] if found else ()
-        if not name or name[0] in NOBODY or not own or any(_same(name[0], w) for ws in own for w in ws):
+        if not name or name[0] in NOBODY or not own or any(same(name[0], w) for ws in own for w in ws):
             return None, None
         if any(ws[0] == name[0] for ws in self._others(own)):
             return OTHER_TEXT, None
@@ -67,7 +67,7 @@ class Names:
         return None, "the LinkedIn address doesn't hold this contact's name: open it and check it is them"
 
 
-def _same(greeted: str, own: str) -> bool:
+def same(greeted: str, own: str) -> bool:
     """One name, or its short form: Ben and Benjamin."""
     short, long = sorted((greeted, own), key=len)
     return short == long or (len(short) >= SHORT and long.startswith(short))

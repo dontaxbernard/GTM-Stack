@@ -5,9 +5,11 @@
     restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
                                                   came from, which the backup records
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
-                                                  rep packets); their hash stays on do-not-email
+                                                  rep packets) and the lead-check lists; their hash
+                                                  stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
-                                                  folders and their inbound and outbound runs, and write a receipt
+                                                  folders and their inbound and outbound runs, the lead-check lists,
+                                                  and write a receipt
 
 Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
 (`out/crm/*/warehouse.db`).
@@ -123,7 +125,8 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         say(f"data: restored {db}; receipt {_save(out, rec)}")
         return 0
     dbs = _dbs(out, args.db, with_bak=args.cmd == "erase")
-    if not dbs:
+    leads = out / "lead-check"  # names of people looked into before buying (`make lead-check`)
+    if not dbs and not leads.is_dir():
         raise lifecycle.LifecycleError("no warehouse found")
     if args.cmd == "erase":
         address = ask("Address of the person to erase (not stored, not printed): ")
@@ -152,6 +155,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
             if stale.is_file():
                 stale.unlink()
                 say(f"data: removed {stale}; delete the person in the CRM too, or the next import brings them back")
+        if leads.is_dir():  # names with no address to match, so all of it goes; the next check writes it again
+            lifecycle.delete_folder(leads)
+            say(f"data: removed {leads}; delete the person from your lead and proof files too")
         if held := len(list((out / "backups").rglob("*.db"))):
             say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
                 "person until they are pruned (see --keep) or deleted")
@@ -173,6 +179,7 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
                  if p.exists()]  # fmt: skip
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
+        crm_dirs += [leads] * leads.is_dir()
     say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} CRM, inbound and outbound "
         "folder(s)")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes

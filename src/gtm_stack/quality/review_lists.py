@@ -67,8 +67,8 @@ def write(out: Path, accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.
     for record, wrong in (("contact", plausible.contacts(contacts, accounts, mail or {})),
                           ("deal", plausible.deals(deals, accounts, now, clash))):  # fmt: skip
         fixes += [(record, key, "", "", "", "; ".join(why)) for key, why in wrong.items()]
-    _save(out / MERGES, MERGE_HEADER, merges)
-    _save(out / FIXES, FIX_HEADER, fixes)
+    save(out / MERGES, MERGE_HEADER, merges)
+    save(out / FIXES, FIX_HEADER, fixes)
     safe = sum(m.action == "safe" for m in found.matches)
     return {"merge": safe, "check": len(found.matches) - safe, "fix": len(fixes)}
 
@@ -78,7 +78,8 @@ def _cell(value: object) -> object:
     return "'" + value if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@") else value
 
 
-def _save(path: Path, header: Sequence[str], rows: Sequence[Sequence[object]]) -> None:
+def save(path: Path, header: Sequence[str], rows: Sequence[Sequence[object]]) -> None:
+    """One list as a CSV file a spreadsheet opens safely."""
     with path.open("w", encoding="utf-8-sig", newline="") as f:  # the byte-order mark makes Excel read UTF-8
         out = csv.writer(f)
         out.writerow(header)

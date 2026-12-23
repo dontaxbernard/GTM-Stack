@@ -125,7 +125,14 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
   a name, a person at a listed company linked to none, a letter O typed for a zero, a slash in an address, 3 of 5
   practice companies, and 9 of 15 pitches and scams in new words.
 
-What catching them costs in rows that are right:
+**On bad leads planted in a made-up list, before paying to look anyone up** (`make lead-check`,
+`tests/outbound/test_buy_gate.py`; 5 of each kind among 25 that are right, and every right one passed):
+
+- Mistakes the check was built for: 105 of 105 planted bad leads kept off the buy list.
+- Others by the same author, written afterwards and scored once: 45 of 70 fresh bad leads kept off. Missed: two outdated
+  databases that agree, a last day, "open to work" or "in memoriam" added to a title, and two people in one name.
+
+What catching bad rows in files costs in rows that are right:
 
 - **Signals.** News about another company of the same name looks like news about yours, so every signal that names a
   page off the company's own website waits until a person confirms the site, real ones too. LinkedIn pages are held.
@@ -160,6 +167,8 @@ What catching them costs in rows that are right:
 - CSV files feed the scorecard, proposed merges, records to fix and outbound email in the business's own words
   ([docs/email.md](docs/email.md)). `inbound-run` doesn't read them yet. An opt-out is only as current as the file. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
   a mapping file names any that differ.
+- `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
+  someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
@@ -226,6 +235,10 @@ anything. `make outbound-send TENANT=acme CRM=hubspot` shows the plan's first em
 once you type yes, through the email account you connected ([docs/email.md](docs/email.md)).
 
 ## Connect your own accounts
+
+Before you pay anyone for emails or phone numbers, `make lead-check LEADS=leads.csv` says which leads are shown to be
+real, still at the company and in the job, and what the lookups would cost
+([docs/lead-check.md](docs/lead-check.md)). It buys nothing.
 
 Connect Apollo or People Data Labs with your own account (ZoomInfo experimental; Clay waits on the hosted app) ([docs/integrations.md](docs/integrations.md)).
 Inbound routing can hold time on the reps' own Google or Outlook calendars ([docs/calendar.md](docs/calendar.md)).
