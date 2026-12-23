@@ -75,12 +75,10 @@ make integrations ARGS="--tenant acme email-test"
 mode it lands in that mailbox's Drafts; in live mode it is sent, to that mailbox only. Either way nothing goes to
 anyone else. Run it in draft mode first.
 
-Nothing is drafted or sent unless two settings are in place where GTM Stack runs:
+Nothing is drafted or sent unless this is set where GTM Stack runs:
 
 - `GTM_SENDING_MODE=live`. Unset or `mock` (the incident runbook's kill switch), every provider acts as if it were
   in preview mode.
-- The vendor-name digest, in `GTM_BANNED_DIGESTS` or the file `~/.config/gtm/banned-digests`. Your GTM Stack
-  contact gives you this line. Without it, drafts and sends are refused with "the vendor-name gate is unset".
 
 The first live send, to the sending mailbox only (Gmail here; Outlook is the same with `outlook_mail`):
 

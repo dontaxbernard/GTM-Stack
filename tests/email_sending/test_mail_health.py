@@ -18,7 +18,7 @@ from gtm_stack.data import warehouse
 from gtm_stack.email_sending import health
 
 ENV = {"GTM_ACME_ID": "cid", "GTM_ACME_SECRET": "csecret", "GTM_ACME_REFRESH": "rtok", "GTM_ACME_KEY": "k-value",
-       "GTM_SENDING_MODE": "live", "GTM_BANNED_DIGESTS": f"{'a' * 64}:9"}
+       "GTM_SENDING_MODE": "live"}
 OAUTH = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_SECRET", "refresh_token": "env:GTM_ACME_REFRESH"}
 KEY = {"api_key": "env:GTM_ACME_KEY"}
 BASE = {"gmail": {"from": "sdr@acme.example"}, "sendgrid": {"from": "sdr@acme.example"},

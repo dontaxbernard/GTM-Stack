@@ -40,7 +40,6 @@ from gtm_stack import core as guard
 from gtm_stack import evals as ev
 from gtm_stack.copilot import lessons
 from gtm_stack.core.client import Monitor
-from gtm_stack.core.vendor_gate import VendorNotConfigured, require_ready
 from gtm_stack.data import sample_data, warehouse
 from gtm_stack.quality import checks as dq
 from gtm_stack.quality import dedupe
@@ -618,11 +617,6 @@ def main(argv: Sequence[str] | None = None, say: Callable[[str], None] = print) 
     ap.add_argument("--accounts", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=sample_data.SEED, help="seed for the audit step's sample data")
     args = ap.parse_args(argv)
-    try:
-        require_ready()
-    except VendorNotConfigured as e:
-        say(f"demo: REFUSED: {e}")
-        return 1
     args.out.mkdir(parents=True, exist_ok=True)
     steps: dict[str, Callable[[], bool]] = {
         "audit": lambda: step_audit(args.out, args.accounts, say, args.seed),
