@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -132,12 +132,8 @@ def _hashes(texts: Sequence[str]) -> set[str]:
     return {str(crm.hashed_email(a)) for t in texts for a in (*IN_TEXT.findall(t), *csv_files.ADDRESS.findall(t))}
 
 
-def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]], *,
-               no_column: bool = False) -> dict[str, crm.Recipient]:  # fmt: skip
-    """The address and opt-out of each `wanted` contact by id, from the files of the last import. An opt-out in any
-    file counts: for every address on its row, or, on a company's own row, for everyone at the company. A row the
-    import couldn't read counts as one, since its cells may be in the wrong columns. Refused when a wanted address is
-    only in files that have no opt-out column, unless a person says nobody in them asked to stop (`no_column`)."""
+def _imported(folder: Path) -> Iterator[csv_files.File]:
+    """The files of the last import, read again; refused when one, or the mapping, is not what was imported."""
     record = last(folder)
     if record is None:
         raise crm.ImportFailed("bad_file", f"no record of the CSV files imported: {AGAIN}")
@@ -146,9 +142,6 @@ def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequ
     if fields.digest() != record["fields"]:
         raise crm.ImportFailed("bad_file", f"the mapping file changed since the CSV import: {AGAIN}")
     csv.field_size_limit(csv_files.MAX_CELL)
-    found: dict[str, str] = {}
-    out, asked, silent = set[str](), set[str](), dict[str, str]()
-    companies = set[str]()  # names and websites that opted out as a company
     for kept in record["files"]:
         file = Path(kept["path"])
         try:
@@ -157,7 +150,42 @@ def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequ
             same = False
         if not same:
             raise crm.ImportFailed("bad_file", f"{file.name} changed or moved since the CSV import: {AGAIN}")
-        f = csv_files.read(file, fields)
+        yield csv_files.read(file, fields)
+
+
+def cells(folder: Path, columns: Sequence[str]) -> dict[str, dict[str, set[str]]]:
+    """What the last import's files hold in these columns for each person, by their address's hash: every different
+    value over all their rows, since one person listed twice must not be emailed from whichever row came first."""
+    out: dict[str, dict[str, set[str]]] = defaultdict(lambda: {c: set() for c in columns})
+    missing = set(columns)
+    for f in _imported(folder):
+        keys = [csv_files.squash(h) for h in f.header]
+        at = {c: keys.index(k) for c in columns if (k := csv_files.squash(c)) in keys}
+        if twice := [c for c in at if keys.count(csv_files.squash(c)) > 1]:
+            raise crm.ImportFailed("bad_file", f"{f.name} has two columns named {twice[0]}: rename one and {AGAIN}")
+        missing -= set(at)
+        for number, row in f.rows:
+            if (email := csv_files.first_email(csv_files.Row(f, number, row))) is not None:
+                person = out[str(crm.hashed_email(email))]
+                for c, i in at.items():
+                    if i < len(row) and (value := row[i].replace("\r\n", "\n").strip()):
+                        person[c].add(value)
+    if missing:
+        raise crm.ImportFailed("bad_file", f"no file has a column named {', '.join(sorted(missing))}: add it and "
+                               f"{AGAIN}")  # fmt: skip
+    return dict(out)
+
+
+def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]], *,
+               no_column: bool = False) -> dict[str, crm.Recipient]:  # fmt: skip
+    """The address and opt-out of each `wanted` contact by id, from the files of the last import. An opt-out in any
+    file counts: for every address on its row, or, on a company's own row, for everyone at the company. A row the
+    import couldn't read counts as one, since its cells may be in the wrong columns. Refused when a wanted address is
+    only in files that have no opt-out column, unless a person says nobody in them asked to stop (`no_column`)."""
+    found: dict[str, str] = {}
+    out, asked, silent = set[str](), set[str](), dict[str, str]()
+    companies = set[str]()  # names and websites that opted out as a company
+    for f in _imported(folder):
         out |= _hashes([c for cells in f.left for c in cells])
         has_column = any(OPT_OUT.search(csv_files.squash(h)) for h in f.header)
         for number, cells in f.rows:

@@ -233,6 +233,41 @@ typed yes are the same.
    make outbound-send TENANT=acme CRM=csv
    ```
 
+### Each lead's own emails, and A/B tests
+
+If every person has their own text, put it in the CSV and name the columns in `emails.toml` instead of writing the text
+there. Two or three emails, sent exactly as written. Bodies go up to 1,000 characters; everything else is checked as
+above, and the first email must name the company as the file's company column writes it.
+
+```toml
+[[email]]
+day = 0
+subject_column = "Email 1 Subject"
+body_column = "Email 1 Body"
+
+[[email]]
+day = 11
+subject_column = "Email 2 Subject"
+body_column = "Email 2 Body"
+
+[after]                          # optional: wait 3 days after the LinkedIn note
+column = "LinkedIn Note Sent"
+days = 3
+
+[test]                           # optional: an A/B test
+name = "opener"
+column = "Test Version"
+```
+
+- **Waiting.** `[after]` holds each lead back until that many days after the date you typed in the column. Write dates
+  like 2026-12-31. When you add dates, import and plan again.
+- **Versions.** With `[test]`, every lead needs A or B in the column; you decide who gets which. Once a lead has been
+  contacted (its `[after]` date has come, or its first email goes out) its version is kept and can't change.
+- **Left out.** The plan names each row it leaves out and says why. Someone listed twice with different emails, versions
+  or dates is left out until the rows agree.
+
+### Good to know
+
 - **Opt-outs.** Any answer but a plain no (or an empty cell) counts as opted out, on any row and in any file with that
   address, and a company marked so in a companies file covers its people. If a file has no such column, sending is
   refused. Add `ARGS=--no-opt-out-column` only if nobody in it ever asked you to stop.
