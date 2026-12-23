@@ -84,14 +84,14 @@ Details: [docs/email.md](docs/email.md).
 
 ## Results
 
-**Live API runs (as of Dec 5, 2026):**
+**Live API runs (as of Dec 22, 2026):**
 
 | What | Result |
 | --- | --- |
 | HubSpot, read-only import | Ran against a live HubSpot account: 1 company, 2 contacts, 0 deals. 6 of 8 data-quality checks passed. The 2 that failed flagged real gaps in that data: the company had no owner, and key fields were empty. |
 | HubSpot, scheduled sync | Ran against the same live account (2 companies and 2 contacts by then): a full read, an incremental run that picked up a new contact, a deleted contact marked as deleted, and quiet runs that read nothing. Nothing was written to HubSpot. |
-| Gmail | 1 test draft created in the sender's own mailbox, not sent |
-| Outbound email | 0 sent. Live sending hasn't been turned on, so there are no reply, bounce or meeting numbers yet. `email-health` reports them once it is. |
+| Gmail | 1 test draft created in the sender's own mailbox, and 1 test email sent (below) |
+| Outbound email | 1 sent, 0 of them to prospects. On Dec 22, one test email to an address the owner controls was planned from a one-row CSV file, approved by a typed yes, sent through Gmail and confirmed as arrived. There are no reply, bounce or meeting numbers yet. `email-health` reports them once there are. |
 
 **On generated sample data** (2,000 fictional accounts with planted problems and an answer key, checked on every
 pull request; not real customer results):
@@ -113,8 +113,8 @@ pull request; not real customer results):
 - Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
   with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
 - `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
-  tested against each provider's published API and hasn't sent a live email yet. Follow-ups (`ARGS=--follow-ups`)
-  stop on a reply only once a person records it.
+  tested against each provider's published API and has sent one live email, through Gmail. Follow-ups
+  (`ARGS=--follow-ups`) haven't gone out live yet, and stop on a reply only once a person records it.
 - Gmail and Outlook bounces, replies, and opt-outs that reach the business's own inbox are recorded by a person.
   GTM Stack doesn't read mailboxes, but live Gmail or Outlook sending won't start unless a person marked the opt-out
   mailbox checked in the last 24 hours.
@@ -122,7 +122,7 @@ pull request; not real customer results):
   webhook, which posts rows straight in, needs a public address the hosted app will serve. Neither path has run
   live yet. ZoomInfo is experimental: its access tokens expire and its sign-in isn't built.
 - Enrichment, calendars, Outlook, SendGrid and Mailgun are built and tested against each provider's published API.
-  Of the bring-your-own connections, only a Gmail draft has run on a live account so far.
+  Of the bring-your-own connections, only Gmail has run on a live account so far: one draft and one test email.
 - The copilot's sample score measures retrieval and prompts with a stand-in model. A business's own model is
   measured on the same golden set before it can be turned on.
 - Email is drafted or sent only with `GTM_SENDING_MODE=live` on the machine that sends ([docs/email.md](docs/email.md)).
@@ -141,7 +141,7 @@ pull request; not real customer results):
 - **Protect the domain before the first send.** Bounces and complaints are cheap to handle and expensive to
   recover from, so the pause and the limits shipped before the first live send.
 - **Measure only what is true.** Results are split into live and sample. Live reply and meeting rates stay blank
-  until real email has gone out.
+  until real email has gone out to prospects.
 
 ## Connect your CRM
 

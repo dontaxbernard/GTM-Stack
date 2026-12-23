@@ -434,5 +434,5 @@ privacy notice; that is your business's call, and GTM Stack doesn't make it for 
 - SendGrid's blocks, invalid-address and group-unsubscribe lists aren't read; Mailgun's bounce list is read as
   hard bounces, so soft bounces come only from `email-event`.
 - Outlook sends without a `List-Unsubscribe` header.
-- Requests follow each provider's published API and are tested against those shapes. Nothing has been sent
-  through a live account yet: run `email-test` in draft mode first.
+- Requests follow each provider's published API and are tested against those shapes. Only Gmail
+  has sent through a live account so far (one test email): run `email-test` in draft mode first.

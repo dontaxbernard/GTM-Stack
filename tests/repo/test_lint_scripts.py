@@ -86,7 +86,7 @@ def edit(repo: Path, old: str, new: str) -> None:
 @pytest.mark.parametrize("old, new, why", [
     ("## Known limitations", "## Limits", "section 'Known limitations' appears 0 times"),
     ("## Results", "## Results\n\n## Results", "section 'Results' appears 2 times"),
-    ("| Outbound email | 0 sent.", "| Outbound email | none yet.", "Results must state real sends"),
+    ("| Outbound email | 1 sent,", "| Outbound email | none yet,", "Results must state real sends"),
     ("(docs/email.md)", "(docs/missing.md)", "link to docs/missing.md points to no file"),
     ("`make demo` ", "`make showcase` ", "`make showcase` is not a Makefile target"),
 ])  # fmt: skip
@@ -97,7 +97,7 @@ def test_a_readme_that_drifts_fails(repo: Path, old: str, new: str, why: str,
 
 
 def test_a_real_send_count_passes(repo: Path) -> None:
-    edit(repo, "| Outbound email | 0 sent.", "| Outbound email | 1,250 sent.")
+    edit(repo, "| Outbound email | 1 sent,", "| Outbound email | 1,250 sent,")
     assert lint_readme.problems(repo) == []
 
 
