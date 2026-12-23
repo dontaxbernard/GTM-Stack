@@ -203,8 +203,9 @@ Six deterministic checks per case (all must pass), then `MockJudge` (default 0.9
    (a `copilot-v2` with `max_citations: 1000` falls under the floor).
 6. `mentions_check()`: every `mention` phrase appears in the answer, ignoring case.
 
-MockJudge gives every answer the same score, so it can never fail a case or drift: a named shortcut. The
-checks carry the gate until a real judge is approved.
+**Replaced (December 23, 2026).** The fixed-score `MockJudge` described in this design is no longer the copilot's judge.
+`SourceJudge` compares facts in code on every eval, and `ModelJudge` is an AI judge used by `evaluate` once it passes a
+blind test on known-wrong answers: see [judge.py](../../src/gtm_stack/copilot/judge.py).
 
 ### 7. Results per version and the CI gate
 

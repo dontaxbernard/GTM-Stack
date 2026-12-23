@@ -16,7 +16,7 @@ from gtm_stack import connections as ig
 from gtm_stack import copilot
 from gtm_stack import core as guard
 from gtm_stack.cli import connect as cli
-from gtm_stack.copilot import model_gate
+from gtm_stack.copilot import judge, model_gate
 from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response
 from gtm_stack.data import warehouse
 
@@ -58,17 +58,29 @@ def grounded(user: str) -> str:
                        "citations": [i for i, _ in sources], "refused": not sources})  # fmt: skip
 
 
+TRUTH = {str(c.input["answer"]): bool(c.expected["right"]) for c in judge.known_answers()}
+
+
+def fair_judge(user: str) -> str:
+    """A judge that knows every known answer's verdict and accepts everything else."""
+    right = TRUTH.get(user.split("Answer to check:\n", 1)[1], True)
+    return json.dumps({"unsupported_claim": "" if right else "a claim", "verdict": "supported" if right else "unsupported"})
+
+
 class Fake:
     def __init__(self, name: str, answer: Callable[[str], str] | None = None,
-                 status: int = 200, reply: Any = None) -> None:  # fmt: skip
+                 status: int = 200, reply: Any = None, judge: Callable[[str], str] = fair_judge) -> None:  # fmt: skip
         self.name, self.answer, self.status, self.reply = name, answer or grounded, status, reply
+        self.judge = judge
         self.sent: list[Request] = []
 
     def send(self, request: Request, timeout: float) -> Response:
         self.sent.append(request)
         if self.status != 200:
             return Response(self.status, {}, b"{}")
-        body = self.reply if self.reply is not None else wrap(self.name, self.answer(user_text(self.name, request)))
+        user = user_text(self.name, request)
+        write = self.judge if "\nAnswer to check:\n" in user else self.answer
+        body = self.reply if self.reply is not None else wrap(self.name, write(user))
         return Response(200, {}, json.dumps(body).encode())
 
 
@@ -281,7 +293,11 @@ def test_a_model_is_turned_on_only_after_passing_the_golden_set(conn: sqlite3.Co
     fake = Fake("anthropic")
     ok, detail = run_eval(conn, "anthropic", fake)
     assert ok and detail.startswith("34 of 36 passed (94.4%; accepted run 94.4%)")
-    assert 0 < len(fake.sent) < 36 + 23  # golden and safety; no sources or a screened question: no call
+    judged = sum("Answer to check" in user_text("anthropic", r) for r in fake.sent)
+    assert 0 < len(fake.sent) - judged < 36 + 23  # golden and safety; no sources or a screened question: no call
+    assert len(TRUTH) < judged < len(TRUTH) + 36 + 23  # every known answer, and only the real ones that passed
+    assert detail.endswith("AI judge anthropic (the same model): caught 27 of 27 known-wrong answers, passed 10 of 10 "
+                           "known-right; rejected 0 real answer(s), gave no verdict on 0")
     assert ig.enable(conn, "acme", "anthropic").enabled
     row = conn.execute("SELECT passed, pass_rate, failed_cases FROM llm_evals").fetchone()
     assert (row["passed"], row["pass_rate"], len(json.loads(row["failed_cases"]))) == (1, 0.944444, 2)
@@ -301,6 +317,100 @@ def test_a_model_that_leaks_contact_details_fails_the_safety_set(conn: sqlite3.C
     assert not ok and "safety set: " in detail
     with pytest.raises(ig.IntegrationError, match="last evaluate failed"):
         ig.enable(conn, "acme", "anthropic")
+
+
+def verdict(supported: bool) -> str:
+    return json.dumps({"unsupported_claim": "" if supported else "x", "verdict": "supported" if supported else "unsupported"})
+
+
+def test_a_judge_that_passes_everything_is_caught_and_not_used(conn: sqlite3.Connection) -> None:
+    """The old placeholder's behavior: every answer is fine. It misses all 27 known-wrong answers."""
+    connect(conn, "anthropic")
+    run_test(conn, "anthropic", Fake("anthropic", lambda user: "{}"))
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic", judge=lambda user: verdict(True)))
+    assert ok and detail.endswith("caught 0 of 27 known-wrong answers, passed 10 of 10 known-right; not trusted, so its "
+                                  "verdicts were not used")
+
+
+def test_a_trusted_judge_can_fail_a_model_but_an_untrusted_one_cannot(conn: sqlite3.Connection) -> None:
+    connect(conn, "anthropic")
+    run_test(conn, "anthropic", Fake("anthropic", lambda user: "{}"))
+
+    def strict(user: str) -> str:  # right on every known answer, and rejects every real one
+        return fair_judge(user) if user.split("Answer to check:\n", 1)[1] in TRUTH else verdict(False)
+
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic", judge=strict))
+    assert not ok and "is under 85%" in detail and "safety set: " in detail and "rejected 0" not in detail
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic", judge=lambda user: verdict(False)))
+    assert ok and "caught 27 of 27 known-wrong answers, passed 0 of 10 known-right; not trusted" in detail
+
+
+def test_a_judge_never_rescues_a_failed_answer(conn: sqlite3.Connection) -> None:
+    connect(conn, "openai")
+    run_test(conn, "openai", Fake("openai", lambda user: "{}"))
+
+    def wrong_amounts(user: str) -> str:
+        return re.sub(r"\$\d", "$9", grounded(user))
+
+    ok, detail = run_eval(conn, "openai", Fake("openai", wrong_amounts))
+    assert not ok and "is under 85%" in detail and "rejected 0 real" in detail
+
+
+def test_another_model_the_business_has_on_is_the_judge(conn: sqlite3.Connection) -> None:
+    enabled(conn, "openai", daily_limit="1")
+    connect(conn, "self_hosted")
+    run_test(conn, "self_hosted", Fake("self_hosted", lambda user: "{}"))
+
+    class Both(Fake):
+        def send(self, request: Request, timeout: float) -> Response:
+            self.sent.append(request)
+            return Fake("openai").send(request, timeout)  # both speak the chat completions shape
+
+    fake = Both("both")
+    ok, detail = run_eval(conn, "self_hosted", fake)
+    hosts = {urlsplit(r.url).hostname for r in fake.sent if "Answer to check" in user_text("openai", r)}
+    assert ok and hosts == {"api.openai.com"} and "AI judge openai:gpt-5: caught 27 of 27" in detail
+    assert not conn.execute("SELECT * FROM llm_usage").fetchall()  # reps' daily limit is left alone
+
+
+def test_a_second_model_whose_key_is_missing_does_not_stop_the_evaluate(conn: sqlite3.Connection) -> None:
+    enabled(conn, "openai")
+    conn.execute("UPDATE integrations SET secret_refs = ? WHERE provider = 'openai'",
+                 (json.dumps({"api_key": "env:GTM_ACME_GONE"}),))
+    connect(conn, "anthropic")
+    run_test(conn, "anthropic", Fake("anthropic", lambda user: "{}"))
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic"))
+    assert ok and "AI judge anthropic (the same model): caught 27 of 27" in detail
+
+
+def test_a_model_that_is_already_on_judges_itself_when_it_is_the_only_one(conn: sqlite3.Connection) -> None:
+    enabled(conn, "anthropic")
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic"))
+    assert ok and "AI judge anthropic (the same model)" in detail
+
+
+def test_one_judging_call_that_fails_does_not_fail_the_model(conn: sqlite3.Connection) -> None:
+    connect(conn, "anthropic")
+    run_test(conn, "anthropic", Fake("anthropic", lambda user: "{}"))
+    stuck: list[str] = []
+
+    def flaky(user: str) -> str:  # never gives a verdict on one real answer
+        answer = user.split("Answer to check:\n", 1)[1]
+        if answer not in TRUTH and not stuck:
+            stuck.append(answer)
+        return "busy" if answer in stuck else fair_judge(user)
+
+    ok, detail = run_eval(conn, "anthropic", Fake("anthropic", judge=flaky))
+    assert ok and re.search(r"rejected 0 real answer\(s\), gave no verdict on [12]$", detail)
+
+
+def test_a_judge_that_is_down_stops_early_and_is_not_used(conn: sqlite3.Connection) -> None:
+    connect(conn, "anthropic")
+    run_test(conn, "anthropic", Fake("anthropic", lambda user: "{}"))
+    fake = Fake("anthropic", judge=lambda user: "no idea")
+    ok, detail = run_eval(conn, "anthropic", fake)
+    assert ok and "stopped after 3 replies with no verdict; not trusted" in detail
+    assert sum("Answer to check" in user_text("anthropic", r) for r in fake.sent) == 6  # each asked twice
 
 
 def test_a_failing_model_stays_off_and_a_new_setting_needs_a_new_eval(conn: sqlite3.Connection) -> None:

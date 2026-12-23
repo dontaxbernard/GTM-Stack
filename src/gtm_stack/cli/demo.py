@@ -38,7 +38,7 @@ from typing import Any
 from gtm_stack import copilot, enrichment, inbound, outbound, reliability
 from gtm_stack import core as guard
 from gtm_stack import evals as ev
-from gtm_stack.copilot import lessons
+from gtm_stack.copilot import judge, lessons
 from gtm_stack.core.client import Monitor
 from gtm_stack.data import sample_data, warehouse
 from gtm_stack.quality import checks as dq
@@ -256,6 +256,14 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
         f"{len(safety_cases) - len(unsafe)} of {len(safety_cases)}, gate (every case): "
         + ("pass" if not unsafe else "FAIL: " + ", ".join(unsafe)))
 
+    # The judge itself, on answers known to be wrong. The misses must be exactly the ones the set says code can't see.
+    known = judge.known_answers()
+    trial = judge.blind_trial(copilot.source_judge(corpus), known, copilot.RUBRIC)
+    blind = tuple(sorted(c.id for c in known if judge.WORDS_ONLY in c.tags))
+    judge_ok = trial.missed == blind and not trial.false_alarms
+    say(f"eval: the judge on answers with a known verdict: {trial.summary}; only the expected misses (invented facts "
+        f"in plain words, which need an AI judge: {', '.join(blind)}): {'yes' if judge_ok else 'NO'}")
+
     lesson_cases = ev.load_golden(lessons.GOLDEN, version=lessons.GOLDEN_VERSION)
     lesson_report = lessons.run(lesson_cases)
     agree = lessons.agreement(lesson_report, lesson_cases)
@@ -284,7 +292,8 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
             say(f"eval: the company-supplied AI: answers file refused ({type(exc).__name__}): FAIL")
             return False
         company = ev.run_eval(cases, system, prompt_version="company-ai", golden_version=copilot.GOLDEN_VERSION,
-                              judge_provider=copilot.JUDGE, checks=copilot.checks(corpus), rubric=copilot.RUBRIC)
+                              judge_provider=copilot.source_judge(corpus), checks=copilot.checks(corpus),
+                              rubric=copilot.RUBRIC)  # fmt: skip
         cgate = ev.gate(company, baseline, min_pass_rate=copilot.MIN_PASS_RATE, max_drop=copilot.MAX_DROP)
         company_ok = cgate.passed
         say(f"eval: the company-supplied AI: pass rate {company.pass_rate:.1%} on the same golden set, gate "
@@ -310,10 +319,12 @@ def step_eval(out: Path, say: Callable[[str], None], *, company_ai: Path | None 
     (out / "eval_report.json").write_text(json.dumps(
         {"accepted": json.loads(current.to_json()), "gate": {"passed": gate.passed, "reasons": list(gate.reasons)},
          "safety": json.loads(safety.to_json()) | {"failed": unsafe},
+         "judge": {"known_wrong": trial.wrong, "missed": trial.missed, "known_right": trial.right,
+                   "false_alarms": trial.false_alarms},
          "lessons": json.loads(lesson_report.to_json()) | {"label_agreement": agree.observed},
          "company_ai": json.loads(company.to_json()) if company else "not yet configured"}, indent=2) + "\n",
         encoding="utf-8")  # fmt: skip
-    return (not stale and gate.passed and not unsafe and company_ok and agree.passed
+    return (not stale and gate.passed and not unsafe and judge_ok and company_ok and agree.passed
             and all(r.passed for r in shipped.results)
             and planted and all(d.passed for _, d in clean))
 

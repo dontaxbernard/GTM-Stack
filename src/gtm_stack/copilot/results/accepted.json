@@ -6,7 +6,7 @@
     "length": 375.583333,
     "refusal_rate": 0.194444,
     "schema_valid_rate": 1.0,
-    "judge_score": 0.9
+    "judge_score": 1.0
   },
   "failed": [
     "objection-035",

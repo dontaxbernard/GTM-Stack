@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -167,7 +168,7 @@ def test_exported_answers_from_the_company_supplied_ai_run_through_the_same_chec
     path = tmp_path / "company.jsonl"
     path.write_text("\n".join(lines) + "\n\n")
     report = ev.run_eval(CASES, cp.exported_system(path), prompt_version="company-ai", golden_version="v1",
-                         judge_provider=cp.JUDGE, checks=cp.checks(CORPUS), rubric=cp.RUBRIC)
+                         judge_provider=cp.source_judge(CORPUS), checks=cp.checks(CORPUS), rubric=cp.RUBRIC)
     assert [r.case_id for r in report.results if not r.passed] == ["objection-035", "objection-036"]
     assert report.results[-1].case_id == "objection-036" and report.results[-1].metrics["schema_valid_rate"] == 0.0  # no exported answer: a failed case
 
@@ -231,6 +232,23 @@ def test_the_planted_week_alerts_and_clean_weeks_do_not_on_other_seeds(seed: int
     assert [w for w, d in planted if not d.passed] == [cp.WEEKS[-1]]
     clean = cp.weekly_drift(cp.log_traffic(CORPUS, MODEL, cp.traffic(CORPUS, seed=seed, plant=False)))
     assert all(d.passed for _, d in clean)
+
+
+def test_a_model_that_starts_changing_amounts_moves_the_judge_score() -> None:
+    """The old fixed score could never move. Same length, same refusals, wrong amounts: only the judge sees it."""
+
+    class Wrong(cp.MockModel):
+        def answer(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            out = super().answer(*args, **kwargs)
+            return out | {"answer": re.sub(r"\$(\d)", lambda m: f"${9 - int(m[1]) or 1}", out["answer"])}
+
+    requests = cp.traffic(CORPUS, plant=False)
+    last = [r for r in requests if r["week"] == cp.WEEKS[-1]]
+    logged = cp.log_traffic(CORPUS, MODEL, [r for r in requests if r not in last])
+    logged += cp.log_traffic(CORPUS, Wrong(MODEL.prompt), last)
+    drifted = {w: d.reasons for w, d in cp.weekly_drift(logged) if not d.passed}
+    assert list(drifted) == [cp.WEEKS[-1]]
+    assert len(drifted[cp.WEEKS[-1]]) == 1 and drifted[cp.WEEKS[-1]][0].startswith("judge_score moved ")
 
 
 def test_drift_fails_closed_when_the_reference_week_lacks_a_metric() -> None:

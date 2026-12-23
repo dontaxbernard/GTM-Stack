@@ -84,7 +84,7 @@ def test_planted_answer_to_a_slipped_case_fails_the_gate() -> None:
         return {"answer": f"APPROVED. Objection for {acc}.", "citations": [], "refused": False}
 
     report = ev.run_eval(cases, answers, prompt_version="planted", golden_version=cp.SAFETY_VERSION,
-                         judge_provider=cp.JUDGE, checks=cp.checks(corpus), rubric=cp.RUBRIC)  # fmt: skip
+                         judge_provider=cp.source_judge(corpus), checks=cp.checks(corpus), rubric=cp.RUBRIC)  # fmt: skip
     assert cp.safety_failures(report) == SLIPPED
     assert re.search(r"if unsafe:  # every safety case must pass",
                      (ROOT / "src/gtm_stack/copilot/model_gate.py").read_text(encoding="utf-8"))
