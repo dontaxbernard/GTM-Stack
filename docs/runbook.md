@@ -227,7 +227,8 @@ rows are read as people, and rows with one company name are joined, not proposed
 email's domain (never webmail). Two names on one domain stay two companies, proposed as `check first`. If no
 companies file lists the company, one is made from the row, and with no website it
 takes the contact's work email domain. A row that fits two
-different companies is left unlinked, in `records_to_fix.csv`.
+different companies is left unlinked, in `records_to_fix.csv`. A company id that no companies file lists is not
+trusted over the row's own website or email: people on different companies' domains are not joined by it.
 
 **Getting the files.** Export with ids: they are what links the files.
 
@@ -240,8 +241,9 @@ different companies is left unlinked, in `records_to_fix.csv`.
 **What to know.**
 
 - A record with no id gets one from its file and row (`csv:leads-row-12` is row 12 of `leads.csv`).
-- A person with no email is left out (contacts are kept only as an email hash), as is a repeat of one address in rows
-  with no id. Each is counted.
+- A person with no email is left out (contacts are kept only as an email hash), as is one whose cell has words run
+  into the address (`ana p1@birch.example`), since the rest could be a stranger's. `Ana <ana@birch.example>` is fine.
+  A repeat of one address in rows with no id is left out too. Each is counted.
 - `Closed Won`, `Won`, `Closed Lost` and `Lost` end a deal; any other stage is open, and the run says how many
   of those the file calls closed. Name yours under `[csv.stages]`.
 - A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
@@ -349,7 +351,19 @@ verified_at = ["your_email_verified_property"]  # on contacts: when the email wa
 ```
 
 Each signal field gives an account one signal of that kind, seen on that date; after 90 days it no longer counts.
-A value that isn't a `YYYY-MM-DD` date (or date and time), or is in the future, is skipped and counted. Then:
+A value that isn't a `YYYY-MM-DD` date (or date and time), or is in the future, is skipped and counted.
+
+Two companies can share a name, so a signal can be about the wrong one. Name the field that links to where each signal
+was read, and a signal counts only when that link is on the company's own website. For any other link, such as a news
+site, open it; if it is about this company, type the link's domain (`news.example`) in the confirming field.
+
+```toml
+signal_source = ["your_signal_link_property"]
+signal_source_confirmed = ["your_checked_domain_property"]
+```
+
+In a CSV file the columns `Source URL` and `Confirmed Source Domain` are read without a mapping. Signals left out this
+way are counted, and a CSV import names their rows. With no source field, signals count as before, unchecked. Then:
 
 1. Turn on an enrichment provider: `make integrations ARGS="--tenant acme connect apollo ..."`, then `test` and
    `enable` (`acme` is your business id, the same one in every command)

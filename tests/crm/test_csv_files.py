@@ -214,6 +214,68 @@ def test_another_tools_company_ids_link_by_what_the_row_says(tmp_path: Path) -> 
     assert set(by_id(imp, "accounts")) == {"listed-row-2", "777"}
 
 
+LISTED = "Record ID,Company name,Company Domain Name\n1,Birch,birch.example\n2,Cobalt,cobalt.example\n"
+
+
+def test_an_id_no_companies_file_lists_never_moves_people_to_another_company(tmp_path: Path) -> None:
+    head = "Email,Associated Company IDs\n"
+    # One company behind the id: a webmail address goes with the others, an address at another domain is left for a person.
+    imp, notes = pull(tmp_path, companies=LISTED, people=head + "a@birch.example,999\nb@gmail.com,999\nc@strange.example,999\n")
+    at = [c["account_id"] for c in by_id(imp, "contacts").values()]
+    assert at == ["csv:1", "csv:1", ""] and any(n.startswith("  1 rows fit more than one company, or name") for n in notes)
+    # Two companies: the id says nothing.
+    imp, _ = pull(tmp_path, companies=LISTED, people=head + "b@gmail.com,999\na@birch.example,999\nc@cobalt.example,999\n")
+    assert [c["account_id"] for c in by_id(imp, "contacts").values()] == ["", "csv:1", "csv:2"]
+    # Nobody's company is listed: the first makes it, and another domain is not joined to it.
+    imp, _ = pull(tmp_path, companies=LISTED, people=head + "x@new.example,999\ny@new.example,999\nz@other.example,999\n")
+    assert [c["account_id"] for c in by_id(imp, "contacts").values()] == ["csv:999", "csv:999", ""]
+
+
+@pytest.mark.parametrize(("cell", "want"), [
+    ("ana p1@birch.example", None), ("ana\u00a0p1@birch.example", None), ("ana p1@birch.example, x@birch.example", None),
+    ("Ana Ruiz <ana@birch.example>", "ana@birch.example"), ("mailto:ana@birch.example", "ana@birch.example"),
+    (" ana@birch.example (valid)", "ana@birch.example"), ("Work: ana@birch.example", "ana@birch.example"),
+    ("ana@birch.example ben@birch.example", "ana@birch.example")])  # fmt: skip
+def test_words_run_into_an_address_give_no_address(tmp_path: Path, cell: str, want: str | None) -> None:
+    imp, _ = pull(tmp_path, people=f'Company,Email\nBirch,"{cell}"\n')
+    assert [c["email_hash"] for c in imp.tables["contacts"]] == ([email_hash(want)] if want else [])
+
+
+def test_a_signal_counts_only_with_a_source_that_is_about_the_company(tmp_path: Path) -> None:
+    rows = ("Company,Website,Raised,Source URL,Confirmed Source Domain\n"
+            "Birch,birch.example,2026-11-02,https://news.birch.example/a https://birch.example/b,\n"
+            "Cobalt,cobalt.example,2026-11-02,https://cobalt.test/news,\n"
+            "Drift,drift.example,2026-11-02,https://paper.example/drift,paper.example\n"
+            "Elm,elm.example,2026-11-02,https://paper.example/elm,other.example\n"
+            "Fern,fern.example,2026-11-02,,\n"
+            "Iris,iris.example,2026-11-02,https://iris.example/a https://iris.test/b,\n")  # fmt: skip
+    imp, notes = pull(tmp_path, t=rows, mapping={"fields": {"funding_at": ["Raised"]}})
+    names = {a["account_id"]: a["name"] for a in imp.tables["accounts"]}
+    assert [names[s["account_id"]] for s in imp.tables["signals"]] == ["Birch", "Drift", "Fern"]
+    note = next(n for n in notes if "signals were left out" in n)
+    assert note.startswith("  3 rows'") and "t-row-3, t-row-5, t-row-7." in note
+    _, notes = pull(tmp_path, t="Company,Raised\nBirch,2026-11-02\n", mapping={"fields": {"funding_at": ["Raised"]}})
+    assert any(n.startswith("  signals have no source column") for n in notes)
+
+
+def test_two_signals_in_one_row_are_left_out_as_one_row(tmp_path: Path) -> None:
+    rows = "Company,Website,Raised,Hired,Source URL\nBirch,birch.example,2026-11-02,2026-11-03,https://birch.test/a\n"
+    imp, notes = pull(tmp_path, t=rows, mapping={"fields": {"funding_at": ["Raised"], "hiring_at": ["Hired"]}})
+    assert imp.tables["signals"] == [] and any(n.startswith("  1 rows' signals") for n in notes)
+
+
+@pytest.mark.parametrize(("website", "source", "confirmed", "fits"), [
+    ("https://www.birch.example", "https://birch.example/x", None, True), ("birch.example", None, None, True),
+    ("birch.example", "https://birch.test/x", None, False), ("birch.example", "https://birch.co.uk/x", None, False),
+    (None, "https://birch.example/x", None, False), ("birch.example", "a news story", None, False),
+    # A site many companies share is nobody's own, and a yes covers only the domain it names.
+    ("linkedin.com/company/birch", "https://linkedin.com/company/other", None, False),
+    ("birch.example", "https://birch.test/x", "https://birch.test", True),
+    ("birch.example", "https://birch.example@birch.test/x", None, False)])  # fmt: skip
+def test_what_makes_a_source_fit(website: str | None, source: str | None, confirmed: str | None, fits: bool) -> None:
+    assert crm.source_fits(website, source, confirmed) is fits
+
+
 def test_two_names_on_one_domain_stay_two_companies(tmp_path: Path) -> None:
     imp, _ = pull(tmp_path, leads="Company,Email,Website\nBirch Dental,a@group.example,\nCedar Dental,b@group.example,\n"
                   "Joe Pizza,c@gmail.com,tiktok.com/@joe\nAnn Florist,d@gmail.com,tiktok.com/@ann\n")  # fmt: skip

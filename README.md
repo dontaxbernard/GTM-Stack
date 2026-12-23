@@ -111,10 +111,10 @@ them all came through; the only ones flagged were the other half of a proposed m
 
 | Step | Result | Not caught |
 | --- | --- | --- |
-| Import | 101 of 160 planted bad import rows caught | Readable but wrong values: a negative amount or headcount, a won deal with no amount, a deal closed before it was created or created in the future, an address with no `.com` part, a test company. A person or deal listed twice under two ids, a company listed twice with a typo and a second domain, and a person linked to the wrong company. People who share a company id that is in no file all go to the first one's company. |
-| Buying signals | 15 of 20 planted bad signal rows caught | A signal whose source is about a different company with the same name: the source is not read |
-| Outbound email | 55 of 80 planted bad email rows caught | An address with a space in it (the part after the space is emailed) or two dots, a no-reply address, a person whose address is at another company, a test company. A person still reads each email before the yes. |
-| Website sign-ups | 65 of 80 planted bad sign-up rows caught | Link spam and agency pitches that mention pricing, and a sign-up dated in the future. Pitches and tests that don't mention it are held back as low interest, not recognized; so is a buyer who writes only "Can we buy 50 seats?" |
+| Import | 105 of 160 planted bad import rows caught | Readable but wrong values: a negative amount or headcount, a won deal with no amount, a deal closed before it was created or created in the future, an address with no `.com` part, a test company. A person or deal listed twice under two ids, a company listed twice with a typo and a second domain, and a person linked to the wrong company. |
+| Buying signals | 20 of 20 planted bad signal rows caught | None of the 4 kinds, when the file names each signal's source. With no source column, the run says it checked none. |
+| Outbound email | 60 of 80 planted bad email rows caught | An address with two dots, a no-reply address, a person whose address is at another company, a test company. A person still reads each email before the yes. |
+| Website sign-ups | 73 of 80 planted bad sign-up rows caught | 2 of 5 agency pitches that ask for a price or a demo, and a sign-up dated in the future. Messages are read by their phrases, so new wording can go wrong either way: a pitch gets through, or a buyer is held back as low interest. |
 
 ## Known limitations
 

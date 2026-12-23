@@ -616,11 +616,14 @@ def _notes(files: Sequence[File], book: Book, from_mail: int) -> list[str]:
         out.append(f"  {made} companies made from people's or deals' rows, because no companies file lists them")
     if from_mail:
         out.append(f"  {from_mail} of them took their website from a contact's work email")
+    if any(set(fieldmap.SIGNALS.values()) & set(f.columns) and "signal_source" not in f.columns for f in files):
+        out.append("  signals have no source column, so nothing checks that each is about the right company and not "
+                   "another with its name; map one as signal_source (runbook section 3b)")  # fmt: skip
     if n := len(book.unchecked):
         out.append(f"  {n} rows' signals were left out, because their source is not on the company's own website and "
                    f"may be about another company: {', '.join(book.unchecked[:5])}{' and more' if n > 5 else ''}. "
                    "Check each source, then type its domain in a Confirmed Source Domain column")  # fmt: skip
     if book.unclear:
-        out.append(f"  {book.unclear} rows fit more than one company, or name one id with another company's address, so "
-                   "they were left unlinked (records_to_fix.csv)")
+        out.append(f"  {book.unclear} rows fit more than one company, or name one id with another company's address, "
+                   "so they were left unlinked (records_to_fix.csv)")
     return out

@@ -95,6 +95,9 @@ def test_topic_reads_the_message(message: str, kind: str) -> None:
     ("How do I replace a user?", "support"), ("Please cancel my contract", "support"),  # customers, not buyers
     ("Refund my purchase", "support"), ("How much is it?", "pricing"),
     ("We are not looking for a demo, login fails", "support"),
+    ("We offer payroll and our prices are low", "general"),  # a pitch's own price is no question
+    ("We offer payroll. What are your prices?", "pricing"), ("Can we buy 50 seats?", "pricing"),
+    ("We can rank your site first, want a demo?", "general"), ("How do you rank your leads? Demo please", "demo"),
     ("Not interested in a demo or pricing, the export is broken", "support"),  # a negated list does not count
 ])  # fmt: skip
 def test_topic_matches_whole_words_and_puts_sales_first(message: str, kind: str) -> None:

@@ -198,7 +198,7 @@ def signal_caught(folder: Path, kind: str) -> int:
     rows = [f"Firm{n} Labs,{SIGNAL[kind](n)}\n" for n in range(N)]
     rows.append("Firm9 Labs,firm9.example,2026-11-20,https://firm9.example/news\n")
     mail.load(folder, "Company,Website,Raised,Source\n" + "".join(rows), companies=crm_file,
-              mapping='[csv.fields]\nfunding_at = ["Raised"]\n')  # fmt: skip
+              mapping='[csv.fields]\nfunding_at = ["Raised"]\nsignal_source = ["Source"]\n')  # fmt: skip
     conn = warehouse.connect(folder / "crm" / "csv" / "warehouse.db")
     site = {a["account_id"]: a["domain"] for a in warehouse.rows(conn, "accounts")}
     marked = {site[s["account_id"]] for s in warehouse.rows(conn, "signals")}

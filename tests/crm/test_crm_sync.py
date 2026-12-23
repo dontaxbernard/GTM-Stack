@@ -790,6 +790,18 @@ def test_mapped_signal_and_verified_dates_reach_the_warehouse_and_a_cleared_date
     conn.close()
 
 
+def test_a_signal_whose_source_nobody_checked_is_left_out_of_a_sync(tmp_path: Path) -> None:
+    path = tmp_path / "crm-mapping.toml"
+    path.write_text('[hubspot.fields]\nfunding_at = ["funded"]\nsignal_source = ["funding_link"]\n'
+                    'signal_source_confirmed = ["link_checked"]\n', encoding="utf-8")  # fmt: skip
+    companies = [co(i) | {"properties": co(i)["properties"] | {
+        "funded": "2026-11-20", "funding_link": "https://paper.example/x", "link_checked": checked}}
+        for i, checked in (("1", "paper.example"), ("2", ""))]  # fmt: skip
+    code, lines = run_cli(tmp_path, hubspot_full(companies, []), "--mapping", str(path))
+    assert code == 0 and ("  signals: 1 loaded, 0 skipped (not a date, or a future one), 1 left out (their source is "
+                          "not on the company's website and nobody confirmed it)") in lines  # fmt: skip
+
+
 def test_signal_and_verified_fields_are_empty_until_a_mapping_names_them() -> None:
     m = fieldmap.default("hubspot")
     assert m.signals({"clay_funding_date": "2026-11-20"}) == dict.fromkeys(fieldmap.SIGNALS)

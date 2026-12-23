@@ -97,7 +97,8 @@ TOPICS = {
                 "ne fonctionne pas", "mot de passe", "connexion", "problème"),
 }
 LEANING = ("learn more", "more info", "more information", "interested in", "reach out", "contact me",
-           "call me", "call us", "about your product", "ready to move forward", "sign up my", "sign up our", "sign us up",
+           "call me", "call us", "about your product", "ready to move forward", "sign up my", "sign up our",
+           "sign us up",
            "get in touch", "speak with", "speak to", "talk to", "talk with", "can we talk", "exploring",
            "explore options", "looking at tools", "looking for a solution", "looking for a tool",
            "looking for a platform", "currently using", "are you free", "free monday", "free tuesday",
