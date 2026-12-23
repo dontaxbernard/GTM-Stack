@@ -94,7 +94,8 @@ def test_a_body_between_the_two_limits_is_only_for_a_leads_own_copy(tmp_path: Pa
 
 
 NOT_SAFE = "links, email addresses or tabs"
-DISAGREE = "its rows disagree on its emails, version or date"
+DISAGREE = "its rows disagree on its emails, version, date or website"
+OFF_SITE = "its address is not on its website's domain"
 OTHER = "its emails name another company on the list"
 PLANTED: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "no version": (lambda n: [lead(n, "")], "its Test Version is not A or B"),
@@ -112,6 +113,8 @@ PLANTED: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "a formula error": (lambda n: [lead(n, **{"Email 2 Body": "#NAME?"})], "no subject or body can be empty"),
     "a date of 9999": (lambda n: [lead(n, **{"LinkedIn Note Sent": "9999-12-31"})], "3 days have not passed"),
     "a date of year 1": (lambda n: [lead(n, **{"LinkedIn Note Sent": "0001-01-01"})], "empty, unclear"),
+    "an address at a similar name": (lambda n: [lead(n, Email=f"rep@{n}.test")], OFF_SITE),
+    "no website": (lambda n: [lead(n, Website="")], "no website of its own"),
     "a body over the limit": (lambda n: [lead(n, **{"Email 1 Body": n.title() + "x" * 1000})], "bodies up to 1,000"),
     "a long subject": (lambda n: [lead(n, **{"Email 2 Subject": "x" * 71})], "subjects go up to 70"),
     "no second email": (lambda n: [lead(n, **{"Email 2 Body": " "})], "no subject or body can be empty"),
@@ -131,11 +134,12 @@ def test_every_planted_bad_row_is_left_out_by_name_and_no_good_one_is(tmp_path: 
     code, text = plan(tmp_path, *ALLOW)
     assert code == 0 and len(leads(tmp_path)) == len(good) and "test opener: A 5, B 5" in text
     counts = json.loads((tmp_path / "outbound" / "csv" / "plan.json").read_text(encoding="utf-8"))["counts"]
-    assert counts["copy_failed"] == 9 and counts["held_back"] == 12 and "@" not in text
+    assert counts["copy_failed"] == 9 and counts["held_back"] == 14 and "@" not in text
     out = {line.split("contact csv:")[1][:16]: line for line in text.splitlines() if "left out: " in line}
     assert len(out) == len(planted)
     for name, kind in planted.items():
-        assert PLANTED[kind][1] in out[email_hash(f"rep@{name}.example")[:16]], kind
+        address = PLANTED[kind][0](name)[0]["Email"]
+        assert PLANTED[kind][1] in out[email_hash(address)[:16]], kind
 
 
 def test_a_similar_company_on_the_list_is_told_apart() -> None:
@@ -162,11 +166,38 @@ def test_a_person_who_opted_out_is_not_emailed(tmp_path: Path) -> None:
     assert sent_to(fake) == ["rep@birch.example"] and "opted out of email in the files" in text
 
 
-def test_an_address_at_a_company_with_a_similar_name_is_not_caught(tmp_path: Path) -> None:
-    # A known gap, pinned so that closing it shows: nothing compares an address's domain with the company's website.
-    world(tmp_path, sheet(lead("birch", Email="rep@birch-society.example")), copy=COPY)
+def test_a_shifted_address_column_emails_nobody_and_keeps_no_version(tmp_path: Path) -> None:
+    good = [lead(f"good{c}", "AB"[i % 2]) for i, c in enumerate("abcdefghijk")]
+    shifted = [r | {"Email": good[i - 1]["Email"]} for i, r in enumerate(good)]
+    world(tmp_path, sheet(*shifted), copy=COPY)
+    _code, text = plan(tmp_path, *ALLOW)
+    assert leads(tmp_path) == [] and text.count(OFF_SITE) == len(good) and versions(tmp_path) == {}
+    load(tmp_path, sheet(*good))  # once put right, nobody is held to the version of the row they were on
     plan(tmp_path, *ALLOW)
-    assert sent_to(send(tmp_path, answer="yes 1")[2]) == ["rep@birch-society.example"]
+    assert len(leads(tmp_path)) == len(good)
+
+
+def confirmed(typed: str, row: Row) -> str:
+    first, rest = sheet(row).split("\r\n", 1)
+    return first + ",Confirmed Email Domain\r\n" + rest.rstrip() + f",{typed}\r\n"
+
+
+@pytest.mark.parametrize("address, typed, planned", [
+    ("rep@mail.birch.example", "", True), ("rep@birch-society.example", "", False),
+    ("rep@birch-society.example", "Birch-Society.example", True), ("rep@gmail.com", "@gmail.com", True),
+    ("rep@birch-society.example", "yes", False), ("rep@cedar.example", "birch-society.example", False),
+])  # fmt: skip
+def test_a_person_confirms_another_domain_by_typing_it(tmp_path: Path, address: str, typed: str, planned: bool) -> None:
+    world(tmp_path, confirmed(typed, lead("birch", Email=address)), copy=COPY)
+    _code, text = plan(tmp_path, *ALLOW)
+    assert len(leads(tmp_path)) == planned and (OFF_SITE in text) is not planned
+    assert ("its address is on another domain, as confirmed" in text) is (planned and bool(typed)) and "@" not in text
+
+
+def test_emails_from_columns_need_a_website_column(tmp_path: Path) -> None:
+    world(tmp_path, sheet(lead("birch")).replace("Website", "Notes"), copy=COPY)
+    code, text = plan(tmp_path, *ALLOW)
+    assert code == 1 and "leads.csv has no Website column" in text
 
 
 def test_a_version_can_change_before_the_first_contact_but_never_after(tmp_path: Path) -> None:

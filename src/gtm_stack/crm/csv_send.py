@@ -45,6 +45,10 @@ SAYS_SO = re.compile(
 IN_TEXT = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 # What a spreadsheet leaves where a formula failed. As an email's text it is an empty cell.
 FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|error!)", re.IGNORECASE)
+# A person's yes to an address that is not on its company website's domain: that address's domain, typed here.
+# It names the domain, so a yes can't carry over to whoever's address ends up on that row.
+CONFIRMED = "Confirmed Email Domain"
+SITE = ""  # in `cells`, how a person's address fits their website: "same", "confirmed", "other" or "none" (no website)
 ROW_ID = re.compile(r"csv:[0-9a-f]{16}(?![0-9a-f])")
 
 
@@ -145,6 +149,18 @@ def _said(cell: str) -> str:
     return "" if text.lower() in csv_files.EMPTY or FAILED.fullmatch(text) else text
 
 
+def _on_site(row: csv_files.Row, email: str) -> str:
+    host, site = email.rsplit("@", 1)[1].lower(), dedupe.base_domain(row.site())
+    if site is None:
+        return "none"
+    if dedupe.base_domain(host) == site:
+        return "same"
+    keys = [csv_files.squash(h) for h in row.file.header]
+    at = keys.index(csv_files.squash(CONFIRMED)) if csv_files.squash(CONFIRMED) in keys else len(row.cells)
+    typed = "".join(row.cells[at : at + 1]).strip().lower()
+    return "confirmed" if typed.removeprefix("@") == host else "other"
+
+
 def _imported(folder: Path) -> Iterator[csv_files.File]:
     """The files of the last import, read again; refused when one, or the mapping, is not what was imported."""
     record = last(folder)
@@ -170,7 +186,7 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     """What the last import's files hold in these columns for each person, by their address's hash: every different
     value over all their rows, since one person listed twice must not be emailed from whichever row came first.
     `together`: columns that belong to one row (an email's parts); a row that fills some leaves the others empty, not
-    unsaid."""
+    unsaid, and says under `SITE` whether the person's address is on its own website's domain."""
     out: dict[str, dict[str, set[str]]] = defaultdict(lambda: {c: set() for c in columns})
     missing = set(columns)
     for f in _imported(folder):
@@ -179,14 +195,18 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
         if twice := [c for c in at if keys.count(csv_files.squash(c)) > 1]:
             raise crm.ImportFailed("bad_file", f"{f.name} has two columns named {twice[0]}: rename one and {AGAIN}")
         missing -= set(at)
+        if set(at) & set(together) and "domain" not in f.columns:
+            raise crm.ImportFailed("bad_file", f"{f.name} has no Website column, so nothing shows whose address each "
+                                   f"row holds: add it and {AGAIN}")  # fmt: skip
         for number, row in f.rows:
-            if (email := csv_files.first_email(csv_files.Row(f, number, row))) is not None:
+            line = csv_files.Row(f, number, row)
+            if (email := csv_files.first_email(line)) is not None:
                 person = out[str(crm.hashed_email(email))]
                 said = {c: v for c, i in at.items() if i < len(row) and (v := _said(row[i]))}
                 if any(c in said for c in together):
-                    said = dict.fromkeys(together, "") | said
+                    said = dict.fromkeys(together, "") | said | {SITE: _on_site(line, email)}
                 for c, v in said.items():
-                    person[c].add(v)
+                    person.setdefault(c, set()).add(v)
     if missing:
         raise crm.ImportFailed("bad_file", f"no file has a column named {', '.join(sorted(missing))}: add it and "
                                f"{AGAIN}")  # fmt: skip

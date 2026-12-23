@@ -45,7 +45,7 @@ from typing import Any
 
 from gtm_stack import evals as ev
 from gtm_stack import outbound
-from gtm_stack.crm import csv_files
+from gtm_stack.crm import csv_files, csv_send
 from gtm_stack.quality import dedupe
 
 SAMPLE = "Birch Labs"
@@ -62,6 +62,11 @@ LEAD_FIXES = {
     "copy_filled": "it holds { or }, and nothing is filled in",
     "copy_personal": "its first email must name the company as the company column writes it",
     "copy_safe": FIXES["copy_safe"],
+}  # fmt: skip
+OFF_SITE = {
+    "none": "it has no website of its own to check its address against",
+    "other": f"its address is not on its website's domain (if that is right, type the address's domain in a "
+             f"{csv_send.CONFIRMED} column)",
 }  # fmt: skip
 VERSIONS = ("A", "B")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,59}")
@@ -107,11 +112,14 @@ class Copy:
     def write(self, cells: Mapping[str, set[str]], account: str, role: str | None, now: datetime) -> Written:
         """One lead's emails. `cells`: the values each column holds for this person, over all their rows."""
         if any(len(v) > 1 for v in cells.values()):
-            return Written(why="its rows disagree on its emails, version or date")
+            return Written(why="its rows disagree on its emails, version, date or website")
         row = {c: next(iter(v), "") for c, v in cells.items()}
         steps = self.fill(account, role)
         if self.per_lead:
             steps = tuple({"day": day, "subject": row.get(s, ""), "body": row.get(b, "")} for day, s, b in self.emails)
+        # Before anything about versions: a wrong address is another person's, whose version must not be kept.
+        if self.per_lead and (off := OFF_SITE.get(row.get(csv_send.SITE, "none"))):
+            return Written(why=off)
         version = row.get(self.version_column, "").upper() or None
         if self.test and version not in VERSIONS:
             return Written(why=f"its {self.version_column} is not A or B")

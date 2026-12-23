@@ -33,9 +33,13 @@ is unchanged: read in full, approved by count, once.
    so the emails and the versions may come from two files, but all the emails must be on one row.
 8. A lead whose emails name another company on the list, in whole words, is left out: a sign of a shifted column or a
    pasted neighbor. A formula error (`#N/A`) counts as an empty cell.
-9. A plan made from columns is sent only while the last import holds the same files.
-10. Every lead left out is named by its file and row, with the reason.
-11. Erasing a person deletes their kept version; offboarding deletes the business's.
+9. Each lead's address must be on the domain of the website on its own row, which catches an address column that moved
+   down a row. The file needs a Website column. A person confirms a real exception by typing the address's domain in a
+   `Confirmed Email Domain` column: a plain yes would also confirm whatever address lands on that row. The plan names
+   each confirmed one. A row left out for this keeps no version.
+10. A plan made from columns is sent only while the last import holds the same files.
+11. Every lead left out is named by its file and row, with the reason.
+12. Erasing a person deletes their kept version; offboarding deletes the business's.
 
 ## Known limits
 
@@ -43,10 +47,11 @@ is unchanged: read in full, approved by count, once.
   after the note but before that date is first planned isn't seen.
 - The first email must name the company exactly as the company column writes it ("Birch Labs, Inc." isn't "Birch Labs").
 - An email that names no company on the list can't be told from the right one; the person reading it before the yes can.
-- An address at another company with a similar name is not caught: nothing compares it with the company's website.
+- Two addresses at one domain that trade places aren't caught, nor a website and an address that move together.
 - Two addresses of one person are two people: names are never read.
 - Taking `[test]` out of the file plans the leads with no version.
 
 ## Tests
 
-`tests/cli/test_per_lead_copy.py`: 21 kinds of planted bad rows among 10 good ones, and the version rules end to end.
+`tests/cli/test_per_lead_copy.py`: 23 kinds of planted bad rows among 10 good ones, a
+shifted address column, and the version rules end to end.

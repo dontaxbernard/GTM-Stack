@@ -114,12 +114,15 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
                                "signal_kind": outbound.OWN if copy.per_lead else lead.signal_kind}  # fmt: skip
         lead = outbound.Lead(**(vars(lead) | own))
         leads.append(lead)
-        fits = (sequences.keep_version(conn, tenant, person, lead, now) if w.touched else
-                sequences.version_fits(conn, tenant, person, lead))  # fmt: skip
-        reason = w.why if w.version is None or fits else sequences.VERSION_CHANGED
         texts = [s[k] for s in w.steps for k in ("subject", "body")] if copy.per_lead else []
-        if reason is None and own_copy.other_company(texts, names[lead.account_id], names.values()):
+        reason = w.why
+        if own_copy.other_company(texts, names[lead.account_id], names.values()):
             reason = "its emails name another company on the list"
+        elif w.version is not None:  # nothing is kept for a row that may be another person's
+            fits = (sequences.keep_version(conn, tenant, person, lead, now) if w.touched else
+                    sequences.version_fits(conn, tenant, person, lead))  # fmt: skip
+            if not fits:
+                reason = sequences.VERSION_CHANGED
         if reason:
             why[lead.contact_id] = reason
     return outbound.Result(tuple(leads), result.stale, result.counts, result.checks, result.lookups,
@@ -231,6 +234,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(f"  warning: {w}")
     if (more := len(result.warnings) - WARNINGS) > 0:
         say(f"  and {more} more warnings like these")
+    contacts = {c["contact_id"]: c for c in data["contacts"]}
+    for p in plan["leads"]:
+        if "confirmed" in cells.get(contacts[p["contact_id"]]["email_hash"], {}).get(csv_send.SITE, ()):
+            say(f"  check: contact {p['contact_id']}: its address is on another domain, as confirmed in the file")
     if copy and copy.test:
         split = Counter(p["version"] for p in plan["leads"])
         say(f"  test {copy.test}: " + ", ".join(f"{v} {split[v]}" for v in own_copy.VERSIONS))

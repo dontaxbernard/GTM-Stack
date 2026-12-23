@@ -259,6 +259,9 @@ name = "opener"
 column = "Test Version"
 ```
 
+- **The right address.** The file needs a `Website` column. A row whose address is on another domain than its website is
+  left out, because its address may be someone else's. If the address is right, add a column named
+  `Confirmed Email Domain` and type the address's domain in it, such as `birch-group.example`. A plain yes isn't enough.
 - **Waiting.** `[after]` holds each lead back until that many days after the date you typed in the column. Write dates
   like 2026-12-31. When you add dates, import and plan again: a plan is sent
   only while the imported files are the same.
