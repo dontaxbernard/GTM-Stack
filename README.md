@@ -104,6 +104,18 @@ pull request; not real customer results):
 | Account copilot | 94.4% (34 of 36) on the golden set with a stand-in model; weaker prompts blocked in CI |
 | Inbound routing | Slowest lead under planted outages (simulated timings) gets its brief in 4.25 s and a rep and slot in 4.4 s (6 s budget), against 43.65 s with batch retry settings |
 
+**On bad rows planted in made-up CSV files** (5 of each kind, one kind at a time among rows that are right, checked on
+every pull request by `tests/cli/test_planted_rows.py`, which lists every kind). Caught means the row is listed or
+counted for a person, put right, or kept from doing harm: no signal, no email, no sales rep. The right rows around
+them all came through; the only ones flagged were the other half of a proposed merge.
+
+| Step | Result | Not caught |
+| --- | --- | --- |
+| Import | 101 of 160 planted bad import rows caught | Readable but wrong values: a negative amount or headcount, a won deal with no amount, a deal closed before it was created or created in the future, an address with no `.com` part, a test company. A person or deal listed twice under two ids, a company listed twice with a typo and a second domain, and a person linked to the wrong company. People who share a company id that is in no file all go to the first one's company. |
+| Buying signals | 15 of 20 planted bad signal rows caught | A signal whose source is about a different company with the same name: the source is not read |
+| Outbound email | 55 of 80 planted bad email rows caught | An address with a space in it (the part after the space is emailed) or two dots, a no-reply address, a person whose address is at another company, a test company. A person still reads each email before the yes. |
+| Website sign-ups | 65 of 80 planted bad sign-up rows caught | Link spam and agency pitches that mention pricing, and a sign-up dated in the future. Pitches and tests that don't mention it are held back as low interest, not recognized; so is a buyer who writes only "Can we buy 50 seats?" |
+
 ## Known limitations
 
 - Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b

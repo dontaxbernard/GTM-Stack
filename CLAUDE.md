@@ -5,7 +5,9 @@ pull request. **The tests are the source of truth.** When this file and a test d
 is fixed in the same pull request (`test_c8_pr_style.py` fails when the two drift).
 
 Project rules that sit outside the tests: ask the owner before adding any tool, library, service or GitHub App; the
-owner merges, one pull request at a time; no live email send, CRM write or paid lookup without a person's yes.
+owner merges, one pull request at a time; no live email send, CRM write or paid lookup without a person's yes. Every
+review is a one-page verdict that lists only blockers and their evidence. Test each check by planting known errors
+and counting how many it catches (`tests/cli/test_planted_rows.py`).
 
 ## How the checks are kept honest
 
