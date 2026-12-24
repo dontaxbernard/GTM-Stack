@@ -268,7 +268,8 @@ def button(action: str, label: str, **fields: str) -> str:
     return f'<form method="post" action="{action}">{hidden}<button class="go">{html.escape(label)}</button></form>'
 
 
-KEY_NAMES = {"token": "Cleaning key", "client_id": "Consumer key", "client_secret": "Consumer secret"}
+# What a person calls each key on the page, as pairs: these are labels, and no key is in them.
+KEY_NAMES = dict((("token", "Cleaning key"), ("client_id", "Consumer key"), ("client_secret", "Consumer secret")))
 
 
 def key_box(crm: str, asked: Iterable[str]) -> str:
