@@ -328,6 +328,22 @@ def test_command_line_suppress_and_sends(tmp_path: Any, conn: sqlite3.Connection
     assert out[0] == "added to the do-not-email list" and "acc-1.con-1.0" in out[1] and "previewed" in out[1]
 
 
+def test_sends_lists_the_last_ones_unless_asked_for_all(tmp_path: Any) -> None:
+    db, out = str(tmp_path / "w.db"), list[str]()
+    conn = warehouse.connect(db)
+    warehouse.migrate(conn)
+    with conn:
+        conn.executemany("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status) VALUES "
+                         "('acme', ?, 'gmail', '2026-07-01T00:00:00Z', 'live', 'x', 'sent')",
+                         [(f"m{n:02}",) for n in range(53)])  # fmt: skip
+    conn.close()
+    assert cli.run(["--db", db, "--tenant", "acme", "sends"], say=out.append) == 0
+    assert len(out) == 51 and out[0] == "  3 earlier not shown: add --all" and " m03 " in out[1] and " m52 " in out[-1]
+    out.clear()
+    assert cli.run(["--db", db, "--tenant", "acme", "sends", "--all"], say=out.append) == 0
+    assert len(out) == 53 and " m00 " in out[0]
+
+
 # --- id lifecycle, one-click unsubscribe, approval preview ---------------------------------------------------
 
 

@@ -297,3 +297,12 @@ def test_held_out_key_finds_85_percent_and_merges_no_strangers() -> None:
             false_flags += 1
     planted = sum(len(ids) - 1 for ids in key["same_company"])
     assert (planted, found, false_merges, false_flags) == (34, 32, 0, 1)  # 94%; the bar is 85% and 0 false merges
+
+
+def test_a_big_list_read_twice_works_out_each_site_once() -> None:
+    dedupe.ascii_host.cache_clear()
+    sites = [f"www.firm{n}.example" for n in range(20_000)]
+    for _ in range(2):
+        for s in sites:
+            dedupe.ascii_host(s)
+    assert dedupe.ascii_host.cache_info().misses == len(sites)

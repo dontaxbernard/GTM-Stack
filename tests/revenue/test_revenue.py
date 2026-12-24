@@ -316,6 +316,14 @@ def test_a_lost_reason_becomes_a_kind_of_reason(text: str | None, kind: str) -> 
     assert revenue.reason_kind(text) == kind
 
 
+def test_a_no_on_a_record_since_deleted_still_holds() -> None:
+    """One person on file twice: they opted out on the record that was then deleted, and the other one is live."""
+    for said, left in (({"email_opt_out": 1}, ("phone",)), ({"do_not_call": 1}, ("email",))):
+        gone = lead(2, account_id="c1", email_hash="e1", phone_ids="t1", deleted_in_crm_at=ago(1), **said)
+        found = find(tables(leads=[lead(1), gone]), now=NOW)
+        assert [(r.record_id, r.reach) for r in found.rows] == [("p1", left)]
+
+
 def test_rows_deleted_in_the_crm_count_for_nothing() -> None:
     gone = {"deleted_in_crm_at": ago(1)}
     found = find(tables([deal(1, **gone), lost(2), deal(3, account_id="c2", **gone)], [lead(4, **gone)]), now=NOW)

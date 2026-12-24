@@ -69,7 +69,8 @@ make by-hand TENANT=acme ARGS="list --copy emails.toml"
 ```
 
 It shows each person's LinkedIn page, the note, and the email address to use in the log. At most 20 notes in 24 hours
-(`--limit` changes it), because LinkedIn restricts accounts that send too many. After you send one, record it:
+(`--limit` changes it), because LinkedIn restricts accounts that send too many. At most 50 calls are
+listed at once, best leads first (`--calls` changes it). After you send a note, record it:
 
 ```
 make by-hand TENANT=acme ARGS="log sent person@example.com"
@@ -118,7 +119,7 @@ make by-hand TENANT=acme ARGS=checked
 
 ## Who is left out, and why
 
-The list names each row it leaves out. It leaves out anyone who opted out, asked to stop or already answered, anyone
+The list names each row it leaves out, up to 20 for one reason, and then says how many more. It leaves out anyone who opted out, asked to stop or already answered, anyone
 with the phone number or LinkedIn page of someone who opted out or asked to stop, anyone at a
 customer or a blocked domain, and anyone whose test version changed after the first contact. It also leaves out a row
 with an empty note, with a LinkedIn address that isn't a person's page or is on another person's row, with a note that
@@ -128,8 +129,9 @@ names another company on the list, or with emails that couldn't be sent later.
 Name (or Full Name, or First Name and Last Name) column, the list holds each greeting and LinkedIn address against the
 contact's name:
 
-- One that has another listed person's name leaves the row out. Three such rows, and nothing on that channel is listed
-  until you fix the file. Emails that greet another listed person are left out of the plan the same way.
+- One that has another listed person's name leaves the row out. Three such rows (one in 50 when more than 150 rows
+  greet someone by name, or have a page), and nothing on that channel is listed until you fix the file. Emails that
+  greet another listed person are left out of the plan the same way.
 - One that fits nobody may be a nickname or a number, so the row is listed with a line starting `check:`.
 - A contact with no name in the file can't be checked, and the list says how many there are.
 

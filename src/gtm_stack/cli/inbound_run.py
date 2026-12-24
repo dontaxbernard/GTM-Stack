@@ -42,7 +42,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from gtm_stack import ai_model as llm
-from gtm_stack import calendar_booking, copilot, crm, enrichment, inbound
+from gtm_stack import calendar_booking, copilot, crm, enrichment, inbound, revenue
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack.cli import outbound_run, run_health
@@ -54,6 +54,13 @@ from gtm_stack.data.sample_data import email_hash
 from gtm_stack.inbound import sources
 
 Refused = outbound_run.Refused
+LOST = {"price or budget": "price", "timing": "timing", "no decision or no answer": "no_decision"}
+
+
+def loss_reason(written: object) -> str | None:
+    """Which of `copilot.REASONS` a CRM's own words are about ("Went over budget" is price), or None. The words
+    themselves stay in the CRM: people type names and numbers there."""
+    return str(written) if written in copilot.REASONS else LOST.get(revenue.reason_kind(written))
 
 
 def rep_id(owner: str) -> str:
@@ -229,6 +236,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             # Reps are named as the calendar settings name them (`reps=hubspot-owner-77=ana@...`).
             data["accounts"] = [a | {"owner_id": rep_id(a["owner_id"]) if a["owner_id"] else None}
                                 for a in data["accounts"]]  # fmt: skip
+            data["opportunities"] = [o | {"loss_reason": loss_reason(o["loss_reason"])}
+                                     for o in data["opportunities"]]  # fmt: skip
             sdrs = [rep_id(r) for r in args.sdr]
             conn = warehouse.connect(folder / "warehouse.db")
             try:

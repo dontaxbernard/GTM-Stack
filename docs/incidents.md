@@ -25,7 +25,7 @@ that caused it has been cleaned.
 ## Steps
 
 1. **Contain.** Use the kill switch above. Write down the time.
-2. **Assess.** What happened, since when, how many records or messages. Use `sends`, `events`, `email-health` and
+2. **Assess.** What happened, since when, how many records or messages. Use `sends --all`, `events`, `email-health` and
    `out/health/runs.jsonl`. These hold hashes and counts, so they can be shared without exposing anyone.
 3. **Tell.** Use the template below, within the time in the severity table.
 4. **Fix.** The fix ships as a pull request with a test that fails without it.

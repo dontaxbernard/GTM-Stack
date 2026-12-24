@@ -32,6 +32,7 @@
     email-health                                     sends, bounce, complaint, opt-out and reply rates (7 and 30 days)
     resume                                           send again after a pause for bounces or complaints (all providers)
     sends                                            every email handled, by message id (recipients as hashes)
+                                                     (the last 50; --all for every one)
     enrich DOMAIN ...                                look companies up through the enabled providers, in order
     events                                           what happened, in order
 
@@ -64,6 +65,7 @@ from gtm_stack.email_sending import dns, feedback, health
 from gtm_stack.email_sending import suppression as sup
 
 ROOT = Path(__file__).resolve().parents[3]
+SENDS_LISTED = 50  # what `sends` prints: a year of sending is thousands of lines
 
 
 def _pairs(values: Sequence[str], what: str) -> dict[str, str]:
@@ -111,7 +113,7 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     sub.add_parser("replies-checked").add_argument("--provider")
     for name in ("email-sync", "email-health", "resume", "opt-outs-checked", "bounces-checked"):
         sub.add_parser(name)
-    sub.add_parser("sends")
+    sub.add_parser("sends").add_argument("--all", action="store_true")
     sub.add_parser("email-test")
     sub.add_parser("calendar-test")
     args = ap.parse_args(argv)
@@ -178,7 +180,11 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
         say(("passed: " if ok else "failed: ") + detail)
         return 0 if ok else 1
     if args.cmd == "sends":
-        for row in mail.sends(conn, t):
+        rows = mail.sends(conn, t)
+        if (earlier := len(rows) - SENDS_LISTED) > 0 and not args.all:
+            say(f"  {earlier} earlier not shown: add --all")
+            rows = rows[earlier:]
+        for row in rows:
             say(f"{row['at']}  {row['message_id']:<24} {row['provider']:<12} {row['mode']:<8} {row['status']} "
                 f"{row['detail'] or ''}".rstrip())
         return 0
@@ -256,8 +262,6 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
             new = health.sync(conn, t, lambda c: ig.client(c, transport=transport, audit=audit, monitor=monitor,
                                                            env=env))  # fmt: skip
             say(f"{name}: " + ", ".join(f"{new[k]} new {k}" for k in health.SUPPRESS))
-            if new["cut_short"]:
-                say(f"warning: {new['cut_short']} list(s) over 10,000 entries; only the first 10,000 were read")
         elif args.cmd == "email-file":
             _email_files(conn, t, name, args.files, say)
         else:

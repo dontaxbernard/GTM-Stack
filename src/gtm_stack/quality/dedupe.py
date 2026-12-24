@@ -56,7 +56,9 @@ class Result:
     unusable: int
 
 
-@functools.lru_cache(maxsize=4096)
+# shortcut: one run's sites are remembered up to 131,072 (about 25 MB). A cache smaller than the list holds nothing at
+# all, since the list is read from top to bottom each time; raise it for a CRM with more companies than that.
+@functools.lru_cache(maxsize=2**17)
 def ascii_host(host: str) -> str:
     """One spelling per domain: lower case, no trailing dot, and an international name in its `xn--` form
     ("Bücher.de." -> "xn--bcher-kva.de"). It encodes the way inbound's address check does (email_validator, IDNA

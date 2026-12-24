@@ -41,8 +41,9 @@ NO = frozenset({"no", "n", "false", "f", "0", "0.0", "n/a", "#n/a", "none", "nul
 SAYS_SO = re.compile(
     r"(has)?(unsubscribe|not(currently)?subscribed|optedout|optout|do(no|n)t(e?mail|contact)|suppressed)"
 )
-# Addresses in any text, whatever stands around them: `ana@birch.example|bob@birch.example.`
-IN_TEXT = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# Addresses in any text, whatever stands around them: `ana@birch.example|bob@birch.example.` No mailbox name is over 64
+# characters; without that bound, one long unbroken note takes the square of its length to read.
+IN_TEXT = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 # What a spreadsheet leaves where a formula failed. As an email's text it is an empty cell.
 FAILED = re.compile(r"#(n/a|name\?|ref!|value!|div/0!|num!|null!|spill!|calc!|error!)", re.IGNORECASE)
 # A person's yes to an address that is not on its company website's domain: that address's domain, typed here.
@@ -146,7 +147,8 @@ def holds(name: str, cell: str, no: re.Pattern[str] = OPT_OUT) -> bool:
 
 
 def _hashes(texts: Sequence[str]) -> set[str]:
-    return {str(crm.hashed_email(a)) for t in texts for a in (*IN_TEXT.findall(t), *csv_files.ADDRESS.findall(t))}
+    return {str(crm.hashed_email(a)) for t in texts if "@" in t
+            for a in (*IN_TEXT.findall(t), *csv_files.ADDRESS.findall(t))}  # fmt: skip
 
 
 def _said(cell: str) -> str:

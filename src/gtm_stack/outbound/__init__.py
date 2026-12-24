@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote
 
 from gtm_stack import core as guard
-from gtm_stack import enrichment, scoring
+from gtm_stack import crm, enrichment, scoring
 from gtm_stack import evals as ev
 from gtm_stack.data import sample_data
 from gtm_stack.outbound import lists
@@ -200,9 +200,13 @@ def _pick_contact(contacts: Sequence[Mapping[str, Any]], touched: set[str]) -> M
     return min(free, key=lambda c: (SENIORITY.get(c.get("seniority") or "", 3), c["contact_id"]), default=None)
 
 
-def in_a_deal(opportunities: Sequence[Mapping[str, Any]]) -> set[str]:
-    """Accounts that are customers or have an open deal: they never get cold outreach."""
-    return {o["account_id"] for o in opportunities if o.get("outcome") == "won" or o.get("stage") != "closed"}
+def in_a_deal(opportunities: Sequence[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]] = ()) -> set[str]:
+    """Accounts that are customers or have an open deal: they never get cold outreach. An old CRM holds one company
+    several times with the deal on one record, so a deal counts for each of `accounts` with the same website."""
+    deals = {o["account_id"] for o in opportunities if o.get("outcome") == "won" or o.get("stage") != "closed"}
+    site = {a["account_id"]: base_domain(crm.own_site(a.get("domain"))) for a in accounts}
+    sites = {site.get(i) for i in deals} - {None}
+    return deals | {i for i, s in site.items() if s in sites}
 
 
 def build_leads(
@@ -234,7 +238,7 @@ def build_leads(
     counts["superseded"] = len(valid) - len(stale) - len(best)
 
     accounts = {a["account_id"]: a for a in tables["accounts"]}
-    suppressed = in_a_deal(tables["opportunities"])
+    suppressed = in_a_deal(tables["opportunities"], tables["accounts"])
     contacts: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for c in tables["contacts"]:
         contacts[c["account_id"]].append(c)
@@ -295,7 +299,7 @@ def list_leads(tables: Mapping[str, Sequence[Mapping[str, Any]]],
     counts = dict.fromkeys(("signals", *COUNTS), 0)
     counts["signals"] = len(tables["contacts"])
     accounts = {a["account_id"]: a for a in tables["accounts"]}
-    deals = in_a_deal(tables["opportunities"])
+    deals = in_a_deal(tables["opportunities"], tables["accounts"])
     picked: Picked = []
     for c in tables["contacts"]:
         acc = accounts.get(c["account_id"])

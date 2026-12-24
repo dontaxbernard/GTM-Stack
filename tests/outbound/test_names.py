@@ -36,3 +36,9 @@ def test_a_greeting_is_held_against_the_contacts_name(person: str, text: str, wa
 ])  # fmt: skip
 def test_a_page_is_held_against_the_contacts_name(person: str, page: str, want: str | None) -> None:
     assert verdict(KNOWN.page(person, page)) == want
+
+
+@pytest.mark.parametrize("strangers, rows, moved", [
+    (2, 2, False), (3, 3, True), (3, 150, True), (3, 151, False), (799, 40_000, False), (800, 40_000, True)])  # fmt: skip
+def test_how_many_strangers_mean_a_column_moved_grows_with_the_list(strangers: int, rows: int, moved: bool) -> None:
+    assert names.slid(strangers, rows) is moved

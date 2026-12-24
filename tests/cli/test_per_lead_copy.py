@@ -3,6 +3,8 @@
 import csv
 import io
 import json
+import random
+import re
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -14,6 +16,7 @@ from gtm_stack import outbound
 from gtm_stack.cli import outbound_send
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.outbound import own_copy
+from gtm_stack.quality import dedupe
 from tests.cli.test_csv_outreach import ALLOW, leads, load, plan, send, world
 from tests.cli.test_csv_outreach import COPY as SHARED
 from tests.cli.test_outbound_send import ENV, NOW, Fake, db, later, sent_to
@@ -143,10 +146,22 @@ def test_every_planted_bad_row_is_left_out_by_name_and_no_good_one_is(tmp_path: 
 
 
 def test_a_similar_company_on_the_list_is_told_apart() -> None:
-    names = ["Birch", "Birch Building Society", "Birch, Inc.", ""]
-    assert own_copy.other_company(["Hi Birch Building Society."], "Birch", names)
-    assert not own_copy.other_company(["Hi Birch Building Society."], "Birch Building Society", names)
-    assert not own_copy.other_company(["Birch's vans", "Birch, Inc. again"], "Birch", names)
+    listed = own_copy.Companies(["Birch", "Birch Building Society", "Birch, Inc.", ""])
+    assert listed.other(["Hi Birch Building Society."], "Birch")
+    assert not listed.other(["Hi Birch Building Society."], "Birch Building Society")
+    assert not listed.other(["Birch's vans", "Birch, Inc. again"], "Birch")
+
+
+def test_company_names_are_found_the_same_way_as_by_one_pattern_of_them_all() -> None:
+    """Such a pattern is exact, but takes hours to build for each of 40,000 leads."""
+    r, parts = random.Random(5), ("Al", "Al Fox", "Fox", "Fox & Co", "& Co", "&", "(Al)", "Fox-Al", "_x", "Al.", "Co")
+    for _ in range(4000):
+        names = r.sample(parts, r.randint(1, 6))
+        text = "".join(r.choice((*parts, " ", " ", ", ", "x", "\n")) for _ in range(r.randint(0, 8)))
+        every = sorted(names, key=len, reverse=True)
+        found = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, every))})(?!\w)").findall(text)
+        other = any(n != names[0] and not dedupe.same_name(n, names[0]) for n in found)
+        assert own_copy.Companies(names).other([text], names[0]) == other, (names, text)
 
 
 def test_a_plan_is_not_sent_once_the_files_say_something_else(tmp_path: Path) -> None:
@@ -163,7 +178,7 @@ def test_a_person_who_opted_out_is_not_emailed(tmp_path: Path) -> None:
     world(tmp_path, sheet(lead("birch"), lead("cedar", Unsubscribed="yes")), copy=COPY)
     plan(tmp_path, *ALLOW)
     _code, text, fake = send(tmp_path, answer="yes 1")
-    assert sent_to(fake) == ["rep@birch.example"] and "opted out of email in the files" in text
+    assert sent_to(fake) == ["rep@birch.example"] and "they opted out in the files, on one of their records" in text
 
 
 def test_a_shifted_address_column_emails_nobody_and_keeps_no_version(tmp_path: Path) -> None:

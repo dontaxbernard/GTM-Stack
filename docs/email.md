@@ -165,8 +165,10 @@ nothing.
 
 The plan and the sync must both be under 24 hours old. A lead is left out, with the reason, when:
 
-- its contact or account is gone from the CRM, or the account now has an open or won deal;
-- the contact opted out of email in the CRM (HubSpot's "Unsubscribed from all email", Salesforce's "Email Opt Out");
+- its contact or account is gone from the CRM, or the account, or another record with
+  its website, now has an open or won deal;
+- the contact opted out of email in the CRM, on that record or any other with their address (HubSpot's
+  "Unsubscribed from all email", Salesforce's "Email Opt Out"). Their other records are as fresh as the last sync;
 - the contact's address changed since the sync, or was emailed in the last 30 days;
 - it fails any check below.
 
@@ -273,9 +275,9 @@ column = "Test Version"
   contacted (its `[after]` date has come, or its first email goes out) its version is kept and can't change.
 - **LinkedIn and calls.** To get a daily list of notes and calls to do by hand, record the answers and see the results per
   version, see [by-hand.md](by-hand.md). The wait then counts from the note you recorded, not from a typed date.
-- **Left out.** The plan names each row it leaves out and says why. An email that names another company on your list is
-  one reason. Someone listed twice with different emails, versions
-  or dates is left out until the rows agree.
+- **Left out.** The plan names the first 20 rows it leaves out for each reason and counts the rest. An email that names
+  another company on your list is one reason. Someone listed twice with different emails, versions or dates is left out
+  until the rows agree.
 
 ### Good to know
 
@@ -357,8 +359,8 @@ suppresses the address at once; three soft bounces (a full mailbox, a server dow
 
   Add it to the scheduler, before each sending run. **Live sending through SendGrid or Mailgun refuses to start
   unless the lists were read in the last 24 hours.** SendGrid's key also needs **Suppressions: Read Access**
-  (Settings > API Keys > edit the key); an existing key needs this added. Each list is read up to 10,000 entries a
-  run, and `email-sync` warns when a list is longer.
+  (Settings > API Keys > edit the key); an existing key needs this added. Each list is read whole, up to
+  500,000 entries. A longer one turns live sending off at once, because the people past the end asked to stop too.
 - Gmail and Outlook have no such list: bounces arrive as emails in the sending mailbox. Someone checks the sending
   mailbox at least weekly, saves each bounce (and any spam-complaint report a mailbox provider forwards) as an
   .eml file (Gmail: open it, More > Download message; Outlook: drag it to a folder), and records them all:
@@ -451,8 +453,8 @@ GTM Stack emailed that had one, with its rate. Replies count once recorded with 
 
 ## What GTM Stack keeps
 
-`make integrations ARGS="--tenant acme sends"` lists every message handled: its id, provider, mode, outcome and
-the provider's message id. Recipients and the do-not-email list are stored as hashes of the address, never the
+`make integrations ARGS="--tenant acme sends"` lists the last 50 messages handled (`sends --all` for every one):
+id, provider, mode, outcome and the provider's message id. Recipients and the do-not-email list are stored as hashes of the address, never the
 address itself, which is read from your CRM for the one call that sends. A hash can still identify a person, so
 treat the warehouse as holding personal data. In the EU and UK, cold email also needs a lawful basis and a
 privacy notice; that is your business's call, and GTM Stack doesn't make it for you.

@@ -36,8 +36,9 @@ SOFT_BOUNCES, SOFT_DAYS = 3, 30
 WINDOW_DAYS, FLOOR, MIN_EVENTS = 7, 50, 2  # the rate is over max(sends, FLOOR); a pause needs MIN_EVENTS addresses
 BOUNCE_RATE, COMPLAINT_RATE = 0.02, 0.001
 DELIVERED = ("sent", "drafted")  # a draft is sent by a person from the mailbox, so it counts as sent
-# shortcut: each list is read from the start, up to 10,000 entries a run; page by date past that size.
-PAGE, MAX_PAGES = 500, 20
+# shortcut: each list is read from the start every run, up to 500,000 entries, and a longer one is refused; page by date
+# once a daily read takes more than a few minutes.
+PAGE, MAX_PAGES = 500, 1_000
 
 
 def _stamp(at: datetime) -> str:
@@ -174,7 +175,7 @@ def _sendgrid(c: Client, s: Mapping[str, str], cut: list[str]) -> Entries:
             if len(rows) < PAGE:
                 break
         else:
-            cut.append(kind)
+            cut.append(op)
 
 
 def _mailgun(c: Client, s: Mapping[str, str], cut: list[str]) -> Entries:
@@ -196,7 +197,7 @@ def _mailgun(c: Client, s: Mapping[str, str], cut: list[str]) -> Entries:
                 raise mail.MailError(f"mailgun: the next page of {op} points somewhere else")
             params = dict(parse_qsl(parts.query))
         else:
-            cut.append(kind)
+            cut.append(op)
 
 
 def _when(created: str) -> datetime | None:
@@ -214,8 +215,9 @@ READERS: dict[str, Callable[[Client, Mapping[str, str], list[str]], Entries]] = 
 
 def sync(conn: sqlite3.Connection, tenant: str, client: Callable[..., Client]) -> dict[str, int]:
     """Read the enabled provider's bounce, complaint and opt-out lists and take each new entry. Returns the new events
-    per kind, and `cut_short`: lists with more than 10,000 entries. An entry with no usable time is suppressed but
-    never counts toward a pause. A finished read is logged as `email synced`, which live sending needs."""
+    per kind. An entry with no usable time is suppressed but
+    never counts toward a pause. A finished read is logged as `email synced`, which live sending needs. When a list is
+    too long to read, what was read is taken and live sending stops at once: people past its end asked to stop too."""
     on = ig.connections(conn, tenant, "email", enabled_only=True)
     if not on:
         raise mail.MailError("no email provider is on")
@@ -235,6 +237,14 @@ def sync(conn: sqlite3.Connection, tenant: str, client: Callable[..., Client]) -
     except CallFailed as err:
         hint = ": the key needs read access to suppressions" if err.status in (401, 403) else ""
         raise mail.MailError(f"{c.provider.name}: reading suppression lists failed (HTTP {err.status}){hint}") from err
+    finally:
+        if cut:  # whatever else went wrong after it
+            with conn:
+                ig._event(conn, tenant, c.provider.name, mail.CUT_SHORT, ", ".join(cut))
+    if cut:
+        raise mail.MailError(f"the {' and '.join(cut)} list has over {PAGE * MAX_PAGES:,} entries and was not "
+                             "read to its end, so live sending is off until it is: send this message to whoever "
+                             "set up GTM Stack for you")  # fmt: skip
     with conn:
         ig._event(conn, tenant, c.provider.name, mail.SYNCED, ", ".join(f"{n} new {k}" for k, n in new.items()))
-    return {**new, "cut_short": len(cut)}
+    return new

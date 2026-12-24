@@ -254,7 +254,7 @@ class _Company:
 class _Finder:
     def __init__(self, accounts: Sequence[Row], contacts: Sequence[Row], deals: Sequence[Row], leads: Sequence[Row],
                  *, now: datetime, rules: Rules, contacted: Mapping[str, str],
-                 stopped: Collection[str]) -> None:  # fmt: skip
+                 stopped: Collection[str], deleted: Sequence[Row] = ()) -> None:  # fmt: skip
         self.now, self.rules, self.contacted, self.stopped = now, rules, contacted, stopped
         self.today = now.astimezone(UTC).strftime(STAMP)
         self.accounts, self.deals, self.leads = accounts, deals, [p for p in leads if p.get("is_lead", 1)]
@@ -275,11 +275,13 @@ class _Finder:
                 c.refused = c.refused or refusal(d.get("loss_reason"))
                 self._touch(key, d.get("last_activity_at"))
                 self._touch(key, self.ahead(d))
-        # What each person said, from every record of theirs (`marks`).
-        self.off: set[str] = {i for p in self.everyone if self.asked(p) for i in self.marks(p)}
+        # What each person said, from every record of theirs (`marks`), those since deleted too: deleting the record
+        # somebody said no on is not a yes.
+        said = (*self.everyone, *deleted)
+        self.off: set[str] = {i for p in said if self.asked(p) for i in self.marks(p)}
         self.no_calls: set[str] = set()
         self.no_mail: set[str] = set()
-        for p in self.everyone:
+        for p in said:
             mine = {i for i in (p.get("email_hash"), *self.numbers(p)) if i}
             if p.get("do_not_call"):
                 self.no_calls |= mine
@@ -563,7 +565,8 @@ def find(tables: Mapping[str, Sequence[Row]], *, now: datetime, rules: Rules | N
         [r for r in tables[t] if r.get("deleted_in_crm_at") is None]
         for t in ("accounts", "contacts", "opportunities", "leads"))  # fmt: skip
     f = _Finder(accounts, contacts, deals, leads, now=now, rules=rules or Rules(), contacted=contacted or {},
-                stopped=stopped)  # fmt: skip
+                stopped=stopped,
+                deleted=[r for r in tables["leads"] if r.get("deleted_in_crm_at") is not None])  # fmt: skip
     odd = plausible.deals(deals, accounts, now)
     f.quiet(odd)
     f.lost(odd)
