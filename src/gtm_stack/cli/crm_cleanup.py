@@ -152,3 +152,7 @@ def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[st
     say(f"  the records as the CRM holds them now: {live}")
     say(f"  then bring GTM Stack up to date: make crm-sync CRM={d.crm} SYNC_ARGS='--mode full'")
     return done.status == "applied" and read and not (unsettled or f.get("failed") or m["failed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
