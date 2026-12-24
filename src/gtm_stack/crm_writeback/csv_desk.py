@@ -115,14 +115,18 @@ class CsvDesk:
             apart += [(cleanup.RECORD[obj], t.keep.id, t.keep.name, t.keep.about, t.merge.id, t.merge.name,
                        t.merge.about, why) for t, why in alike]  # fmt: skip
         declined |= _declined(merges, no)
-        going = {(worklist.OBJECT[str(r[2])], b) for r, (a, b) in zip(merges, _ids(merges), strict=True)
+        going = {(worklist.OBJECT[str(r[2])], b): a for r, (a, b) in zip(merges, _ids(merges), strict=True)
                  if (worklist.OBJECT[str(r[2])], frozenset((a, b))) not in declined}  # fmt: skip
         fixes: list[tuple[object, ...]] = []
         for obj, fields in csv_clean.FIELDS.items():
-            known = {rid: x for rid, x in cleaner.records(obj).items() if (obj, rid) not in going}
-            now = {rid: {f: cleaner.current(obj, rows, f) for f in fields} for rid, (_, rows) in known.items()}
+            known = cleaner.records(obj)
+            every = {rid: {f: cleaner.current(obj, rows, f) for f in fields} for rid, (_, rows) in known.items()}
+            now = {rid: x for rid, x in every.items() if (obj, rid) not in going}
+            twin: dict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+            for rid in every.keys() - now.keys():
+                twin[going[obj, rid]].append((rid, every[rid]))
             kinds = {f: wb.Field(f, "text" if f in csv_clean.SPELLED else "other", True) for f in fields}
-            rows = worklist.fix_rows(obj, kinds, now, {rid: name for rid, (name, _) in known.items()}, CRM)
+            rows = worklist.fix_rows(obj, kinds, now, {rid: name for rid, (name, _) in known.items()}, CRM, twin)
             # An empty field the files have no column for is no gap a person could fill.
             fixes += [r for r in rows if now[_bare(r[2])][str(r[4])] is not None]
         # A row's number is its id where the file gives none, so an id can be somebody else in the next file.

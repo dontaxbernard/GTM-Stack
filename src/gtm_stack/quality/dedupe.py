@@ -152,17 +152,18 @@ def same_name(a: object, b: object) -> bool:
     return bool(name_a) and name_a == name_b and (form_a == form_b or not form_a or not form_b)
 
 
-Rank = tuple[int, int, int]
+Rank = tuple[int, int, int, int]
+Weight = Mapping[str, tuple[int, ...]]  # up to three numbers; one left out is 0
 
 
-def _rank(sources: int, row: Mapping[str, Any], weight: Mapping[str, tuple[int, int]] | None) -> Rank:
+def _rank(sources: int, row: Mapping[str, Any], weight: Weight | None) -> Rank:
     """Sorts the record to keep first: most source systems, then the heaviest."""
-    first, second = (weight or {}).get(row["account_id"], (0, 0))
-    return -sources, -first, -second
+    first, second, third = (*(weight or {}).get(row["account_id"], ()), 0, 0, 0)[:3]
+    return -sources, -first, -second, -third
 
 
 def find_duplicates(accounts: Sequence[Mapping[str, Any]],
-                    weight: Mapping[str, tuple[int, int]] | None = None) -> Result:  # fmt: skip
+                    weight: Weight | None = None) -> Result:  # fmt: skip
     """Two passes. First by base domain. Then by name, across what the first pass left apart: one survivor per
     domain, and records with no usable domain. A name match never merges on its own: it is always for review.
     `weight` (by account id) picks the record to keep among those with equally many source systems, heaviest first."""

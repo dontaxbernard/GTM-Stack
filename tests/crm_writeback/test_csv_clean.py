@@ -752,6 +752,18 @@ def test_a_spelling_is_changed_only_where_it_is_the_one_shown(tmp_path: Path) ->
                                                                 ["Acme", "1", "Peru"]]  # fmt: skip
 
 
+def test_an_empty_cell_the_other_row_can_fill_says_so(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies="Record ID,Company,Website,Industry\n1,Acme,acme.example,\n2,ACME,acme.example,Retail\n"
+                                 "3,Birch,birch.example,\n")
+    why = {(p.record_id, p.field): p.why for p in s.lists() if p.kind == "correct"}
+    assert "csv:1 on merges.csv" not in str(why) and why["csv:3", "industry"].startswith("empty: type")
+    assert [p.record_id for p in s.lists() if p.kind == "merge"] == ["csv:2"]  # the fuller row stays, so nothing to ask
+    s = Shop(tmp_path / "b", companies="Record ID,Company,Website,Industry,City\n1,Acme,acme.example,,Reno\n"
+                                 "2,Acme,acme.example,Retail,\n", people="Email,Company ID\na@acme.example,1\n")
+    why = {(p.record_id, p.field): p.why for p in s.lists() if p.kind == "correct"}
+    assert "csv:2 on merges.csv has Retail" in why["csv:1", "industry"]
+
+
 def test_a_row_too_short_for_the_column_is_left_short(tmp_path: Path) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Industry\n1,Acme,Retale\n1,Acme\n")
     assert c.correct("accounts", "1", "industry", "Retale", "Retail") is None

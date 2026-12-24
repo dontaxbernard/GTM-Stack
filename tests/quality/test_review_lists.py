@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from gtm_stack.data import sample_data
 from gtm_stack.quality import dedupe, review_lists
 
@@ -50,6 +52,25 @@ def test_equal_links_keep_the_fuller_record_and_without_weights_the_order_is_unc
     weight = review_lists.links(accounts, [], [])[2]
     assert [m.survivor_id for m in dedupe.find_duplicates(accounts, weight).matches] == ["a2"]
     assert [m.survivor_id for m in dedupe.find_duplicates(accounts).matches] == ["a1"]
+
+
+@pytest.mark.parametrize("messy", ["ALDER LABS", "alder labs"])
+@pytest.mark.parametrize("first", [True, False])
+def test_between_equals_the_tidier_name_is_kept_and_a_busier_or_fuller_record_still_wins(messy: str, first: bool) -> None:
+    ids = ("a1", "a2") if first else ("a2", "a1")
+    accounts = [acc(ids[0], messy, "alder.test"), acc(ids[1], "Alder Labs", "alder.test")]
+
+    def kept(rows: list[dict[str, Any]], *people: dict[str, Any]) -> list[str]:
+        return [m.survivor_id for m in review_lists.duplicates(rows, people, []).matches]
+
+    assert kept(accounts) == [ids[1]]
+    assert kept(accounts, contact("c1", ids[0])) == [ids[0]]
+    assert kept([accounts[0], {**accounts[1], "owner_id": None}]) == [ids[0]]
+
+
+@pytest.mark.parametrize("name", [None, "", "ALDER", "alder", 7])
+def test_a_name_that_is_missing_or_in_one_case_is_not_a_tidy_one(name: object) -> None:
+    assert review_lists.tidy(name) is (name == "")
 
 
 def test_the_busiest_companies_are_fixed_first(tmp_path: Path) -> None:

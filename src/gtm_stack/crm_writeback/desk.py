@@ -110,11 +110,12 @@ class Desk:
         declined = worklist.said_no(self.folder, cleanup.last_declined(self.conn, self.tenant, self.crm))
         one = {_bare(m.duplicate_id): _bare(m.survivor_id) for m in found.matches
                if ("accounts", frozenset(map(_bare, (m.survivor_id, m.duplicate_id)))) not in declined}  # fmt: skip
-        going = {("accounts", i) for i in one}
+        going = {("accounts", i): keep for i, keep in one.items()}
         names = {str(a["account_id"]).split(":", 1)[-1]: str(a["name"] or "") for a in tables["accounts"]}
         for obj, same in self._twins(tables, one, names, declined).items():
             merges += worklist.twin_rows(obj, same, self.crm)
-            going |= {(obj, t.merge.id) for t in same if (obj, frozenset((t.keep.id, t.merge.id))) not in declined}
+            going |= {(obj, t.merge.id): t.keep.id for t in same
+                      if (obj, frozenset((t.keep.id, t.merge.id))) not in declined}  # fmt: skip
         fixes: list[tuple[object, ...]] = []
         for obj, listed in wb.allowed(self.connection.settings, self.crm).items():
             fields = self.adapter.schema(self.client, obj, listed)
@@ -123,13 +124,18 @@ class Desk:
             fields.pop(self.connection.settings.get("score_field", ""), None)
             rids = sorted(rid for r in tables[obj] if (obj, rid := _bare(r[KEYS[obj]])) not in going)
             rids = [r for r in rids if self.adapter.valid_id(r)]
-            current: dict[str, Any] = {}
-            for i in range(0, len(rids) if fields else 0, self.adapter.batch):
-                current |= self.adapter.read(self.client, obj, rids[i:i + self.adapter.batch], list(fields))
+            into = {r: keep for (kind, r), keep in going.items() if kind == obj and self.adapter.valid_id(r)}
+            both, read = [*rids, *sorted(into)], dict[str, Any]()
+            for i in range(0, len(both) if fields else 0, self.adapter.batch):
+                read |= self.adapter.read(self.client, obj, both[i:i + self.adapter.batch], list(fields))
+            current = {r: read[r] for r in rids if r in read}
+            twin: dict[str, list[tuple[str, Any]]] = defaultdict(list)
+            for r in sorted(into):
+                twin[into[r]].append((r, read.get(r, {})))
             whose = names if obj == "accounts" else {
                 str(r[KEYS[obj]]).split(":", 1)[-1]: f"at {names.get(str(r['account_id']).split(':', 1)[-1], '')}"
                 for r in tables[obj]}  # fmt: skip
-            fixes += worklist.fix_rows(obj, fields, current, whose, self.crm)
+            fixes += worklist.fix_rows(obj, fields, current, whose, self.crm, twin)
         worklist.save(self.folder, merges, fixes, declined)
         return len(merges), len(fixes)
 

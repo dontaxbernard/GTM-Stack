@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from gtm_stack import crm_writeback as wb
@@ -100,8 +101,11 @@ def spellings(name: str, values: Mapping[str, str]) -> dict[str, tuple[str, str]
 
 
 def fix_rows(obj: str, fields: Mapping[str, wb.Field], current: Mapping[str, Mapping[str, Any]],
-             names: Mapping[str, str], crm: str) -> list[tuple[object, ...]]:  # fmt: skip
-    """One row per empty field to fill in, and per value to respell, under FIX_HEADER."""
+             names: Mapping[str, str], crm: str,
+             twin: Mapping[str, Sequence[tuple[str, Mapping[str, Any]]]] = MappingProxyType({}),
+             ) -> list[tuple[object, ...]]:  # fmt: skip
+    """One row per empty field to fill in, and per value to respell, under FIX_HEADER. `twin` holds, by record id, the
+    records listed to merge into it and their values: an empty field one of them can fill says so."""
     out: list[tuple[object, ...]] = []
     for name, f in fields.items():
         text = {rid: str(v) for rid, row in current.items() if (v := row.get(name)) not in (None, "")}
@@ -109,7 +113,10 @@ def fix_rows(obj: str, fields: Mapping[str, wb.Field], current: Mapping[str, Map
         for rid in current:
             head = ("", RECORD[obj], f"{crm}:{rid}", names.get(rid, ""), name)
             if rid not in text:
-                out.append((*head, "", "", "empty: type the right value in change_to"))
+                has = next(((i, v) for i, row in twin.get(rid, ()) if (v := row.get(name)) not in (None, "")), None)
+                out.append((*head, "", "", "empty: type the right value in change_to" if has is None else
+                            f"empty, but {crm}:{has[0]} on {MERGES} has {has[1]}: a yes to that merge can fill it, so "
+                            "type a value only if you don't merge them"))  # fmt: skip
             elif rid in better:
                 out.append((*head, text[rid], *better[rid]))
     return out

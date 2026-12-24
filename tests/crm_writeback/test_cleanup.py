@@ -871,6 +871,23 @@ def test_a_company_called_no_duplicate_gets_its_corrections_back(desk: Desk) -> 
     assert {"hubspot:2", "hubspot:4"} <= {r["record_id"] for r in desk.rows(desk.work / worklist.FIXES)}
 
 
+def test_an_empty_field_the_other_record_can_fill_says_so_until_they_are_called_two(desk: Desk) -> None:
+    def why() -> dict[str, str]:
+        assert desk.go("--list") == 0, desk.lines
+        return {r["record_id"]: r["why"] for r in desk.rows(desk.work / worklist.FIXES)
+                if r["field"] == "city" and not r["value_now"]}  # fmt: skip
+
+    desk.fake.records["companies"]["5"]["city"] = ""  # nobody else has this one's
+    first = why()
+    assert "hubspot:4 on merges.csv has Napa" in first["hubspot:3"] and "a yes to that merge can fill it" in first["hubspot:3"]
+    assert first["hubspot:5"] == "empty: type the right value in change_to"
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="no"))
+    assert why()["hubspot:3"] == "empty: type the right value in change_to"
+    desk.fake.records["companies"]["4"]["city"] = ""
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
+    assert why()["hubspot:3"] == "empty: type the right value in change_to"  # the other has nothing to give either
+
+
 def test_the_connection_test_reads_what_a_merge_needs(desk: Desk) -> None:
     real = desk.fake._links
     desk.fake._links = lambda kind, body: _json(403, {}) if kind == "tickets" else real(kind, body)  # type: ignore[method-assign]

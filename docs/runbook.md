@@ -328,8 +328,8 @@ What `records_to_fix.csv` calls probably wrong (nothing is changed or held for i
   once, closed before it was created, dated before 1990 or in the future, open for over 3 years, or the same company,
   amount, stage and create date as another.
 
-The record to keep is the one with the most linked contacts and deals, then the most filled fields; a record with a
-domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
+The record to keep is the one with the most linked contacts and deals, then the most filled fields, then the one whose
+name isn't all in capitals or all in small letters; a record with a domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
 counts (the scorecard shows how many were skipped). Swap the two if the other record is the better one.
 
 The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in either.
@@ -563,7 +563,8 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
 1. `make crm-sync CRM=hubspot SYNC_ARGS="--mode full"`, so the lists are up to date.
 2. `make crm-cleanup TENANT=acme CRM=hubspot ARGS=--list` writes `merges.csv` and `fixes.csv` in
    `out/cleanup/acme/hubspot/`. Type `yes`, `no` or `not sure` in the `decision` column, and the right value in
-   `change_to`. Save as CSV UTF-8. Leave a doubtful pair empty.
+   `change_to`. Save as CSV UTF-8. Leave a doubtful pair empty. An empty field that a listed merge can fill says so, with
+   the value, so you need not type it.
 3. `ARGS=--plan` saves the before and after files and prints where. Read `after.csv`: `value_replaced` is what the CRM
    will no longer hold. Give the business its copy of the run's folder now.
 4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
