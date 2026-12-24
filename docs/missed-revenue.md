@@ -71,8 +71,9 @@ the record is the id in your file, or the file and row.
   `[hubspot.fields]`, [runbook](runbook.md) section 3b). Salesforce needs Read on DoNotCall for contacts and leads. When
   none was read, the command prints a warning, and you check each record before you call.
 - **CSV files.** Add Last Activity Date (or Last Contacted) to the deals and contacts files, and Create Date, Lead
-  Status, Do Not Call and Unsubscribed to the contacts file. Do Not Contact and DNC are read too. Someone with no create date is left out and counted by the import, because nobody can say
-  how long they have waited.
+  Status, Do Not Call and Unsubscribed to the contacts file. Do Not Contact and DNC are read
+  too. Someone with no create date is left out and counted by the import, because nobody can say how long they have
+  waited.
 - **Salesforce.** Leads need Read on the Lead object ([runbook](runbook.md) section 1). Salesforce has no standard field
   for why a deal was lost: map yours as `loss_reason`, or deals lost for good stay on the list.
 

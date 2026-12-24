@@ -136,7 +136,11 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
 
 - 365 of 365 planted wrong rows kept off the list or marked to check first (73 kinds, 5 of each: a deal someone is talking
   to, a company that bought since, a person who asked not to be contacted).
-- STRESS_RESULT
+- 1,000,000 random CRMs (HubSpot, Salesforce and CSV in turn; 5.3 million deals and 4 million people) gave the right list
+  every time on the final rules, against an answer worked out by separate code (`python -m tests.revenue.stress`). That
+  proves the rules are followed, not that they are the right rules: an earlier 300,000 runs passed while deals still
+  ignored the CRM's own "do not call", because the answer had the same gap. 6,000 more went through the database and the
+  command twice.
 
 What catching bad rows in files costs in rows that are right:
 
