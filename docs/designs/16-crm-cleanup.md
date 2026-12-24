@@ -29,9 +29,9 @@ disk before the merge is sent, and the approver was told it would go.
    the exact change, such as `MERGE 2 AND CHANGE 40`. A before or after file that is missing or changed by one byte
    refuses the run. A plan is good for 24 hours.
 4. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
-   new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left alone. Then one merge
-   at a time: read both companies again; skip the pair if anything a person can change did, except for a new note, call or email, or
-   if the CRM's own reasons not to merge (below) now apply; save both to
+   new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left
+   alone. Then one merge at a time: read both companies again; skip the pair if anything a person can change did, except
+   for a new note, call or email, or if the CRM's own reasons not to merge (below) now apply; save both to
    `before-merge.jsonl`, on the disk; send once, never twice; read the merged company back until it holds what both held.
    The first merge that fails, isn't answered or comes back short stops the run.
 5. **Check.** `--check` settles what a stopped run left unknown, by reading. A merge that was never answered is called

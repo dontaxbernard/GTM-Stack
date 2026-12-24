@@ -711,11 +711,13 @@ def check(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     for m in all_of:
         if m["status"] == "sending":
             result, kept = (MERGERS[adapter.crm].now_at(client, m[k]) for k in ("merge_id", "keep_id"))
+            if result is None:
+                continue  # gone altogether: nobody can say, so it stays unknown
             if result == m["merge_id"] or result != kept:  # still apart, whatever anyone else merged since
-                if result is not None and wb.settled(m["at"], now):  # before that it may still be on its way
+                if wb.settled(m["at"], now):  # before that it may still be on its way
                     _set(conn, m, "failed", "never landed" if result == m["merge_id"] else
                          f"never landed: someone else merged the company into {result}")  # fmt: skip
-            elif result is not None:
+            else:
                 _set(conn, m, "merged_check", NOT_READ, result)
         if m["status"] == "merged_check":
             why: str | None = f"{LAST_LOOK} can't be read, so compare the two by hand"

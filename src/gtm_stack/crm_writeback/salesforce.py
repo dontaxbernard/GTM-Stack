@@ -303,8 +303,9 @@ class Salesforce:
 
     def _linked_of(self, client: Client, out: dict[str, dict[str, set[str]]], kinds: Sequence[str], old: bool) -> None:
         alive = " WHERE IsDeleted = false" if old else ""  # asked for archived records, Salesforce adds deleted ones
-        lists = ", ".join(f"(SELECT Id{', ContactId' if k == SHARED else ''} FROM {k}{alive})" for k in kinds)
         # Kinds passed the naming rules, and each id is 18 letters and digits.
+        lists = ", ".join(f"(SELECT Id{', ContactId' if k == SHARED else ''} FROM {k}{alive})"  # nosec B608
+                          for k in kinds)  # fmt: skip
         soql = f"SELECT Id, {lists} FROM Account WHERE Id IN ({_ids(sorted(out))})"  # nosec B608
         found = {str(r.get("Id")): r for r in self._query(client, soql, old=old)}
         if set(found) != set(out):
