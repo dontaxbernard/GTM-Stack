@@ -381,7 +381,7 @@ def left_behind(made: Made, x: Left) -> Iterator[str]:
             if no and not any(_marked(h, v) for h, v in mine) and not any(f"(row {n} of {f})" in u for u in x.unsaid):
                 yield f"row {n} of {f} doesn't say no though another does, and nobody is told"
             first = next(m for k in [root, *(k for k in made.done if k in some)] for g, m in ours if g == f and x.links[g, m] == k)
-            if n == first or x.links[f, n] == x.links[f, first] or any(  # an id two companies have
+            if n == first or set(some) & fixed or x.links[f, n] == x.links[f, first] or any(  # an id two companies have
                     h in ID and _said(v) and _same_id(v) != _same_id(x.links[f, j])
                     for j in (n, first) for h, v in x.cells(f, j, was=True)):  # fmt: skip
                 continue
@@ -398,7 +398,8 @@ def left_behind(made: Made, x: Left) -> Iterator[str]:
         for h, cell in x.cells(f, n, was=True):
             for k in made.done:
                 ids = (*ID, "Associated Company IDs", "Parent Company ID")
-                if (x.names[k] and _said(cell) == x.names[k]) or (h in ids and cell and _same_id(cell) == _same_id(k)):
+                if (x.names[k] and x.names[k] in map(_said, (cell, *cell.split(";")))) or (
+                        h in ids and _same_id(k) in map(_same_id, cell.split(";"))):  # fmt: skip
                     yield f"row {n} of {f} can't be read and names a company that is gone"
     for f, at, h, _, _, why in x.listed:
         m = int(at)

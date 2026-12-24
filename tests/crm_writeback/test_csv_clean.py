@@ -284,6 +284,7 @@ def test_a_name_another_company_has_too_is_left(tmp_path: Path) -> None:
 
 
 def cleaner(tmp_path: Path, **files: str) -> csv_clean.Cleaner:
+    tmp_path.mkdir(exist_ok=True)
     for name, text in files.items():
         (tmp_path / f"{name}.csv").write_text(text)
     fields = fieldmap.Mapping_("csv", dict(fieldmap.DEFAULTS["csv"]))
@@ -381,6 +382,17 @@ def of(c: csv_clean.Cleaner, name: str = "companies.csv") -> Rows:
      [["1", "Acme", "acme.example", "Active"], ["1", "Acme", "acme.example", "Do not contact - legal"]]),
     ("Record ID,Company,Website,Status,Renewal\n1,Acme,acme.example,,2026\n2,Acme Inc,acme.example,Do not contact,\n",
      [["1", "Acme", "acme.example", "Do not contact", "2026"]]),
+    ("Record ID,Company,Website,\n1,Acme,acme.example,\n2,Acme Inc,acme.example,Do not contact\n",
+     [["1", "Acme", "acme.example", "Do not contact"]]),
+    ("Record ID,Company,Website,Industry\n1,Acme,acme.example,Retail\n2,Acme Inc,acme.example,Do not contact\n",
+     [["1", "Acme", "acme.example", "Retail"], ["1", "Acme", "acme.example", "Do not contact"]]),
+    # one no is as good as two, however it is written
+    ("Company,Website,Unsubscribed\nAcme,acme.example,yes\nAcme Inc,acme.example,2026-01-02\n",
+     [["Acme", "acme.example", "yes"]]),
+    # a person there is no room for beside the other one's phone
+    ("Record ID,Company,Website,Main contact,Phone\n1,Acme,acme.example,,212-555-0101\n"
+     "2,Acme Inc,acme.example,Ben Oh,212-555-0102\n",
+     [["1", "Acme", "acme.example", "", "212-555-0101"], ["1", "Acme", "acme.example", "Ben Oh", "212-555-0102"]]),
 ])  # fmt: skip
 def test_a_row_leaves_only_when_nothing_is_lost_sight_of(tmp_path: Path, text: str, left: Rows) -> None:
     c = cleaner(tmp_path, companies=text)
@@ -419,6 +431,54 @@ def test_an_id_on_two_companies_is_never_merged_or_corrected(tmp_path: Path) -> 
     assert c.list_of_changes() == []
 
 
+@pytest.mark.parametrize("names", [("Acme Inc", ""), ("", "Acme Inc")])
+def test_an_id_with_and_without_a_name_is_never_merged(tmp_path: Path, names: tuple[str, str]) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website\n8,Acme,acme.example\n"
+                                    f"7,{names[0]},acme.example\n7,{names[1]},acme.example\n")  # fmt: skip
+    shown = str(c.book.companies["7"].values.get("name") or "")
+    assert c.cannot("8", "7", [], ("Acme", shown)) == csv_clean.SHARED
+
+
+def test_a_no_is_never_corrected_away(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Industry\n1,Acme,Do not contact\n")
+    assert "not to contact them" in str(c.correct("accounts", "1", "industry", "Do not contact", "Retail"))
+    assert c.list_of_changes() == []
+
+
+def test_a_no_nobody_can_read_still_counts_as_one(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Email Opt In\n1,Acme,yes\n2,Acme Inc,non désiré\n")
+    c.merge("1", ["2"])
+    assert of(c) == [["1", "Acme", "non désiré"]]
+
+
+def test_an_id_other_rows_point_to_is_followed_or_kept(tmp_path: Path) -> None:
+    # the one that stays has no id of its own: it takes the first, and the second leads there too
+    people = "Email,Company ID\na@acme.example,3\nb@acme.example,4\n"
+    companies = "Record ID,Company,Website\n,Acme,acme.example\n3,Acme Inc,acme.example\n4,Acme Co,acme.example\n"
+    c = cleaner(tmp_path / "a", companies=companies, people=people)
+    c.merge("companies-row-2", ["3", "4"])
+    assert of(c) == [["3", "Acme", "acme.example"]]
+    assert [r[1] for r in of(c, "people.csv")] == ["3", "3"]
+    # its id is another company's in another file, so it can't stand for the one merged away
+    c = cleaner(tmp_path / "b", other="Record ID,Company,Website\n9,Dove,dove.example\n",
+                companies="Record ID,Company,Website\n9,Acme,acme.example\n3,Acme Inc,acme.example\n",
+                people="Email,Company ID\na@acme.example,3\n")  # fmt: skip
+    assert "companies-row-2" in c.values
+    c.merge("companies-row-2", ["3"])
+    assert of(c) == [["9", "Acme", "acme.example"], ["3", "Acme", "acme.example"]]
+    assert of(c, "people.csv") == [["a@acme.example", "3"]]
+    assert cleaner(tmp_path / "c", other="Record ID,Company,Website\n9,Dove,dove.example\n8,Elm,elm.example\n",
+                   companies="Record ID,Company,Website,Order No\n9,Acme,acme.example,1\n8,Acme,acme.example,2\n",
+                   ).nothing_to_do("companies-row-2", "companies-row-3")  # fmt: skip
+
+
+@pytest.mark.parametrize("row", ["2,x,y,,more", "9,x,y,2,more"])
+def test_a_companies_row_that_can_not_be_read_stops_the_merge_too(tmp_path: Path, row: str) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website,Parent Company ID\n1,Acme,acme.example,\n"
+                                    f"2,Acme Inc,acme.example,\n{row}\n")  # fmt: skip
+    assert "row 4 of companies.csv may name it" in str(c.cannot("1", "2", [], ("Acme", "Acme Inc")))
+
+
 def test_a_companys_detail_is_never_typed_over_a_persons(tmp_path: Path) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Country,Owner\n1,Acme,Usa,jon smith\n",
                 people="Email,Company ID,Country,Contact Owner,Company Country\na@acme.example,1,Usa,jon smith,Usa\n")
@@ -455,7 +515,9 @@ def test_letters_read_wrong_never_move_to_another_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("row, found", [("b@acme.test,2,Acme Inc,VP, Sales", True), ("b@acme.test,9,Acme Inc,VP, Sales", True),
-                                        ("b@acme.test,2,x,VP, Sales", True), ("b@acme.test,1,Acme,VP, Sales", False),
+                                        ("b@acme.test,2,x,VP, Sales", True),
+                                        ("b@acme.test,7;2,x,VP, Sales", True), ("b@acme.test,,x;Acme Inc,VP, S", True),
+                                         ("b@acme.test,1,Acme,VP, Sales", False),
                                         ("Total: 2", False)])  # fmt: skip
 def test_a_row_that_can_not_be_read_and_names_it_stops_the_merge(tmp_path: Path, row: str, found: bool) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Website\n1,Acme,acme.example\n2,Acme Inc,acme.example\n",
@@ -501,6 +563,12 @@ def test_a_spelling_is_changed_only_where_it_is_the_one_shown(tmp_path: Path) ->
     assert s.table(p.run_id)[1] == ["1", "Acme", "acme.example", "United States"]
     assert [r[1:] for r in s.table(p.run_id, "people")[1:]] == [["Acme ;Birch", "1", "USA"],  # their own country
                                                                 ["Acme", "1", "Peru"]]  # fmt: skip
+
+
+def test_a_row_too_short_for_the_column_is_left_short(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Industry\n1,Acme,Retale\n1,Acme\n")
+    assert c.correct("accounts", "1", "industry", "Retale", "Retail") is None
+    assert of(c) == [["1", "Acme", "Retail"], ["1", "Acme"]]
 
 
 def test_a_correction_and_a_merge_of_one_company_keep_what_was_typed(shop: Shop) -> None:
@@ -878,7 +946,7 @@ def test_the_stress_run_can_fail(monkeypatch: pytest.MonkeyPatch, capsys: pytest
     """Planted: a no on the row taken out is dropped."""
     monkeypatch.setattr(csv_clean, "_refuses", lambda *a: False)
     assert csv_stress.main(["--runs", "400"]) == 1
-    assert "a no on row" in capsys.readouterr().out
+    assert "doesn't say no though another does" in capsys.readouterr().out
 
 
 def test_a_mapping_is_read_as_the_import_read_it(tmp_path: Path) -> None:

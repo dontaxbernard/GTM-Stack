@@ -98,8 +98,8 @@ class Cleaner:
         self.out: dict[tuple[str, int], tuple[Row, Row]] = {}  # a row taken out, and the one that stays
         self.at = {r.here: r for r in self.rows}
         # Files whose company ids are these files' own, and not another tool's: one of them put somebody in a company.
-        self.ours = {r.file.name for r in self.rows if not r.listed and r.account
-                     and any(r.account in _ids(r, i) for i in r.file.columns.get("company_id", ()))}  # fmt: skip
+        self.ours = {r.file.name for r in self.rows if not r.listed and r.account and any(
+            r.account in _ids(r.cells, i, r.file.name) for i in r.file.columns.get("company_id", ()))}  # fmt: skip
         ids = {f.name: [r.record_id() for r in self.rows if r.file is f] for f in files}
         self.one_each = {name for name, some in ids.items() if all(some) and len(set(some)) == len(some)}
         self.shared = {key for key, rows in self.by.items() if _names_differ(rows)}
@@ -194,10 +194,10 @@ class Cleaner:
                         return "one is the other's parent company"
         for f in self.files:
             for number, cells in zip(f.skipped, f.left, strict=True):
-                if any(names[1] and " ".join(c.split()) == " ".join(names[1].split()) for c in cells) or any(
-                        csv_files.clean_id(cells[i].strip() or None, f.name) == gone
-                        for i in (*f.columns.get("company_id", ()), *(f.own_id if f.kind == "companies" else ()),
-                                  *(i for i, h in enumerate(f.header) if PARENT.search(squash(h)))) if i < len(cells)):
+                said = {" ".join(x.split()) for c in cells for x in (c, *c.split(";"))} - {""}
+                ids = [*f.columns.get("company_id", ()), *(f.own_id if f.kind == "companies" else ()),
+                       *(i for i, h in enumerate(f.header) if PARENT.search(squash(h)))]  # fmt: skip
+                if " ".join(names[1].split()) in said or any(gone in _ids(cells, i, f.name) for i in ids):
                     return (f"row {number} of {f.name} may name it, and can't be read because it doesn't fit the "
                             "file's columns: fix that row and bring the files in again")  # fmt: skip
         guessed = next((f.name for f in self.files if f.guessed_text), None)
@@ -326,7 +326,7 @@ class Cleaner:
             for i in ([*_parents(r), *(r.file.own_id if r.here in ours else ())] if r.listed else
                       r.file.columns.get("company_id", ()) if r.file.name in self.ours else ()):  # fmt: skip
                 held = "".join(r.cells[i : i + 1]).split(";")
-                now = [ids.get(k or "", x) for k, x in zip(_ids(r, i), held, strict=True)]
+                now = [ids.get(k or "", x) for k, x in zip(_ids(r.cells, i, r.file.name), held, strict=True)]
                 if now != held:
                     self._set(r, i, ";".join(dict.fromkeys(now)), why)
 
@@ -538,9 +538,9 @@ def _person(r: Row) -> str:
     return f"{name} ({mail})" if name and mail else name or mail
 
 
-def _ids(r: Row, i: int) -> list[str | None]:
+def _ids(cells: Sequence[str], i: int, file: str) -> list[str | None]:
     """The record ids in a cell, which may hold several."""
-    return [csv_files.clean_id(x.strip() or None, r.file.name) for x in "".join(r.cells[i : i + 1]).split(";")]
+    return [csv_files.clean_id(x.strip() or None, file) for x in "".join(cells[i : i + 1]).split(";")]
 
 
 def _parents(r: Row) -> Iterator[int]:
