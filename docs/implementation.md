@@ -8,7 +8,7 @@ ends with a check that has to pass before the next one starts.
 | What | Who at the business | Why |
 | --- | --- | --- |
 | A machine or private CI to run it, with full-disk encryption | IT | It holds the CRM copy (see [security](security.md)) |
-| Mac or Linux, with Python 3.11 or newer, git and make on it ([on a Mac](runbook.md#get-python-git-and-make-on-a-mac)) | IT | GTM Stack is a Python command-line tool |
+| Mac or Linux, with Python 3.11 or newer, git and make on it ([on a Mac](runbook.md#get-python-git-and-make-on-a-mac)) | IT | GTM Stack is a Python command-line tool. A business that uses only [the page](page.md) needs no git or make: [the customer package](delivery.md#the-customer-package) installs it |
 | A read-only CRM token (HubSpot service key or Salesforce integration user) | CRM admin | [Runbook, step 1](runbook.md#1-make-a-read-only-token) |
 | A scheduler with a secret store (cron or launchd with Keychain, or a private CI) | IT | Keys never sit in files |
 | A named GTM owner, and a security contact | GTM lead | Approvals and incidents |

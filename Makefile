@@ -8,7 +8,7 @@ ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results customer-package
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -153,6 +153,10 @@ page:
 
 page-launcher:
 	$(PY) -m gtm_stack.cli.page --tenant $(TENANT) $(PAGE_ARGS) --launcher $(TO)
+
+# The zip a business installs from by opening one file (docs/delivery.md): this commit, and the engine at its pinned one.
+customer-package:
+	packaging/build.sh "$(ENGINE)"
 
 # Route the company's real website sign-ups against the synced CRM, as a plan in out/inbound/<crm>/ (nothing
 # assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id> --sdr <rep>"

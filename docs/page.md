@@ -5,7 +5,8 @@ answers only that computer. Each button does what its command does, with the sam
 
 ## Set it up once
 
-On a Mac or Linux computer with GTM Stack installed ([how](runbook.md#get-python-git-and-make-on-a-mac)), write a file to double-click:
+The [customer package](delivery.md#the-customer-package) installs GTM Stack and puts "GTM Stack" on the Desktop: double-click
+it. With GTM Stack installed by hand instead ([how](runbook.md#get-python-git-and-make-on-a-mac)), write that file yourself:
 
 ```
 make page-launcher TENANT=acme TO=$HOME/Desktop/GTM-Stack.command
