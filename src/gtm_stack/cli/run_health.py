@@ -19,7 +19,7 @@ from gtm_stack.core.client import Monitor
 # text can reach them, because the file is meant to be read by monitors outside the business.
 JOB = re.compile(r"[a-z][a-z0-9-]{0,40}")
 DETAILS = (re.compile(r""), re.compile(r"\d+ of \d+ data-quality checks meet target"),
-           re.compile(r"import failed: [a-z_]{1,40}"),
+           re.compile(r"(?:import failed|check refused): [a-z_]{1,40}"),
            re.compile(r"unexpected [A-Za-z_][A-Za-z0-9_]{0,60}"))  # fmt: skip
 
 
