@@ -20,7 +20,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Request, Response
 from gtm_stack.crm_writeback import cleanup, desk, salesforce, worklist
 from gtm_stack.data import warehouse
-from tests.crm_writeback.stress import ENV, SF_SETTINGS, Org, _json, _xml
+from tests.crm_writeback.stress import ENV, LATER, SF_SETTINGS, Org, _json, _xml
 from tests.crm_writeback.test_cleanup import seed
 
 SFA = salesforce.ADAPTER
@@ -37,15 +37,17 @@ class Shop(Org):
 
     def __init__(self) -> None:
         super().__init__(random.Random(1), "calm")
-        empty = {n: "" for n in self.names} | {"Flag__c": "false", "Rollup__c": "1.0"}
+        empty = {n: "" for n in self.names} | {"Flag__c": "false", "Rollup__c": "1.0", "CurrencyIsoCode": "USD"}
         self.co = {
             A: empty | {"Name": "Alder Labs", "BillingCity": "Reno", "Website": "alder.example"},
-            B: empty | {"Name": "ALDER  LABS", "BillingCity": "Sparks", "BillingCountry": "US & <Co>\r\n", "Since__c": SINCE,
+            B: empty | {"Name": "ALDER  LABS", "BillingCity": "Sparks", "Description": "US & <Co>\r\n", "Since__c": SINCE,
                         "Score__c": "5.0"},
             C: empty | {"Name": "Cobalt"}, D: empty | {"Name": "Dune"}}  # fmt: skip
+        for i in (A, B):
+            self.co[i]["Number__c"] = f"CUST-{i[-1]}"
         self.links = {A: {"Contacts": {link("c1")}}, B: {"Contacts": {link("c2")}, "Tasks": {link("t1"), link("t2"),
                                                                                           link("t3")}}, C: {}, D: {}}  # fmt: skip
-        self.people, self.closed, self.page, self.family = {}, {}, 2, set()
+        self.people, self.closed, self.page, self.family, self.old = {}, {}, 2, set(), {link("t1")}
         self.answers: dict[str, Response] = {}
         self.sent: list[Request] = []
 
@@ -118,6 +120,8 @@ def test_a_merge_saves_both_fills_the_gaps_and_moves_everything(shop: Shop, work
         shown = d.confirmation(plan.run_id)
         said = " ".join(shown.warning)
         assert shown.phrase == "MERGE 1" and "Chatter" in said and "not allowed to see" in said
+        assert "Salesforce deletes the other record" in said
+        assert "don't read links to Odd.Acc__c, TopicAssignments" in said
         assert "alder.example" in shown.merges[0]
         folder = d.run_folder(plan.run_id)
         saved = json.loads((folder / cleanup.BEFORE).read_text())["records"][gone]
@@ -131,7 +135,7 @@ def test_a_merge_saves_both_fills_the_gaps_and_moves_everything(shop: Shop, work
     assert [(r["rule_id"], r["outcome"]) for r in audit] == [("GG6", "allowed")]
     now = shop.co[keep]
     assert gone not in shop.co and now["BillingCity"] == "Reno"  # the kept value wins
-    assert (now["BillingCountry"], now["Since__c"], now["Score__c"]) == ("US & <Co>\r\n", SINCE, "5.0")
+    assert (now["Description"], now["Since__c"], now["Score__c"]) == ("US & <Co>\r\n", SINCE, "5.0")
     assert shop.links[keep]["Contacts"] == {link("c1"), link("c2")} and len(shop.links[keep]["Tasks"]) == 3
     soap = [r for r in shop.sent if "/Soap/" in r.url]
     assert len(soap) == 1 and soap[0].headers["SOAPAction"] == '""'
@@ -242,6 +246,91 @@ def test_two_merging_into_the_same_one_are_checked_against_each_other(shop: Shop
     assert done.status == "applied" and not shop.refused
 
 
+# --- values that only make sense side by side ---------------------------------------------------------------------------
+
+
+def told(d: desk.Desk, run_id: str, field: str) -> tuple[object, object]:
+    (row,) = [x for x in d.after(run_id) if x["field"] == field]
+    return row["value_after"], row["value_replaced"]
+
+
+def test_no_address_is_made_of_two(shop: Shop, work: Any) -> None:
+    shop.co[A] |= {"BillingCity": "Reno", "BillingCountry": ""}
+    shop.co[B] |= {"BillingCity": "Paris", "BillingCountry": "France"}
+    plan, done = planned(shop, work, [(A, B)])
+    assert done.status == "applied" and (shop.co[A]["BillingCity"], shop.co[A]["BillingCountry"]) == ("Reno", "")
+    with work() as d:
+        assert told(d, plan.run_id, "BillingCountry") == ("", "France")
+        assert told(d, plan.run_id, "BillingCity") == ("Reno", "Paris")
+    assert plan.replaced == 4  # those two, the name's spelling and the customer number
+
+
+def test_an_address_that_agrees_is_filled(shop: Shop, work: Any) -> None:
+    shop.co[A] |= {"BillingCity": "reno", "BillingCountry": ""}
+    shop.co[B] |= {"BillingCity": "Reno", "BillingCountry": "US"}
+    assert planned(shop, work, [(A, B)])[1].status == "applied" and shop.co[A]["BillingCountry"] == "US"
+
+
+def test_an_amount_never_changes_currency(shop: Shop, work: Any) -> None:
+    shop.co[B]["CurrencyIsoCode"], shop.co[C]["Score__c"] = "JPY", "7.0"
+    plan, done = planned(shop, work, [(A, B), (A, C)])
+    assert done.merges["merged"] == 2 and shop.co[A]["Score__c"] == "7.0"  # C's, counted in the same money
+    with work() as d:
+        assert told(d, plan.run_id, "Score__c") == ("7.0", "5.0")
+
+
+def test_a_customer_number_that_goes_is_told(shop: Shop, work: Any) -> None:
+    plan, done = planned(shop, work, [(A, B)])
+    with work() as d:
+        assert done.status == "applied" and told(d, plan.run_id, "Number__c") == ("CUST-A", "CUST-B")
+
+
+def test_what_goes_together_is_read_from_the_description(shop: Shop) -> None:
+    shop.answers["/describe"] = _json({"fields": [
+        {"name": "Name"}, {"name": "BillingCity"}, {"name": "BillingStreet", "compoundFieldName": "BillingAddress"},
+        {"name": "BillingAddress", "type": "address"}, {"name": "Site__c", "type": "address"},
+        {"name": "Site__City__s", "compoundFieldName": "Site__c"},
+        {"name": "Site__Street__s", "compoundFieldName": "Site__c"},
+        {"name": "AnnualRevenue", "type": "currency"}, {"name": "No__c", "autoNumber": True}]})  # fmt: skip
+    assert SFA.rules(client(shop)) == {"together": [["BillingCity", "BillingStreet"], ["CurrencyIsoCode", "AnnualRevenue"],
+                                                    ["Site__City__s", "Site__Street__s"]], "numbered": ["No__c"]}  # fmt: skip
+
+
+# --- what changes between the plan and the merge ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("change", "status", "why"), [
+    (lambda s: s.co[B].update(Locked__c="held"), "skipped_changed", "may not edit Locked__c"),
+    (lambda s: s.names.update(Locked__c=True), "planned", "may see or edit in the CRM changed"),
+    (lambda s: s.closed.update(Orders=400), "planned", "may see or edit in the CRM changed"),
+])  # fmt: skip
+def test_a_change_no_person_made_still_stops_the_merge(shop: Shop, work: Any, change: Callable[[Shop], Any],
+                                                       status: str, why: str) -> None:  # fmt: skip
+    with work() as d:
+        plan = d.plan()
+        shown = d.confirmation(plan.run_id)
+        change(shop)
+        done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+        (row,) = cleanup.merges(d.conn, "acme", plan.run_id)
+    assert row["status"] == status and why in f"{row['detail']} {done.reason}", (row, done)
+    assert B in shop.co and not any("/Soap/" in r.url for r in shop.sent)
+
+
+def test_a_merge_someone_else_made_is_not_taken_for_ours(shop: Shop, work: Any) -> None:
+    with work() as d:
+        plan = d.plan()
+        shown = d.confirmation(plan.run_id)
+        shop.answers["/Soap/"] = Response(503, {}, b"")
+        d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+        shop.asked = [(A, B)]
+        shop.by_hand(B)
+        assert shop.moved == {B: C} and d.check(plan.run_id).merges["sending"] == 1  # ours may still be on its way
+        assert d.check(plan.run_id, now=LATER).merges["failed"] == 1
+        (row,) = cleanup.merges(d.conn, "acme", plan.run_id)
+        assert "someone else merged the company into" in row["detail"] and row["result_id"] is None
+        assert cleanup.now_ids(d.conn, "acme", "salesforce")(A) == A
+
+
 # --- answers to a merge ----------------------------------------------------------------------------------------------
 
 
@@ -291,7 +380,8 @@ def test_a_kind_with_an_odd_name_stops_the_plan(shop: Shop) -> None:
 def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop) -> None:
     shop.closed = {"Orders": 400}
     readable, unread = SFA.kinds(client(shop), A)
-    assert unread == ["Orders"] and "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
+    assert unread == ["Odd.Acc__c", "TopicAssignments", "Orders"]
+    assert "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
 
 
 def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop) -> None:
@@ -323,7 +413,7 @@ def test_a_list_that_never_ends_is_refused(shop: Shop, monkeypatch: pytest.Monke
     page = {"records": [], "done": False, "nextRecordsUrl": f"{salesforce.DATA}/query/01g-1"}
     shop.answers["/query"] = _json(page)
     with pytest.raises(wb.WritebackError, match="in full"):
-        SFA._all(client(shop), "Contacts", page)
+        SFA._all(client(shop), page, "could not be read in full")
 
 
 def test_an_empty_list_is_no_link(shop: Shop) -> None:

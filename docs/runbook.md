@@ -572,12 +572,14 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
 | `need a look` | Open `result.csv` in the run's folder and compare the company in the CRM with `before.csv` |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
+| `what this connection may see or edit ... changed` | Nothing was sent. Plan again, so the files hold the new fields too |
 | `not merging ...` | It says why. Merge by hand in the CRM only if you are sure |
 | `is missing` or `changed after it was saved` | Nothing was sent. Plan again, and don't open the files in a spreadsheet that saves them |
 
 **Undo.** Corrections: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`, except on a company merged since.
-A merge can't be undone. To get a company back, make a new one in HubSpot with the values `before.csv` lists for its id,
-and link the records listed beside it. Its history stays with the merged company.
+A merge can't be undone. To get a company back, make a new one in the CRM with the values `before.csv` lists for its id,
+and link the records listed beside it. In HubSpot its history stays with the merged company. In Salesforce an admin can
+also take the deleted account out of the recycle bin while it is there, but its links have to be moved back by hand.
 
 **The files are the only record of what was there.** Keep `out/cleanup/`; they hold the business's own CRM data, so keep
 them private. Erasing one person (section 9) says how many cleanups may name them and leaves them to you. Offboarding

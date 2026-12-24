@@ -152,6 +152,9 @@ class HubSpot:
             raise wb.WritebackError("hubspot: the list of company fields could not be read")
         return out
 
+    def rules(self, client: Client) -> dict[str, list[Any]]:
+        return {}  # HubSpot fills the kept company's empty fields by its own rules
+
     def kinds(self, client: Client, rid: str) -> tuple[list[str], list[str]]:
         """What else a company can be linked to in this account, and what this key can't read, tried on one company."""
         more, unread = list(MORE_LINKS), []

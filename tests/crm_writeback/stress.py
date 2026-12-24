@@ -69,6 +69,7 @@ class Account:
     settings = SETTINGS
     kinds: Sequence[str] = KINDS
     never: Set[str] = NEVER
+    untold: Set[str] = frozenset()  # what is linked and never read: the approver must be told of each by name
     own_rule: Sequence[str] = OWN_RULE
     tied, locked = hubspot.SYNCED, ""
     numbers: Sequence[str] = ("", "9")
@@ -76,6 +77,20 @@ class Account:
 
     def spelled(self, name: str) -> str:
         return name
+
+    def widen(self) -> bool:
+        """An admin gives the connection sight of more than it had when the files were saved."""
+        if self.closed:
+            self.closed.pop(sorted(self.closed)[0])
+            return True
+        return False
+
+    def by_hand(self, gone: str) -> None:
+        """Someone merges a company we were not able to merge into quite another one."""
+        if gone in self.co and (others := sorted(set(self.co) - {gone, *(k for k, g in self.asked if g == gone)})):
+            self.co.pop(gone), self.links.pop(gone)
+            self.moved[gone] = others[0]
+            self.edits.append((others[0], "deleted", self.calls))
 
     def __init__(self, r: random.Random, attack: str) -> None:
         self.r, self.attack, self.armed = r, attack, False
@@ -275,7 +290,8 @@ class Account:
         if self.attack in ("loses", "everything") and self.r.random() < (0.3 if self.attack == "loses" else 0.03):
             # Only what one of the two stuck and the key can read: a loss anywhere else can't be seen, and the approver
             # is told by name which links those are.
-            full = [n for n in self.co[new] if (a.get(n) or b.get(n)) and self.names[n] and n != "Flag__c"]
+            full = [n for n, v in self.co[new].items() if v and (a.get(n) or b.get(n)) and self.names[n]
+                    and n != "Flag__c"]  # fmt: skip
             some = [k for k in self.saved_links(new) if cleanup.LABELLED not in k and k in self.links[new]]
             if some and self.r.random() < 0.5:
                 k = self.r.choice(sorted(some))
@@ -330,8 +346,9 @@ class Org(Account):
     settings = SF_SETTINGS
     kinds = ("companies", "Contacts", "Opportunities", "Cases", "Tasks", "Notes", "Quotes__r", "Orders",
              salesforce.SHARED)  # fmt: skip
-    never = frozenset[str]()
+    never = untold = frozenset({"Odd.Acc__c", "TopicAssignments"})
     own_rule = ()
+    address = ("BillingCity", "BillingCountry")
     tied, locked = "Outside_Id__c", "Locked__c"  # the second is one this user may see and not edit
     numbers = ("", "9.0")
 
@@ -353,9 +370,13 @@ class Org(Account):
         self.family = {(c["ParentId"], i) for i, c in self.co.items() if c["ParentId"]}
         self.labels, self.new_ids = {}, False
         self.closed = {k: 400 for k in ("Quotes__r", "Orders") if r.random() < 0.2}
-        self.names = {self.locked: False, **dict.fromkeys((*self.editable, "Website", "Flag__c", "ParentId", self.tied), True),
-                      self.calc: False}  # fmt: skip
+        self.names = {self.locked: False, "Number__c": False, self.calc: False, **dict.fromkeys(
+            (*self.editable, "Website", "Flag__c", "ParentId", "CurrencyIsoCode", self.tied), True)}  # fmt: skip
+        for n, c in enumerate(self.co.values()):
+            c["Number__c"] = f"CUST-{n}"
+        self.old = {x for by in self.links.values() for x in by.get("Tasks", ()) if r.random() < 0.3}  # archived
         self.cursors: dict[str, tuple[str, str, int]] = {}
+        self.rest: dict[str, list[dict[str, Any]]] = {}  # accounts still to come on a next page
         self.late_fill: Mapping[str, str] = {}
 
     def _company(self) -> dict[str, str]:
@@ -363,6 +384,7 @@ class Org(Account):
         words = ("", "", *WORDS, "cr\r\nlf", TOKEN_HERE, "</o:Tier__c>", "a&amp;b<c>")
         rec = {f: r.choice(words) for f in ("BillingCity", "BillingCountry", "Tier__c", "Description")}
         return rec | {
+            "CurrencyIsoCode": r.choice(("USD", "USD", "USD", "JPY")),
             "Name": r.choice([n for n in NAMES if n]), "Website": r.choice(("", "a.example", "b.example")),
             "Rollup__c": "1.0", "Score__c": r.choice(("", "5.0", "7.0", "1e+16")), "ParentId": "",
             "Since__c": r.choice(("", "2026-01-02T03:04:05.000+0000", "2025-01-02T03:04:05.000+0000")),
@@ -378,7 +400,18 @@ class Org(Account):
             i = self.co[i]["ParentId"] if i in self.co else ""
         return i == top
 
+    def widen(self) -> bool:
+        if self.r.random() < 0.5:
+            self.names[self.locked] = True
+            return True
+        return super().widen()
+
     def edit(self) -> None:
+        if self.co and self.r.random() < 0.15:  # by a robot that may: our own user may only look
+            i = self.r.choice(sorted(self.co))
+            self.co[i][self.locked] = self.r.choice(("", "held", "held 2"))
+            self.edits.append((i, self.locked, self.calls))
+            return
         was = {j: c["ParentId"] for j, c in self.co.items()}
         super().edit()
         i, what, _ = self.edits[-1] if self.edits else ("", "", 0)
@@ -440,23 +473,26 @@ class Org(Account):
             return self._soap(body["primaryObjectId"], body["objectIdToMerge"], body["fill"])
         if path.endswith("/describe"):
             kinds = [("Account", "ChildAccounts"), ("AccountHistory", "Histories"), ("Odd", None),
+                     ("TopicAssignment", "TopicAssignments"),
                      *(("Any", k) for k in self.kinds if k != "companies")]  # fmt: skip
-            types = {"Score__c": "double", "Rollup__c": "double", "Flag__c": "boolean", "Since__c": "datetime"}
+            types = {"Score__c": "currency", "Rollup__c": "double", "Flag__c": "boolean", "Since__c": "datetime"}
             both = {"Title": True, **self.names}
             return _json({"fields": [{"name": "Id", "type": "id"}, {"name": "BillingAddress", "type": "address"}] + [
                 {"name": n, "type": types.get(n, "string"), "updateable": ok, "externalId": n == self.tied,
-                 "calculated": n == self.calc}
+                 "calculated": n == self.calc, "autoNumber": n == "Number__c"}
                 for n, ok in both.items() if (n == "Title") == ("/Contact/" in path)],
-                "childRelationships": [{"childSObject": o, "relationshipName": k} for o, k in kinds]})  # fmt: skip
+                "childRelationships": [{"childSObject": o, "field": "Acc__c", "relationshipName": k} for o, k in kinds]})  # fmt: skip
         if path.endswith("/update"):
             return self._update(body["records"])
-        if "/query/" in path:
-            return _json(self._page(*self.cursors[path.rsplit("/", 1)[-1]]))
+        if "/query/" in path or "/queryAll/" in path:
+            cursor = path.rsplit("/", 1)[-1]
+            return self._accounts(self.rest[cursor], path) if cursor in self.rest else _json(
+                self._page(*self.cursors[cursor]))  # fmt: skip
         q = parse_qs(query)["q"][0]
         if "LIMIT 1" in q:
             return _json({"done": True, "records": [{"Id": min(self.co)}]})
         ids = re.findall(r"'(\w{18})'", q)
-        if path.endswith("/queryAll"):
+        if path.endswith("/queryAll") and "(SELECT" not in q:
             now = self.now(ids[0])
             if now in self.co:
                 into = self.moved.get(ids[0])
@@ -464,15 +500,17 @@ class Org(Account):
                     {"Id": ids[0], "IsDeleted": into is not None, "MasterRecordId": into}]})  # fmt: skip
             return _json({"done": True, "records": []})
         if "(SELECT" in q:
-            kinds_asked = re.findall(r" FROM (\w+)\)", q)
+            kinds_asked = re.findall(r" FROM (\w+)(?: WHERE IsDeleted = false)?\)", q)
+            every = path.endswith("/queryAll")
+            need(not every or q.count("IsDeleted = false") == len(kinds_asked), "a deleted record is no link", q)
             if set(kinds_asked) & set(self.closed):
                 return Response(400, {}, b'[{"errorCode": "INVALID_FIELD"}]')
             rows = []
             for i in (i for i in ids if i in self.co):
                 short = self.hidden.get(i, 0) > 0
                 self.hidden[i] = self.hidden.get(i, 0) - 1
-                rows.append({"Id": i} | {k: self._first(i, k, short) for k in kinds_asked})
-            return _json({"done": True, "records": rows})
+                rows.append({"Id": i} | {k: self._first(i, k, short, every) for k in kinds_asked})
+            return self._accounts(rows, path)
         self.last_read = self.calls
         table = self.people if " FROM Contact " in q else self.co
         names = q.split("SELECT Id, ")[1].split(" FROM ")[0].split(", ")
@@ -485,8 +523,18 @@ class Org(Account):
             return float(v) if v else None
         return v == "true" if name == "Flag__c" else v or None
 
-    def _first(self, i: str, kind: str, short: bool) -> Any:
+    def _accounts(self, rows: list[dict[str, Any]], path: str) -> Response:
+        """What is inside a record counts toward a page too, so even a few accounts can come on several."""
+        some, rest = rows[:self.page], rows[self.page:]
+        out: dict[str, Any] = {"done": not rest, "records": some}
+        if rest:
+            self.rest[cursor := f"01gA{len(self.rest)}"] = rest
+            out["nextRecordsUrl"] = f"{salesforce.DATA}/{'queryAll' if 'queryAll' in path else 'query'}/{cursor}"
+        return _json(out)
+
+    def _first(self, i: str, kind: str, short: bool, every: bool) -> Any:
         ids = {j for j, c in self.co.items() if c["ParentId"] == i} if kind == "ChildAccounts" else self.links[i].get(kind)
+        ids = (ids or set()) - (set() if every else self.old)  # a plain query says nothing of the archived ones
         if not ids:
             return None
         cursor = f"01g{len(self.cursors)}"
@@ -544,6 +592,12 @@ class Org(Account):
                         "</errors><id xsi:nil=\"true\"/>")  # fmt: skip
         saved = self.saved_links(keep), self.saved_links(gone)
         a, b, lb = dict(self.co[keep]), self.co.pop(gone), self.links.pop(gone)
+        late = {f for i, f in self.unseen() if i in (keep, gone)}
+        need("Score__c" not in fill or a["CurrencyIsoCode"] == b["CurrencyIsoCode"], "no amount changes currency", a, b)
+        need(not set(self.address) & set(fill) or set(self.address) & late or not any(
+            a[f] and not cleanup._same(a[f], b[f]) for f in self.address), "no address is half of each company's", a, b)
+        need(not b[self.locked] or b[self.locked] == a[self.locked] or self.locked in late,
+             "a value we can't carry over never goes", a, b)  # fmt: skip
         related = {self.now(x) for pair in self.family for x in pair if {self.now(y) for y in pair} == {keep, gone}}
         self.co[keep] |= {**fill, self.calc: str(float(a[self.calc]) + float(b[self.calc]))}
         for i, p in up.items():
@@ -709,6 +763,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
          "no kind of link is called unreadable when it isn't", named)  # fmt: skip
     need(not plan.pairs or {"2-7" if k == "schemas" else k for k in a.closed} <= named,
          "every kind of link the key can't read is named", a.closed, named)  # fmt: skip
+    need(not plan.pairs or a.untold <= named, "every kind of link we don't read is named", named)
     planned = {(p.keep, p.merge) for p in plan.pairs}
     calm = attack != "everything"  # there, people may edit while the plan is being made
     for i, s in before.items() if calm else ():
@@ -755,6 +810,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
             phrase = r.choice(("", "yes", phrase.lower(), f"MERGE {n + 1}", "MERGE", phrase + "0", "Y"))
         else:
             digest = r.choice(("", digest[:-1], digest.upper() + "x"))
+    wider = attack in ("edits", "everything") and r.random() < 0.05 and a.widen()
     # --- apply
     a.armed = attack in ("faults", "crash", "edits", "everything")
     ended, done = "", None
@@ -768,12 +824,16 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     except Died:
         ended = "died"
     need(not refused, "a wrong yes or a changed file sends nothing", ended)
+    need(not (wider and plan.pairs and a.writes_seen), "nothing is sent once more is seen than was saved")
     promises(a, plan, before, where, done)
     for m in cleanup.merges(conn, "acme", plan.run_id):
         landed = [x["at"] for x in a.merged if x["gone"] == m["merge_id"]]
         need(m["status"] != "merged" or a.last_read > landed[0], "a merge is only called done once it was read back", m)
     # --- afterwards, with the CRM well again
     a.armed, sent = False, a.writes_seen
+    unsure = [g for _, g in a.asked if g in a.co]
+    if unsure and a.late is None and attack in ("faults", "crash", "everything") and r.random() < 0.3:
+        a.by_hand(unsure[-1])
     if ended == "died":
         conn.rollback()
     try:
@@ -839,8 +899,8 @@ def told_true(a: Account, rows: Sequence[dict[str, Any]], conn: sqlite3.Connecti
             left = a.saved_links(a.now(i)).get(name, set())
             need(str(x["value_after"]) in left or a.now(str(x["value_after"])) in {a.now(j) for j in left},
                  "each link the after file shows is there", x)  # fmt: skip
-        elif name in (a.calc, a.locked) and str(x["value_after"]).startswith("decided by the CRM (worked out"):
-            need(rec[name], "a worked-out field still has a value", x)
+        elif name in (a.calc, a.locked) and str(x["value_after"]).startswith(f"decided by the CRM ({cleanup.WORKED_OUT}"):
+            need(rec[name], "a field Salesforce sets still has a value", x)
         elif name in a.own_rule and str(x["value_after"]).startswith("decided by the CRM"):
             need(rec[name], "a field with HubSpot's own rule still has a value", x)
         else:

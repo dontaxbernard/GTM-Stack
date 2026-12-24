@@ -687,7 +687,7 @@ def test_every_kind_of_link_and_its_label_is_saved_or_named(desk: Desk) -> None:
     assert links["2-77"] == ["900", "901", "902"] and links["invoices"] == ["31"]
     assert links["contacts"] == links["contacts labelled Primary"] == ["53"]
     assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
-    assert desk.said("can't read links to quotes, carts,") and desk.said("loses that mark")
+    assert desk.said("don't read links to quotes, carts,") and desk.said("loses that mark")
     assert desk.fake.links["1001"]["2-77"] == ["900", "901", "902"]
 
 

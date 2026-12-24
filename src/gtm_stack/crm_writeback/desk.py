@@ -180,7 +180,8 @@ class Desk:
                 "separate them again, and neither can we.",
                 "Where the two records disagree, your CRM keeps the value in the after file and drops the other for "
                 "good. For some fields the CRM has its own rule or works the value out, and the after file says so.",
-                "Everything linked to either company moves to the one that stays. "
+                "What is linked to either company moves to the one that stays. We read it back after each merge, and "
+                "stop if anything we know of is missing. "
                 + cleanup.MERGERS[self.crm].also_lost]  # fmt: skip
         if fixes:
             warning.append(f"{len(fixes)} field(s) are written over with the new value. These can be undone, except on "
@@ -190,8 +191,8 @@ class Desk:
             warning.append("For each company it holds every field and the id of each record linked to it. It doesn't "
                            "hold the text of notes and emails, and it can't undo a merge.")  # fmt: skip
             if unread:
-                warning.append(f"This connection can't read links to {unread}, so the file doesn't list any. The merge "
-                               "moves them too.")  # fmt: skip
+                warning.append(f"We don't read links to {unread}, so the file doesn't list any, and we can't tell "
+                               "whether they all move.")  # fmt: skip
         phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + [f"CHANGE {len(fixes)}"] * bool(fixes))
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
         shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)

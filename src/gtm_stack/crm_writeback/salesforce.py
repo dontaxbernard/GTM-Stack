@@ -42,16 +42,24 @@ NOT_VALUES = frozenset({"address", "location", "base64", "id"})  # an address is
 ITS_OWN = frozenset({
     "CreatedDate", "CreatedById", "LastModifiedDate", "LastModifiedById", "SystemModstamp", "LastActivityDate",
     "LastViewedDate", "LastReferencedDate", "PhotoUrl", "IsDeleted", "MasterRecordId", "JigsawCompanyId", "CleanStatus",
-    "IsPersonAccount", "IsPartner", "IsCustomerPortal", "IsBuyer"})  # fmt: skip
+    "IsPersonAccount", "IsPartner", "IsCustomerPortal", "IsBuyer", "ActivityMetricId", "ActivityMetricRollupId",
+    "ConnectionReceivedId", "ConnectionSentId"})  # fmt: skip
 CHILDREN = "ChildAccounts"
 PARENT = f"{cleanup.FAMILY}{cleanup.LABELLED}Parent Account"
 SHARED = "AccountContactRelations"  # one contact at several accounts: Salesforce won't merge two that share one
 AT = f"{SHARED}{cleanup.LABELLED}Contact"
-# Made by Salesforce about an account, and not things that move to another one in a merge.
+# Lists that only repeat other kinds we read, and what `also_lost` tells the approver of in words.
+REPEATS = re.compile(r".*(Share|History|Feed|ChangeEvent)|OpenActivity|CombinedAttachment|NoteAndAttachment"
+                     r"|AttachedContentDocument")  # fmt: skip
+# Salesforce's own records about an account. The approver is told of these by name, as of any kind we can't read.
 # shortcut: from the published object list; settle which kinds move on the first live test org.
-OWN_NOTES = re.compile(r".*(Share|History|Feed|ChangeEvent)|OpenActivity|CombinedAttachment|NoteAndAttachment"
-                       r"|AttachedContentDocument|ProcessInstance|EntitySubscription|TopicAssignment"
-                       r"|DuplicateRecordItem|RecordAction|RecordActionHistory|FlowRecordRelation")  # fmt: skip
+OWN_NOTES = re.compile(r"ProcessInstance|EntitySubscription|TopicAssignment|DuplicateRecordItem|RecordAction"
+                       r"|FlowRecordRelation")  # fmt: skip
+ARCHIVED = frozenset({"Tasks", "Events"})  # Salesforce archives old ones, and a plain query leaves those out
+MORE_PAGES = re.compile(re.escape(DATA) + r"/query(All)?/.+")
+ADDRESS = re.compile("(Billing|Shipping)(Street|City|State|PostalCode|Country|StateCode|CountryCode|Latitude|Longitude"
+                     "|GeocodeAccuracy)")  # fmt: skip
+CURRENCY = "CurrencyIsoCode"  # only in an org with more than one currency: what the record's amounts are in
 SNAPSHOT_BATCH = 50
 NAMES_PER_QUERY = 100  # field names can be 80 letters long, and the query is part of the address
 KINDS_PER_QUERY = 20  # Salesforce's limit on lists inside one query
@@ -103,9 +111,12 @@ class Salesforce:
     owner_fields = frozenset({"OwnerId"})
     decides: Mapping[str, str] = {}  # the kept account's value always wins
     merge_seconds: float = MERGE_SECONDS
-    also_lost: str = ("The other company's own history of changes and its Chatter posts may not. They are not in the "
-                      "saved file, and neither is any field or record this connection's user is not allowed to see: "
-                      "ask your Salesforce admin that it sees them all.")  # fmt: skip
+    also_lost: str = ("Then Salesforce deletes the other record. It stays in the recycle bin for a while, but taking "
+                      "it out would not bring its links back. Its own history of changes, its Chatter posts and whom "
+                      "it was shared with by hand may go with it. They are not in the saved file, and neither is any "
+                      "field or record this connection's user is not allowed to see: ask your Salesforce admin that it "
+                      "sees them all. Nobody should edit these companies while the cleanup runs: a value typed into an "
+                      "empty field at the very moment of its merge could be written over.")  # fmt: skip
 
     def valid_id(self, rid: str) -> bool:
         return bool(ID.fullmatch(rid))
@@ -130,12 +141,11 @@ class Salesforce:
                                  options=options if kind == "option" else frozenset())  # fmt: skip
         return out
 
-    def _query(self, client: Client, soql: str) -> list[dict[str, Any]]:
-        reply = wb.reply(client.call("query", "GET", f"{DATA}/query", params={"q": soql}))
-        records = crm.dig(reply, "records")
-        if not isinstance(records, list) or crm.dig(reply, "done") is not True:
-            raise wb.WritebackError("salesforce: a lookup gave no complete records list")
-        return [r for r in records if isinstance(r, dict)]
+    def _query(self, client: Client, soql: str, *, old: bool = False) -> list[dict[str, Any]]:
+        """`old` also answers with archived records, and with deleted ones."""
+        reply = wb.reply(client.call("with_deleted", "GET", f"{DATA}/queryAll", params={"q": soql}) if old else
+                         client.call("query", "GET", f"{DATA}/query", params={"q": soql}))  # fmt: skip
+        return self._all(client, reply, "salesforce: a lookup gave no complete records list")
 
     def read(self, client: Client, obj: str, rids: Sequence[str], names: Sequence[str]) -> dict[str, dict[str, Any]]:
         if not _ids(rids):
@@ -193,6 +203,22 @@ class Salesforce:
             raise wb.WritebackError("salesforce: the list of account fields could not be read")
         return out
 
+    def rules(self, client: Client) -> dict[str, list[Any]]:
+        """An address is filled only when what the kept account has of it agrees, and an amount only when the two
+        accounts count in the same currency."""
+        address: dict[str, list[str]] = {}
+        amounts, numbered = [], []
+        for f in self._describe(client, "fields"):
+            name = str(f.get("name"))
+            whole = crm.text(f.get("compoundFieldName")) or ((m := ADDRESS.fullmatch(name)) and m[1])
+            if whole and name != whole and f.get("type") not in NOT_VALUES:
+                address.setdefault(str(whole).removesuffix("Address"), []).append(name)
+            if f.get("type") == "currency":
+                amounts.append([CURRENCY, name])
+            if f.get("autoNumber") is True:
+                numbered.append(name)
+        return {"together": sorted([*(sorted(a) for a in address.values()), *amounts]), "numbered": sorted(numbered)}
+
     def refuses(self, client: Client) -> Callable[[cleanup.Snapshot, cleanup.Snapshot], str | None]:
         fields = self._describe(client, "fields")
         outside = {str(f.get("name")) for f in fields if f.get("externalId") is True or f.get("unique") is True}
@@ -221,14 +247,17 @@ class Salesforce:
         return why
 
     def kinds(self, client: Client, rid: str) -> tuple[list[str], list[str]]:
-        """What else an account can be linked to in this org, and what this user can't read, tried on one account."""
+        """What else an account can be linked to in this org, tried on one account, and what isn't read: what this user
+        can't, a link with no name to ask for it by, and Salesforce's own records."""
         readable, unread = [], []
         for c in self._describe(client, "childRelationships"):
-            name = crm.text(c.get("relationshipName"))
-            if name in (None, CHILDREN) or c.get("deprecatedAndHidden") is True or OWN_NOTES.fullmatch(
-                    str(c.get("childSObject"))):  # fmt: skip
+            name, of = crm.text(c.get("relationshipName")), str(c.get("childSObject"))
+            if name == CHILDREN or c.get("deprecatedAndHidden") is True or REPEATS.fullmatch(of):
                 continue
-            if name is None or not NAMED.fullmatch(name):
+            if name is None or OWN_NOTES.fullmatch(of):
+                unread.append(name or f"{of}.{c.get('field')}")
+                continue
+            if not NAMED.fullmatch(name):
                 raise wb.WritebackError("salesforce: the kinds of link an account has could not be read")
             try:
                 self._linked(client, [rid], [name])
@@ -266,33 +295,40 @@ class Salesforce:
     def _linked(self, client: Client, rids: Sequence[str], kinds: Sequence[str]) -> dict[str, dict[str, set[str]]]:
         """The ids of everything linked to each account, by kind, all pages. Anything but a whole answer is an error:
         a list that came back short would be saved as if it were whole."""
-        lists = ", ".join(f"(SELECT Id{', ContactId' if k == SHARED else ''} FROM {k})" for k in kinds)
+        out: dict[str, dict[str, set[str]]] = {rid: {} for rid in rids}
+        for old in (False, True):
+            if some := [k for k in kinds if (k in ARCHIVED) is old]:
+                self._linked_of(client, out, some, old)
+        return out
+
+    def _linked_of(self, client: Client, out: dict[str, dict[str, set[str]]], kinds: Sequence[str], old: bool) -> None:
+        alive = " WHERE IsDeleted = false" if old else ""  # asked for archived records, Salesforce adds deleted ones
+        lists = ", ".join(f"(SELECT Id{', ContactId' if k == SHARED else ''} FROM {k}{alive})" for k in kinds)
         # Kinds passed the naming rules, and each id is 18 letters and digits.
-        rows = self._query(client, f"SELECT Id, {lists} FROM Account WHERE Id IN ({_ids(rids)})")  # nosec B608
-        found = {str(r.get("Id")): r for r in rows}
-        if set(found) != set(rids):
+        soql = f"SELECT Id, {lists} FROM Account WHERE Id IN ({_ids(sorted(out))})"  # nosec B608
+        found = {str(r.get("Id")): r for r in self._query(client, soql, old=old)}
+        if set(found) != set(out):
             raise wb.WritebackError("salesforce: an account came or went while it was read")
-        out: dict[str, dict[str, set[str]]] = {}
         for rid, r in found.items():
             lower = {str(k).lower(): v for k, v in r.items()}
-            out[rid] = {}
             for kind in kinds:
                 if kind.lower() not in lower:
-                    raise _short(kind)
+                    raise wb.WritebackError(_short(kind))
                 if (page := lower[kind.lower()]) is None:  # none of this kind
                     continue
-                linked = list(self._all(client, kind, page))
+                linked = self._all(client, page, _short(kind))
                 for key, field in ((cleanup.FAMILY if kind == CHILDREN else kind, "Id"), (AT, "ContactId")):
                     if field == "ContactId" and kind != SHARED:
                         continue
                     ids = {str(x.get(field)) for x in linked}
                     if not all(ID.fullmatch(i) for i in ids):
-                        raise _short(kind)
+                        raise wb.WritebackError(_short(kind))
                     if ids:
                         out[rid][key] = ids
-        return out
 
-    def _all(self, client: Client, kind: str, page: Any) -> list[dict[str, Any]]:
+    def _all(self, client: Client, page: Any, short: str) -> list[dict[str, Any]]:
+        """Every record of a list that may go on for more pages. Records inside records count toward a page, so even a
+        few accounts with many links can come on several."""
         out: list[dict[str, Any]] = []
         for _ in range(MAX_LINK_PAGES):
             records = crm.dig(page, "records")
@@ -302,10 +338,10 @@ class Salesforce:
             if crm.dig(page, "done") is True:
                 return out
             path = str(crm.dig(page, "nextRecordsUrl"))
-            if not path.startswith(f"{DATA}/query/"):
+            if not (more := MORE_PAGES.fullmatch(path)):
                 break
-            page = wb.reply(client.call("query", "GET", path))
-        raise _short(kind)
+            page = wb.reply(client.call("with_deleted" if more[1] else "query", "GET", path))
+        raise wb.WritebackError(short)
 
     def merge(self, client: Client, keep: str, merge: str, fill: Mapping[str, str]) -> str:
         """Salesforce keeps the kept account's values and moves what is linked, but leaves its empty fields empty: the
@@ -353,8 +389,8 @@ def _editable(f: Mapping[str, Any]) -> bool:
     return f.get("updateable") is True and f.get("calculated") is not True and f.get("type") != "encryptedstring"
 
 
-def _short(kind: str) -> wb.WritebackError:
-    return wb.WritebackError(f"salesforce: the {kind} linked to an account could not be read in full")
+def _short(kind: str) -> str:
+    return f"salesforce: the {kind} linked to an account could not be read in full"
 
 
 def _text(value: Any) -> str:

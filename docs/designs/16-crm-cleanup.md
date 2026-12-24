@@ -1,7 +1,7 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
-Status: built for HubSpot companies and Salesforce accounts, run only on made-up records so far. Builds on [07 CRM sync](07-crm-sync.md) and
-[09 CRM write-back](09-crm-writeback.md).
+Status: built for HubSpot companies and Salesforce accounts, run only on made-up records so far. Builds on
+[07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
 
@@ -28,8 +28,10 @@ disk before the merge is sent, and the approver was told it would go.
    how many values it drops and any doubt, where the old values are saved, and what the files don't hold. Then they type
    the exact change, such as `MERGE 2 AND CHANGE 40`. A before or after file that is missing or changed by one byte
    refuses the run. A plan is good for 24 hours.
-4. **Apply.** Corrections first, through write-back: a value someone changed since the list is left alone. Then one merge
-   at a time: read both companies again; skip the pair if anything but a new note, call or email changed; save both to
+4. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
+   new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left alone. Then one merge
+   at a time: read both companies again; skip the pair if anything a person can change did, except for a new note, call or email, or
+   if the CRM's own reasons not to merge (below) now apply; save both to
    `before-merge.jsonl`, on the disk; send once, never twice; read the merged company back until it holds what both held.
    The first merge that fails, isn't answered or comes back short stops the run.
 5. **Check.** `--check` settles what a stopped run left unknown, by reading. A merge that was never answered is called
@@ -59,8 +61,13 @@ was the one merged away loses that mark, so the marks are saved too. A merge giv
 Salesforce merges only through its SOAP API or its own Apex code, so that one call is XML. Differences from HubSpot:
 
 - It leaves the kept account's empty fields empty. The other account's values for them go in the same call, so both
-  happen or neither does.
-- The kept account keeps its id. The other goes to the recycle bin, and what was linked to it moves.
+  happen or neither does. Two kinds are not carried over, and `after.csv` lists them as replaced: part of an address
+  when the two addresses disagree, so no address is made of two, and an amount in another currency.
+- An automatic number, such as a customer number, can't be carried over. The one that goes is listed as replaced too.
+- The kept account keeps its id. Salesforce deletes the other, and what was linked to it moves. The last question says so.
+- Old tasks and events are archived, and an ordinary query leaves them out, so those are read with `queryAll`.
+- Links with no name to ask for them by, and Salesforce's own records (approvals, topics, followers), aren't read. The
+  approver is told of each kind by name.
 - The call needs the access token in its body. `core/client.py` puts it in, once, so nothing else holds, hashes or logs it.
 - A refusal of one merge names its code. A refusal of the whole call comes as an HTTP 500, which is treated as "unknown"
   and settled by reading.
@@ -74,9 +81,9 @@ break a Salesforce rule we can see coming (a contact related to both, or a loop 
 ## Where it lives
 
 `crm_writeback/cleanup.py` (plan, files, merge, check), `worklist.py` (the two lists), `desk.py` (the steps, shared by the
-command line and a page) `hubspot.py` and `salesforce.py` (the calls). It adds two writes, `hubspot-write.merge_companies` and
-`salesforce-write.merge_companies`, and nine reads HubSpot takes only as POST, `hubspot-write.links_*`, all in `writes.toml`. Merging is off until `max_merges` is set (at most
-100 a run). Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state.
+command line and a page), `hubspot.py` and `salesforce.py` (the calls). It adds two writes,
+`hubspot-write.merge_companies` and `salesforce-write.merge_companies`, and nine reads HubSpot takes only as POST,
+`hubspot-write.links_*`, all in `writes.toml`. Merging is off until `max_merges` is set (at most 100 a run). Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state.
 
 ## Tests
 
@@ -94,10 +101,13 @@ python -m tests.crm_writeback.stress --runs 40000 --workers 4 [--crm salesforce]
 - Salesforce fields and records the connection's user may not see. Nothing tells us they exist, so the last question asks
   that an admin gives the user sight of every account field and record first.
 - The merged-away Salesforce account's own field history and Chatter posts. The last question says so.
-- Which kinds of link Salesforce really moves: the list is from its documentation and needs a live test org. A kind that
-  doesn't move stops the run with "needs a look".
+- What only a live test org can settle: which kinds of link Salesforce really moves (one we read that doesn't move stops
+  the run with "needs a look"), and whether each kind of access token works for the SOAP call (a refused one merges
+  nothing, and `--check` says so). Test there a pair with over 2,000 links, archived tasks and two currencies too.
 - Duplicate contacts and deals, and a cleaned file for a business that works from CSV files.
 - The text of notes and emails. They move to the merged company; the files hold their ids.
-- An edit made in the instant between the last look and the merge. It stays in the CRM if it was on the kept company.
+- An edit made in the instant between the last look and the merge. It stays in
+  the CRM if it was on the kept company, except in Salesforce when it was typed into a field that was empty: the merge
+  writes the other company's value there. The last question asks that nobody edits these companies meanwhile.
 - Links this key can't read. The approver is told which kinds; a loss there can't be seen.
 - Proof of who typed the approver's name. The computer's user name is recorded beside it.
