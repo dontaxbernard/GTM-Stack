@@ -34,6 +34,7 @@ from gtm_stack.crm_writeback import cleanup, csv_desk, desk, salesforce, worklis
 
 ROOT = Path(__file__).resolve().parents[3]
 SHOWN = 20
+NAME_TRIES = 3  # a mistyped name is asked for again; an empty one stops at once
 Say = Callable[[str], None]
 
 
@@ -121,7 +122,7 @@ def _files(args: argparse.Namespace, say: Say, ask: Callable[[str], str], intera
             if p.fixes or p.pairs:
                 say(f"  when they look right, within {wb.PREVIEW_HOURS} hours: {command(f'--apply {p.run_id}')}")
             return True
-        name, phrase, c = _asked(d.confirmation(args.apply), args.tenant, "your files", say, ask, interactive)
+        name, phrase, c = _asked(d.confirmation(args.apply), args.tenant, "your files", say, ask, interactive, command)
         d.apply(c.run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser())
         folder = d.run_folder(c.run_id)
         say(f"crm-cleanup: done. The clean files are in {folder / csv_desk.CLEAN}")
@@ -155,13 +156,15 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
 def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], interactive: Callable[[], bool],
            command: Callable[[str], str]) -> bool:  # fmt: skip
     c = d.confirmation(run_id)
-    name, phrase, c = _asked(c, d.tenant, f"{d.crm} account {c.account}", say, ask, interactive)
+    name, phrase, c = _asked(c, d.tenant, f"{d.crm} account {c.account}", say, ask, interactive, command)
     return _report(d, d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser()), say, command)
 
 
 def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callable[[str], str],
-           interactive: Callable[[], bool]) -> tuple[str, str, desk.Confirmation]:  # fmt: skip
-    """Both questions, and what a person typed for each."""
+           interactive: Callable[[], bool],
+           command: Callable[[str], str]) -> tuple[str, str, desk.Confirmation]:  # fmt: skip
+    """Both questions, and what a person typed for each. A refusal says that the command is over and how to start again,
+    so nobody types an answer at the plain prompt."""
     if not interactive():
         raise wb.WritebackError("a person must confirm at a terminal; this input is not one")
     say(f"crm-cleanup: {c.run_id}: {len(c.corrections)} correction(s) and {len(c.merges)} merge(s) in {where}")
@@ -174,14 +177,29 @@ def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callabl
         say(f"  {line}")
     say(f"  before: {c.before}")
     say(f"  after:  {c.after}")
-    name = ask(f"Step 1 of 2. If you have read both files and may approve this for {tenant}, type your full name: ")
-    c.check_name(name)
+    over = f"The command has stopped. To start again: {command(f'--apply {c.run_id}')}"
+    question = f"Step 1 of 2. If you have read both files and may approve this for {tenant}, type your full name: "
+    tries = 0
+    while True:
+        name, tries = ask(question), tries + 1
+        try:
+            c.check_name(name)
+            break
+        except wb.WritebackError as err:
+            if tries == NAME_TRIES or not name.strip():
+                raise wb.WritebackError(f"{err}. {over}") from None
+            say(f"  {err}. Try again, or press Enter to stop.")
     say("")
     say("ARE YOU SURE?")
     for line in c.warning:
         say(f"  {line}")
     say("  Nothing has changed yet. To stop, press Enter.")
-    return name, ask(f"Step 2 of 2. To go ahead, type {c.phrase}: "), c
+    phrase = ask(f"Step 2 of 2. To go ahead, type {c.phrase}: ")
+    try:
+        c.check_phrase(phrase)
+    except wb.WritebackError as err:
+        raise wb.WritebackError(f"{err}. {over}") from None
+    return name, phrase, c
 
 
 def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[str], str]) -> bool:
