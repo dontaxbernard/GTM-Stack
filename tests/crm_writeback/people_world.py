@@ -374,7 +374,7 @@ class Force(World):
         "accounts": {"Name": _f(), "Website": _f(), "BillingCity": _f(), "Description": _f(),
                      "ParentId": _f("reference")},
         "contacts": {**person, "AccountId": _f("reference"), "ReportsToId": _f("reference")},
-        "leads": {**person, "Company": _f(), "IsConverted": {"type": "boolean"}}}
+        "leads": {**person, "Company": _f(), "IsConverted": {"type": "boolean"}, "IsUnreadByOwner": _f("boolean")}}
     lists: ClassVar[Mapping[str, Any]] = {"accounts": ("Tasks", "Cases", "Contacts", "AccountContactRelations",
                                                             "PendingOrderSummaries"),
              "contacts": ("Tasks", "Cases", "CampaignMembers", "OpportunityContactRoles", "AccountContactRelations",
@@ -485,6 +485,8 @@ class Force(World):
 
     def join(self, obj: str, keep: str, gone: str, fill: Mapping[str, str]) -> str:
         self.recs[obj][keep] |= fill
+        if obj == "leads":  # as a live org does
+            self.recs[obj][keep]["IsUnreadByOwner"] = "false"
         if obj != "accounts":
             self.recs[obj][keep]["Name"] = named(self.recs[obj][keep])
         del self.recs[obj][gone]

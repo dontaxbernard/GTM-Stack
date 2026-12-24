@@ -40,6 +40,7 @@ CONTACT_TYPES = frozenset({"email", "phone", "address"})
 NAMED = mapping.NAMES[NAME]
 SOAP = "/services/Soap/u/61.0"
 NOT_VALUES = frozenset({"address", "location", "base64", "id"})  # an address is read as its street, city and so on
+UNREAD = "IsUnreadByOwner"  # seen live: a merge marks a lead as read, and so does its owner by opening it
 # Kept by Salesforce about the record itself. Any other field this user may not edit holds the business's own data.
 ITS_OWN = frozenset({
     "CreatedDate", "CreatedById", "LastModifiedDate", "LastModifiedById", "SystemModstamp", "LastActivityDate",
@@ -47,7 +48,7 @@ ITS_OWN = frozenset({
     "IsPersonAccount", "IsPartner", "IsCustomerPortal", "IsBuyer", "ActivityMetricId", "ActivityMetricRollupId",
     "ConnectionReceivedId", "ConnectionSentId", "IsPriorityRecord", "LastCURequestDate", "LastCUUpdateDate",
     "IsEmailBounced", "EmailBouncedReason", "EmailBouncedDate", "FirstCallDateTime", "FirstEmailDateTime",
-    "IsConverted", "Name"})  # fmt: skip - a person's name is read as its first name, last name and so on
+    "IsConverted", UNREAD, "Name"})  # fmt: skip - a person's name is read as its first name, last name and so on
 CHILDREN = "ChildAccounts"
 PARENT = f"{cleanup.FAMILY}{cleanup.LABELLED}Parent Account"
 SHARED = "AccountContactRelations"  # one contact at several accounts: Salesforce won't merge two that share one
@@ -499,7 +500,8 @@ class Salesforce:
 
 def _editable(f: Mapping[str, Any]) -> bool:
     """Whether a merge can carry this field's value over. An encrypted one may be read as asterisks, never the value."""
-    return f.get("updateable") is True and f.get("calculated") is not True and f.get("type") != "encryptedstring"
+    return (f.get("updateable") is True and f.get("calculated") is not True and f.get("type") != "encryptedstring"
+            and f.get("name") != UNREAD)
 
 
 def _short(kind: str, obj: str) -> str:

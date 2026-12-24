@@ -208,6 +208,37 @@ def test_salesforce_contacts_and_leads_are_found_saved_and_merged(org: Office[Fo
     assert kinds == ["Contact", "Lead"]
 
 
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_lead_nobody_has_opened_is_merged_and_the_run_goes_on(org: Office[Force], opened: bool) -> None:
+    """Seen live: Salesforce marks the merged lead as read. That is not a lost value, and nor is an owner opening one
+    after the plan was made a change to it."""
+    more = {f"9{i}": human("Cy", "cy@c.example", Company="Birch", IsConverted="false") for i in (1, 2)}
+    org.w.recs["leads"] |= {sf("leads", int(i)): v for i, v in more.items()}
+    for v in org.w.recs["leads"].values():
+        v.pop("AccountId", None)
+        v["IsUnreadByOwner"] = "true"
+    plan = org.plan()
+    if opened:
+        org.w.recs["leads"][LEAD]["IsUnreadByOwner"] = "false"
+    done = org.apply(plan)
+    assert (done.status, done.merges["merged"], len(org.w.recs["leads"])) == ("applied", 3, 2), done.reason
+    told = [r for r in rows(org.folder(plan) / "after.csv") if r["field"] == "IsUnreadByOwner"]
+    assert told and all("sets this field itself" in str(r) for r in told)
+
+
+def test_a_field_salesforce_does_not_set_still_stops_the_run(org: Office[Force], monkeypatch: pytest.MonkeyPatch) -> None:
+    join = org.w.join
+
+    def loses(obj: str, keep: str, gone: str, fill: Any) -> str:
+        new = join(obj, keep, gone, fill)
+        org.w.recs[obj][new]["Company" if obj == "leads" else "Title"] = "something else"
+        return new
+
+    monkeypatch.setattr(org.w, "join", loses)
+    done = org.apply(org.plan())
+    assert done.status == "stopped" and "1 field(s) and 0 link(s) are not as expected" in done.reason
+
+
 @pytest.mark.parametrize("obj", ["accounts", "contacts", "opportunities"])
 def test_every_kind_of_hubspot_merge_says_the_id_may_be_new(obj: str) -> None:
     hub = cleanup.MERGERS["hubspot"]

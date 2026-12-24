@@ -105,6 +105,8 @@ Salesforce merges only through its SOAP API or its own Apex code, so that one ca
 - Some links to a contact have no name to ask for them by. Who reports to them, their portal sign-ins and their orders
   are asked for by field. Any other link with no name, and Salesforce's own records (approvals, topics), isn't read. The
   last question names each kind a business uses. Feeds, insights and the like are counted there and named in `before.json`.
+- Salesforce marks a merged lead as read (`IsUnreadByOwner`), and so does its owner by opening it. Neither counts as a
+  lost value or as a change since the plan. Any other field that comes out different stops the run.
 - An update or a merge carries no `Idempotency-Key`: a live org refuses an update that has one. An update sets fixed
   values, so sending it twice changes nothing more, and a merge is sent once.
 - Some lists, such as pending orders, are answered for one record and refused for two (seen on a live org). They are read

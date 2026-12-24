@@ -125,6 +125,7 @@ def force(r: random.Random, w: Force) -> None:
             w.recs[obj][i] = v
             if obj == "leads":
                 v |= {"Company": r.choice(("Alder Labs", "Alder Labs, Inc.", "Birch", "")),
+                      "IsUnreadByOwner": r.choice(("true", "false")),
                       "IsConverted": "true" if r.random() < 0.08 else "false"}  # fmt: skip
                 continue
             v |= {"AccountId": (at := r.choice(("", *firms))), "ReportsToId": ""}
