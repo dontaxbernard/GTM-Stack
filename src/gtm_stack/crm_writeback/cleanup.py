@@ -201,8 +201,12 @@ def blocked(p: Pair, found: Mapping[str, Snapshot], group: Sequence[str] = ()) -
 def followed(s: Snapshot, now_id: Callable[[str], str]) -> Snapshot:
     """The record with each company it names or is linked to by the id that company has now, since our merges change
     some. For comparing only: the files keep what the CRM answered."""
-    return Snapshot({n: now_id(v) if len(v) == 18 else v for n, v in s.values.items()},  # a Salesforce id
-                    {k: in_order({now_id(i) for i in ids}) if k.startswith(FAMILY) else ids
+
+    def now(i: str) -> str:
+        return now_id(i) if len(i) == 18 else i  # a Salesforce id is one record; HubSpot numbers each kind on its own
+
+    return Snapshot({n: now(v) for n, v in s.values.items()},
+                    {k: in_order({now_id(i) if k.startswith(FAMILY) else now(i) for i in ids})
                      for k, ids in s.links.items()})  # fmt: skip
 
 

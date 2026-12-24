@@ -266,7 +266,7 @@ class Salesforce:
                 if err.status != 400:  # how Salesforce says a list can't be asked for; anything else stops the plan
                     raise
                 unread.append(name)
-        return readable, unread
+        return sorted(readable), sorted(unread)
 
     def snapshot(self, client: Client, rids: Sequence[str], names: Sequence[str],
                  more: Sequence[str] = ()) -> dict[str, cleanup.Snapshot]:  # fmt: skip

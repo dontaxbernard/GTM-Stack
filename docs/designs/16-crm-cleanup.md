@@ -75,7 +75,8 @@ Salesforce merges only through its SOAP API or its own Apex code, so that one ca
 Four more kinds of pair are never merged there: one of the two is a person account, or people sign in to a portal through
 the one merged away; another system finds the one merged away by an external id; the connection's user may not edit a
 field that holds a value only the other account has (it would be lost), or can only see it as asterisks; the merge would
-break a Salesforce rule we can see coming (a contact related to both, or a loop of parents). Source:
+break a Salesforce rule we can see coming (a contact related to both, or a loop of parents, even one that
+an earlier merge of the same run would cause). Source:
 [Salesforce, merge()](https://developer.salesforce.com/docs/platform/api/guide/sforce-api-calls-merge.html).
 
 ## Where it lives

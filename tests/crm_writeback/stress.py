@@ -863,14 +863,22 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
                 break
             shown = d.confirmation(plan.run_id)
             end = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
-            need(a.refused or (end.status == "applied" and end.merges["merged"] == len(plan.pairs)),
+            need(a.refused or (end.status == "applied" and end.merges["merged"] + len(
+                looped(conn, plan.run_id)) == len(plan.pairs)),
                  "a calm run merges all it planned", end)  # fmt: skip
         need(not plan.waiting, "every yes gets its turn", plan.waiting)
         need(not any(m["related"] for m in a.merged), "a parent and child are never merged, whatever their ids became")
         joined = {m["gone"] for m in a.merged}
         for keep, merge in truly or ():
-            need(a.refused or merge in joined or merge in stuck, "a yes is merged or named as blocked", keep, merge)
+            need(a.refused or merge in joined or merge in stuck or merge in looped(conn), "a yes is merged or named as blocked", keep, merge)
     return ended
+
+
+def looped(conn: sqlite3.Connection, run_id: str = "%") -> set[str]:
+    """Pairs left alone, with that reason, because an earlier merge in the run put one company above the other."""
+    return {str(m["merge_id"]) for m in conn.execute(
+        "SELECT merge_id FROM crm_merges WHERE run_id LIKE ? AND status = 'skipped_changed' AND detail LIKE '%a loop'",
+        (run_id,))}  # fmt: skip
 
 
 def told_unread(saved: Mapping[str, Any]) -> set[str]:

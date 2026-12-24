@@ -238,6 +238,20 @@ def test_a_parent_merged_earlier_in_the_run_is_no_change_to_its_child(shop: Shop
     assert shop.co[C]["ParentId"] == A
 
 
+def test_a_list_of_companies_that_names_the_one_merged_away_is_no_loss(shop: Shop, work: Any) -> None:
+    shop.links[A]["Orders"] = {B, D}  # a business's own list of companies beside a company
+    real = shop._soap
+
+    def soap(keep: str, gone: str, fill: Any) -> Response:
+        out = real(keep, gone, fill)
+        shop.links[A]["Orders"] = {D}  # Salesforce deleted B, so no list names it any more
+        return out
+
+    shop._soap = soap  # type: ignore[method-assign]
+    _, done = planned(shop, work, [(A, B)])
+    assert (done.status, dict(done.merges)) == ("applied", {"merged": 1}), done
+
+
 def test_two_merging_into_the_same_one_are_checked_against_each_other(shop: Shop, work: Any) -> None:
     shop.links[B]["AccountContactRelations"], shop.links[C]["AccountContactRelations"] = {link("r1")}, {link("r2")}
     shop.who = {link("r1"): link("p"), link("r2"): link("p")}
@@ -380,7 +394,7 @@ def test_a_kind_with_an_odd_name_stops_the_plan(shop: Shop) -> None:
 def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop) -> None:
     shop.closed = {"Orders": 400}
     readable, unread = SFA.kinds(client(shop), A)
-    assert unread == ["Odd.Acc__c", "TopicAssignments", "Orders"]
+    assert unread == ["Odd.Acc__c", "Orders", "TopicAssignments"]
     assert "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
 
 
