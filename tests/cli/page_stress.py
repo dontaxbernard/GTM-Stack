@@ -369,6 +369,19 @@ class Visit:
                 not last.merges["merged_check"] or (seen is not None and "need a look" in seen.text))  # fmt: skip
             need(seen and not seen.questions() and ("cut off before it finished" in seen.text or whole),
                  "a cleanup that was cut off is checked before anything else")  # fmt: skip
+        since = a.merged[:merged]  # a list can be cleaned twice: an answer then stands for the ids those records have now
+        now_id = {i: i for x in said for i in x.split()[1:]}
+        for m in since:
+            old = f"hubspot:{m['keep']}", f"hubspot:{m['gone']}"
+            now_id = {i: f"hubspot:{m['result']}" if to in old else to for i, to in now_id.items()}
+        answers: dict[str, list[tuple[str, str]]] = {}
+        for which, (yes, value) in said.items():
+            kind, *rest = which.split(" ")
+            if kind == "merge":
+                rest, value = sorted(now_id[i] for i in rest), now_id[value]
+            else:
+                rest = [now_id.get(i, i) for i in rest]
+            answers.setdefault(" ".join((kind, *rest)), []).append((yes, value))
         root: dict[str, str] = {}
         for m in a.merged[merged:]:
             root[m["result"]] = root.get(m["keep"], m["keep"])
@@ -376,14 +389,15 @@ class Visit:
             pair = root.get(keep, keep), gone
             need(pair in shown, "only the merges on the screen are sent", pair, shown)
             two = sorted(f"hubspot:{i}" for i in pair)
-            need(said.get("merge " + " ".join(two)) == ("yes", f"hubspot:{pair[0]}"), "only a yes is merged, the way round "
+            given = answers.get("merge " + " ".join(two), [])
+            need(("yes", f"hubspot:{pair[0]}") in given and "no" not in dict(given), "only a yes is merged, the way round "
                  "it was shown", pair, said)  # fmt: skip
         for obj, rid, f, _, now, *_ in a.updated[updated:]:
             record = "company" if obj == "companies" else "contact"
-            yes, value = said.get(f"correct {record} hubspot:{rid} {f}", ("", ""))
-            same = str(now) in (value, value.removeprefix("'")) or (
-                f == "score" and float(now) == float(value))  # 1e3 is written as 1000  # fmt: skip
-            need(yes == "yes" and same, "only a typed value is written", rid, f, now, value)
+            given = answers.get(f"correct {record} hubspot:{rid} {f}", [])
+            need(any(yes == "yes" and (str(now) in (value, value.removeprefix("'")) or (
+                f == "score" and float(now) == float(value))) for yes, value in given),  # 1e3 is written as 1000
+                "only a typed value is written", rid, f, now, given)  # fmt: skip
         self.cleaned += len(a.asked) > asked or len(a.updated) > updated
         self.changed()
 
