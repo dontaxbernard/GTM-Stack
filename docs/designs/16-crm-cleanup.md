@@ -100,6 +100,9 @@ a clean file in the place of its own; the last question says so, and that `befor
   Under a header about consent, `unknown` or `none` counts as a no, as it does when emails are sent. Rows that stay
   keep their own record id and are named in the last question. A row taken out is kept whole in `taken-out/`. A person's
   or a deal's row never leaves.
+- **Rows that both stay are told.** Two rows of one file with the same name and website that say different things elsewhere
+  are in `look-alikes.csv`, with the columns. Two that say nothing different are asked about, even when another file lists
+  the company as well.
 - **Filling empty cells** goes by column header, within one file. Cells that belong together (an address, a person and their
   phone, a status and its date, an amount and its currency, a signal and its source) are filled only when the rows agree
   on the rest. A "do not contact" goes to every row of the company that has the column; rows that can't say it are named

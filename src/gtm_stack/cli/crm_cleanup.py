@@ -88,6 +88,9 @@ def _list(d: desk.Desk | csv_desk.CsvDesk, say: Say, command: Callable[[str], st
     say(f"  {d.folder / worklist.FIXES}: type yes, and the right value in change_to")
     say("  type no when two companies are really separate: we remember it. An empty decision changes nothing, and we "
         "ask again next time")  # fmt: skip
+    if isinstance(d, csv_desk.CsvDesk) and (n := csv_desk.look_alikes(d.folder)):
+        say(f"  {d.folder / csv_desk.ALIKE}: {n} more pair(s) of rows are about one company, but one row can't hold "
+            "what both say, so both stay. It says which columns differ")  # fmt: skip
     say(f"  then: {command('--plan')}")
     return True
 

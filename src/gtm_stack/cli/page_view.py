@@ -164,6 +164,11 @@ def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Seq
             f"<b>{len(fixes)}</b> records with something missing or wrong.</p>{table}")  # fmt: skip
 
 
+def look_alikes(n: int) -> str:
+    return (f'<p class="soft">{n} more pair(s) of rows are about one company, but one row can\'t hold what both say, '
+            f'so both stay. <a href="/file/{csv_desk.ALIKE}">See which columns differ</a></p>')  # fmt: skip
+
+
 def _value(field: str, value: Any) -> str:
     raw = "" if value is None else str(value)
     raw = raw.split("=", 1)[1] if field == "segment_id" and "=" in raw else raw

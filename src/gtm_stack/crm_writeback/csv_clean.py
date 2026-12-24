@@ -247,6 +247,22 @@ class Cleaner:
         return {r.account for r in ours} == {keep, gone} and all(
             self._both(stay, r, (keep, gone)) for stay, r in self._sides(ours))  # fmt: skip
 
+    def in_one_file(self, group: Sequence[str]) -> dict[tuple[str, str], list[str]]:
+        """Of companies that already read as one, each two with a row in the same file, and the columns both rows must
+        stay for. With none, one of the two can go, whichever file has the row they were both matched to."""
+        found: dict[tuple[str, str], list[str]] = {}
+        first: dict[str, str] = {}
+        same: dict[tuple[str, tuple[str, ...]], str] = {}  # what a row says, and the company that has said it
+        for r in (r for key in group for r in self.by[key] if r.listed):
+            says = r.file.name, tuple(r.cells)
+            stay = same.get(says) or first.setdefault(r.file.name, r.account)
+            if (pair := (stay, r.account)) not in found and stay != r.account:
+                ours = [x for key in pair for x in self.by[key] if x.listed]
+                found[pair] = [] if not self.nothing_to_do(*pair) else list(dict.fromkeys(
+                    header for a, b in self._sides(ours) for header in self._both(a, b, pair)))  # fmt: skip
+            same.setdefault(says, r.account if found.get(pair) else stay)
+        return found
+
     @staticmethod
     def _sides(listed: Sequence[Row]) -> Iterator[tuple[Row, Row]]:
         """In each file, the first of these rows, with every other one that is about another record."""
@@ -256,12 +272,13 @@ class Cleaner:
             if r.account != stay.account:
                 yield stay, r
 
-    def _both(self, stay: Row, r: Row, group: Sequence[str]) -> bool:
-        """Whether both rows must stay, because they say two things that no company has only one of: anything
+    def _both(self, stay: Row, r: Row, group: Sequence[str]) -> list[str]:
+        """The columns both rows must stay for, because they say two things that no company has only one of: anything
         but the company's own details. In a file with a record id on every row those are what a CRM keeps of a company
         (`DETAIL`); in any other list, its name, website, address, industry, size and owner."""
         if r.record_id() == r.account and stay.record_id() not in (None, *group):
-            return True  # other rows may point to this id, and the one that stays has no other to give them
+            return ["its record id"]  # other rows may point to it, and the one that stays has no other to give them
+        apart = []
         records = stay.file.name in self.one_each  # one row for each record
         own = {i for f in ("name", "domain", *(FIELDS["accounts"].values())) for i in r.file.columns.get(f, ())}
         own |= {*r.file.own_id, *_parents(r)}
@@ -271,12 +288,10 @@ class Cleaner:
                 continue  # one no is as good as two, and is the one kept
             if not a and (_says_no(b) or self._agree(stay, r, i)):
                 continue  # it takes this one's
-            if _says_no(a) or _says_no(b):
-                return True
-            if i not in own and not (ADDRESS.fullmatch(key) or (records and (
-                    DETAIL.fullmatch(key) or i in _signals(r)))):  # fmt: skip
-                return True
-        return False
+            if _says_no(a) or _says_no(b) or (i not in own and not (ADDRESS.fullmatch(key) or (records and (
+                    DETAIL.fullmatch(key) or i in _signals(r))))):  # fmt: skip
+                apart.append(r.file.header[i] or f"column {i + 1}")
+        return apart
 
     def _means(self, r: Row, i: int, key: str) -> bool:
         """Whether a cell names this company, by its record id or its exact name."""

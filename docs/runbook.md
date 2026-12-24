@@ -609,6 +609,10 @@ and its own record id. The row that stays gets its empty
 cells filled from the other. A "do not contact" on one row goes to every row of that company that has the column. A row
 never leaves a file because of a row in another file, and a person's or a deal's row never leaves.
 
+Two rows of one file that already have the same name and website, but say different things in another column, both stay.
+They are not asked about: `out/cleanup/acme/csv/look-alikes.csv` lists them with the columns that differ. To make them one,
+settle those columns in the file and import again.
+
 A `no` is kept in `out/cleanup/acme/csv/said-no.json` and filled in for you next time. Change it on the list to take it back.
 
 | It says | Do this |

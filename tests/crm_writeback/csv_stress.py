@@ -532,6 +532,8 @@ def whole(seed: int, folder: Path, stats: Counter[str]) -> list[str]:
     with csv_desk.opened("acme", db=out / "warehouse.db", out=out) as d:
         d.make_lists()
         asked = d.proposals()
+        if silent := _silent(d, asked):
+            return silent
         said: dict[str, Any] = {}
         used: set[str] = set()
         for p in asked:
@@ -581,6 +583,20 @@ def whole(seed: int, folder: Path, stats: Counter[str]) -> list[str]:
         bad.append("the screen doesn't show every cell that changed")
     done = {x for p in plan.pairs for x in (p.keep, p.merge)}
     return bad + _next_month(made, out, folder / "in", where, asked, said, done, asked_for.warning, stats)
+
+
+def _silent(d: csv_desk.CsvDesk, asked: Sequence[worklist.Proposal]) -> list[str]:
+    """Rows that say the very same of a company with a website, twice in one file, and that nobody is asked about."""
+    with (d.folder / csv_desk.ALIKE).open(encoding="utf-8-sig", newline="") as f:
+        told = {x for r in csv.DictReader(f) for x in (r["one"], r["other"])}
+    told |= {x for p in asked if p.kind == "merge" for x in (p.record_id, p.merge_record_id)}
+    cleaner = csv_clean.Cleaner(d._files())
+    twice: dict[tuple[str, ...], set[str]] = {}
+    for r in cleaner.rows:
+        if r.listed and r.account and cleaner.values[r.account].get("domain"):
+            twice.setdefault((r.file.name, *r.cells), set()).add(r.account)
+    return [f"nobody is asked about {sorted(x)}" for x in twice.values()
+            if len(x) > 1 and any(f"csv:{key}" not in told for key in x)]  # fmt: skip
 
 
 def _least(table: Table, clean: Table, gone: Table) -> int | None:

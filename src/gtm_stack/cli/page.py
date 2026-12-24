@@ -51,7 +51,7 @@ FORM_BYTES = 64_000
 FILES_BYTES = 200_000_000
 PER_PAGE = 20  # companies, or details, on one screen
 FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
-         cleanup.LIVE_CSV, csv_desk.LOOK)  # fmt: skip
+         cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE)  # fmt: skip
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
                                "frame-ancestors 'none'",
@@ -204,6 +204,8 @@ class App:
         made = datetime.fromtimestamp((w.folder(crm) / worklist.MADE).stat().st_mtime)
         found = view.found(crm, made.strftime("%B %d, %Y at %I:%M %p"), {t: len(x) for t, x in tables.items()},
                            len(pairs), fixes)  # fmt: skip
+        if files and (alike := csv_desk.look_alikes(w.folder(crm))):
+            found += view.look_alikes(alike)
         still = any(not p.decision for p in pairs)  # the first step with something left to do is the open one
         out = [("What we found", found, not asked),
                (f"Check the duplicates ({_answered(pairs)})",
@@ -298,8 +300,8 @@ class App:
                 raise Refused(404, "There is no list yet. Bring in your customers first.")
             last = w.last(crm)
             run = w.ready.run_id if w.ready else last.run_id if last else ""
-            path = {review_lists.FIXES: w.out / "crm" / crm / name, worklist.MERGES: w.folder(crm) / name}.get(
-                name, w.folder(crm) / "runs" / run / name)  # fmt: skip
+            path = {review_lists.FIXES: w.out / "crm" / crm / name, worklist.MERGES: w.folder(crm) / name,
+                    csv_desk.ALIKE: w.folder(crm) / name}.get(name, w.folder(crm) / "runs" / run / name)  # fmt: skip
             if not path.is_file():
                 raise Refused(404, "That file is not there yet.")
             return _file(path.read_bytes(), name)

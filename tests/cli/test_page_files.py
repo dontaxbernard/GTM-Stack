@@ -164,3 +164,11 @@ def test_companies_on_no_list_leave_no_rows_out(tmp_path: Path) -> None:
     p.press(sure.form("/clean"), phrase="MERGE 1")
     done = p.wait()
     assert "The rows left out" not in done.text and len(got(p, done, "clean")["people.csv"]) == 3
+
+
+def test_rows_that_both_stay_are_told_with_a_list_of_what_they_say(tmp_path: Path) -> None:
+    p = person(tmp_path)
+    p.choose({"list.csv": b"Company,Website,Fit note\nBirch,birch.test,calls first\nBirch,birch.test,has a team\n"})
+    p.wait()
+    assert "1 more pair(s) of rows are about one company" in p.see().text
+    assert rows(p.get("/file/look-alikes.csv").body)[1][-1] == "each says something of its own under Fit note"

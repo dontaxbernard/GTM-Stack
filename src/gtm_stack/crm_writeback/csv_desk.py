@@ -12,7 +12,8 @@ The business's own files are only read. A plan's folder, `out/cleanup/<tenant>/c
     after.csv    every cell that changed, with the old and the new value, and each value a merge did not keep
     result.csv   once approved: what happened to each answer
 
-`said-no.json`, beside the two lists, keeps every "no" for the next month.
+`said-no.json`, beside the two lists, keeps every "no" for the next month, and `look-alikes.csv` has the companies with
+two rows in one file that both have to stay, with the columns that say two things.
 
 Every refusal is a `crm_writeback.WritebackError`, safe to show.
 """
@@ -24,7 +25,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -46,9 +47,11 @@ from gtm_stack.quality import review_lists
 CRM = "csv"
 BEFORE, DRAFT, CLEAN, TAKEN = "before", "to-approve", "clean", "taken-out"
 PLAN, FROM, NO = "plan.json", "files.json", "said-no.json"
+ALIKE = "look-alikes.csv"
 LOOK = "look-at.csv"  # every row and company the last question warns about
 ROW_ID = re.compile(r".+-row-[0-9]+\Z")  # what stands for a record's id where the file gives none
 Side = tuple[str, str, str]  # one company of a pair a person said no to: its id if the file gives one, name, website
+ALIKE_HEADER = ("record", "one", "one_name", "one_known_by", "other", "other_name", "other_known_by", "why_two_rows")
 CHANGES_HEADER = ("file", "row", "column", "before", "after", "why")
 AGAIN = "the files were imported again after the list was made: make the list again"
 
@@ -97,7 +100,7 @@ class CsvDesk:
         accounts, contacts, deals = self._tables()
         found = review_lists.duplicates(accounts, contacts, deals)
         merges = review_lists.merge_rows(accounts, contacts, deals, found)
-        merges = [r for r in merges if not cleaner.nothing_to_do(_bare(r[2]), _bare(r[7]))]
+        merges, apart = _still_to_ask(cleaner, merges)
         no, sides = self._said_no(), [_sides((r[2], r[3], r[4]), (r[7], r[8], r[9])) for r in merges]
         often = Counter(sides)  # a no is about one pair: where it could be about several, each is asked again
         declined = {frozenset((_bare(r[2]), _bare(r[7]))) for r, both in zip(merges, sides, strict=True)
@@ -116,6 +119,7 @@ class CsvDesk:
         new.write_text(json.dumps(sorted(no), indent=1) + "\n", encoding="utf-8")
         new.replace(self.folder / NO)
         worklist.save(self.folder, merges, fixes, declined, ids_last=False)
+        review_lists.save(self.folder / ALIKE, ALIKE_HEADER, apart)
         (self.folder / FROM).write_text(json.dumps(csv_send.fingerprint(self.imported)), encoding="utf-8")
         return len(merges), len(fixes)
 
@@ -389,6 +393,36 @@ def _answers(yes: Sequence[cleanup.Pair], no: Sequence[cleanup.Pair], changes: S
     """Says whether the answers are still the ones a plan was made from."""
     said = [sorted(str(x) for x in some) for some in (yes, no, changes)]
     return hashlib.sha256(json.dumps(said).encode()).hexdigest()
+
+
+def _still_to_ask(cleaner: csv_clean.Cleaner, merges: Sequence[tuple[Any, ...]]
+                  ) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:  # fmt: skip
+    """The pairs a yes would change something about, and the rows of one file that both stay, with why."""
+    ask, read_as_one = [], defaultdict(list)
+    for r in merges:
+        if cleaner.nothing_to_do(_bare(r[2]), _bare(r[7])):
+            read_as_one[r[2]].append(r)
+        else:
+            ask.append(r)
+    apart = []
+    for some in read_as_one.values():
+        side = {_bare(some[0][2]): some[0][2:7], **{_bare(r[7]): r[7:12] for r in some}}
+        for (keep, gone), why in cleaner.in_one_file(list(side)).items():
+            if why:
+                apart.append(("company", *side[keep][:3], *side[gone][:3],
+                              f"each says something of its own under {', '.join(why)}"))  # fmt: skip
+            else:
+                ask.append((*some[0][:2], *side[keep], *side[gone], some[0][12]))
+    return ask, apart
+
+
+def look_alikes(folder: Path) -> int:
+    """How many companies of the last list have two rows in one file that both have to stay."""
+    path = folder / ALIKE
+    if not path.is_file():
+        return 0
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return sum(1 for _ in csv.DictReader(f))
 
 
 def _table(path: Path, f: csv_files.File) -> list[list[str]]:

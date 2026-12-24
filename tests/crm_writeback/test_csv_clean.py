@@ -596,6 +596,68 @@ def test_an_id_other_rows_point_to_is_followed_or_kept(tmp_path: Path) -> None:
                    ).nothing_to_do("companies-row-2", "companies-row-3")  # fmt: skip
 
 
+def test_two_rows_of_one_company_that_both_stay_are_told_with_what_they_say(tmp_path: Path) -> None:
+    s = Shop(tmp_path, pasted="Company,Website,City,Priority,Fit note,\nAcme,acme.example,Reno,1,calls first,a\n"
+             "Acme,acme.example,Reno,2,has a team,b\nBirch,birch.example,,1,,\nBirch,birch.example,Elko,1,,\n",
+             other="Company,Website,Priority\nAcme,acme.example,3\n")  # fmt: skip
+    code, said = command(s, "--list")
+    assert code == 0 and "crm-cleanup: 1 possible merge(s)" in said
+    assert "look-alikes.csv: 1 more pair(s) of rows are about one company" in said
+    folder = s.out / "cleanup" / "acme" / "csv"
+    # nothing about the other file: two lists that each name a company are not two rows to settle
+    assert parse((folder / csv_desk.ALIKE).read_bytes())[1:] == [
+        ["company", "csv:pasted-row-2", "Acme", "acme.example", "csv:pasted-row-3", "Acme", "acme.example",
+         "each says something of its own under Priority, Fit note, column 6"]]  # fmt: skip
+    s.bring(pasted="Company,Website,Priority\nAcme,acme.example,1\nAcme,acme.example,1\n")
+    code, said = command(s, "--list")  # settled in the file: one of them can go now, and nothing is left to tell
+    assert "crm-cleanup: 1 possible merge(s)" in said and "look-alikes.csv" not in said
+    assert csv_desk.look_alikes(folder) == 0 == csv_desk.look_alikes(tmp_path)
+
+
+def test_rows_kept_for_their_record_id_say_so(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, other="Record ID,Company,Website\n9,Dove,dove.example\n8,Elm,elm.example\n",
+                companies="Record ID,Company,Website\n9,Acme,acme.example\n3,Acme,acme.example\n")  # fmt: skip
+    assert c.in_one_file(["companies-row-2", "3"]) == {("companies-row-2", "3"): ["its record id"]}
+
+
+@pytest.mark.parametrize("other", ["a", "z"])  # whichever file is read first
+def test_a_row_twice_in_one_file_is_asked_about_when_another_file_lists_the_company_too(tmp_path: Path, other: str) -> None:
+    head, x, y = "Company,Website,Note\n", "Acme,acme.example,x\n", "Acme,acme.example,y\n"
+    s = Shop(tmp_path, **{other: "Company,Website\nAcme,acme.example\n"}, list=head + x + y + y + x + y)
+    pairs = {(p.record_id, p.merge_record_id) for p in s.lists()}
+    assert pairs == {("csv:list-row-2", "csv:list-row-5"), ("csv:list-row-3", "csv:list-row-4"),
+                     ("csv:list-row-3", "csv:list-row-6")}  # fmt: skip
+    run = s.plan().run_id
+    assert s.table(run, "list") == parse((head + x + y).encode())
+    s.finish(run)
+    s.bring(list=(s.folder(run) / "clean" / "list.csv").read_bytes(), **{other: "Company,Website\nAcme,acme.example\n"})
+    assert s.lists() == []
+
+
+def test_each_row_that_can_go_is_asked_about_with_the_one_that_stays(tmp_path: Path) -> None:
+    s = Shop(tmp_path, a="Company,Website\nAcme,acme.example\n",
+             list="Company,Website,Note\nAcme,acme.example,x\nAcme,acme.example,\nAcme,acme.example,\n")  # fmt: skip
+    pairs = [(p.record_id, p.merge_record_id) for p in s.lists()]
+    assert pairs == [("csv:list-row-2", "csv:list-row-3"), ("csv:list-row-2", "csv:list-row-4")]
+
+
+def test_a_company_with_two_rows_is_asked_about_when_one_of_them_can_go(tmp_path: Path) -> None:
+    s = Shop(tmp_path, a="Company,Website\nAcme,acme.example\n", list="Record ID,Company,Website,Note\n"
+             "n1,Acme,acme.example,x\nn2,Acme,acme.example,x\nn2,Acme,acme.example,y\n")  # fmt: skip
+    assert [(p.record_id, p.merge_record_id) for p in s.lists()] == [("csv:n1", "csv:n2")]
+    assert csv_desk.look_alikes(s.out / "cleanup" / "acme" / "csv") == 0
+
+
+def test_a_no_to_a_row_twice_in_one_file_holds(tmp_path: Path) -> None:
+    files = {"a": "Company,Website\nAcme,acme.example\n", "list": "Company,Website\nAcme,acme.example\nAcme,acme.example\n"}
+    s = Shop(tmp_path, **files)
+    with s.desk() as d:
+        d.make_lists()
+        d.answer({d.proposals()[0].id: worklist.Answer("no")})
+    s.bring(**files)
+    assert [p.decision for p in s.lists()] == ["no"]
+
+
 @pytest.mark.parametrize("row", ["2,x,y,,more", "9,x,y,2,more"])
 def test_a_companies_row_that_can_not_be_read_stops_the_merge_too(tmp_path: Path, row: str) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Website,Parent Company ID\n1,Acme,acme.example,\n"
