@@ -8,7 +8,7 @@ ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher inbound-run integrations data dns-check results
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -144,6 +144,14 @@ metrics-launcher:
 # src/gtm_stack/cli/results.py. Example: make results TENANT=acme CRM=hubspot MONTH=2026-12 ARGS="--engine ../acme"
 results:
 	$(PY) -m gtm_stack.cli.results --tenant $(TENANT) --crm $(CRM) $(if $(MONTH),--month $(MONTH)) $(ARGS)
+
+# GTM Stack as a page with buttons, in the browser of this computer: bring customers in, answer, approve, clean. Or write a
+# file to double-click that opens it. See docs/page.md. Example: make page-launcher TENANT=acme TO=~/Desktop/GTM-Stack.command
+page:
+	$(PY) -m gtm_stack.cli.page --tenant $(TENANT) $(PAGE_ARGS)
+
+page-launcher:
+	$(PY) -m gtm_stack.cli.page --tenant $(TENANT) $(PAGE_ARGS) --launcher $(TO)
 
 # Route the company's real website sign-ups against the synced CRM, as a plan in out/inbound/<crm>/ (nothing
 # assigned or held). See src/gtm_stack/cli/inbound_run.py. Example: make inbound-run CRM=hubspot ARGS="--form <id> --sdr <rep>"

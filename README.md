@@ -306,6 +306,7 @@ make demo
   `python3` is older than 3.11, use `make setup PYTHON=python3.13`
   ([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)).
 - `make test` runs ruff, mypy strict, Bandit, pip-audit and pytest at 100% coverage.
+- `make page TENANT=<business>` opens GTM Stack as a page with buttons instead of commands ([docs/page.md](docs/page.md)).
 - `make demo` runs every module end to end on sample data, and exits 1 if any answer is wrong.
 
 `make setup` installs the engine from GitHub at commit `ebd4373`; `make setup ENGINE_SRC=../gtm-platform` uses a

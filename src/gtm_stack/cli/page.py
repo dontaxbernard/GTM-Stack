@@ -1,0 +1,544 @@
+"""`make page TENANT=<t>`: the buttons over the commands, as a page in the browser of the computer it runs on.
+
+It reads the customers in (HubSpot, Salesforce or CSV files), shows what was found, takes an answer to each possible
+duplicate and missing detail, and, where cleaning is turned on, gets the cleanup ready and carries it out once the
+approver has confirmed it twice. Each button runs the same code as its command (`page_work`).
+`make page-launcher TENANT=<t> TO=~/Desktop/GTM-Stack.command` writes a file to double-click instead.
+
+Who can reach it: it listens on 127.0.0.1 only, and answers only the browser that opened its one-time link. A request
+must name this address (so another site can't point its own name here), and one that changes anything must come from
+this page. Pasted keys are never saved. It stops when closed, or after an idle hour, but not while it is working.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import csv
+import hmac
+import os
+import re
+import secrets
+import shlex
+import sqlite3
+import sys
+import threading
+import unicodedata
+import webbrowser
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlsplit
+
+from gtm_stack import connections as ig
+from gtm_stack import crm_writeback as wb
+from gtm_stack.cli import campaign_metrics
+from gtm_stack.cli import page_view as view
+from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
+from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.quality import review_lists
+
+ROOT = Path(__file__).resolve().parents[3]
+HOST = "127.0.0.1"
+COOKIE = "gtm_page"
+IDLE_S = 3600.0
+CLOSING_S = 2.0  # the last page still has its style sheet to fetch
+FORM_BYTES = 64_000
+# shortcut: one upload, all its files, is held in memory; write it out as it arrives if a business has larger exports.
+FILES_BYTES = 200_000_000
+PER_PAGE = 20  # companies, or details, on one screen
+FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
+         cleanup.LIVE_CSV)  # fmt: skip
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
+                               "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Reply:
+    status: int
+    body: bytes = b""
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+
+class Refused(Exception):
+    """A request the page doesn't take: the status, and what to tell the person."""
+
+    def __init__(self, status: int, said: str) -> None:
+        super().__init__(said)
+        self.status = status
+
+
+class App:
+    """The page's answer to each request (`handle`), apart from the sockets, so tests can drive it."""
+
+    def __init__(self, work: Work) -> None:
+        self.work, self.clock = work, work.clock
+        self.origin = ""  # http://127.0.0.1:<port>, once it listens
+        self.link, self.cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.lock = threading.Lock()
+        self.used, self.closed_at = self.clock(), float("inf")
+        self.approved: tuple[str, str, str] | None = None  # run, what was shown, the name typed for it
+        self.get: dict[str, Callable[[Mapping[str, str]], Reply]] = {
+            "/start": self._start, "/": self._home, "/confirm": self._confirm, "/sure": self._sure,
+            "/style.css": lambda _: Reply(200, view.CSS.encode(), {"Content-Type": "text/css; charset=utf-8"}),
+            **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
+        self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
+            "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
+            "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close}  # fmt: skip
+
+    def done(self) -> bool:
+        """Whether to stop: closed, or idle for an hour, but never while something is going on."""
+        now = self.clock()
+        return not self.work.running() and (now - self.closed_at > CLOSING_S or now - self.used > IDLE_S)
+
+    # --- who is asking ---
+
+    def handle(self, method: str, target: str, headers: Mapping[str, str], body: bytes) -> Reply:
+        """The answer to one request. `headers` has lower-case names."""
+        back = '<p><a class="button" href="/">Back to the page</a></p>'
+        try:
+            with self.lock:
+                return self._route(method, target, headers, body)
+        except Refused as err:
+            return _page(err.status, "Not done", view.message(str(err), bad=True) + back, close=False)
+        except wb.WritebackError as err:
+            said = f"Not done: {plain(str(err))}. Nothing in your CRM changed, and your saved answers are safe."
+            return _page(409, "Not done", view.message(said, bad=True) + back, close=False)
+        except (OSError, sqlite3.Error, csv.Error) as err:
+            said = f"A file could not be read or saved ({type(err).__name__}). Your saved answers were not changed."
+            return _page(500, "Problem", view.message(said, bad=True) + back, close=False)
+
+    def check(self, method: str, target: str, headers: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+        """The path and query, if this browser may ask it; else `Refused`."""
+        if headers.get("host") != urlsplit(self.origin).netloc:
+            raise Refused(403, "This page only answers on this computer.")
+        try:
+            url = urlsplit(target)
+            query = dict(parse_qsl(url.query, max_num_fields=20))
+        except ValueError:
+            raise Refused(400, "That address can't be read.") from None
+        if url.scheme or url.netloc:
+            raise Refused(400, "That address can't be read.")
+        if url.path == "/start" and method == "GET":
+            return url.path, query
+        given = [v for part in headers.get("cookie", "").split(";") for k, _, v in [part.strip().partition("=")]
+                 if k == COOKIE]  # fmt: skip
+        if not any(_same(v, self.cookie) for v in given):
+            raise Refused(403, "This page belongs to another window. Open GTM Stack again to get a new one.")
+        if method == "POST" and headers.get("origin") != self.origin:
+            raise Refused(403, "That button was not pressed on this page.")
+        return url.path, query
+
+    def _route(self, method: str, target: str, headers: Mapping[str, str], body: bytes) -> Reply:
+        path, query = self.check(method, target, headers)
+        self.used = self.clock()
+        if method == "GET" and path in self.get:
+            return self.get[path](query)
+        if method != "POST" or path not in (*self.post, "/files"):
+            raise Refused(404, "There is no such page.")
+        if self.work.running():
+            raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
+        if path == "/files":
+            return self._files(headers.get("content-type", ""), body)
+        return self.post[path](_form(headers.get("content-type", ""), body))
+
+    def _start(self, query: Mapping[str, str]) -> Reply:
+        if not self.link or not _same(query.get("key", ""), self.link):
+            raise Refused(403, "This link was already used. Open GTM Stack again to get a new one.")
+        self.link = ""
+        return Reply(303, b"", {"Location": "/", "Set-Cookie": f"{COOKIE}={self.cookie}; HttpOnly; SameSite=Strict; "
+                                                               "Path=/"})  # fmt: skip
+
+    # --- what it shows ---
+
+    def _home(self, query: Mapping[str, str]) -> Reply:
+        w = self.work
+        if w.job is not None and w.running():
+            at = w.progress()
+            far = f" {at[0]} of {at[1]} changes done." if at else ""
+            return _page(200, "Working", f'<div class="step"><h2>{w.job.doing}</h2><p>This can take a few minutes.'
+                         f"{far} {int(self.clock() - w.job.started)} seconds so far. Keep this computer awake."
+                         "</p></div>",
+                         refresh=True, close=False)  # fmt: skip
+        said, w.said = view.message(w.said, bad=w.bad), ""
+        crm, chosen = w.current(), query.get("from", w.retry)
+        source = view.source(chosen, {c: all(w.env.get(k) for k in names) for c, names in KEYS.items()},
+                             cleaning=bool(w.key(chosen)[0]), end_follow_ups=w.leaves_out)  # fmt: skip
+        more, spoiled = [], ""
+        if crm:
+            try:
+                more = self._steps(crm, query)
+            except (wb.WritebackError, OSError, sqlite3.Error, csv.Error, UnicodeError, KeyError) as err:
+                why = f" ({plain(str(err))})" if isinstance(err, wb.WritebackError) else ""
+                spoiled = view.message(f"The last lists can't be read{why}. Bring your customers in again to make new "
+                                       "ones. The old lists are kept.", bad=True)  # fmt: skip
+        steps = [("Bring in your customers", source, not more or bool(chosen)), *more]
+        return _page(200, "GTM Stack", said + spoiled + "".join(view.step(n, title, body, opened=opened)
+                                                      for n, (title, body, opened) in enumerate(steps, 1)))  # fmt: skip
+
+    def _steps(self, crm: str, query: Mapping[str, str]) -> list[tuple[str, str, bool]]:
+        w, last, (name, key) = self.work, self.work.last(crm), self.work.key(crm)
+        if last and (last.open or last.newer):
+            again = "" if last.open else (
+                '<p class="note">Your CRM has changed since these lists were made. Read it in again to see it as it is '
+                f'now and start the next round.</p><p><a class="button" href="/?from={crm}">Read {NAMES[crm]} again</a>'
+                "</p>")  # fmt: skip
+            return [("Clean", view.result(crm, last, key=key) + again, True)]
+        asked = worklist.proposals(w.folder(crm))
+        pairs, details = [p for p in asked if p.kind == "merge"], [p for p in asked if p.kind != "merge"]
+        tables = w.tables(crm)
+        with (w.out / "crm" / crm / review_lists.FIXES).open(encoding="utf-8-sig", newline="") as f:
+            fixes = list(csv.DictReader(f))
+        made = datetime.fromtimestamp((w.folder(crm) / worklist.MADE).stat().st_mtime)
+        found = view.found(crm, made.strftime("%B %d, %Y at %I:%M %p"), {t: len(x) for t, x in tables.items()},
+                           len(pairs), fixes)  # fmt: skip
+        still = any(not p.decision for p in pairs)  # the first step with something left to do is the open one
+        out = [("What we found", found, not asked),
+               (f"Check the duplicates ({_answered(pairs)})",
+                self._cards(pairs, {a["account_id"]: a for a in tables["accounts"]}, query),
+                "page" in query or (still and "details" not in query))]  # fmt: skip
+        if details:
+            out.append((f"Fill in details ({_answered(details)})", self._details(details, query), "details" in query))
+        done = view.result(crm, last, key=key) if last and not w.ready else ""
+        return [*out, ("Clean", self._last_step(crm, asked, name, here=key) + done, w.ready is not None or not still)]
+
+    def _cards(self, pairs: Sequence[worklist.Proposal], accounts: Mapping[str, Mapping[str, Any]],
+               query: Mapping[str, str]) -> str:  # fmt: skip
+        every = view.groups(pairs)
+        if not every:
+            return "<p>No duplicate companies were found.</p>"
+        at, pages = _at(query.get("page", ""), [all(p.decision for p in g) for g in every])
+        cards = ""
+        for g in every[(at - 1) * PER_PAGE:at * PER_PAGE]:
+            note = ('<p class="note">These records overlap. If you say yes to more than one, they all end up as one '
+                    "company.</p>") if len(g) > 1 else ""  # fmt: skip
+            inside = "".join(view.pair(p, accounts.get(p.record_id, {}), accounts.get(p.merge_record_id, {}))
+                             for p in g)  # fmt: skip
+            cards += f'<div class="card"><h3>{view.text(g[0].name)}</h3>{note}{inside}</div>'
+        return ("<p>Each answer is saved as you click, so you can stop and come back. Nothing in your CRM changes "
+                f"here. A pair with no answer, or Not sure, is never merged.</p>{cards}"
+                f"{_turn('page', at, pages)}")  # fmt: skip
+
+    def _details(self, details: Sequence[worklist.Proposal], query: Mapping[str, str]) -> str:
+        at, pages = _at(query.get("details", ""), [bool(p.decision) for p in details])
+        cards = "".join(view.detail(p) for p in details[(at - 1) * PER_PAGE:at * PER_PAGE])
+        return ("<p>Type the right value, or leave it. A value is only changed when you choose Use this value.</p>"
+                f"{cards}{_turn('details', at, pages)}")  # fmt: skip
+
+    def _last_step(self, crm: str, asked: Sequence[worklist.Proposal], name: str, *, here: bool) -> str:
+        yes = sum(p.decision == "yes" for p in asked)
+        kept = (f"<p>You said yes to {yes} change{'s' * (yes != 1)}. Your answers are saved on this computer: "
+                f'<a href="/file/{worklist.MERGES}">download the list of duplicates</a>.</p>')  # fmt: skip
+        if not name:
+            why = ("GTM Stack does not make a cleaned file from a CSV yet." if crm == "csv" else
+                   f"Cleaning {NAMES[crm]} is not turned on yet. Ask the person who set up GTM Stack.")  # fmt: skip
+            return f'{kept}<p class="note">{why} Nothing is changed for you.</p>'
+        if not here:
+            return kept + view.key_box(crm)
+        if not yes:
+            return kept + "<p>Say yes to at least one change first.</p>"
+        go = '<p><a class="button" href="/confirm">Look over every change</a></p>' if self.work.ready else ""
+        return (f"{kept}<p>First, GTM Stack saves a copy of every record that would change. Nothing in {NAMES[crm]} "
+                f"changes yet.</p>{go}{view.button('/plan', 'Get it ready again' if go else 'Get it ready')}"
+                f"<details><summary>Use another key</summary>{view.key_box(crm)}</details>")  # fmt: skip
+
+    def _confirm(self, query: Mapping[str, str]) -> Reply:
+        return _page(200, "Look over every change", view.confirm(*self._question()))
+
+    def _sure(self, query: Mapping[str, str]) -> Reply:
+        r, c, _ = self._question()
+        if self.approved is None or self.approved[:2] != (r.run_id, c.digest):
+            return Reply(303, b"", {"Location": "/confirm"})
+        return _page(200, "Are you sure?", view.sure(r, c))
+
+    def _question(self) -> tuple[Any, desk.Confirmation, list[dict[str, object]]]:
+        if self.work.running():
+            raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
+        return self.work.question()
+
+    def _download(self, name: str) -> Callable[[Mapping[str, str]], Reply]:
+        def send(query: Mapping[str, str]) -> Reply:
+            w = self.work
+            crm = w.current()
+            if crm is None:
+                raise Refused(404, "There is no list yet. Bring in your customers first.")
+            last = w.last(crm)
+            run = w.ready.run_id if w.ready else last.run_id if last else ""
+            path = {review_lists.FIXES: w.out / "crm" / crm / name, worklist.MERGES: w.folder(crm) / name}.get(
+                name, w.folder(crm) / "runs" / run / name)  # fmt: skip
+            if not path.is_file():
+                raise Refused(404, "That file is not there yet.")
+            return Reply(200, path.read_bytes(), {"Content-Type": "text/csv; charset=utf-8",
+                                                  "Content-Disposition": f'attachment; filename="{name}"'})  # fmt: skip
+
+        return send
+
+    # --- the buttons ---
+
+    def _close(self, form: Mapping[str, str]) -> Reply:
+        self.closed_at = self.clock()
+        return _page(200, "Closed", view.message("GTM Stack is closed. Your answers are saved. You can close this "
+                                                 "window.", bad=False), close=False)  # fmt: skip
+
+    def _crm(self) -> str:
+        crm = self.work.current()
+        if crm is None:
+            raise Refused(400, "Bring in your customers first.")
+        return crm
+
+    def _answer(self, form: Mapping[str, str]) -> Reply:
+        crm, which = self._crm(), form.get("id", "")
+        if form.get("answer") not in ("yes", "no", "not sure", "swap"):
+            raise Refused(400, "That answer can't be read.")
+        self.work.say(crm, which, form.get("seen", ""), form["answer"], form.get("change_to"))
+        asked = worklist.proposals(self.work.folder(crm))
+        mine = next(p for p in asked if p.id == which)
+        kind = "page" if mine.kind == "merge" else "details"
+        rows = [[p] for p in asked if p.kind == mine.kind]
+        rows = view.groups([p for r in rows for p in r]) if kind == "page" else rows
+        # On to the next question with no answer, else stay at this one.
+        flat = [(i // PER_PAGE + 1, p) for i, g in enumerate(rows) for p in g]
+        here = next(i for i, (_, p) in enumerate(flat) if p.id == which)
+        order = flat[here:] + flat[:here]
+        at, on = order[0] if form["answer"] == "swap" else next((x for x in order if not x[1].decision), order[0])
+        return Reply(303, b"", {"Location": f"/?{kind}={at}#{view.anchor(on)}"})
+
+    def _key(self, form: Mapping[str, str]) -> Reply:
+        name, _ = self.work.key(self._crm())
+        if not name or not form.get("key", "").strip():
+            raise Refused(400, "Paste the key first.")
+        self.work.env[name] = form["key"].strip()
+        self.work.said, self.work.bad = "The key is held until you close this page.", False
+        return HOME
+
+    def _read(self, form: Mapping[str, str]) -> Reply:
+        if form.get("crm") not in KEYS:
+            raise Refused(400, "Choose HubSpot, Salesforce or a file.")
+        self.work.read(form["crm"], form)
+        return HOME
+
+    def _plan(self, form: Mapping[str, str]) -> Reply:
+        self.work.get_ready(self._crm())
+        return HOME
+
+    def _approve(self, form: Mapping[str, str]) -> Reply:
+        r, c, _ = self.work.question()
+        if not _same(form.get("digest", ""), c.digest):
+            raise Refused(409, "This is not the list you were shown. Look it over again.")
+        c.check_name(form.get("name", ""))
+        self.approved = r.run_id, c.digest, form["name"]
+        return Reply(303, b"", {"Location": "/sure"})
+
+    def _clean(self, form: Mapping[str, str]) -> Reply:
+        r, c, _ = self.work.question()
+        if self.approved is None or self.approved[:2] != (r.run_id, form.get("digest")) or c.digest != form["digest"]:
+            raise Refused(409, "This is not what the approver was shown. Nothing changed. Look it over again.")
+        c.check_phrase(form.get("phrase", ""))
+        (_, digest, name), self.approved = self.approved, None
+        self.work.clean(r.crm, r.run_id, name=name, phrase=form["phrase"], digest=digest)
+        return HOME
+
+    def _check(self, form: Mapping[str, str]) -> Reply:
+        crm = self._crm()
+        last = self.work.last(crm)
+        if last is None or form.get("run") != last.run_id:
+            raise Refused(400, "There is no such cleanup to check.")
+        if not self.work.key(crm)[1]:
+            raise Refused(400, "Checking reads your CRM, so it needs the cleaning key. Read your CRM in again first.")
+        self.work.settle(crm, last.run_id)
+        return HOME
+
+    def _files(self, content_type: str, body: bytes) -> Reply:
+        fields, files = parts(content_type, body)
+        if not files:
+            raise Refused(400, "Choose at least one CSV file.")
+        if bad := next((n for n in files if not n.lower().endswith(".csv")), None):
+            raise Refused(400, f"{bad} is not a CSV file. Open it in your spreadsheet and save it as CSV first.")
+        # A new folder each time: outreach reads the last import's files again, so they are never overwritten.
+        when = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+        folder = self.work.out / "page-files" / self.work.tenant / when
+        folder.mkdir(parents=True)
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+        dates = fields.get("dates", "")
+        self.work.read_files(folder, dates=dates if dates in ("mdy", "dmy") else "",
+                             end_follow_ups=fields.get("end_follow_ups") == "yes")  # fmt: skip
+        return HOME
+
+
+HOME = Reply(303, b"", {"Location": "/"})
+
+
+def _page(status: int, title: str, body: str, *, refresh: bool = False, close: bool = True) -> Reply:
+    return Reply(status, view.document(title, body, refresh=refresh, close=close).encode("utf-8", "replace"),
+                 {"Content-Type": "text/html; charset=utf-8"})  # fmt: skip
+
+
+def _answered(asked: Sequence[worklist.Proposal]) -> str:
+    return f"{sum(bool(p.decision) for p in asked)} of {len(asked)} answered"
+
+
+def _at(asked: str, done: Sequence[bool]) -> tuple[int, int]:
+    """Which screen of a long list to show, and how many there are: the one asked for, else the first with a question
+    still open."""
+    pages = (len(done) + PER_PAGE - 1) // PER_PAGE
+    first = next((i for i, d in enumerate(done) if not d), 0) // PER_PAGE + 1
+    return min(int(asked) if re.fullmatch(r"[1-9][0-9]{0,6}", asked) else first, pages), pages
+
+
+def _turn(kind: str, at: int, pages: int) -> str:
+    links = "".join(f'<a class="button" href="/?{kind}={n}">{label}</a>' for n, label in
+                    ((at - 1, "Back"), (at + 1, "More")) if 1 <= n <= pages)  # fmt: skip
+    return f"<p>Page {at} of {pages}</p><p>{links}</p>"
+
+
+def _same(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode())
+
+
+def _form(content_type: str, body: bytes) -> dict[str, str]:
+    if content_type.split(";")[0].strip().lower() != "application/x-www-form-urlencoded" or len(body) > FORM_BYTES:
+        raise Refused(400, "That form can't be read.")
+    try:
+        pairs = parse_qsl(body.decode("ascii"), keep_blank_values=True, max_num_fields=20, errors="strict")
+    except ValueError:
+        raise Refused(400, "That form can't be read.") from None
+    if len(dict(pairs)) != len(pairs):  # one field twice: which one was meant?
+        raise Refused(400, "That form can't be read.")
+    return dict(pairs)
+
+
+def parts(content_type: str, body: bytes) -> tuple[dict[str, str], dict[str, bytes]]:
+    """A multipart form's text fields, and its files by a safe name."""
+    unread = Refused(400, "Those files can't be read. Choose them again.")
+    mark = re.fullmatch(r'multipart/form-data;\s*boundary="?([\w\'()+,./:=?-]{1,70})"?', content_type)
+    if not mark:
+        raise unread
+    first, *chunks = (b"\r\n" + body).split(b"\r\n--" + mark[1].encode())
+    if first or not chunks or not chunks.pop().startswith(b"--"):  # a cut-off upload has no end mark
+        raise unread
+    fields: dict[str, str] = {}
+    files: dict[str, bytes] = {}
+    for chunk in chunks:
+        head, gap, data = chunk.partition(b"\r\n\r\n")
+        named = re.search(rb'(?i)^content-disposition: form-data; name="(\w{1,40})"(?:; filename="([^"\r\n]*)")?',
+                          head.lstrip(b"\r\n"), re.M)  # fmt: skip
+        if not gap or not named:
+            raise unread
+        if named[2] is None:
+            fields[named[1].decode()] = data[:FORM_BYTES].decode("utf-8", "replace")
+        elif named[2]:  # an empty file box sends an empty name
+            name = _safe_name(named[2].decode("utf-8", "replace"))
+            if any(_alike(name) == _alike(n) for n in files):
+                raise Refused(400, f"Two files are both named {name}. Rename one and choose them again.")
+            files[name] = data
+    return fields, files
+
+
+def _safe_name(given: str) -> str:
+    """The file's own name, with nothing in it that could lead out of its folder or hide the file."""
+    name = re.sub(r"[^\w .()-]+", "-", re.split(r"[/\\]", unicodedata.normalize("NFC", given))[-1]).lstrip(". -")
+    return name[-100:].lstrip(". -") or "file"
+
+
+def _alike(name: str) -> str:
+    """The same for two names that a Mac or Windows would keep as one file."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = False  # what is being sent is sent before the program ends
+    timeout = 0.5
+
+    def __init__(self, app: App, port: int = 0) -> None:
+        self.app = app
+        super().__init__((HOST, port), Handler)
+        app.origin = f"http://{HOST}:{self.server_address[1]}"
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A browser that hangs up is not news, and a traceback could hold what someone typed."""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+    timeout = 10
+    server_version, sys_version = "GTM-Stack", ""
+
+    def do_GET(self) -> None:
+        self._answer(b"")
+
+    def do_POST(self) -> None:
+        size = self.headers.get("Content-Length", "")
+        most = FILES_BYTES if self.path == "/files" else FORM_BYTES
+        if not re.fullmatch(r"[0-9]{1,12}", size) or int(size) > most:
+            self.close_connection = True
+            return self._send(Reply(413, b"That is too large to read. Choose fewer or smaller files.",
+                                    {"Content-Type": "text/plain; charset=utf-8"}))  # fmt: skip
+        try:  # who is asking, before a large body is read
+            self.server.app.check("POST", self.path, self._headers())
+        except Refused as err:
+            return self._send(Reply(err.status, str(err).encode(), {"Content-Type": "text/plain; charset=utf-8"}))
+        body = self.rfile.read(int(size))
+        if len(body) == int(size):  # else the browser hung up halfway
+            self._answer(body)
+
+    def _headers(self) -> dict[str, str]:
+        return {k.lower(): v for k, v in self.headers.items()}
+
+    def _answer(self, body: bytes) -> None:
+        self._send(self.server.app.handle(self.command, self.path, self._headers(), body))
+
+    def _send(self, reply: Reply) -> None:
+        self.send_response(reply.status)
+        for k, v in {**HEADERS, **reply.headers, "Content-Length": str(len(reply.body))}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(reply.body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Nothing is logged: the first address holds the one-time link."""
+
+
+def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+         say: Callable[[str], None] = lambda line: print(line, flush=True),
+         show: Callable[[str], object] = webbrowser.open) -> int:  # fmt: skip
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tenant", required=True, help="the business, as in the other commands")
+    ap.add_argument("--db", type=Path, default=ROOT / "out" / "warehouse.db")
+    ap.add_argument("--out", type=Path, default=ROOT / "out")
+    ap.add_argument("--mapping", type=Path, help="the company's field mapping (TOML), as for crm-import")
+    ap.add_argument("--launcher", type=Path, metavar="PATH", help="write a file to double-click, and stop")
+    args = ap.parse_args(argv)
+    if not ig.NAME.fullmatch(args.tenant):
+        say("refused: bad tenant id")
+        return 1
+    out, db = args.out.expanduser().resolve(), args.db.expanduser().resolve()
+    mapping = args.mapping.expanduser().resolve() if args.mapping else None
+    if args.launcher:
+        run = [sys.executable, "-P", "-m", "gtm_stack.cli.page", "--tenant", args.tenant, "--db", str(db), "--out",
+               str(out)]  # fmt: skip
+        return campaign_metrics.write_program(
+            args.launcher.expanduser(), "# Opens GTM Stack in the browser. Close it there, or close this window.",
+            shlex.join(run + (["--mapping", str(mapping)] if mapping else [])), say)  # fmt: skip
+    app = App(Work(args.tenant, out, db, dict(os.environ if env is None else env), mapping))
+    with Server(app) as server:
+        address = f"{app.origin}/start?key={app.link}"
+        say("GTM Stack is open in your browser. Leave this window open while you use it.")
+        if not show(address):
+            say(f"If no page opened, open this address in your browser: {address}")
+        with contextlib.suppress(KeyboardInterrupt):
+            while not app.done():
+                server.handle_request()
+    say("GTM Stack is closed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
