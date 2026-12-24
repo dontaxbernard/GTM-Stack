@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
@@ -93,7 +94,7 @@ class Mailbox(Fake):
         self.crm, self.reads = crm, 0
 
     def send(self, request: Any, timeout: float) -> Any:
-        if self.crm and (CONTACTS in request.url or ".my.salesforce.com/" in request.url):
+        if self.crm and (CONTACTS in request.url or (urlsplit(request.url).hostname or "").endswith(".my.salesforce.com")):
             self.reads += 1
             return self.crm.send(request, timeout)
         return super().send(request, timeout)
