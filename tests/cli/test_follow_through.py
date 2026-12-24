@@ -525,7 +525,7 @@ def test_the_log_from_before_keeps_its_rows(tmp_path: Path) -> None:
         conn.execute(sql, row)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(sql, (*row[:3], "messaged_again", *row[4:]))
-    assert warehouse.migrate(conn) == ["014_person_ids.sql"]
+    assert warehouse.migrate(conn) == ["014_person_ids.sql", "016_missed_revenue.sql"]
     assert [tuple(r) for r in conn.execute("SELECT * FROM outreach_log")] == [row]
     with conn:
         conn.execute(sql, (*row[:3], "messaged_again", *row[4:]))

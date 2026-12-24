@@ -14,7 +14,7 @@ LAYERS = (
     ("foundation", ("core", "data", "quality", "evals")),
     ("connectors", ("crm", "crm_writeback", "connections", "enrichment", "calendar_booking", "email_sending", "ai_model")),
     ("brains", ("scoring", "copilot")),
-    ("workflows", ("outbound", "reliability", "inbound")),
+    ("workflows", ("outbound", "reliability", "inbound", "revenue")),
     ("commands", ("cli",)),
 )
 SAME_LAYER = {

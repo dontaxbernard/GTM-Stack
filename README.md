@@ -132,6 +132,16 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
 - Others by the same author, written afterwards and scored once: 45 of 70 fresh bad leads kept off. Missed: two outdated
   databases that agree, a last day, "open to work" or "in memoriam" added to a title, and two people in one name.
 
+**On the missed revenue list** (`make missed-revenue`, `tests/revenue/`; made-up records, no live CRM yet):
+
+- 365 of 365 planted wrong rows kept off the list or marked to check first (73 kinds, 5 of each: a deal someone is talking
+  to, a company that bought since, a person who asked not to be contacted).
+- 1,000,000 random CRMs (HubSpot, Salesforce and CSV in turn; 5.3 million deals and 4 million people) gave the right list
+  every time on the final rules, against an answer worked out by separate code (`python -m tests.revenue.stress`). That
+  proves the rules are followed, not that they are the right rules: an earlier 300,000 runs passed while deals still
+  ignored the CRM's own "do not call", because the answer had the same gap. 6,000 more went through the database and the
+  command twice.
+
 What catching bad rows in files costs in rows that are right:
 
 - **Signals.** News about another company of the same name looks like news about yours, so every signal that names a
@@ -171,6 +181,10 @@ What catching bad rows in files costs in rows that are right:
   rather than guess when a read failed or too much changed at once ([docs/crm-watch.md](docs/crm-watch.md)).
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
+- `make missed-revenue` knows only what was logged in the CRM or file: a call nobody wrote down looks like silence, so a deal with
+  no activity date is marked to check first. HubSpot has no standard "do not call" field: map yours, or it warns. Lost
+  reasons and lead statuses are read as common English words. It hasn't run on a live CRM yet
+  ([docs/missed-revenue.md](docs/missed-revenue.md)).
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
@@ -192,7 +206,7 @@ contact's email (only its SHA-256). Give it a token that can only read, too:
 | CRM | Settings (environment variables) | Token needs |
 | --- | --- | --- |
 | HubSpot | `HUBSPOT_TOKEN` | A service key with only `crm.objects.companies.read`, `crm.objects.contacts.read`, `crm.objects.deals.read` |
-| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (an External Client App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact and Opportunity |
+| Salesforce | `SALESFORCE_INSTANCE_URL` (`https://<org>.my.salesforce.com`), then `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (an External Client App; signs in again on its own) or a ready `SALESFORCE_ACCESS_TOKEN` | An integration user with read-only access to Account, Contact, Opportunity and Lead |
 
 On a Mac or Linux machine with Python 3.11 or newer
 ([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)), set up once, then import
@@ -228,6 +242,10 @@ make csv-import FILES="companies.csv contacts.csv deals.csv"
 
 `make crm-watch CRM=hubspot` after a sync or import lists only the duplicates, missing details and wrong-looking values
 that are new since the last check ([docs/crm-watch.md](docs/crm-watch.md)). It reads and reports, and changes nothing.
+
+`make missed-revenue TENANT=acme CRM=hubspot` turns that copy into a call list: open deals gone quiet, lost deals worth
+another try and leads nobody followed up with, each deal with its own value from the CRM, the biggest first
+([docs/missed-revenue.md](docs/missed-revenue.md)). It works the same for Salesforce and CSV files, and sends nothing.
 
 To keep the warehouse current, schedule `make crm-sync CRM=hubspot` (hourly, say): it reads only what
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes

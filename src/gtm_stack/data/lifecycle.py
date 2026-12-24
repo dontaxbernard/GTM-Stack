@@ -12,7 +12,7 @@ import json
 import re
 import shutil
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,8 @@ PERSON_COLUMNS = {
     "email_test_versions": "to_sha256",
     "outreach_log": "to_sha256",
     "person_ids": "to_sha256",
+    "leads": "email_hash",
+    "revenue_listed": "person_sha256",
 }
 HASH_LEN = 64
 LOCK_WAIT = 5.0  # seconds a restore waits for another run to let go of the database
@@ -70,6 +72,23 @@ def _check_hash(value: str) -> str:
     if len(v) != HASH_LEN or any(c not in "0123456789abcdef" for c in v):
         raise LifecycleError("a person is named by the SHA-256 of their address (64 hex characters)")
     return v
+
+
+def person_ids(conn: sqlite3.Connection, email_sha256: str) -> set[tuple[str, str]]:
+    """The (kind, hash) of each phone number and LinkedIn page one person has in a CRM's copy, read before they are
+    erased: another record of theirs may hold only the number."""
+    if "leads" not in _tables(conn):
+        return set()
+    rows = conn.execute("SELECT phone_ids, page_ids FROM leads WHERE email_hash = ?", (_check_hash(email_sha256),))
+    return {(kind, i) for r in rows for kind, ids in zip(("phone", "linkedin"), r, strict=True) for i in ids.split(",")
+            if i}  # fmt: skip
+
+
+def stop_ids(conn: sqlite3.Connection, tenant: str, ids: Iterable[tuple[str, str]]) -> None:
+    """Keep these numbers and pages as asked not to be contacted (`stopped_ids`)."""
+    with conn:
+        conn.executemany("INSERT INTO stopped_ids (tenant, kind, id_sha256, at) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT DO NOTHING", [(tenant, kind, i, _now()) for kind, i in sorted(ids)])  # fmt: skip
 
 
 def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> dict[str, Any]:

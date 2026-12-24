@@ -102,9 +102,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if result.imp.returned("signals"):
         say(f"  signals: {result.imp.counts['signals:loaded']} loaded, "
             f"{result.imp.counts['signals:skipped:bad_date']} skipped (not a date, or a future one)")  # fmt: skip
-    for line in crm_import.blanked_lines(result.imp) + crm_import.unproven_lines(result.imp):
+    for line in crm_import.blanked_lines(result.imp) + crm_import.unproven_lines(result.imp) + \
+            crm_import.unread_lines(result.imp):
         say(line)
-    silent = fields.silent({o: result.imp.returned(o) for o in OBJECTS})
+    silent = fields.silent({o: result.imp.returned(o) for o in sync.OBJECTS})
     for f, p in silent:
         say(f"  mapping: {f} property {p} gave no value in any record; check its name and the token's access")
     for r in report.results:

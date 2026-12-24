@@ -63,12 +63,22 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
     "hubspot": {
         "name": ("name",), "domain": ("domain",), "industry": ("industry",), "employees": ("numberofemployees",),
         "region": ("country",), "owner": ("hubspot_owner_id",), "email": ("email",), "role": ("jobtitle",),
-        "stage": ("dealstage",), "amount": ("amount",), "loss_reason": ("closed_lost_reason",), **EMPTY,
+        "stage": ("dealstage",), "amount": ("amount",), "loss_reason": ("closed_lost_reason",),
+        "company_activity": ("notes_last_updated", "notes_last_contacted"),
+        "deal_owner": ("hubspot_owner_id",), "deal_activity": ("notes_last_updated", "notes_last_contacted"),
+        "deal_next": ("notes_next_activity_date",), "currency": ("deal_currency_code",),
+        "lead_owner": ("hubspot_owner_id",), "lead_activity": ("notes_last_updated", "notes_last_contacted"),
+        "lead_next": ("notes_next_activity_date",), "lead_status": ("hs_lead_status",),
+        "lead_phone": ("phone", "mobilephone"), "do_not_call": (), **EMPTY,
     },
     "salesforce": {
         "name": ("Name",), "domain": ("Website",), "industry": ("Industry",), "employees": ("NumberOfEmployees",),
         "region": ("BillingCountry",), "owner": ("OwnerId",), "email": ("Email",), "role": ("Title",),
-        "stage": ("StageName",), "amount": ("Amount",), "loss_reason": (), **EMPTY,
+        "stage": ("StageName",), "amount": ("Amount",), "loss_reason": (),
+        "company_activity": ("LastActivityDate",), "deal_owner": ("OwnerId",),
+        "deal_activity": ("LastActivityDate",), "deal_next": (), "currency": (),
+        "lead_owner": ("OwnerId",), "lead_activity": ("LastActivityDate",), "lead_next": (),
+        "lead_status": ("Status",), "lead_phone": ("Phone", "MobilePhone"), "do_not_call": ("DoNotCall",), **EMPTY,
     },
     # Column headers, compared without case, spaces or punctuation ("Number of Employees" = "numberOfEmployees"), as
     # HubSpot, Salesforce (reports and Data Loader), Clay and plain spreadsheets name them. See `crm.csv_files`.
@@ -99,6 +109,19 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
         "is_closed": ("Is Closed", "Closed", "Is Deal Closed?"),
         "is_won": ("Is Closed Won", "Is Won", "Won"),
         "loss_reason": ("Closed Lost Reason", "Loss Reason", "Lost Reason"),
+        "deal_owner": ("Deal Owner", "Opportunity Owner"),
+        "last_activity": ("Last Activity Date", "Last Activity", "Last Contacted", "Last Contacted Date"),
+        "next_activity": ("Next Activity Date", "Next Activity"),
+        "currency": ("Currency", "Deal Currency", "Opportunity Currency", "Amount Currency"),
+        "lead_status": ("Lead Status",),
+        "lifecycle": ("Lifecycle Stage",),
+        "deal_count": ("Number of Associated Deals",),
+        "converted": ("Converted", "Is Converted"),
+        # Any of these with a yes in it counts. "Do Not Contact" means both.
+        "do_not_call": ("Do Not Call", "DNC", "Do Not Contact", "Do Not Phone", "Don't Call", "Don't Contact"),
+        "email_opt_out": ("Unsubscribed from all email", "Email Opt Out", "Has Opted Out Of Email", "Do Not Contact",
+                          "Don't Contact", "Do Not Email", "Don't Email", "Email Opted Out", "Opted Out Of Email",
+                          "Opted Out", "Opt Out", "Unsubscribed"),
         **EMPTY,
         "signal_source": ("Signal Source", "Signal Source URL", "Signal URL", "Source URL", "Source Link", "Source"),
         "signal_confirmed": ("Confirmed Source Domain", "Confirmed Signal Source"),
@@ -108,6 +131,10 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
 OBJECT = {"name": "accounts", "domain": "accounts", "industry": "accounts", "employees": "accounts",
           "region": "accounts", "owner": "accounts", "email": "contacts", "role": "contacts",
           "stage": "opportunities", "amount": "opportunities", "loss_reason": "opportunities",
+          "company_activity": "accounts",
+          **dict.fromkeys(("deal_owner", "deal_activity", "deal_next", "currency"), "opportunities"),
+          **dict.fromkeys(("lead_owner", "lead_activity", "lead_next", "lead_status", "lead_phone", "do_not_call"),
+                          "leads"),
           **dict.fromkeys((*SIGNALS.values(), *SOURCE), "accounts"),
           "verified_at": "contacts"}  # fmt: skip
 # HubSpot internal names are lower case; Salesforce API names may end in __c (custom) and are case-insensitive.
@@ -115,6 +142,12 @@ NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.com
          "csv": re.compile(r"[^\x00-\x1f\x7f]{1,100}")}  # fmt: skip
 SEGMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_PROPERTIES = 5  # per field: a fallback chain, not a field dump
+
+
+def refused(value: Any) -> bool:
+    """A "do not call" or "opted out" field: anything in it but a no counts, because calling one person who said no is
+    worse than leaving one out."""
+    return (str("" if value is None else value).strip() or "no").lower() not in {"no", "n", "false", "0"}
 
 
 class MappingError(ValueError):
@@ -154,6 +187,11 @@ class Mapping_:
                 self.hits[prop] += 1
                 found = value if found is None else found
         return found
+
+    def said_no(self, record: Mapping[str, Any], name: str) -> bool:
+        """Whether any of a "do not call" field's properties holds a yes: a "no" in the first hides none in the next."""
+        one = (Mapping_(self.crm, {name: (p,)}, hits=self.hits) for p in self.fields[name])
+        return any([refused(m.pick(record, name)) for m in one])
 
     def signals(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """Each signal kind's date from an account record (None where the mapping names no field, or it's empty)."""
