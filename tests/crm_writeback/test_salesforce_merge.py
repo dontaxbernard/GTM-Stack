@@ -394,15 +394,20 @@ def test_a_kind_with_an_odd_name_stops_the_plan(shop: Shop) -> None:
 
 def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop) -> None:
     shop.closed = {"Orders": 400}
-    readable, unread = SFA.kinds(client(shop), "accounts", A)
+    c = client(shop)
+    readable, unread = SFA.kinds(c, "accounts", A)
     assert unread == ["Odd.Acc__c", "Orders", "TopicAssignments"]
+    assert c.monitor.alerts(0) == []  # a list this org doesn't have is an answer, not a failed call
     assert "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
 
 
-def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop) -> None:
-    shop.answers["/query?"] = Response(403, {}, b'[{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]')
-    with pytest.raises(CallFailed, match="403"):
-        SFA.kinds(client(shop), "accounts", A)
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop, status: int) -> None:
+    shop.answers["/query?"] = Response(status, {}, b'[{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]')
+    c = client(shop)
+    with pytest.raises(CallFailed, match=str(status)):
+        SFA.kinds(c, "accounts", A)
+    assert "R2 calls_failed" in c.monitor.alerts(0)
 
 
 def query(rows: Any, done: bool = True) -> Response:

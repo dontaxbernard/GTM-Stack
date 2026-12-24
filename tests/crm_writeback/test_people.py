@@ -207,6 +207,12 @@ def test_salesforce_contacts_and_leads_are_found_saved_and_merged(org: Office[Fo
     assert kinds == ["Contact", "Lead"]
 
 
+@pytest.mark.parametrize("obj", ["accounts", "contacts", "opportunities"])
+def test_every_kind_of_hubspot_merge_says_the_id_may_be_new(obj: str) -> None:
+    hub = cleanup.MERGERS["hubspot"]
+    assert hub.decides[obj]["hs_object_id"] == hubspot.NEW_ID and hubspot.ID_TOLD in hub.also_lost[obj]
+
+
 def test_two_companies_merge_first_and_then_the_people_at_them(org: Office[Force]) -> None:
     org.w.recs["accounts"] = {FIRM: {"Name": "Alder Labs", "Website": "a.example"},
                               OTHER: {"Name": "ALDER LABS", "Website": "a.example"}}  # fmt: skip
