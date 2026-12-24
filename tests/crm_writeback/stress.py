@@ -72,8 +72,10 @@ class Account:
         self.new_ids, self.page = r.random() < 0.6, r.choice((1, 2, 100))
         self.merged: list[dict[str, Any]] = []  # each merge that landed, with both records just before it
         self.asked: list[tuple[str, str]] = []  # each merge sent
-        self.updated: list[tuple[str, str, str, Any, Any]] = []  # each field write that landed
-        self.edits: list[tuple[str, str]] = []  # what people changed: (company, field or link)
+        self.updated: list[tuple[str, str, str, Any, Any, bool]] = []  # each field write that landed; the last says
+        # whether a person changed that field after the code's last look at it
+        self.edits: list[tuple[str, str, int]] = []  # what people changed: (company, field or link, at which call)
+        self.last_read = 0  # the call that last read whole records
         self.hidden: dict[str, int] = {}  # a merged record not shown whole yet: reads left
         self.lossy: set[str] = set()
         self.calls = self.writes_seen = 0
@@ -91,6 +93,10 @@ class Account:
             i = self.moved[i]
         return i
 
+    def unseen(self) -> set[tuple[str, str]]:
+        """What people changed after the code last looked: no program can see it before it writes."""
+        return {(i, what) for i, what, at in self.edits if at > self.last_read}
+
     def edit(self) -> None:
         """Someone at the business changes, links, or deletes something."""
         r = self.r
@@ -101,7 +107,7 @@ class Account:
         if what < 0.6:
             f = r.choice(("name", *FIELDS))
             self.co[i][f] = r.choice(("", "edited", "edited 2")) if f != "score" else r.choice(("", "9"))
-            self.edits.append((i, f))
+            self.edits.append((i, f, self.calls))
         elif what < 0.9:
             k = r.choice([k for k in KINDS if k != "companies"])
             ids = self.links[i].setdefault(k, set())
@@ -109,10 +115,10 @@ class Account:
                 ids.remove(sorted(ids)[0])
             else:
                 ids.add(str(r.randint(9000, 9999)))
-            self.edits.append((i, k))
+            self.edits.append((i, k, self.calls))
         else:
             self.co.pop(i), self.links.pop(i)
-            self.edits.append((i, "deleted"))
+            self.edits.append((i, "deleted", self.calls))
 
     def send(self, request: Request, timeout: float) -> Response:
         r, a = self.r, self.attack
@@ -162,6 +168,7 @@ class Account:
             rid = self.now(parts[4])
             return _json({"id": rid}) if rid in self.co else Response(404, {}, b"{}")
         if parts[-1] == "read":
+            self.last_read = self.calls
             rows = [{"id": i["id"], "properties": {p: table[i["id"]].get(p) for p in body["properties"]}}
                     for i in body["inputs"] if i["id"] in table]  # fmt: skip
             return _json({"results": rows})
@@ -169,7 +176,8 @@ class Account:
         for i in body["inputs"]:
             if i["id"] in table:
                 for f, v in i["properties"].items():
-                    self.updated.append((parts[3], i["id"], f, table[i["id"]].get(f), v))
+                    self.updated.append((parts[3], i["id"], f, table[i["id"]].get(f), v,
+                                         (i["id"], f) in self.unseen()))
                     table[i["id"]][f] = v
                 ok.append({"id": i["id"]})
         return _json({"results": ok})
@@ -182,6 +190,9 @@ class Account:
                 self.hidden[i["id"]] -= 1
                 ids = ids[:-1]
             start = int(i.get("after", "0"))
+            if self.armed and self.attack in ("faults", "everything") and self.r.random() < 0.02:
+                errors.append({"subCategory": "crm.associations.TEMPORARILY_UNAVAILABLE"})  # a 207: some unread
+                continue
             if not ids:
                 errors.append({"subCategory": "crm.associations.NO_ASSOCIATIONS_FOUND"})
                 continue
@@ -217,7 +228,7 @@ class Account:
         if self.attack in ("slow", "everything"):
             self.hidden[new] = self.r.choice((0, 0, 3, 9, 40, 200))
         self.merged.append({"keep": keep, "gone": gone, "result": new, "values": {keep: a, gone: b},
-                            "links": {keep: la, gone: lb}, "edits": len(self.edits)})  # fmt: skip
+                            "links": {keep: la, gone: lb}, "unseen": self.unseen()})  # fmt: skip
         return _json({"id": new})
 
 
@@ -259,14 +270,18 @@ def database() -> sqlite3.Connection:
     return _CONN
 
 
-def lists(r: random.Random, a: Account, folder: Path) -> None:
-    """The two lists, as the last sync would make them, answered by someone in a hurry."""
+def lists(r: random.Random, a: Account, folder: Path) -> set[tuple[str, str]] | None:
+    """The two lists, as the last sync would make them, answered by someone in a hurry. Returns the pairs that got a
+    yes, or None when a spreadsheet spoiled the list afterwards."""
     ids = sorted(a.co)
     r.shuffle(ids)
     messy = a.attack in ("answers", "everything")
     pairs: set[frozenset[str]] = set()
     if messy and r.random() < 0.5:  # any pairs at all: chains, loops, one company twice
         pairs = {frozenset(r.sample(ids, 2)) for _ in range(r.randint(1, 5))}
+    elif messy and len(ids) > 2 and r.random() < 0.4:  # three that look alike, answered pair by pair
+        x, y, z = r.sample(ids, 3)
+        pairs = {frozenset((x, y)), frozenset((x, z)), frozenset((y, z))}
     else:  # groups that merge into one record each
         while len(ids) > 1 and r.random() < 0.85:
             keep = ids.pop()
@@ -276,21 +291,24 @@ def lists(r: random.Random, a: Account, folder: Path) -> None:
     for p in sorted(pairs, key=sorted):
         gone, keep = sorted(p, key=lambda i: weight[i])
         side = [(f"hubspot:{i}", a.co[i]["name"], a.co[i]["domain"], 0, 0) for i in (keep, gone)]
-        rows.append((r.choice(("yes", "YES", " y ", "yes", "no", "")), "merge", *side[0], *side[1], "why"))
+        rows.append((r.choice(("yes", "YES", " y ", "yes", "no", "", "not sure")), "merge", *side[0], *side[1], "why"))
     listed = {f: wb.Field(f, "text", True) for f in ("city", "country", "tier")}
     going = {str(row[7]).split(":")[1] for row in rows}
     names = {i: c["name"] for i, c in a.co.items()}
     fixes = worklist.fix_rows("accounts", listed, {i: c for i, c in a.co.items() if messy or i not in going}, names,
                               "hubspot")  # fmt: skip
     fixes += worklist.fix_rows("contacts", {"jobtitle": wb.Field("jobtitle", "text", True)}, a.people, {}, "hubspot")
-    answered = []
-    for x in fixes:
+    answered: list[tuple[object, ...]] = []
+    for f in fixes:
         if r.random() < 0.3:
-            x = ("yes", *x[1:6], r.choice(("Ely", "Napa", *WORDS)) if messy or not x[6] else x[6], x[7])
-        answered.append(x)
+            f = ("yes", *f[1:6], r.choice(("Ely", "Napa", *WORDS)) if messy or not f[6] else f[6], f[7])
+        answered.append(f)
     worklist.save(folder, rows, answered)
     if messy and r.random() < 0.3:
         spoil(r, folder / r.choice((worklist.MERGES, worklist.FIXES)))
+        return None
+    return {(str(w[2]).split(":")[1], str(w[7]).split(":")[1]) for w in rows
+            if str(w[0]).strip().lower() in ("yes", "y")}  # fmt: skip
 
 
 def spoil(r: random.Random, path: Path) -> None:
@@ -322,7 +340,7 @@ def run(seed: int, attack: str, home: Path) -> str:
     d = desk.Desk("acme", "hubspot", home, folder, conn, c, approved(set(), 0), approved,
                   {"sleep": lambda s: None}, audit)  # fmt: skip
     listed = {i: dict(v) for i, v in a.co.items()}
-    lists(r, a, folder)
+    truly = lists(r, a, folder)
     names_ok = {frozenset((x[0].split(":")[1], x[2].split(":")[1])) for x in
                 json.loads((folder / worklist.MADE).read_text())["merges"]}  # fmt: skip
     for _ in range(r.choice((0, 0, 0, 1, 3)) if attack in ("edits", "everything") else 0):
@@ -331,6 +349,7 @@ def run(seed: int, attack: str, home: Path) -> str:
     # --- plan
     try:
         yes, _, changes = worklist.read(folder, "hubspot")
+        need(truly is None or {(p.keep, p.merge) for p in yes} == truly, "only a typed yes is a yes", yes, truly)
         need(all(frozenset((p.keep, p.merge)) in names_ok for p in yes), "only pairs from the list", yes)
         for ch in changes:
             need(ch.value and str(ch.value).strip(), "a correction never empties a field", ch)
@@ -343,8 +362,13 @@ def run(seed: int, attack: str, home: Path) -> str:
         return "died planning"
     need(a.writes_seen == 0, "planning sends nothing")
     where = folder / "runs" / plan.run_id
-    before, saved = cleanup.load(where)
+    before, _ = cleanup.load(where)
     planned = {(p.keep, p.merge) for p in plan.pairs}
+    calm = attack != "everything"  # there, people may edit while the plan is being made
+    for i, s in before.items() if calm else ():
+        need(dict(s.values) == {n: v for n, v in a.co[i].items() if v} and
+             {k: set(v) for k, v in s.links.items()} == {k: v for k, v in a.links[i].items() if v},
+             "the before file holds the whole record", i, s)  # fmt: skip
     for keep, gone in planned:
         both = {keep, *(g for k, g in planned if k == keep)}
         need(not any(both & set(before[i].links.get("companies", ())) for i in both), "no family in one merged record")
@@ -386,8 +410,6 @@ def run(seed: int, attack: str, home: Path) -> str:
             digest = r.choice(("", digest[:-1], digest.upper() + "x"))
     # --- apply
     a.armed = attack in ("faults", "crash", "edits", "everything")
-    start = len(a.edits)
-    state = {i: (dict(v), {k: set(x) for k, x in a.links[i].items()}) for i, v in a.co.items()}
     ended, done = "", None
     try:
         done = d.apply(plan.run_id, name=name, phrase=phrase, digest=digest, user="stress")
@@ -399,7 +421,7 @@ def run(seed: int, attack: str, home: Path) -> str:
     except Died:
         ended = "died"
     need(not refused, "a wrong yes or a changed file sends nothing", ended)
-    promises(a, d, plan, before, saved, state, start, done, conn)
+    promises(a, plan, before, done)
     # --- afterwards, with the CRM well again
     a.armed, sent = False, a.writes_seen
     if ended == "died":
@@ -416,8 +438,8 @@ def run(seed: int, attack: str, home: Path) -> str:
     return ended
 
 
-def promises(a: Account, d: desk.Desk, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot], saved: dict[str, Any],
-             state: Any, start: int, done: cleanup.Outcome | None, conn: sqlite3.Connection) -> None:  # fmt: skip
+def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot],
+             done: cleanup.Outcome | None) -> None:  # fmt: skip
     """What must hold the moment the run ends, whatever went wrong in it."""
     yes = {(p.keep, p.merge) for p in plan.pairs}
     root: dict[str, str] = {}  # a merged record's id -> the kept id it began as
@@ -431,9 +453,12 @@ def promises(a: Account, d: desk.Desk, plan: cleanup.Plan, before: dict[str, cle
         need(len(a.merged) <= a.trouble_at + 1 and len(a.asked) <= len(a.merged) + 1, "nothing merges after trouble")
     fixed = {("companies" if x["object"] == "accounts" else x["object"], x["record_id"], x["field"]): x
              for x in plan.fixes}  # fmt: skip
-    for obj, rid, f, _, now in a.updated:
+    for obj, rid, f, was, now, unseen in a.updated:
         x = fixed.get((obj, rid, f))
-        need(x is not None and now == x["after"] and now, "only approved values are written", obj, rid, f, now)
+        if x is None:
+            raise Broken(f"only approved fields are written: {obj} {rid} {f}")
+        need(now == x["after"] and now, "only approved values are written", obj, rid, f, now)
+        need(unseen or was == now or (was or None) == x["before"], "a person's edit is never written over", rid, f, was, x)
     made: set[str] = set()
     for m in a.merged:
         first = root.get(m["keep"], m["keep"])
@@ -441,7 +466,7 @@ def promises(a: Account, d: desk.Desk, plan: cleanup.Plan, before: dict[str, cle
             if i in made:  # made by an earlier merge in this run: its parts were checked then
                 continue
             ours = {f for obj, rid, f, *_ in a.updated if rid == i}
-            late = {f for rid, f in a.edits[start:] if rid == i}
+            late = {f for rid, f in m["unseen"] if rid == i}
             for f, v in m["values"][i].items():
                 if a.names[f] and f not in ours and v != (before[i].values.get(f) or ""):
                     need(f in late, "every value a merge replaces is in the before file", first, i, f, v)

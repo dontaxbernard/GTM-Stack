@@ -47,7 +47,7 @@ class Proposal:
     record_id: str  # the record that stays
     name: str
     why: str
-    decision: str  # "yes", "no", or "" for not answered, which counts as no
+    decision: str  # "yes", "no", "not sure", or "" for not answered; only a yes changes anything
     merge_record_id: str = ""  # the record merged away, for a merge
     merge_name: str = ""
     suggestion: str = ""  # "merge" when it looks safe, "check first" when it may be two companies
@@ -59,7 +59,7 @@ class Proposal:
 
 @dataclass(frozen=True)
 class Answer:
-    decision: str  # "yes", "no", or "" to take an answer back
+    decision: str  # "yes", "no", "not sure", or "" to take an answer back
     change_to: str | None = None  # the right value, for a correction; None keeps the one on the list
     swap: bool = False  # keep the other record of the pair
 
@@ -139,7 +139,7 @@ def _fix_id(row: Mapping[str, str]) -> str:
 
 def _said(row: Mapping[str, str]) -> str:
     said = row["decision"].strip().lower()
-    return "yes" if said in YES else "no" if said in NO - BLANK else ""
+    return "yes" if said in YES else "no" if said in NO - BLANK else said if said in BLANK else ""
 
 
 def proposals(folder: Path) -> list[Proposal]:
@@ -164,8 +164,8 @@ def answer(folder: Path, answers: Mapping[str, Answer]) -> None:
     known = {p.id for p in proposals(folder)}
     if not set(answers) <= known:
         raise wb.WritebackError("an answer is for a row that is not on the list any more: open the list again")
-    if not all(a.decision in ("yes", "no", "") for a in answers.values()):
-        raise wb.WritebackError("the decision must be yes, no or empty")
+    if not all(a.decision in ("yes", "no", "not sure", "") for a in answers.values()):
+        raise wb.WritebackError("the decision must be yes, no, not sure or empty")
     merges, fixes = _read(folder / MERGES, review_lists.MERGE_HEADER), _read(folder / FIXES, FIX_HEADER)
     for r in merges:
         if (a := answers.get(_merge_id(r))) is not None:

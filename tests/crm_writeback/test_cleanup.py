@@ -789,6 +789,8 @@ def test_a_page_can_do_every_step_without_a_file_or_a_terminal(desk: Desk) -> No
             with pytest.raises(wb.WritebackError, match=why):
                 d.answer(answers)
         assert {p.id: p for p in d.proposals()} == now  # a refused answer changes nothing
+        d.answer({"correct contact hubspot:51 jobtitle": A("not sure")})
+        assert {p.id: p.decision for p in d.proposals()}["correct contact hubspot:51 jobtitle"] == "not sure"
         run = d.plan().run_id
         c = d.confirmation(run)
         assert c.phrase == "MERGE 1" and c.before.is_file() and c.after.is_file() and len(c.corrections) == 2
