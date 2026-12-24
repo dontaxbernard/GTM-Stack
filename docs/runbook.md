@@ -171,6 +171,9 @@ Options (`SYNC_ARGS="..."`): `--mode auto|full|incremental` (default `auto`), `-
 `--max-age-hours 3` (about twice your schedule), `--allow-large-delete` (section 4). Changing the mapping file
 makes the next run full on its own.
 
+**Catch new problems.** `make crm-watch CRM=hubspot` after the sync lists what is new since the last check: duplicates,
+missing details and values that look wrong ([crm-watch.md](crm-watch.md)).
+
 **Monitor it.** Every run writes `out/crm/<crm>/status.json`:
 
 | Key | Meaning |
@@ -571,7 +574,7 @@ working for 7 days; or turn on **Automatic rotation** every 3, 6 or 12 months).
 
 Each `make crm-import` writes a health record, success or failure: `out/health/crm-import-<crm>-latest.json` (the
 last run) and a line in `out/health/runs.jsonl` (the history). Each holds `ok`, the call counts, refusals and the
-alerts that fired, never a URL, token or record. Have the scheduler alert when `ok` is false, or when the latest file
+alerts that fired, never a URL, token or record. `make crm-watch` writes one too, as `crm-watch-<crm>`. Have the scheduler alert when `ok` is false, or when the latest file
 is older than the schedule (a run that never started).
 
 ## 8. Back up and restore
@@ -619,7 +622,7 @@ For a business with its own folder: `make data ARGS="--out out/<business> erase 
 Type the address at the prompt (it is hashed at once and never stored, printed or kept in shell history). It
 removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
 the do-not-email list, and the hashes of the phone numbers and LinkedIn pages seen beside it, so they are never contacted
-again, and writes a receipt to `out/receipts/`. It also deletes the lists in `out/lead-check/`, which hold names; the next
+again, and writes a receipt to `out/receipts/`. It also drops what `make crm-watch` keeps about their contact record, and deletes the lists in `out/lead-check/`, which hold names; the next
 `make lead-check` writes them again. Also delete them in the CRM itself, which GTM Stack only reads, and in your lead
 and proof files.
 
