@@ -251,6 +251,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return 1
     audit, monitor = guard.ListAudit(), Monitor()
     notes: list[str] = []
+    files: list[Path] = []
     try:
         with sync.lock(out / "sync.lock"), sync.lock(args.out / "exports.lock"):
             if sync.has_history(db, args.crm):
@@ -280,11 +281,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 crm.mark_read(conn, imp, datetime.now(UTC))
             tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
             conn.close()
-            if args.crm == "csv":
-                csv_send.remember(out, files, args.mapping, fields, sync.iso(datetime.now(UTC)))
-                if copy:
-                    pitch.report(copy, csv_send.cells(out, copy.columns, copy.text_columns),
-                                 {c["email_hash"]: c["contact_id"] for c in tables["contacts"]}, notes.append)
+            # Written last: without it, a reader knows the import didn't finish (`cli.crm_watch`).
+            csv_send.remember(out, files, args.mapping, fields, sync.iso(datetime.now(UTC)))
+            if copy:
+                pitch.report(copy, csv_send.cells(out, copy.columns, copy.text_columns),
+                             {c["email_hash"]: c["contact_id"] for c in tables["contacts"]}, notes.append)
     except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,

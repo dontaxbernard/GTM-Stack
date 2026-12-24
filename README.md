@@ -177,6 +177,8 @@ What catching bad rows in files costs in rows that are right:
 - CSV files feed the scorecard, proposed merges, records to fix and outbound email in the business's own words
   ([docs/email.md](docs/email.md)). `inbound-run` doesn't read them yet. An opt-out is only as current as the file. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
   a mapping file names any that differ.
+- `make crm-watch` compares one read of the CRM with the last. It has run only on made-up records so far, and refuses
+  rather than guess when a read failed or too much changed at once ([docs/crm-watch.md](docs/crm-watch.md)).
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
 - `make missed-revenue` knows only what was logged in the CRM or file: a call nobody wrote down looks like silence, so a deal with
@@ -225,7 +227,7 @@ It writes these to `out/crm/<crm>/`:
 - `records_to_fix.csv`: each company with a missing field, those with the most deals first, and each contact or deal linked to no company
 - `warehouse.db`: the copy of the CRM the other commands read
 
-Duplicates are found for companies only, not contacts or deals.
+Merges are proposed for companies only, not contacts or deals.
 
 No CRM connection? Drop in CSV files instead: exports from HubSpot, Salesforce or Clay, or a spreadsheet of leads.
 Nothing leaves your machine, and the same scorecard and lists land in `out/crm/csv/` (runbook, section 2c).
@@ -237,6 +239,9 @@ make csv-import FILES="companies.csv contacts.csv deals.csv"
 `FILES` can also be one lead list, or a folder of files.
 
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
+
+`make crm-watch CRM=hubspot` after a sync or import lists only the duplicates, missing details and wrong-looking values
+that are new since the last check ([docs/crm-watch.md](docs/crm-watch.md)). It reads and reports, and changes nothing.
 
 `make missed-revenue TENANT=acme CRM=hubspot` turns that copy into a call list: open deals gone quiet, lost deals worth
 another try and leads nobody followed up with, each deal with its own value from the CRM, the biggest first

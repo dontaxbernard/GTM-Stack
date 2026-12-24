@@ -1,4 +1,4 @@
--- The missed revenue list (docs/designs/17-missed-revenue.md): when each deal, company and lead was last talked to, as the
+-- The missed revenue list (docs/designs/18-missed-revenue.md): when each deal, company and lead was last talked to, as the
 -- CRM or file says. `last_activity_at` is NULL when nothing is logged and 'unreadable' when a value is there but can't be
 -- read, so "nobody talked to them" is never said because of a bad date.
 ALTER TABLE accounts ADD COLUMN last_activity_at TEXT;

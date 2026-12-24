@@ -86,6 +86,13 @@ csv-import:
 crm-sync:
 	$(PY) -m gtm_stack.cli.crm_sync --crm $(CRM) $(if $(MAPPING),--mapping $(MAPPING)) $(SYNC_ARGS)
 
+# What went wrong in the CRM since the last check: new duplicates, details that went missing, values that look wrong.
+# Reads the copy the last crm-sync, crm-import or csv-import left, so run it after one; changes nothing in the CRM.
+# See docs/crm-watch.md. Example: make crm-watch CRM=hubspot ARGS="--days 30"
+.PHONY: crm-watch
+crm-watch:
+	$(PY) -m gtm_stack.cli.crm_watch --crm $(CRM) $(ARGS)
+
 # Write scores, owners and enrichment back to the CRM: a preview first (nothing sent), then ARGS='--apply <run>' after
 # a typed yes; ARGS='--undo <run>' puts it back. Off until connected and turned on. See src/gtm_stack/cli/crm_writeback.py.
 # Example: make crm-writeback TENANT=acme CRM=hubspot ARGS='--from-outbound out/outbound/hubspot/plan.json'
