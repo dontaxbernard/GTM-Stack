@@ -43,7 +43,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; `by_hand` (LinkedIn and calls a person does) and `metrics` (counts per test version); `buy_gate` (which leads are real enough to pay to look up); the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `page` (the buttons over the commands, in the browser: [page](../../docs/page.md)), `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 

@@ -5,11 +5,12 @@
     restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
                                                   came from, which the backup records
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
-                                                  rep packets) and the lead-check lists; their hash
+                                                  rep packets), the lead-check lists and the files given
+                                                  to the page (`make page`); their hash
                                                   stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
                                                   folders and their inbound and outbound runs, the lead-check lists,
-                                                  saved write-back and cleanup files,
+                                                  saved write-back and cleanup files, files given to the page,
                                                   and write a receipt
 
 Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
@@ -128,7 +129,8 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         return 0
     dbs = _dbs(out, args.db, with_bak=args.cmd == "erase")
     leads = out / "lead-check"  # names of people looked into before buying (`make lead-check`)
-    if not dbs and not leads.is_dir():
+    uploads = out / "page-files" / args.tenant  # the CSV files given to the page, with the addresses in them
+    if not dbs and not leads.is_dir() and not uploads.is_dir():
         raise lifecycle.LifecycleError("no warehouse found")
     if args.cmd == "erase":
         address = ask("Address of the person to erase (not stored, not printed): ")
@@ -162,6 +164,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if leads.is_dir():  # names with no address to match, so all of it goes; the next check writes it again
             lifecycle.delete_folder(leads)
             say(f"data: removed {leads}; delete the person from your lead and proof files too")
+        if uploads.is_dir():  # whole files, so the next import has to be given ones without this person
+            lifecycle.delete_folder(uploads)
+            say(f"data: removed {uploads}; take the person out of your own files, then give them to the page again")
         if held := len(list((out / "cleanup").glob("*/*/runs/*"))):
             say(f"data: {held} CRM cleanup(s) in {out / 'cleanup'} are the only record of what was changed, so they "
                 "are kept; their files may still name this person until you delete them")
@@ -185,7 +190,7 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     crm_dirs += [p for d in list(crm_dirs) for p in (out / "inbound" / d.name, out / "outbound" / d.name)
                  if p.exists()]  # fmt: skip
     # What write-back and cleanups saved, which holds the CRM's own values.
-    crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant) if p.is_dir()]
+    crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant, uploads) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
         crm_dirs += [leads] * leads.is_dir()

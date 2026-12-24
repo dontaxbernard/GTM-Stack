@@ -105,8 +105,13 @@ def _error(asked: Any, code: int, text: str) -> dict[str, Any]:
 def _launcher(path: Path, tenant: str, db: Path, say: Callable[[str], None]) -> int:
     run = shlex.join([sys.executable, "-P", "-m", "gtm_stack.cli.campaign_metrics", "--tenant", tenant, "--db",
                       str(db)])  # fmt: skip
-    text = ("#!/bin/sh\n# Read-only campaign totals from GTM Stack, for one business.\nunset GTM_SENDING_KEY\n"
-            f"PYTHONPATH={shlex.quote(str(ROOT / 'src'))} exec {run}\n")  # fmt: skip
+    return write_program(path, "# Read-only campaign totals from GTM Stack, for one business.\nunset GTM_SENDING_KEY",
+                         run, say)  # fmt: skip
+
+
+def write_program(path: Path, first: str, run: str, say: Callable[[str], None]) -> int:
+    """A new small program at `path` that starts one of these commands; an existing file is never replaced."""
+    text = f"#!/bin/sh\n{first}\nPYTHONPATH={shlex.quote(str(ROOT / 'src'))} exec {run}\n"
     try:
         with path.open("x", encoding="utf-8") as f:
             f.write(text)

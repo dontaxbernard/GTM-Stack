@@ -115,6 +115,26 @@ def test_erase_drops_the_fix_list_because_it_names_contact_ids(tmp_path: Path) -
     assert code == 0 and not fixes.exists() and sum(f"removed {fixes}" in s for s in said) == 1
 
 
+@pytest.mark.parametrize(("command", "typed"), [("erase", "ann@acme.test"), ("offboard", "acme")])
+def test_the_files_given_to_the_page_go_too(tmp_path: Path, command: str, typed: str) -> None:
+    out = _out(tmp_path)
+    for tenant in ("acme", "other"):
+        (out / "page-files" / tenant / "1").mkdir(parents=True)
+        (out / "page-files" / tenant / "1" / "contacts.csv").write_text("Email\nann@acme.test\n")
+    code, said = _run(out, command, "--tenant", "acme", answers=(typed,))
+    assert code == 0 and [p.name for p in (out / "page-files").iterdir()] == ["other"]
+    assert any(str(out / "page-files" / "acme") in s for s in said)
+
+
+@pytest.mark.parametrize(("command", "typed"), [("erase", "ann@acme.test"), ("offboard", "acme")])
+def test_files_whose_import_failed_can_still_be_erased(tmp_path: Path, command: str, typed: str) -> None:
+    given = tmp_path / "out" / "page-files" / "acme"
+    given.mkdir(parents=True)
+    (given / "contacts.csv").write_text("Email\nann@acme.test\n")
+    code, _ = _run(tmp_path / "out", command, "--tenant", "acme", answers=(typed,))
+    assert code == 0 and not given.exists()
+
+
 def test_erase_says_a_crm_cleanup_is_kept_and_may_name_the_person(tmp_path: Path) -> None:
     out = _out(tmp_path)
     run = out / "cleanup" / "acme" / "hubspot" / "runs" / "20261224T000000Z-abc123"

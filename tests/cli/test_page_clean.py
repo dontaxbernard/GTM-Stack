@@ -1,0 +1,472 @@
+"""The page's Clean step against the made-up HubSpot account of `test_cleanup.py`, which can really lose data: what a
+person reads on the page is what is sent, and nothing is sent without every screen in between."""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gtm_stack import connections as ig
+from gtm_stack import core as guard
+from gtm_stack import crm_writeback as wb
+from gtm_stack.cli import crm_import, page, page_work
+from gtm_stack.cli.page_work import Work
+from gtm_stack.core.client import Monitor, Response
+from gtm_stack.crm_writeback import cleanup, desk, worklist
+from tests.cli.page_browser import Person, Seen
+from tests.crm_writeback.test_cleanup import Desk, seed
+from tests.crm_writeback.test_writeback import ENV, HS, SF, SF_ID, SF_SETTINGS, FakeSalesforce
+
+KEY = HS["token"].removeprefix("env:")
+TOKEN = ENV[KEY]
+CITY = "correct company hubspot:3 city"
+
+
+class Business:
+    """One business's computer: the made-up account, and the page open on it with the cleaning key pasted in."""
+
+    def __init__(self, tmp: Path, *, key: bool = True) -> None:
+        self.desk = Desk(tmp)
+        self.desk.on()
+        seed(self.desk.out, "hubspot", self.desk.fake.records["companies"], ("51",))
+        self.fake = self.desk.fake
+        self.waited: list[float] = []
+        self.start(key=key)
+        if key:
+            self.lists()
+
+    def start(self, *, key: bool = True) -> None:
+        """The page, opened anew: whatever it held in memory is gone."""
+        env = {KEY: TOKEN} if key else {}
+        self.work = Work("acme", self.desk.out, self.desk.db, env, transport=self.fake, sleep=self.waited.append)
+        self.p = Person(page.App(self.work))
+
+    def lists(self) -> None:
+        """What reading the CRM ends with (its own tests cover the read)."""
+        records = self.desk.out / "crm" / "hubspot" / "records_to_fix.csv"
+        records.write_text("record,record_id,name,problem\n", encoding="utf-8")
+        self.work._lists("hubspot")
+
+    def answer(self, *said: str, **details: str) -> None:
+        for i, s in enumerate(said):
+            assert self.p.press(self.p.see().questions()[i][1], s).status == 303
+        for rid, value in details.items():
+            form = self.p.see("/?details=1").details()[f"correct company hubspot:{rid[1:]} city"]
+            assert self.p.press(form, "yes", change_to=value).status == 303
+
+    def ready(self, *said: str, **details: str) -> Seen:
+        """Answer, get it ready, and open the first of the two screens."""
+        self.answer(*said, **details)
+        assert self.p.press(self.p.see().form("/plan")).status == 303
+        assert "Ready to look over" in self.p.wait().text
+        return self.p.see("/confirm")
+
+    def sure(self, name: str = "Ana Ruiz") -> Seen:
+        r = self.p.press(self.p.see("/confirm").form("/approve"), name=name)
+        assert (r.status, r.headers["Location"]) == (303, "/sure"), r.body
+        return self.p.see("/sure")
+
+    def sent(self) -> list[tuple[str, str]]:
+        """The merges HubSpot was sent: the record kept, the record merged into it."""
+        return [(b["primaryObjectId"], b["objectIdToMerge"]) for r in self.fake.sent if r.url.endswith("/merge")
+                for b in [json.loads(r.body or b"")]]  # fmt: skip
+
+
+@pytest.fixture
+def biz(tmp_path: Path) -> Business:
+    return Business(tmp_path)
+
+
+def refused(r: page.Reply, status: int, says: str) -> bool:
+    return r.status == status and says in Seen(r.body.decode()).text
+
+
+# --- the whole path -------------------------------------------------------------------------------------------------
+
+
+def test_what_the_page_shows_is_what_hubspot_is_sent(biz: Business) -> None:
+    seen = biz.p.see()
+    shown = [tuple(x.removeprefix("hubspot:") for x in t["Record number"][:2]) for t, _ in seen.questions()]
+    assert len(shown) == 2 and "0 of 2 answered" in seen.text
+    seen = biz.ready("yes", "yes", c5="Las Vegas")
+    assert "account" in seen.text and biz.fake.writes() == 0
+    listed = re.findall(r"id (\d+)", " ".join(li for li in seen.text.split("merge ")[1:]))
+    assert [(k, g) for g, k in zip(listed[::2], listed[1::2], strict=True)] == shown
+    (changes,) = [t for t in seen.tables if t[0] == ["Record", "Detail", "Now", "After"]]
+    assert changes[1:] == [["Cobalt Foods", "city", " Las  Vegas", "Las Vegas"]]
+    (lost,) = [t for t in seen.tables if t[0] == ["Company", "Detail", "Stays", "Not kept"]]
+    assert ["Alder Labs", "city", "Reno", "Sparks"] in lost
+    seen = biz.sure()
+    assert "MERGES ARE PERMANENT" in seen.text and "Nothing has changed yet." in seen.text
+    assert "Permanently merge 2 pairs of companies and change 1 value in HubSpot" in seen.text
+    assert biz.fake.writes() == 0
+    assert biz.p.press(seen.form("/clean"), phrase="MERGE 2 AND CHANGE 1").status == 303
+    seen = biz.p.wait()
+    assert "HubSpot is cleaned." in seen.text and biz.sent() == shown
+    assert ["merged", "2"] in seen.tables[0] and ["changed", "1"] in seen.tables[0]
+    assert "Your CRM has changed since these lists were made" in seen.text and seen.questions() == []
+    assert biz.fake.records["companies"]["5"]["city"] == "Las Vegas"
+    for name in (cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV, cleanup.LIVE_CSV):
+        r = biz.p.get(f"/file/{name}")
+        assert r.status == 200 and r.body.count(b"\n") > 1
+    (biz.desk.out / "crm" / "hubspot" / "warehouse.db").unlink()
+    seed(biz.desk.out, "hubspot", biz.fake.records["companies"])
+    biz.lists()  # read again: the next round starts with the last one still in view
+    assert "The last cleanup" in biz.p.see().text and biz.p.see().questions() == []
+
+
+def test_the_record_that_stays_can_be_swapped(biz: Business) -> None:
+    table, form = biz.p.see().questions()[0]
+    keep, gone, _ = table["Record number"]
+    r = biz.p.press(form, "swap")
+    table, new = biz.p.see(r.headers["Location"]).questions()[0]
+    assert table["Record number"][:2] == [gone, keep]
+    assert not any(on for *_, on in new["buttons"])  # which one stays is not a yes
+    assert refused(biz.p.press(form, "swap"), 409, "changed since you opened the page")  # a double click swaps once
+    biz.p.press(new, "yes")
+    assert biz.ready("yes").text.count("merge ") >= 1
+    assert biz.p.press(biz.sure().form("/clean"), phrase="MERGE 1").status == 303
+    biz.p.wait()
+    assert biz.sent() == [(gone.removeprefix("hubspot:"), keep.removeprefix("hubspot:"))]
+
+
+def test_no_and_not_sure_are_saved_and_never_merged(biz: Business) -> None:
+    biz.answer("no", "not sure")
+    seen = biz.p.see()
+    assert "2 of 2 answered" in seen.text and "Say yes to at least one change first." in seen.text
+    assert [p.decision for p in worklist.proposals(biz.work.folder("hubspot")) if p.kind == "merge"] == [
+        "no", "not sure"]  # fmt: skip
+    seen = biz.ready("no", "not sure", c3="Elko")
+    assert "Companies that become one" not in seen.text and "Values that change" in seen.text
+    seen = biz.sure()
+    assert "Permanently change 1 value in HubSpot" in seen.text
+    biz.p.press(seen.form("/clean"), phrase="CHANGE 1")
+    biz.p.wait()
+    assert biz.sent() == [] and biz.fake.records["companies"]["3"]["city"] == "Elko"
+
+
+def test_a_detail_is_saved_as_typed_and_needs_a_value(biz: Business) -> None:
+    seen = biz.p.see()
+    assert "Fill in details (0 of" in seen.text
+    form = seen.details()[CITY]
+    assert refused(biz.p.press(form, "yes"), 409, "needs the right value")
+    r = biz.p.press(form, "yes", change_to=" Elko ")
+    assert r.status == 303 and r.headers["Location"].startswith("/?details=1#q-")
+    assert biz.p.press(form, "yes", change_to="Elko").status == 303  # a double click is the same answer
+    p = next(p for p in worklist.proposals(biz.work.folder("hubspot")) if p.id == CITY)
+    assert (p.decision, p.change_to) == ("yes", "Elko")
+    assert biz.p.see("/?details=1").details()[CITY]["fields"]["change_to"] == "Elko"
+    biz.p.press(form, "yes", change_to='"><b x="')
+    assert biz.p.see("/?details=1").details()[CITY]["fields"]["change_to"] == '"><b x="'
+
+
+# --- nothing without every step -------------------------------------------------------------------------------------
+
+
+def test_each_screen_needs_the_one_before(biz: Business) -> None:
+    assert refused(biz.p.get("/file/before.csv"), 404, "not there yet")
+    for target in ("/confirm", "/sure"):
+        assert refused(biz.p.get(target), 409, "get it ready again")
+    for target in ("/approve", "/clean"):
+        assert refused(biz.p.post(target, {"digest": "x", "name": "Ana Ruiz", "phrase": "MERGE 1"}), 409, "ready again")
+    seen = biz.ready("yes")
+    assert biz.p.get("/sure").headers["Location"] == "/confirm"
+    digest = seen.form("/approve")["fields"]["digest"]
+    assert refused(biz.p.post("/clean", {"digest": digest, "phrase": "MERGE 1"}), 409, "not what the approver")
+    assert refused(biz.p.post("/approve", {"digest": "0" * 64, "name": "Ana Ruiz"}), 409, "not the list you were")
+    for name in ("", "Bo Fern", "Ana"):
+        r = biz.p.press(seen.form("/approve"), name=name)
+        assert refused(r, 409, "not the approver") and b"Ana Ruiz" not in r.body
+    clean = biz.sure("  ana   ruiz ").form("/clean")
+    for typed in ("", "yes", "merge 1", "MERGE 2"):
+        assert refused(biz.p.press(clean, phrase=typed), 409, "not confirmed")
+    assert refused(biz.p.post("/clean", {"digest": "0" * 64, "phrase": "MERGE 1"}), 409, "not what the approver")
+    assert refused(biz.p.post("/clean", {"phrase": "MERGE 1"}), 409, "not what the approver")
+    assert biz.fake.writes() == 0
+    assert biz.p.press(clean, phrase="MERGE 1").status == 303
+    biz.p.wait()
+    assert refused(biz.p.press(clean, phrase="MERGE 1"), 409, "get it ready again")  # pressed twice, done once
+    assert len(biz.sent()) == 1
+
+
+@pytest.mark.parametrize("how", ["page", "file"])
+def test_an_answer_changed_after_it_was_ready_starts_over(biz: Business, how: str) -> None:
+    biz.ready("yes", "yes")
+    clean = biz.sure().form("/clean")
+    if how == "page":
+        biz.answer("no")
+        assert "Look over every change" not in biz.p.see().text
+    else:
+        path = biz.work.folder("hubspot") / worklist.MERGES
+        path.write_text(path.read_text(encoding="utf-8").replace("yes,", "no,", 1), encoding="utf-8")
+    assert refused(biz.p.press(clean, phrase="MERGE 2"), 409, "answers changed") and biz.fake.writes() == 0
+
+
+def test_getting_it_ready_again_needs_the_approver_again(biz: Business) -> None:
+    biz.ready("yes")
+    clean = biz.sure().form("/clean")
+    biz.p.press(biz.p.see().form("/plan"))
+    biz.p.wait()
+    assert refused(biz.p.press(clean, phrase="MERGE 1"), 409, "not what the approver") and biz.fake.writes() == 0
+
+
+def test_a_saved_copy_that_changed_is_never_applied(biz: Business) -> None:
+    biz.ready("yes")
+    clean = biz.sure().form("/clean")
+    assert biz.work.ready is not None
+    path = biz.work.folder("hubspot") / "runs" / biz.work.ready.run_id / cleanup.AFTER_CSV
+    path.write_text(path.read_text(encoding="utf-8") + "x", encoding="utf-8")
+    r = biz.p.press(clean, phrase="MERGE 1")
+    assert r.status == 409 and biz.fake.writes() == 0
+
+
+def test_a_yes_that_cannot_be_merged_says_why(biz: Business) -> None:
+    biz.fake.records["companies"]["2"]["hs_parent"] = "x"
+    biz.fake.links["2"]["companies"] = ["1"]
+    seen = biz.ready("yes", "yes")
+    assert "Not merged, although you said yes" in seen.text
+    biz.answer("yes", "no")
+    biz.p.press(biz.p.see().form("/plan"))
+    seen = biz.p.wait()
+    assert "Nothing is left to change. Not merging" in seen.text and biz.work.ready is None
+
+
+def test_a_value_someone_changed_since_and_merges_over_the_limit_are_told(tmp_path: Path) -> None:
+    biz = Business(tmp_path)
+    with biz.desk.conn() as conn:
+        conn.execute("UPDATE integrations SET settings = replace(settings, '\"max_merges\": \"10\"', '\"max_merges\": \"1\"')")
+    biz.answer("yes", "yes", c5="Las Vegas")
+    biz.fake.records["companies"]["5"]["city"] = "Henderson"
+    biz.p.press(biz.p.see().form("/plan"))
+    biz.p.wait()
+    seen = biz.p.see("/confirm")
+    assert "Not changed, although you said yes" in seen.text and "Cobalt Foods (id 5), city" in seen.text
+    assert "1 more merge(s) with a yes are over the limit" in seen.text and seen.text.count("merge '") == 1
+    assert "Values that change" not in seen.text
+
+
+# --- while it runs, and when it breaks ------------------------------------------------------------------------------
+
+
+def test_while_it_cleans_the_page_counts_and_nothing_else_runs(biz: Business) -> None:
+    going, go = threading.Event(), threading.Event()
+
+    def pause() -> None:
+        going.set()
+        go.wait(10)
+
+    biz.fake.on_merge = pause
+    biz.ready("yes", "yes")
+    biz.p.press(biz.sure().form("/clean"), phrase="MERGE 2")
+    assert going.wait(10)
+    seen = biz.p.see()
+    assert "Cleaning HubSpot" in seen.text and "0 of 2 changes done" in seen.text and seen.forms == []
+    for target in ("/confirm", "/sure"):
+        assert refused(biz.p.get(target), 409, "still working")
+    for target in ("/close", "/clean", "/plan", "/answer", "/check"):
+        assert refused(biz.p.post(target, {}), 409, "still working")
+    biz.fake.on_merge = None
+    go.set()
+    assert "HubSpot is cleaned." in biz.p.wait().text and len(biz.sent()) == 2
+
+
+def test_progress_that_cannot_be_read_is_left_out(biz: Business) -> None:
+    assert biz.work.progress() is None
+    biz.work.job = page_work.Job("Cleaning HubSpot", 0.0, "20261219T120000Z-1a2b3c")
+    assert biz.work.progress() is None and "changes done" not in biz.p.see().text
+
+
+def test_a_merge_with_no_clear_answer_is_checked_not_sent_again(
+        biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    biz.fake.trouble = "503"
+    biz.ready("yes")
+    biz.p.press(biz.sure().form("/clean"), phrase="MERGE 1")
+    seen = biz.p.wait()
+    assert "It stopped early" in seen.text and "need a look" in seen.text and "--check" not in seen.text
+    assert len(biz.sent()) == 1
+    biz.start(key=False)  # the page was closed: checking needs the key again
+    check = biz.p.see()
+    assert [f["action"] for f in check.forms if f["action"] in ("/check", "/key")] == ["/key"]
+    run = biz.work.last("hubspot")
+    assert run is not None
+    assert refused(biz.p.post("/check", {"run": run.run_id}), 400, "needs the cleaning key")
+    assert refused(biz.p.post("/check", {"run": "other"}), 400, "no such cleanup")
+    assert biz.p.press(check.form("/key"), key=f" {TOKEN} ").status == 303
+    biz.p.press(biz.p.see().form("/check"))
+    seen = biz.p.wait()
+    assert "still need a look" in seen.text and "wait 10 minutes" in seen.text  # it could still land
+    monkeypatch.setattr(wb, "SETTLE_MINUTES", 0)
+    biz.p.press(biz.p.see().form("/check"))
+    assert "is clear" in biz.p.wait().text and len(biz.sent()) == 1
+
+
+def test_a_check_that_settles_nothing_says_so(biz: Business) -> None:
+    biz.fake.trouble = "loses"
+    biz.ready("yes")
+    biz.p.press(biz.sure().form("/clean"), phrase="MERGE 1")
+    seen = biz.p.wait()
+    assert "1 change(s) need a look" in seen.text
+    biz.p.press(seen.form("/check"))
+    assert "Checked: 1 change(s) still need a look" in biz.p.wait().text
+
+
+def test_a_cleanup_cut_off_part_way_is_checked_before_anything_else(biz: Business) -> None:
+    def cut() -> None:
+        raise KeyboardInterrupt
+
+    biz.fake.on_merge = cut
+    biz.ready("yes", "yes")
+    clean = biz.sure().form("/clean")["fields"]["digest"]
+    assert biz.work.ready is not None
+    run = biz.work.ready.run_id
+    with pytest.raises(KeyboardInterrupt), biz.work._desk("hubspot") as d:
+        d.apply(run, name="Ana Ruiz", phrase="MERGE 2", digest=clean, user="x")
+    biz.fake.on_merge = None
+    biz.start()
+    seen = biz.p.see()
+    assert "cut off before it finished" in seen.text and seen.questions() == []
+    assert not [f for f in seen.forms if f["action"] == "/plan"]
+    biz.p.press(seen.form("/check"))
+    seen = biz.p.wait()
+    assert "cut off" not in seen.text and "is clear" in seen.text and len(biz.sent()) == 1
+
+
+def test_a_crm_that_stops_answering_changes_nothing(biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:
+    biz.answer("yes")
+    monkeypatch.setattr(biz.fake, "send", lambda *_: Response(500, {}, b"{}"))
+    biz.p.press(biz.p.see().form("/plan"))
+    assert "A CRM read failed" in biz.p.wait().text and biz.work.ready is None
+
+
+def _raise(err: Exception) -> Callable[..., Any]:
+    def go(*_: Any, **kw: Any) -> Any:
+        raise err
+
+    return go
+
+
+# --- keys, and where cleaning is not turned on ----------------------------------------------------------------------
+
+
+def test_the_cleaning_key_is_asked_for_held_and_never_saved(tmp_path: Path) -> None:
+    b = Business(tmp_path, key=False)
+    b.lists()  # no key yet: duplicates only
+    seen = b.p.see()
+    assert "Fill in details" not in seen.text and "never saved" in seen.text
+    assert refused(b.p.press(seen.form("/key"), key="  "), 400, "Paste the key first")
+    assert b.p.press(seen.form("/key"), key="wrong").status == 303
+    b.answer("yes")
+    assert b.p.press(b.p.see().form("/plan")).status == 303
+    b.p.wait()
+    assert b.p.press(b.p.see().form("/key"), key=TOKEN).status == 303
+    assert TOKEN not in b.p.see().text
+    assert "Ready to look over" not in b.p.see().text
+    b.ready()
+    for f in tmp_path.rglob("*"):
+        assert not f.is_file() or TOKEN.encode() not in f.read_bytes()
+
+
+def test_one_hubspot_key_reads_and_cleans(biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:
+    used: list[tuple[str, dict[str, str]]] = []
+
+    def main(args: list[str], *, env: dict[str, str], **kw: Any) -> int:
+        used.append((args[1], env))
+        return 0
+
+    monkeypatch.setattr(crm_import, "main", main)
+    biz.work.env.clear()
+    assert "held until you close this page" in biz.p.see("/?from=hubspot").text
+    biz.p.post("/read", {"crm": "hubspot", "HUBSPOT_TOKEN": TOKEN})
+    seen = biz.p.wait()
+    assert used[0][1]["HUBSPOT_TOKEN"] == TOKEN and biz.work.key("hubspot") == (KEY, True)
+    assert "Fill in details" in seen.text and TOKEN not in seen.text
+
+
+def test_details_that_cannot_be_looked_up_do_not_stop_the_duplicates(
+        biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    monkeypatch.setattr(desk.Desk, "make_lists", _raise(wb.WritebackError("no luck")))
+    assert biz.work._lists("hubspot") == "Missing details could not be looked up: no luck."
+    assert len(biz.p.see().questions()) == 2 and "Fill in details" not in biz.p.see().text
+
+
+def test_answers_outlive_a_new_list_when_nothing_about_them_changed(biz: Business) -> None:
+    (one, first), _ = biz.p.see().questions()
+    biz.p.press(first, "swap")
+    biz.answer("yes", "not sure", c3="Elko")
+    biz.lists()
+    again = biz.p.see()
+    assert again.questions()[0][0]["Record number"][:2] == one["Record number"][1::-1]
+    assert [next(v for _, v, on in f["buttons"] if on) for _, f in again.questions()] == ["yes", "not sure"]
+    assert biz.p.see("/?details=1").details()[CITY]["fields"]["change_to"] == "Elko"
+
+
+def test_a_business_without_cleaning_turned_on_is_told(tmp_path: Path) -> None:
+    b = Business(tmp_path)
+    for spoil in ("UPDATE integrations SET enabled = 0", "DELETE FROM integrations"):
+        with b.desk.conn() as conn:
+            conn.execute(spoil)
+        seen = b.p.see()
+        assert "Cleaning HubSpot is not turned on yet" in seen.text
+        assert not [f for f in seen.forms if f["action"] in ("/plan", "/key")]
+        assert refused(b.p.post("/key", {"key": "x"}), 400, "Paste the key")
+    b.work.db = tmp_path / "none.db"
+    assert "not turned on yet" in b.p.see().text and b.work.last("hubspot") is None
+
+
+def test_salesforce_values_are_changed_and_its_merges_are_refused_for_now(tmp_path: Path) -> None:
+    d, fake = Desk(tmp_path), FakeSalesforce()
+    fake.records[SF_ID]["Tier__c"] = None
+    with d.conn() as conn:
+        ig.connect(conn, "acme", "salesforce-write", SF, settings={**SF_SETTINGS, "fields": "accounts:Tier__c",
+                                                                   "approver": "Ana Ruiz"})  # fmt: skip
+        assert ig.test(conn, "acme", "salesforce-write", transport=fake, audit=guard.ListAudit(), monitor=Monitor(),
+                       env=ENV)[0]  # fmt: skip
+        ig.enable(conn, "acme", "salesforce-write")
+    twin = {"name": "Alder", "domain": "alder.example"}
+    seed(d.out, "salesforce", {SF_ID: twin, SF_ID[:-1] + "B": twin})
+    (d.out / "crm" / "salesforce" / "records_to_fix.csv").write_text("record,record_id,name,problem\n")
+    work = Work("acme", d.out, d.db, {}, transport=fake)
+    p = Person(page.App(work))
+    work._lists("salesforce")
+    p.press(p.see().form("/key"), key=ENV["GTM_ACME_SF_WRITE"])
+    work._lists("salesforce")
+    p.press(p.see().questions()[0][1], "yes")
+    p.press(p.see().form("/plan"))
+    seen = p.wait()
+    assert "merge salesforce records yet" in seen.text and "answer no" in seen.text
+    p.press(seen.questions()[0][1], "no")
+    for form in p.see("/?details=1").details().values():
+        p.press(form, "yes", change_to="Gold")
+    p.press(p.see().form("/plan"))
+    p.wait()
+    r = p.press(p.see("/confirm").form("/approve"), name="Ana Ruiz")
+    seen = p.see(r.headers["Location"])
+    p.press(seen.form("/clean"), phrase=re.findall(r"type (CHANGE \d)", seen.text)[0])
+    assert "Salesforce is cleaned." in p.wait().text and fake.records[SF_ID]["Tier__c"] == "Gold"
+
+
+def test_an_unlocked_file_error_is_told_without_the_path(biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:
+    form = biz.p.see().questions()[0][1]
+    monkeypatch.setattr(os, "open", _raise(PermissionError("/secret/path")))
+    r = biz.p.press(form, "yes")
+    assert r.status == 500 and b"secret" not in r.body
+
+
+def test_each_step_leaves_a_health_record(biz: Business) -> None:
+    biz.ready("yes")
+    rows = [f for f in (biz.desk.out / "health").rglob("*") if f.is_file()]
+    assert rows and b"crm-cleanup" in b"".join(f.read_bytes() for f in rows)
+
+
+def test_the_answers_in_the_file_are_the_ones_on_the_page(biz: Business) -> None:
+    biz.answer("yes", "no")
+    with (biz.work.folder("hubspot") / worklist.MERGES).open(encoding="utf-8-sig", newline="") as f:
+        assert [r["decision"] for r in csv.DictReader(f)] == ["yes", "no"]
