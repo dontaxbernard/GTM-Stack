@@ -853,7 +853,8 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     if not a.edits and not a.lossy:
         told_true(a, d.after(plan.run_id), conn, plan.run_id)
     if attack == "calm":
-        for _ in range(plan.waiting):  # the same list, planned again, gets to every yes
+        # The same list, planned again, gets to every yes. A blocked pair can come free when its two parents merge.
+        for _ in range(plan.waiting + len(plan.blocked)):
             if not plan.waiting:
                 break
             plan = d.plan()
