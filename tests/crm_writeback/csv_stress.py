@@ -259,7 +259,9 @@ class Left:
                 self.at[f, n], self.now[f, n] = row, (f, m)
 
     def cells(self, f: str, n: int, *, was: bool = False) -> list[tuple[str, str]]:
-        return list(zip(self.heads[f], self.before[f][n - 1] if was else self.at[f, n], strict=False))
+        """A row's cells by header; the ones a short row leaves off are empty."""
+        row = self.before[f][n - 1] if was else self.at[f, n]
+        return list(zip(self.heads[f], [*row, *[""] * (len(self.heads[f]) - len(row))], strict=False))
 
 
 ID = ("Record ID", "Company ID")
@@ -355,7 +357,7 @@ def lost(made: Made, x: Left) -> Iterator[str]:
             has = [x.at[f, m][i] if i < len(x.at[f, m]) else "" for m in stays]
             if _said(v) and _said(v).lower() not in (_said(y).lower() for y in has) and (f, n, h, v) not in told:
                 yield f"what row {n} of {f} said is neither kept nor on the list"
-            if h.rstrip(";|") not in (FACTS if f in lists else CRMS) and not _no(h, v) and _said(v) and _said(v).lower() not in (
+            if h.rstrip(";|\t") not in (FACTS if f in lists else CRMS) and not _no(h, v) and _said(v) and _said(v).lower() not in (
                     _said(y).lower() for y in has) and not any(_no(h, y) for y in has):  # fmt: skip
                 yield f"row {n} of {f} said something of its own and was taken out"
             if _marked(h, v) and not any(_marked(j, y) for m in stays for j, y in x.cells(f, m)):
