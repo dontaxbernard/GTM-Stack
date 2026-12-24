@@ -48,7 +48,8 @@ def test_real_migrations_create_the_tables() -> None:
                                       "007_crm_sync.sql", "008_email_protection.sql", "009_deliverability.sql",
                                       "010_crm_writes.sql", "011_email_sequences.sql",
                                       "012_email_test_versions.sql", "013_outreach_log.sql",
-                                      "014_person_ids.sql", "015_crm_cleanups.sql"]
+                                      "014_person_ids.sql", "015_crm_cleanups.sql",
+                                      "016_missed_revenue.sql"]
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert names >= {"segments", "accounts", "contacts", "signals", "touches", "opportunities", "usage_daily",
                      "billing", "engine_link", "webhook_events", "inbound_leads"}

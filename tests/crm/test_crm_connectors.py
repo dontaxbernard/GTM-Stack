@@ -101,13 +101,14 @@ def test_hubspot_pulls_every_page_and_maps_each_record_to_one_counted_outcome() 
     imp, audit, monitor = pull_hs(fake)
     assert dict(imp.counts) == {"accounts:loaded": 3, "accounts:skipped:no_id": 1, "contacts:loaded": 2,
                                 "contacts:skipped:no_email": 2, "opportunities:loaded": 3,
-                                "opportunities:skipped:no_created_at": 1}  # fmt: skip
+                                "opportunities:skipped:no_created_at": 1, "leads:skipped:no_create_date": 2,
+                                "leads:skipped:no_way_to_reach": 2}  # fmt: skip
     assert [imp.returned(o) for o in ("accounts", "contacts", "opportunities")] == [4, 4, 4]
     a1, a2, a3 = imp.tables["accounts"]
     assert a1 == {"account_id": "hubspot:1", "domain": "birch1.test", "name": "Birch Labs 1",
                   "segment_id": "industry=computer_software", "employees": 120, "region": "United States",
                   "owner_id": "hubspot:owner:77", "source_ids": '{"crm": "hubspot:1"}', "merged_into": None,
-                  "deleted_in_crm_at": None}  # fmt: skip
+                  "deleted_in_crm_at": None, "last_activity_at": None}  # fmt: skip
     assert a2["domain"] == "birch2.test"
     assert (a3["segment_id"], a3["employees"], a3["owner_id"]) == (None, None, None)
     assert imp.tables["segments"] == [{"segment_id": "industry=computer_software", "name": "COMPUTER_SOFTWARE",
@@ -189,7 +190,8 @@ def test_odd_record_shapes_are_kept_or_skipped_never_crash() -> None:
     imp, _, _ = pull_hs(Fake(route))
     assert imp.tables["accounts"][0] | {"source_ids": ""} == {
         "account_id": "hubspot:5", "domain": "", "name": "", "segment_id": None, "employees": None, "region": None,
-        "owner_id": None, "source_ids": "", "merged_into": None, "deleted_in_crm_at": None}  # fmt: skip
+        "owner_id": None, "source_ids": "", "merged_into": None, "deleted_in_crm_at": None,
+        "last_activity_at": None}  # fmt: skip
     assert [k["account_id"] for k in imp.tables["contacts"]] == ["", "", ""]
     assert imp.counts["opportunities:skipped:no_id"] == 1
 
@@ -242,6 +244,9 @@ SF_PAGES: dict[str, list[dict[str, Any]]] = {
                     {"Id": "006B", "AccountId": "001002", "StageName": "Prospecting", "Amount": None,
                      "CreatedDate": "2026-11-01T10:00:00.000+0200", "CloseDate": "2027-01-15", "IsClosed": False,
                      "IsWon": False}],
+    "Lead": [{"Id": "00QA", "Company": "Aspen Works", "Email": "mo@aspen.test", "Phone": "+1 415 555 0101",
+              "Title": "COO", "Status": "Open - Not Contacted", "OwnerId": "005AA", "IsConverted": False,
+              "CreatedDate": "2026-11-01T10:00:00.000+0000", "LastActivityDate": None}],
 }  # fmt: skip
 
 
@@ -253,7 +258,7 @@ def test_salesforce_follows_next_records_url_and_maps_each_object() -> None:
     fake = sf_crm(SF_PAGES, next_url=salesforce.API + "/01gNEXT-2000")
     imp = pull_sf(fake, "https://Acme-Dev.my.salesforce.com/")
     assert dict(imp.counts) == {"accounts:loaded": 3, "contacts:loaded": 1, "contacts:skipped:no_email": 1,
-                                "opportunities:loaded": 2}  # fmt: skip
+                                "opportunities:loaded": 2, "leads:loaded": 1}  # fmt: skip
     a1, a2, a3 = imp.tables["accounts"]
     assert (a1["account_id"], a1["domain"], a1["segment_id"], a1["owner_id"], a1["employees"]) == (
         "salesforce:001001", "cobalt001.test", "industry=transportation", "salesforce:owner:005AA", 340)
@@ -264,7 +269,7 @@ def test_salesforce_follows_next_records_url_and_maps_each_object() -> None:
         "won", "2026-09-01T00:00:00Z", "2026-08-01T10:00:00Z", None)
     assert (open_["outcome"], open_["closed_at"], open_["created_at"]) == (None, None, "2026-11-01T08:00:00Z")
     assert [urlsplit(r.url).path for r in fake.sent] == [salesforce.API, salesforce.API + "/01gNEXT-2000",
-                                                         salesforce.API, salesforce.API]  # fmt: skip
+                                                         *[salesforce.API] * 3]  # fmt: skip
     assert all(r.url.startswith(SF + "/") and r.method == "GET" for r in fake.sent)
     assert won["stage"] == "closed" and open_["stage"] == "Prospecting"
 
@@ -329,7 +334,8 @@ def test_an_import_loads_into_the_warehouse_and_never_stores_an_email(tmp_path: 
     imp, _, _ = pull_hs(hubspot_crm())
     conn = warehouse.connect(tmp_path / "w.db")
     warehouse.migrate(conn)
-    assert crm.load(conn, imp) == {"segments": 1, "accounts": 3, "contacts": 2, "opportunities": 3, "signals": 0}
+    assert crm.load(conn, imp) == {"segments": 1, "accounts": 3, "contacts": 2, "opportunities": 3, "signals": 0,
+                                    "leads": 2}
     conn.close()
     raw = (tmp_path / "w.db").read_bytes().lower()
     assert b"ana.fern" not in raw and b"kit@" not in raw and b"@birch" not in raw
@@ -499,3 +505,33 @@ def test_salesforce_recipients_refuse_a_bad_id_or_an_unknown_opt_out() -> None:
         sf_recipients([], "1' OR Id != '")
     with pytest.raises(crm.ImportFailed, match="no HasOptedOutOfEmail"):
         sf_recipients([{"Id": SF_ID, "Email": "ana@birch.test"}], SF_ID)
+
+
+def test_a_lead_is_kept_only_when_someone_could_reach_them_and_see_how_long_they_waited() -> None:
+    imp = crm.Import("x")
+
+    def lead(rid: Any, email: Any = None, phone: Any = None, created: Any = "2026-11-01", **kw: Any) -> None:
+        crm.add_lead(imp, rid, account=None, email=email, phones=[phone], created=created, **kw)
+
+    lead("1", "no-reply@birch.test", "+1 415 555 0101", activity="last spring", next_activity="someday")
+    lead("1", "ana@birch.test")
+    lead("2", "no-reply@birch.test")
+    lead("3", "none@none.test", "n/a")
+    lead("4", "ana@birch.test", created="last week")
+    lead(None, "ana@birch.test")
+    assert {k: n for k, n in imp.counts.items() if k.startswith("leads")} == {
+        "leads:loaded": 1, "leads:skipped:duplicate_id": 1, "leads:skipped:no_way_to_reach": 2,
+        "leads:skipped:no_create_date": 1, "leads:skipped:no_id": 1}  # fmt: skip
+    row, undated = imp.tables["leads"]
+    assert (row["is_lead"], undated["is_lead"], undated["created_at"]) == (1, 0, "")  # kept for what they said
+    assert row["email_hash"] is None and len(row["phone_ids"]) == 64  # a mailbox nobody reads is no way to reach them
+    assert row["last_activity_at"] == row["next_activity_at"] == crm.UNREADABLE  # never taken for "nothing logged"
+    assert "555" not in json.dumps(imp.tables) and "birch" not in json.dumps(imp.tables)
+
+
+@pytest.mark.parametrize(("value", "said_no"), [
+    ("Yes", True), ("true", True), (True, True), ("asked in May", True), ("1", True), ("No", False), (False, False),
+    ("false", False), ("0", False), ("", False), (None, False),
+])  # fmt: skip
+def test_anything_but_a_no_in_a_do_not_call_field_counts(value: Any, said_no: bool) -> None:
+    assert crm.refused(value) is said_no

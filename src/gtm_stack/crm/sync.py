@@ -35,11 +35,12 @@ OVERLAP = timedelta(minutes=10)
 # longer covers it, so the run stops before moving a mark.
 MAX_SKEW = timedelta(minutes=5)
 KEYS = {"segments": "segment_id", "accounts": "account_id", "contacts": "contact_id", "opportunities": "opp_id",
-        "signals": "signal_id"}  # fmt: skip
+        "signals": "signal_id", "leads": "lead_id"}  # fmt: skip
 # Columns other parts of GTM Stack fill (a merge a person approved, attribution, enrichment): written when a row is
 # new, never overwritten by a re-read.
 KEEP = {"accounts": ("merged_into",), "contacts": ("seniority",), "opportunities": ("first_touch_id",)}
-OBJECTS = ("accounts", "contacts", "opportunities")
+# Leads the token may not read keep a mark too: a daily full run reads them once it may.
+OBJECTS = ("accounts", "contacts", "opportunities", "leads")
 # A full run that would mark more than a tenth of what a table held before the run, or more than 500 rows,
 # stops: a token that suddenly sees less (a permission change, another portal) must not hide the warehouse.
 # Marking a handful of rows is ordinary churn and never stops a run. `allow_large_delete` is the reviewed override.
@@ -143,12 +144,13 @@ def sweep(conn: sqlite3.Connection, imp: crm.Import, before: Mapping[str, int], 
     Returns the rows marked per table."""
     prefix = f"{imp.crm}:"
     gone: dict[str, list[str]] = {}
-    for table in ("opportunities", "contacts", "accounts"):
+    for table in reversed(OBJECTS):
         seen = {prefix + k for t, k in imp.ids if t == table}
         gone[table] = [i for i in _mine(conn, table, prefix) if i not in seen]
         n = len(gone[table])
         big = n > MAX_DELETE_SHARE * before.get(table, 0) or n > MAX_DELETE_ROWS
-        if n > SMALL_DELETE and big and not allow_large_delete:
+        # Leads the token may no longer read are all marked, so nobody works from an old copy of them.
+        if n > SMALL_DELETE and big and not allow_large_delete and table not in imp.unread:
             raise SyncRefused(f"{imp.crm} {table}: the full pull would mark {n} of the {before.get(table, 0)} rows "
                               "held before this run as deleted; check the token's access, then run again with "
                               "--allow-large-delete")  # fmt: skip
@@ -216,6 +218,7 @@ def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto"
             conn.execute("INSERT INTO crm_sync_state (crm, object, since) VALUES (?, ?, ?) "
                          "ON CONFLICT (crm, object) DO UPDATE SET since = excluded.since "
                          "WHERE excluded.since > crm_sync_state.since", (name, obj, newest))  # fmt: skip
+        crm.mark_read(conn, imp, started)
         _finish(conn, run_id, "ok", clock(), loaded=loaded, skipped=skipped, deleted=sum(deleted.values()))
     return Result(run_id, mode, imp, deleted)
 
