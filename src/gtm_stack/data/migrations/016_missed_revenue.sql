@@ -5,22 +5,25 @@ ALTER TABLE accounts ADD COLUMN last_activity_at TEXT;
 ALTER TABLE opportunities ADD COLUMN owner_id TEXT;
 ALTER TABLE opportunities ADD COLUMN last_activity_at TEXT;
 ALTER TABLE opportunities ADD COLUMN next_activity_at TEXT;
--- Salesforce says only whether a task is open and on time, not when it is due.
+-- Salesforce says only whether any task or meeting is open and whether any is overdue, not when they are due.
 ALTER TABLE opportunities ADD COLUMN has_open_task INTEGER;
+ALTER TABLE opportunities ADD COLUMN has_overdue_task INTEGER;
 -- An open deal's close date is a forecast; `closed_at` stays empty until it closes.
 ALTER TABLE opportunities ADD COLUMN expected_close_at TEXT;
 ALTER TABLE opportunities ADD COLUMN currency TEXT;
 
--- People who may be leads: HubSpot's contacts, Salesforce's Lead object and the people in CSV files. Unlike `contacts` it
--- holds people with only a phone number. No name, address or number, only hashes.
+-- Everyone in the CRM: HubSpot's contacts, Salesforce's leads and contacts, and the people in CSV files. Unlike
+-- `contacts` it holds people with only a phone number, and what each said about being called or emailed. No name, address
+-- or number, only hashes.
 CREATE TABLE leads (
     lead_id TEXT PRIMARY KEY,
+    is_lead INTEGER NOT NULL CHECK (is_lead IN (0, 1)), -- 0: a Salesforce contact, or no create date to wait from
     account_id TEXT NOT NULL,
     company TEXT,            -- a Salesforce lead names its company but links to none
     role TEXT,
     status TEXT,
     owner_id TEXT,
-    created_at TEXT NOT NULL,
+    created_at TEXT NOT NULL, -- empty when there is none
     last_activity_at TEXT,
     next_activity_at TEXT,
     email_hash TEXT CHECK (email_hash IS NULL OR length(email_hash) = 64),
@@ -35,7 +38,8 @@ CREATE TABLE leads (
 -- When this CRM was last read in full or synced, so a list is never made from an old copy.
 CREATE TABLE crm_reads (
     crm TEXT PRIMARY KEY,
-    at TEXT NOT NULL
+    at TEXT NOT NULL,
+    no_calls_read INTEGER NOT NULL CHECK (no_calls_read IN (0, 1)) -- whether any "do not call" field was read
 );
 
 -- The first time each record was put on the list for each reason, and how it stood then. Kept in the business's own

@@ -197,6 +197,7 @@ def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: M
                                   monitor=monitor, sleep=sleep)  # fmt: skip
     imp = crm.Import("hubspot", mapping, sink, flush_every)
     m = imp.fields
+    imp.no_calls_read = bool(m.fields["do_not_call"])  # HubSpot has no standard field for it
     for obj in OBJECTS:
         mapped = m.properties(TABLE[obj]) + (m.properties("leads") if obj == "contacts" else [])
         props = list(dict.fromkeys([*mapped, *FIXED[obj]]))
@@ -221,7 +222,7 @@ def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: M
                              phones=[p.get(f) for f in m.fields["lead_phone"]], created=p.get("createdate"),
                              status=m.pick(p, "lead_status"), owner=m.pick(p, "lead_owner"),
                              activity=m.pick(p, "lead_activity"), next_activity=m.pick(p, "lead_next"),
-                             do_not_call=crm.refused(m.pick(p, "do_not_call")),
+                             do_not_call=m.said_no(p, "do_not_call"),
                              email_opt_out=crm.refused(p.get(OPTED_OUT)),
                              moved_on=str(p.get("lifecyclestage")).lower() in crm.PAST_LEAD
                              or (crm.whole(p.get("num_associated_deals")) or 0) > 0)  # fmt: skip

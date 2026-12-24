@@ -40,6 +40,15 @@ def never(name: str, answer: Any) -> Callable[[pytest.MonkeyPatch], None]:
     return lambda mp: mp.setattr(revenue._Finder, name, lambda *_, **__: answer)
 
 
+def never_word(name: str) -> Callable[[pytest.MonkeyPatch], None]:
+    return lambda mp: mp.setattr(revenue, name, re.compile("(?!)"))
+
+
+def no_doubt_about_silence(mp: pytest.MonkeyPatch) -> None:
+    real = revenue._Finder.doubts
+    mp.setattr(revenue._Finder, "doubts", lambda *a: [w for w in real(*a) if w != revenue.SILENT])
+
+
 BUGS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
     "a quiet deal found a day late": rules(quiet=31), "a lost deal called a day early": rules(lost_after=89),
     "a lead kept a day too long": rules(lead_after=3), "the oldest off by one": rules(oldest=541),
@@ -47,7 +56,13 @@ BUGS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
     "a company that asked to stop is kept": never("all_stopped", False), "test records kept": never("is_test", False),
     "loss reasons ignored": lambda mp: mp.setattr(revenue, "dead_end", lambda _: False),
     "lead statuses ignored": lambda mp: mp.setattr(revenue, "worked", lambda _: False),
-    "words for later ignored": lambda mp: mp.setattr(revenue, "NOT_YET", re.compile("(?!)")),
+    "words for later ignored": never_word("NOT_YET"),
+    "do not call ignored": never("no_call", False), "a no in a lost reason ignored": never_word("REFUSAL"),
+    "duplicates count as an answer": never_word("NO_RECORD"), "waiting words read as worked": never_word("ASKING"),
+    "a record with only a number is a stranger": lambda mp: mp.setattr(
+        revenue._Finder, "known_by", lambda _, p: [p["email_hash"]] if p.get("email_hash") else []),
+    "silence taken for neglect": no_doubt_about_silence,
+    "an overdue task hides another": never("busy", False),
     "unreadable dates read as none": lambda mp: mp.setattr(revenue, "UNREADABLE", "no such mark"),
 }  # fmt: skip
 
@@ -55,4 +70,4 @@ BUGS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
 @pytest.mark.parametrize("bug", BUGS)
 def test_a_planted_bug_is_noticed(bug: str, monkeypatch: pytest.MonkeyPatch) -> None:
     BUGS[bug](monkeypatch)
-    assert stress.batch((0, 1200, False))[2]
+    assert any(stress.batch((at, at + 60, False))[2] for at in range(0, 1200, 60))  # it stops at the first it finds

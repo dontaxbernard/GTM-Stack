@@ -751,7 +751,8 @@ def test_salesforce_mapped_names_ignore_case_and_never_repeat_a_fixed_field() ->
                        "salesforce")  # fmt: skip
     imp = salesforce.pull(SF, TOKEN, transport=fake, audit=g.ListAudit(), monitor=c.Monitor(), mapping=m)
     assert imp.tables["opportunities"][0]["loss_reason"] == "budget"
-    assert seen[1] == "SELECT Id, AccountId, SystemModstamp, Email, TITLE FROM Contact"
+    assert seen[1] == ("SELECT Id, AccountId, SystemModstamp, Email, TITLE, DoNotCall, "
+                       "HasOptedOutOfEmail, Phone, MobilePhone FROM Contact")
     assert m.hits["loss_reason__c"] == 1
 
 

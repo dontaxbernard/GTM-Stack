@@ -134,7 +134,7 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
 
 **On the missed revenue list** (`make missed-revenue`, `tests/revenue/`; made-up records, no live CRM yet):
 
-- 240 of 240 planted wrong rows kept off the list or marked to check first (48 kinds, 5 of each: a deal someone is talking
+- 365 of 365 planted wrong rows kept off the list or marked to check first (73 kinds, 5 of each: a deal someone is talking
   to, a company that bought since, a person who asked not to be contacted).
 - STRESS_RESULT
 
@@ -175,7 +175,8 @@ What catching bad rows in files costs in rows that are right:
   a mapping file names any that differ.
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
-- `make missed-revenue` knows only what was logged in the CRM or file: a call nobody wrote down looks like silence. Lost
+- `make missed-revenue` knows only what was logged in the CRM or file: a call nobody wrote down looks like silence, so a deal with
+  no activity date is marked to check first. HubSpot has no standard "do not call" field: map yours, or it warns. Lost
   reasons and lead statuses are read as common English words. It hasn't run on a live CRM yet
   ([docs/missed-revenue.md](docs/missed-revenue.md)).
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.

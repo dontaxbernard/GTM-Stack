@@ -158,7 +158,10 @@ def unproven_lines(imp: crm.Import) -> list[str]:
 
 def unread_lines(imp: crm.Import) -> list[str]:
     return [f"  {table}: not read ({why}); the missed revenue list leaves out leads until the user may read them "
-            "(runbook section 1)" for table, why in imp.unread.items()]  # fmt: skip
+            "(runbook section 1)" for table, why in imp.unread.items()] + [
+            f"  {table}: the user may not see {', '.join(names)}, so the missed revenue list knows less (runbook "
+            "section 1)"
+            for table, names in imp.partly.items()]  # fmt: skip
 
 
 def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:
@@ -274,7 +277,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             warehouse.migrate(conn)
             crm.load(conn, imp)
             with conn:
-                crm.mark_read(conn, args.crm, datetime.now(UTC))
+                crm.mark_read(conn, imp, datetime.now(UTC))
             tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
             conn.close()
             if args.crm == "csv":

@@ -13,6 +13,7 @@ from gtm_stack.revenue import Listed
 
 CALL_LIST, SUMMARY = "missed_revenue.csv", "missed_revenue.json"
 FILES = (CALL_LIST, SUMMARY)
+HALVES = tuple(f"{f}.partial" for f in FILES)  # what a run that was cut off leaves
 
 
 def contacted(conn: sqlite3.Connection, tenant: str) -> dict[str, str]:

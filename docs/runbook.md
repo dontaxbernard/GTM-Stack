@@ -28,12 +28,16 @@ access token works the same way.
    Edit) on Account, Contact, Opportunity and Lead, and read access to these fields (plus any your mapping file names,
    section 3b). Read-only depends on this user's permissions, so give it nothing else:
    - Account: Name, Website, Industry, NumberOfEmployees, BillingCountry, OwnerId, LastActivityDate, SystemModstamp
-   - Contact: AccountId, Email, HasOptedOutOfEmail (for sending email), Title, SystemModstamp
+   - Contact: AccountId, Email, HasOptedOutOfEmail (for sending email), Title, SystemModstamp. For the missed revenue
+     list, also DoNotCall, Phone and MobilePhone
    - Opportunity: AccountId, StageName, Amount, CreatedDate, CloseDate, IsClosed, IsWon, OwnerId, LastActivityDate,
      HasOpenActivity, HasOverdueTask, SystemModstamp
    - Lead: Company, Title, Email, Phone, MobilePhone, Status, OwnerId, IsConverted, DoNotCall, HasOptedOutOfEmail,
      LastActivityDate, CreatedDate, SystemModstamp. Used only for the [missed revenue list](missed-revenue.md). Without
      them the import works and says that leads were not read
+
+   An integration user made before the missed revenue list keeps working: a field it may not see is left out, and the
+   import names it. Add DoNotCall on Contact and the activity fields to get the full list.
 2. Let GTM Stack sign in as that user (for scheduled syncs; it signs in again on its own when a token expires):
    1. **Setup**, search **External Client App Manager**, click **New External Client App**. Name it
       `GTM Stack (read-only)`, Distribution State **Local**.
@@ -262,8 +266,8 @@ different companies is left unlinked, in `records_to_fix.csv`.
 - A size band (`51-200`) counts as its lower end. A value that can't be read is left empty and counted.
 - Dates like `03/04/2026` are read month or day first by what the file's other dates show. If they don't show
   it, the run stops and asks for `IMPORT_ARGS="--dates mdy"` or `dmy`.
-- For the [missed revenue list](missed-revenue.md), include Last Activity Date or Last Contacted, Create Date and Lead
-  Status. When a contacts file's dates could be month or day first, the import goes on and those dates count as
+- For the [missed revenue list](missed-revenue.md), include Last Activity Date or Last Contacted, Create Date, Lead
+  Status, and Do Not Call (or Do Not Contact, DNC) and Unsubscribed (or Email Opt Out). When a contacts file's dates could be month or day first, the import goes on and those dates count as
   unreadable: add `--dates`.
 - To email the people in the files, see [email.md](email.md) ("Leads from a CSV file").
 - The CSV files themselves hold names and addresses. Delete them when you are done; `erase` and `offboard` don't.
@@ -352,8 +356,9 @@ loss_reason = ["Loss_Reason__c"]
 Fields you can map: `name`, `domain`, `industry`, `employees`, `region`, `owner` and the signal dates below
 (accounts); `email`, `role`, `verified_at` (contacts); `stage`, `amount`, `loss_reason` (deals). For the
 [missed revenue list](missed-revenue.md): `company_activity` (accounts); `deal_owner`, `deal_activity`, `deal_next`,
-`currency` (deals); `lead_owner`, `lead_activity`, `lead_next`, `lead_status`, `lead_phone`, `do_not_call` (leads). Up to
-5 properties each. A mapping replaces the standard
+`currency` (deals); `lead_owner`, `lead_activity`, `lead_next`, `lead_status`, `lead_phone`, `do_not_call` (leads, and
+in Salesforce contacts too). HubSpot has no standard do-not-call property, so name yours: a yes in any of those you list
+counts. Up to 5 properties each. A mapping replaces the standard
 list for that field, so list the standard property first if it should win. The token needs read access to every
 property you name. The first non-empty value wins, so a Clay text value such as `51-200` in a number field wins
 over an empty standard field and then reads as no number.

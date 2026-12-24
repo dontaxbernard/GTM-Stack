@@ -56,7 +56,7 @@ def test_the_marker_for_a_date_that_cant_be_read_is_the_imports() -> None:
 
 def test_it_finds_each_kind_and_says_why_with_the_crms_own_amounts() -> None:
     found = find(tables([deal(1, currency="USD", owner_id="hubspot:owner:7", expected_close_at=ago(10)),
-                         deal(2, last_activity_at=None, amount=None, currency="USD"),
+                         deal(2, last_activity_at=ago(100), amount=None, currency="USD"),
                          lost(3, currency="USD", amount=9000), lost(4, loss_reason=None, currency="EUR"),
                          deal(5, amount=0), lost(6, account_id="c3", closed_at=ago(300), amount=70_000)],
                         [lead(7), lead(8, account_id="c7", created_at=ago(30)), lead(9, email_opt_out=1)]), now=NOW)  # fmt: skip
@@ -68,9 +68,8 @@ def test_it_finds_each_kind_and_says_why_with_the_crms_own_amounts() -> None:
     assert (d1.kind, d1.company, d1.amount, d1.currency, d1.days, d1.owner_id) == (
         QUIET, "Company Number 1 bbbbbb", 1001, "USD", 60, "hubspot:owner:7")
     assert d1.why == f"nothing logged since {ago(60)[:10]}; it was expected to close on {ago(10)[:10]}"
-    assert rows["d2"].why == f"nothing logged on it since it was created on {ago(200)[:10]}"
-    assert rows["d3"].why == f"lost on {ago(120)[:10]}: Price; 1 earlier lost deal(s) there"
-    assert rows["d4"].why == f"lost on {ago(120)[:10]}, no reason given"
+    assert rows["d3"].why == f"lost on {ago(120)[:10]}: price or budget; 1 earlier lost deal(s) there"
+    assert rows["d4"].why == f"lost on {ago(120)[:10]}: no reason given"
     assert rows["d5"].amount is None  # a zero is no value
     assert rows["p7"].why == f"came in on {ago(20)[:10]}, and nothing has been logged since; 1 more there like this"
     assert (rows["p7"].reach, rows["p9"].reach, rows["p7"].amount) == (("phone", "email"), ("phone",), None)
@@ -95,10 +94,21 @@ OUT: dict[str, Any] = {
     "quiet, a task is open": lambda i: tables([deal(i, has_open_task=1)]),
     "quiet, untouched for two years": lambda i: tables([deal(i, created_at=ago(900), last_activity_at=ago(730))]),
     "quiet, a test company": lambda i: tables([deal(i)], companies=[company(i, name="Test Company")]),
+    "quiet, everyone is marked do not contact in the CRM": lambda i: tables(
+        [deal(i)], [lead(i, is_lead=0, created_at="", do_not_call=1, email_opt_out=1)]),
+    "quiet, the only person has just a number, marked do not call": lambda i: tables(
+        [deal(i)], [lead(i, email_hash=None, do_not_call=1)]),
     "quiet, everyone asked to stop": lambda i: tables([deal(i)], [lead(i, email_hash="stop")]),
     "lost last month": lambda i: tables([lost(i, closed_at=ago(30))]),
     "lost two years ago": lambda i: tables([lost(i, closed_at=ago(730))]),
     "lost, they went out of business": lambda i: tables([lost(i, loss_reason="Went out of business")]),
+    "lost, they once asked not to be contacted": lambda i: tables([
+        lost(i), lost(i + 50, account_id=f"c{i}", closed_at=ago(300), loss_reason="Do not contact us again")]),
+    "lost, a reason nobody took back": lambda i: tables([
+        lost(i, loss_reason=" "), lost(i + 50, account_id=f"c{i}", closed_at=ago(300), loss_reason="Bankrupt")]),
+    "lost, a duplicate": lambda i: tables([lost(i, loss_reason="Duplicate deal")]),
+    "lost, everyone is marked do not contact in the CRM": lambda i: tables(
+        [lost(i)], [lead(i, do_not_call=1, email_opt_out=1)]),
     "lost, but they bought since": lambda i: tables([lost(i), deal(i + 50, account_id=f"c{i}", outcome="won",
                                                                    closed_at=ago(20))]),
     "lost, they bought on a day nobody wrote down": lambda i: tables([
@@ -117,6 +127,13 @@ OUT: dict[str, Any] = {
     "lead, a competitor": lambda i: tables(None, [lead(i, status="Competitor")]),
     "lead, already a customer": lambda i: tables(None, [lead(i, moved_on=1)]),
     "lead, the company has a deal": lambda i: tables([deal(i, last_activity_at=ago(1))], [lead(i)]),
+    "lead, a deal there was lost since": lambda i: tables([lost(i, closed_at=ago(10))], [lead(i)]),
+    "lead, their company asked not to be contacted": lambda i: tables(
+        [lost(i, loss_reason="Asked us not to call")], [lead(i)]),
+    "lead, no call on one record and no email on the other": lambda i: tables(None, [
+        lead(i, do_not_call=1), lead(i + 50, email_hash=f"e{i}", email_opt_out=1)]),
+    "lead, no calls to that number on a record without an address": lambda i: tables(None, [
+        lead(i, email_opt_out=1), lead(i + 50, email_hash=None, phone_ids=f"t{i}", do_not_call=1)]),
     "lead, asked by email to stop": lambda i: tables(None, [lead(i, email_hash="stop")]),
     "lead, asked by phone to stop": lambda i: tables(None, [lead(i, phone_ids=f"t{i},stop")]),
     "lead, asked on LinkedIn to stop": lambda i: tables(None, [lead(i, page_ids="stop")]),
@@ -131,6 +148,30 @@ OUT: dict[str, Any] = {
 CHECK: dict[str, Any] = {
     "quiet, an unreadable date": lambda i: tables([deal(i, last_activity_at=UNREADABLE)]),
     "quiet, an unreadable next date": lambda i: tables([deal(i, next_activity_at=UNREADABLE)]),
+    "quiet, nothing ever logged on it, though others have dates": lambda i: tables([deal(i, last_activity_at=None)]),
+    "quiet, nothing ever logged and long overdue": lambda i: tables(
+        [deal(i, last_activity_at=None, expected_close_at=ago(60))]),
+    "quiet, one of two people asked not to be called": lambda i: tables(
+        [deal(i)], [lead(i, last_activity_at=ago(90)), lead(i + 50, account_id=f"c{i}", do_not_call=1)]),
+    "quiet, one of two people asked us to stop": lambda i: tables(
+        [deal(i)], [lead(i, email_hash="stop"), lead(i + 50, account_id=f"c{i}", last_activity_at=ago(90))]),
+    "quiet, an earlier deal ended in do not contact": lambda i: tables([
+        deal(i), lost(i + 50, account_id=f"c{i}", loss_reason="DNC")]),
+    "quiet, no company": lambda i: tables([deal(i, account_id="")]),
+    "quiet, the same amount as another open deal there": lambda i: tables([
+        deal(i), deal(i + 50, account_id=f"c{i}", amount=1000 + i, created_at=ago(201))]),
+    "quiet, an overdue task beside another": lambda i: tables([deal(i, has_open_task=1, has_overdue_task=1)]),
+    "quiet, something is booked at the company": lambda i: tables(
+        [deal(i)], [lead(i, last_activity_at=ago(90), next_activity_at=ago(-3))]),
+    "quiet, a twin company has a deal": lambda i: tables(
+        [deal(i), deal(i + 50, last_activity_at=ago(1))],
+        companies=[company(i, name="Birch Labs"), company(i + 50, name="Birch Labs")]),
+    "lost, nothing ever logged on it": lambda i: tables([lost(i, last_activity_at=None)]),
+    "lost, no company": lambda i: tables([lost(i, account_id="")]),
+    "lost, one of two people asked not to be called": lambda i: tables(
+        [lost(i)], [lead(i, created_at=ago(400)), lead(i + 50, account_id=f"c{i}", do_not_call=1)]),
+    "lead, the company was lost before": lambda i: tables([lost(i, closed_at=ago(700))], [lead(i)]),
+    "lead, an earlier customer": lambda i: tables([deal(i, outcome="won", closed_at=ago(700))], [lead(i)]),
     "quiet, no dates at all": lambda i: tables([deal(i, created_at="", last_activity_at=None)]),
     "quiet, the company was talked to": lambda i: tables([deal(i)], companies=[company(i, last_activity_at=ago(5))]),
     "quiet, the company has a meeting": lambda i: tables([deal(i)], companies=[company(i, last_activity_at=ago(-5))]),
@@ -164,7 +205,7 @@ def test_every_planted_wrong_row_is_caught(kind: str) -> None:
                 and not (r.kind == QUIET and kind.startswith("lost"))]  # fmt: skip
         caught += (not mine) if kind in OUT else [bool(r.check) for r in mine] == [True]
         assert sum(found.left_out.values()) + len(found.rows) == sum(
-            d["outcome"] != "won" for d in made["opportunities"]) + len(made["leads"])
+            d["outcome"] != "won" for d in made["opportunities"]) + sum(p.get("is_lead", 1) for p in made["leads"])
     assert caught == N
 
 
@@ -175,11 +216,13 @@ def test_the_readme_says_how_many_are_caught() -> None:
 
 
 def test_silence_proves_nothing_when_no_activity_was_exported() -> None:
-    bare = tables([deal(1, last_activity_at=None), deal(2, last_activity_at=None, expected_close_at=ago(40))], [lead(3)])
+    bare = tables([deal(1, last_activity_at=None), lost(2, last_activity_at=None)], [lead(3)])
     for t in ("opportunities", "leads"):
         bare[t] = bare[t][:-1]
-    rows = {r.record_id: r.check for r in find(bare, now=NOW).rows}
-    assert rows == {"d1": ("no deal here has an activity date, so someone may have talked to them",), "d2": (),
+    found = find(bare, now=NOW)
+    rows = {r.record_id: r.check for r in found.rows}
+    assert found.value(QUIET) == found.value(LOST) == {} and found.logged == {"deals": (0, 2), "leads": (0, 1)}
+    assert rows == {"d1": (revenue.SILENT,), "d2": (revenue.SILENT,),
                     "p3": ("nobody here has an activity date, so someone may have talked to them",)}  # fmt: skip
 
 
@@ -207,7 +250,60 @@ def test_one_person_on_two_records_is_judged_by_both() -> None:
 
 def test_one_person_who_asked_to_stop_does_not_stop_the_rest_of_the_company() -> None:
     people = [lead(1, email_hash="stop"), lead(2, account_id="c1", email_hash=None)]
-    assert [r.kind for r in find(tables([deal(1)], people), now=NOW, stopped={"stop"}).rows] == [QUIET]
+    rows = find(tables([deal(1)], people), now=NOW, stopped={"stop"}).rows
+    assert [(r.kind, r.check) for r in rows] == [
+        (QUIET, ("someone at this company asked not to be called: see who this deal is with",))]
+
+
+def test_a_duplicate_closed_later_hides_no_money() -> None:
+    real, copy = lost(1, amount=80_000, loss_reason="Budget"), lost(2, account_id="c1", closed_at=ago(119),
+                                                                    loss_reason="Closed as duplicate")  # fmt: skip
+    found = find(tables([real, copy]), now=NOW)
+    assert [(r.record_id, r.amount, r.check) for r in found.rows] == [("d1", 80_000, ())]
+    assert found.left_out[LOST, "a duplicate or a test, by the reason it was lost"] == 1
+
+
+def test_of_two_deals_lost_on_one_day_the_larger_is_shown() -> None:
+    found = find(tables([lost(1, amount=90_000), lost(2, account_id="c1", amount=100)]), now=NOW)
+    assert [r.amount for r in found.rows] == [90_000]
+
+
+def test_a_no_to_calls_leaves_email_and_the_other_way_round() -> None:
+    twice = [lead(1), lead(2, email_hash="e1", account_id="", created_at=ago(40), do_not_call=1)]
+    assert [r.reach for r in find(tables(None, twice), now=NOW).rows] == [("email",)]
+    (row,) = find(tables([deal(1)], [lead(1, last_activity_at=ago(90), email_opt_out=1)]), now=NOW).rows
+    assert row.check == () and row.why.endswith("; someone there opted out of email, so call")
+    (row,) = find(tables([lost(1)], [lead(1, last_activity_at=ago(90), email_opt_out=1)]), now=NOW).rows
+    assert row.why.endswith("; someone there opted out of email, so call")
+
+
+def test_a_record_with_only_a_number_is_the_person_with_that_number() -> None:
+    pair = [lead(1), lead(2, email_hash=None, phone_ids="t1", account_id="", last_activity_at=ago(3))]
+    assert find(tables(None, pair), now=NOW).rows == []
+    pair[1] |= {"last_activity_at": None, "created_at": ago(40)}
+    found = find(tables(None, pair), now=NOW)
+    assert [r.record_id for r in found.rows] == ["p1"] and found.left_out[NEW_LEAD, revenue.AGAIN] == 1
+    assert find(tables(None, [lead(1), lead(2, email_hash=None, phone_ids="t1", page_ids="stop")]), now=NOW,
+                stopped={"stop"}).rows == []  # fmt: skip
+
+
+def test_nothing_a_person_typed_about_someone_is_copied() -> None:
+    typed = "Jane Doe jane@example.com 415-555-0100 left the firm"
+    rows = find(tables([lost(1, loss_reason=typed), deal(2, stage="ask jane@example.com"), deal(3, stage="415 555 0100")],
+                       [lead(4, status="call Jane on 415 555 0100")]), now=NOW).rows  # fmt: skip
+    assert len(rows) == 4 and not any(w in repr(rows) for w in ("Jane", "jane", "0100"))
+    assert [r.stage for r in rows if r.record_id != "d1"] == ["see the record"] * 3
+    assert "their contact left" in next(r.why for r in rows if r.kind == LOST)
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("Too expensive", "price or budget"), ("Went with a competitor", "went with someone else"),
+    ("Not now", "timing"), ("No decision", "no decision or no answer"), ("Missing SSO", "something the product lacked"),
+    ("Champion moved on", "their contact left"), ("Legal took too long", "the reason is in the record"),
+    ("  ", "no reason given"), (None, "no reason given"),
+])  # fmt: skip
+def test_a_lost_reason_becomes_a_kind_of_reason(text: str | None, kind: str) -> None:
+    assert revenue.reason_kind(text) == kind
 
 
 def test_rows_deleted_in_the_crm_count_for_nothing() -> None:
@@ -226,7 +322,8 @@ def test_rules_that_make_no_sense_are_refused(bad: dict[str, int]) -> None:
 @pytest.mark.parametrize(("text", "dead"), [
     ("Un-qualified", True), ("NOT_A_FIT", True), ("No longer in business", True), ("Don\u2019t call", True),
     ("No need", True), ("No need this year", False), ("Not interested right now", False), ("Not interested", True),
-    ("Never called back", False), ("Chose another vendor", False), ("Competitor", False), ("Bad timing", False),
+    ("Never called back", False), ("DNC", True), ("Take us off your list", True), ("Never call them again", True),
+    ("Asked not to be contacted", True), ("Duplicate", True), ("They stopped answering our calls", False), ("Chose another vendor", False), ("Competitor", False), ("Bad timing", False),
     ("", False), (None, False),
 ])  # fmt: skip
 def test_reasons_that_rule_out_a_call(text: str | None, dead: bool) -> None:
@@ -235,6 +332,7 @@ def test_reasons_that_rule_out_a_call(text: str | None, dead: bool) -> None:
 
 @pytest.mark.parametrize(("text", "done"), [
     ("Open - Not Contacted", False), ("Not yet contacted", False), ("To be called", False), ("New", False),
+    ("Customer referral", False), ("Meeting requested", False), ("Reached out to us", False), ("Meeting booked", True),
     ("Working - Contacted", True), ("Left voicemail", True), ("IN_PROGRESS", True), ("No answer", True), (None, False),
 ])  # fmt: skip
 def test_statuses_that_say_someone_followed_up(text: str | None, done: bool) -> None:

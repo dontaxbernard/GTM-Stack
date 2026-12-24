@@ -449,7 +449,8 @@ def test_a_contacts_files_unclear_dates_never_stop_the_import_and_never_read_as_
     people = ("Record ID - Contact,Email,Create Date,Last Contacted\n1,ana@birch.example,2026-11-01,03/04/2026\n"
               "2,ben@birch.example,2026-11-01,04/03/2026\n3,cy@birch.example,03/04/2026,\n")  # fmt: skip
     imp, notes = pull(tmp_path, contacts=people)
-    assert [r["last_activity_at"] for r in imp.tables["leads"]] == [crm.UNREADABLE] * 2
+    assert [(r["last_activity_at"], r["is_lead"]) for r in imp.tables["leads"]] == [
+        (crm.UNREADABLE, 1), (crm.UNREADABLE, 1), (None, 0)]
     assert any(n.startswith("  1 people have no create date that can be read") for n in notes)
     imp, _ = pull(tmp_path, dates="dmy", contacts=people)
     assert [r["last_activity_at"] for r in imp.tables["leads"]] == ["2026-04-03T00:00:00Z", "2026-03-04T00:00:00Z", None]

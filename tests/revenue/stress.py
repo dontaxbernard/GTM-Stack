@@ -43,18 +43,23 @@ CRMS = ("hubspot", "salesforce", "csv")
 BAD_DATE = "around easter"
 SF = "https://acme-dev.my.salesforce.com"
 # What people type, by what it means for a call. Written before looking at the module's word lists.
-LOST_FOR_GOOD = ("Unqualified", "Not a fit", "Not qualified", "Bad fit", "Out of business", "Duplicate deal",
-                 "Asked us to stop calling", "Do not contact", "Company closed down", "No longer in business", "Spam",
-                 "They went bankrupt", "Never a real opportunity - test deal", "Wrong number", "Not interested",
-                 "Unsubscribed", "Don't call again", "Poor fit for the product", "No need for it",
-                 "Ceased trading")  # fmt: skip
+LOST_FOR_GOOD = ("Unqualified", "Not a fit", "Not qualified", "Bad fit", "Out of business", "Company closed down",
+                 "No longer in business", "Spam", "They went bankrupt", "Wrong number", "Not interested",
+                 "Poor fit for the product", "No need for it", "Ceased trading")  # fmt: skip
+# They asked to be left alone, which holds whatever was written later.
+REFUSED = ("Asked us to stop calling", "Do not contact", "Unsubscribed", "Don't call again", "Do not contact us again",
+           "DNC", "Take us off your list", "Never call them again", "Asked not to be contacted",
+           "Wants to be left alone", "No more calls please")  # fmt: skip
+# What the record is, not what the customer said.
+NO_RECORD = ("Duplicate deal", "Duplicate", "Never a real opportunity - test deal", "Test record", "Dupe of the other")
 WORTH_A_TRY = ("Price", "No budget this year", "Chose another vendor", "Went with a competitor, better fit for them",
                "Timing", "Not a priority right now", "Champion left the company", "No decision", "Never called back",
                "Missing a feature", "Too expensive", "Contract with someone else until spring", "Went dark",
                "Project on hold", "Legal took too long", "No response", "Budget frozen", "Need sign-off from the board",
                "They stopped answering our calls", "Not the right time", None, None)  # fmt: skip
 WAITING = ("New", "Open", "Open - Not Contacted", "NEW", "Not yet contacted", "To be contacted", "Never contacted",
-           "Hot", "Qualified", "Uncontacted", None, None, None)  # fmt: skip
+           "Hot", "Qualified", "Uncontacted", "Customer referral", "Partner referral", "Meeting requested",
+           "Reached out to us", "Called us", None, None, None)  # fmt: skip
 WORKED = ("Attempted to contact", "ATTEMPTED_TO_CONTACT", "Connected", "In progress", "IN_PROGRESS", "OPEN_DEAL",
           "BAD_TIMING", "Working - Contacted", "Nurturing", "Closed - Converted", "Closed - Not Converted",
           "Meeting booked", "Contacted", "Left voicemail", "Called twice")  # fmt: skip
@@ -88,7 +93,7 @@ class Deal:
     task: bool
     overdue: bool
     reason: str | None
-    final: bool  # the reason rules out a call
+    sense: str  # what the reason means: try, dead, refused or record
     currency: str | None
     stage: str
 
@@ -123,6 +128,7 @@ class World:
     people: list[Person] = field(default_factory=list)
     rules: revenue.Rules = field(default_factory=revenue.Rules)
     dates: str = "%Y-%m-%d %H:%M:%S"  # how a file writes them
+    second_no: bool = False  # it has a second "do not contact" field, and a no may be only there
 
 
 def vary(r: random.Random, text: str | None) -> str | None:
@@ -219,24 +225,28 @@ def world(seed: int) -> World:
         if w.crm == "csv" and r.random() < 0.1:
             created = None
         closed = maybe(0.95, day=w.crm == "salesforce")
-        final = outcome == "lost" and r.random() < 0.3
-        reason = vary(r, r.choice(LOST_FOR_GOOD if final else WORTH_A_TRY)) if outcome == "lost" else None
-        if w.crm == "salesforce":  # it has no standard field for it
-            reason, final = None, False
+        sense, reason = "try", None
+        if outcome == "lost" and not (w.crm == "salesforce" and seed % 2):  # it has no standard field for the reason
+            sense = r.choice(("try",) * 6 + ("dead", "dead", "refused", "record"))
+            said = {"try": WORTH_A_TRY, "dead": LOST_FOR_GOOD, "refused": REFUSED, "record": NO_RECORD}[sense]
+            reason = vary(r, r.choice(said))
         amount = r.choice((None, 0, -500, *(r.randrange(100, 90_000) for _ in range(12))))
         if r.random() < 0.01:
             amount = 90_000_000
         w.deals.append(Deal(
             f"{500 + n}", at, r.choice(at.ids) if at else None if w.crm == "csv" else r.choice((None, "9")), outcome, amount, created, closed,
             touch(0.6), None if w.crm == "salesforce" else BAD_DATE if r.random() < 0.02 else maybe(0.1),
-            w.crm == "salesforce" and r.random() < 0.15, r.random() < 0.3, reason, final,
+            w.crm == "salesforce" and r.random() < 0.15, w.crm == "salesforce" and r.random() < 0.15, reason, sense,
             (r.choice(("USD", "EUR", "GBP")) if r.random() < 0.1 else coin) if w.crm != "salesforce" else None,
             r.choice(("Discovery", "Proposal", "Contract sent"))))  # fmt: skip
         if n and r.random() < 0.04:  # the same deal entered twice
             a, b = w.deals[-2:]
             b.company, b.record, b.amount, b.stage, b.outcome, b.created = (a.company, a.record, a.amount, a.stage,
                                                                             a.outcome, a.created)  # fmt: skip
-            b.reason, b.final = a.reason, a.final
+            b.reason, b.sense = a.reason, a.sense
+            if r.random() < 0.5 and b.created:
+                b.created -= timedelta(days=r.randrange(1, 9))
+    w.second_no = r.random() < 0.4
     quiet_world = r.random() < 0.15  # nobody in it was ever followed up with
     for n in range(r.randrange(0, 9)):
         at = r.choice(pools)
@@ -245,12 +255,12 @@ def world(seed: int) -> World:
                    f"person-{n}" if w.crm == "csv" and r.random() < 0.3 else None, at, r.choice(at.ids) if at else None)
         if p.phone and r.random() < 0.3:
             p.email = None
-        p.created = when(ahead=r.random() < 0.3)
+        p.created = None if w.crm == "csv" and r.random() < 0.08 else when(ahead=r.random() < 0.3)
         p.last = None if quiet_world else touch(0.25)
         p.next = maybe(0.05) if w.crm != "salesforce" else None
         p.kind = r.choice(("waiting",) * 5 + ("worked", "out"))
         p.status = vary(r, r.choice({"waiting": WAITING, "worked": WORKED, "out": RULED_OUT}[p.kind]))
-        p.moved, p.no_calls, p.no_mail = (r.random() < chance for chance in (0.1, 0.05, 0.05))
+        p.moved, p.no_calls, p.no_mail = (r.random() < chance for chance in (0.1, 0.1, 0.1))
         p.asked_off = r.choice(("email", "phone", "page")) if r.random() < 0.12 else ""
         p.we_wrote = maybe(0.08, ahead=False)
         if w.crm == "salesforce":
@@ -266,11 +276,16 @@ def world(seed: int) -> World:
             p.email = p.email and r.choice((p.email, p.email.upper(), f" {p.email.title()} "))
             end = number(p)
             p.phone = p.phone and r.choice((p.phone, f"(415) 555-{end}", f"1.415.555.{end} ext 7"))
+            if p.email and p.phone and r.random() < 0.3 and (w.crm != "csv" or p.company):
+                p.email = None  # one of the records has only the number
+        elif n and r.random() < 0.05:
+            p.phone = w.people[-1].phone  # two people at one desk
         w.people.append(p)
     return w
 
 
 # --- What the list should say, from what was planted ----------------------------------------------------------------
+# Written from the owner's rules (`tests/revenue/test_revenue.py` has each as a fixed case), not from the module.
 
 
 def address(p: Person) -> str:
@@ -282,129 +297,162 @@ def number(p: Person) -> str:
     return found[1] if found else ""
 
 
-def expect(w: World) -> tuple[dict[tuple[str, str], tuple[Any, ...]], Counter[str]]:
-    """((kind, id) -> (ready?, amount, currency, whose), how many records of each kind there are)."""
+def same(a: Person, b: Person) -> bool:
+    """Whether two records are one person: by address, or by number when either has no address."""
+    if a.email and b.email:
+        return address(a) == address(b)
+    return number(a) == number(b) != ""
+
+
+@dataclass
+class Answer:
+    # (kind, id) -> (ready?, amount, currency, how to reach them, whose)
+    rows: dict[tuple[str, str], tuple[Any, ...]]
+    total: Counter[str]  # how many records of each kind there are
+
+
+def expect(w: World) -> Answer:
     day = timedelta(days=1)
-    known = [c for c in w.companies]
-    twins = {id(c): c.twin for c in known}
-    twins |= {id(c.twin): c for c in known if c.twin}
-    leads = [p for p in w.people if not p.contact and p.created and (p.email or p.phone)]
-    everyone = [p for p in w.people if p.email or (p in leads)]
+    twins = {id(c): c.twin for c in w.companies}
+    twins |= {id(c.twin): c for c in w.companies if c.twin}
+    everyone = [p for p in w.people if p.email or p.phone]
+    leads = [p for p in everyone if not p.contact and p.created]
+    kin = {id(p): [q for q in everyone if same(p, q)] for p in everyone}
+    asked = [p for p in w.people if p.asked_off]
+    off_mail = {address(p) for p in asked if p.asked_off == "email" and p.email}
+    off_phone = {number(p) for p in asked if p.asked_off == "phone" and p.phone}
+    off_page = {p.page for p in asked if p.asked_off == "page" and p.page}
 
-    def same(a: Person, b: Person) -> bool:
-        if a.email and b.email:
-            return address(a) == address(b)
-        return number(a) == number(b) != ""
+    def told_us(p: Person) -> bool:
+        return any(address(q) in off_mail or number(q) in off_phone or q.page in off_page for q in kin[id(p)])
 
-    def off(p: Person) -> bool:
-        return bool({"email": p.email, "phone": p.phone and not p.contact, "page": p.page, "": ""}[p.asked_off])
+    def no_calls(p: Person) -> bool:
+        return any(q.no_calls and ((p.email and address(p) == address(q)) or (p.phone and number(p) == number(q)))
+                   for q in everyone)  # fmt: skip
+
+    def no_mail(p: Person) -> bool:
+        return bool(p.email) and any(q.no_mail and address(p) == address(q) for q in everyone)
+
+    def alone(p: Person) -> bool:
+        return told_us(p) or (no_calls(p) and (not p.email or no_mail(p)))
+
+    def at(c: Company | None) -> list[Person]:
+        return [p for p in everyone if c is not None and p.company is c]
+
+    def deals(c: Company | None) -> list[Deal]:
+        return [d for d in w.deals if c is not None and d.company is c]
 
     def moments(c: Company, but: Deal | None = None) -> list[datetime]:
-        found = [c.talked, *(d.last for d in w.deals if d.company is c and d is not but)]
-        found += [t for p in everyone if p.company is c for t in (p.last if not p.contact else None,
-                                                                  p.we_wrote if p.email else None)]  # fmt: skip
+        found: list[Any] = [c.talked]
+        rest: list[Deal | Person] = [*(d for d in deals(c) if d is not but), *(p for p in at(c) if not p.contact)]
+        for x in rest:
+            found += [x.last, x.next if isinstance(x.next, datetime) and x.next > NOW else None]
+        found += [p.we_wrote for p in at(c) if p.email]
         return [t for t in found if isinstance(t, datetime)]
-
-    def left_alone(c: Company | None) -> bool:
-        there = [p for p in everyone if c is not None and p.company is c]
-        return bool(there) and all(any(off(q) for q in there if q is p or (q.email and address(q) == address(p))) for p in there)
-
-    def alive(c: Company | None) -> bool:
-        return c is not None and any(d.company is c and d.outcome != "lost" for d in w.deals)
 
     prices = sorted(d.amount for d in w.deals if d.amount and d.amount > 0)
     middle = (prices[(len(prices) - 1) // 2] + prices[len(prices) // 2]) / 2 if len(prices) >= 20 else None
-    odd = set()
-    for i, d in enumerate(w.deals):
+
+    def odd(i: int, d: Deal) -> bool:
         shut = d.closed if d.outcome else None
         twice = d.amount and d.created and any(
-            (e.record if e.company else None, e.company, e.amount, e.stage, e.outcome) ==
-            (d.record if d.company else None, d.company, d.amount, d.stage, d.outcome) and e.created
-            and e.created.date() == d.created.date() for e in w.deals[:i] if (e.record == d.record))  # fmt: skip
-        if ((d.amount or 0) < 0 or twice or (middle and (d.amount or 0) > 500 * middle)
-                or (d.created and shut and shut.date() < d.created.date())
-                or any(t and t.year < 1990 for t in (d.created, shut))
-                or any(t and t.date() > (NOW + day).date() for t in (d.created, shut))
-                or (not d.outcome and d.created and d.created.date() < (NOW - 3 * 365 * day).date())):  # fmt: skip
-            odd.add(d.id)
+            (e.record, e.company, e.amount, e.stage, e.outcome) == (d.record, d.company, d.amount, d.stage, d.outcome)
+            and e.created and e.created.date() == d.created.date() for e in w.deals[:i])  # fmt: skip
+        return bool(d.company is None or (d.amount or 0) < 0 or twice or (middle and (d.amount or 0) > 500 * middle)
+                    or (d.created and shut and shut.date() < d.created.date())
+                    or any(t and (t.year < 1990 or t.date() > (NOW + day).date()) for t in (d.created, shut))
+                    or (not d.outcome and d.created and d.created.date() < (NOW - 3 * 365 * day).date()))  # fmt: skip
+
+    strange = {d.id for i, d in enumerate(w.deals) if odd(i, d)}
+
+    def uncertain(d: Deal) -> bool:
+        """What makes any deal, open or lost, one to check first."""
+        near = d.company is not None and any(NOW - t < w.rules.quiet * day for t in moments(d.company, but=d))
+        return bool(d.id in strange or d.last is None or BAD_DATE in (d.last, d.next) or d.overdue or near
+                    or any(told_us(p) or no_calls(p) for p in at(d.company))
+                    or (d.company and deals(twins.get(id(d.company)))))  # fmt: skip
+
+    def nobody_left(c: Company | None) -> bool:
+        return bool(at(c)) and all(any(alone(q) for q in at(c) if q is p or (q.email and address(p) == address(q)))
+                                   for p in at(c))  # fmt: skip
+
     out: dict[tuple[str, str], tuple[Any, ...]] = {}
-    anything = any(d.last for d in w.deals)
 
     def put(kind: str, d: Deal, doubt: bool) -> None:
         worth = d.amount if (d.amount or 0) > 0 else None
-        out[kind, d.id] = (not doubt, worth, (d.currency or "").upper(), d.company.name if d.company else "")
+        out[kind, d.id] = (not doubt, worth, (d.currency or "").upper() if worth else "", (),
+                           d.company.name if d.company else "")  # fmt: skip
 
     for d in w.deals:
         if d.outcome is not None:
             continue
-        last = d.last if isinstance(d.last, datetime) else None
-        stamps = [t for t in (last, d.created) if t]
+        stamps = [t for t in (d.last, d.created) if isinstance(t, datetime)]
         newest = max(stamps, default=None)
         ahead = d.next if isinstance(d.next, datetime) else None
-        busy = (d.task and not d.overdue) or any(t and t > NOW for t in (last, ahead, d.created))
-        if (d.company and d.company.test) or busy or (
-                newest and not w.rules.quiet * day <= NOW - newest <= w.rules.oldest * day):
+        busy = (d.task and not d.overdue) or any(t > NOW for t in (*stamps, ahead) if t)
+        if (busy or (d.company and d.company.test) or nobody_left(d.company)
+                or (newest and not w.rules.quiet * day <= NOW - newest <= w.rules.oldest * day)):  # fmt: skip
             continue
-        if left_alone(d.company):
-            continue
-        late = d.closed is not None and NOW - d.closed >= w.rules.quiet * day
-        around = d.company is not None and any(NOW - t < w.rules.quiet * day for t in moments(d.company, but=d))
-        won = [e for e in w.deals if e.outcome == "won" and e.company is d.company and d.company]
-        since = any(e.closed is None or d.created is None or e.closed > d.created for e in won)
-        silent = not late and (newest is None or (d.last is None and not anything))
-        put("quiet", d, d.id in odd or BAD_DATE in (d.last, d.next) or silent or around or since)
+        since = any(e.closed is None or d.created is None or e.closed > d.created
+                    for e in deals(d.company) if e.outcome == "won")  # fmt: skip
+        copy = any(e.outcome is None and e.amount == d.amount and (e.currency or "").upper() == (d.currency or "").upper()
+                   and ((e.created is not None, e.created or NOW, e.id) < (d.created is not None, d.created or NOW, d.id))
+                   for e in deals(d.company) if (d.amount or 0) > 0)  # fmt: skip
+        put("quiet", d, uncertain(d) or since or copy or any(e.sense == "refused" for e in deals(d.company)))
     for d in w.deals:
-        if d.outcome != "lost":
+        if d.outcome != "lost" or d.sense == "record":  # a duplicate or a test says nothing about the customer
             continue
-        family = [e for e in w.deals if d.company and e.company is d.company]
-        later = [e for e in family if e.outcome == "lost" and e is not d and
-                 ((e.closed is not None, e.closed or NOW, e.id) > (d.closed is not None, d.closed or NOW, d.id))]  # fmt: skip
+
+        def place(e: Deal) -> tuple[Any, ...]:
+            return e.closed is not None, e.closed or NOW, e.amount or 0, e.id
+
+        family = deals(d.company) or [d]
+        lost = sorted((e for e in family if e.outcome == "lost" and e.sense != "record"), key=place)
+        spoken = [e.sense for e in lost if (e.reason or "").strip()]
         bought = any(e.outcome == "won" and (e.closed is None or d.closed is None or e.closed >= d.closed)
                      for e in family)  # fmt: skip
-        last = d.last if isinstance(d.last, datetime) else None
-        ahead = d.next if isinstance(d.next, datetime) else None
-        if (later or d.final or bought or (d.task and not d.overdue) or (d.company and d.company.test) or left_alone(d.company)
-                or any(e.outcome is None for e in family)
+        if (lost[-1] is not d or "refused" in spoken or spoken[-1:] == ["dead"] or bought or (d.task and not d.overdue)
+                or (d.company and d.company.test) or nobody_left(d.company) or any(e.outcome is None for e in family)
                 or (d.closed and not w.rules.lost_after * day <= NOW - d.closed <= w.rules.oldest * day)
-                or any(t and NOW - t < w.rules.quiet * day for t in (last, ahead))):  # fmt: skip
+                or any(isinstance(t, datetime) and NOW - t < w.rules.quiet * day for t in (d.last, d.next))):  # fmt: skip
             continue
-        around = d.company is not None and any(NOW - t < w.rules.quiet * day for t in moments(d.company))
-        put("lost", d, d.id in odd or BAD_DATE in (d.last, d.next) or d.closed is None or around
-            or (d.company is not None and alive(twins.get(id(d.company)))))  # fmt: skip
+        put("lost", d, uncertain(d) or d.closed is None)
 
     def busy_person(p: Person) -> bool:
-        phone, mail = p.phone and not p.no_calls, p.email and not p.no_mail
-        return bool(p.moved or p.last or (p.we_wrote and p.email) or p.next == BAD_DATE or (isinstance(p.next, datetime) and p.next > NOW) or p.kind != "waiting"
-                    or not (phone or mail) or off(p))  # fmt: skip
+        if (p.we_wrote and p.email) or alone(p):
+            return True
+        return not p.contact and bool(p.moved or p.last or p.kind != "waiting" or p.next == BAD_DATE
+                                      or (isinstance(p.next, datetime) and p.next > NOW))  # fmt: skip
 
     def homes(p: Person) -> list[Company]:
-        found = [q.company for q in w.people if q.company and q.email and p.email and address(q) == address(p)]
+        found = [q.company for q in everyone if q.company and q.email and p.email and address(q) == address(p)]
         return ([p.company] if p.company else []) + sorted(found, key=lambda c: c.ids[0])
 
     def called(name: str) -> str:
         return re.sub(r"\W+", " ", name.lower()).replace(" inc", "").strip()
 
     waiting: list[tuple[Person, Company | None, str]] = []
-    for p in sorted(leads, key=lambda p: (p.created, p.id), reverse=True):
-        at, name = homes(p), p.says or (p.company.name if p.company else "")
-        kin = [q for q in leads if same(p, q)]
-        if (busy_person(p) or any(busy_person(q) for q in kin) or any(d.company in at for d in w.deals)
-                or name.startswith("Test Company") or not w.rules.lead_after * day <= NOW - p.created <= w.rules.oldest * day):  # type: ignore[operator]
+    for p in sorted(leads, key=lambda p: (p.created or NOW, p.id), reverse=True):
+        made = p.created or NOW
+        there, name = homes(p), p.says or (p.company.name if p.company else "")
+        reach = ("phone",) * bool(p.phone and not no_calls(p)) + ("email",) * bool(p.email and not no_mail(p))
+        before = [d for c in there for d in deals(c)]
+        if (not reach or any(busy_person(q) for q in kin[id(p)]) or name.startswith("Test Company")
+                or any(d.outcome is None or d.closed is None or d.closed >= made or d.sense == "refused" for d in before)
+                or not w.rules.lead_after * day <= NOW - made <= w.rules.oldest * day
+                or any(same(p, q) for q, _, _ in waiting)):  # fmt: skip
             continue
-        home = at[0] if at else None
-        if any(same(p, q) or (home and h is home) or (not home and not h and name and called(name) == called(n))
-               for q, h, n in waiting):  # fmt: skip
-            if not any(same(p, q) for q, _, _ in waiting):
-                waiting.append((p, home, name))
-            continue
+        home = there[0] if there else None
+        first = not any(h is home if home else (not h and name and called(name) == called(n)) for _, h, n in waiting)
         waiting.append((p, home, name))
-        alike = [c for c in known if name and called(c.name) == called(name) and c not in at]
-        alike += [t for c in at if (t := twins.get(id(c))) and t not in at]
-        around = any(t >= p.created for c in at for t in moments(c))  # type: ignore[operator]
-        doubt = any(alive(c) for c in alike) or not any(q.last for q in leads) or around
-        out["new_lead", p.id] = (not doubt, None, "", name)
-    return out, Counter({"quiet": sum(d.outcome is None for d in w.deals),
-                         "lost": sum(d.outcome == "lost" for d in w.deals), "new_lead": len(leads)})  # fmt: skip
+        if first:
+            alike = [c for c in w.companies if name and called(c.name) == called(name) and c not in there]
+            alike += [t for c in there if (t := twins.get(id(c))) and t not in there]
+            near = any(t >= made for c in there for t in moments(c))
+            doubt = bool(before) or any(deals(c) for c in alike) or not any(q.last for q in leads) or near
+            out["new_lead", p.id] = (not doubt, None, "", reach, name)
+    return Answer(out, Counter({"quiet": sum(d.outcome is None for d in w.deals),
+                                "lost": sum(d.outcome == "lost" for d in w.deals), "new_lead": len(leads)}))  # fmt: skip
 
 
 # --- The same CRM as each system gives it ---------------------------------------------------------------------------
@@ -441,6 +489,12 @@ class Fake:
         return client.Response(200, {}, json.dumps(body).encode())
 
 
+def no_fields(w: World, p: Person) -> tuple[bool, bool, bool]:
+    """(do not call, opted out of email, do not contact) as the fields have it."""
+    both = w.second_no and p.no_calls and p.no_mail
+    return p.no_calls and not both, p.no_mail and not both, both
+
+
 def hubspot_pages(w: World) -> dict[str, list[dict[str, Any]]]:
     return {
         "companies": [{"id": rid, "properties": {"name": name, "domain": site, "notes_last_updated": iso(c.talked)}}
@@ -449,7 +503,8 @@ def hubspot_pages(w: World) -> dict[str, list[dict[str, Any]]]:
             "email": p.email, "phone": p.phone, "associatedcompanyid": p.record, "createdate": iso(p.created),
             "notes_last_contacted": iso(p.last), "notes_next_activity_date": iso(p.next), "hs_lead_status": p.status,
             "lifecyclestage": "customer" if p.moved else "lead", "hs_email_optout": "true" if p.no_mail else None,
-            "donotcall": "Yes" if p.no_calls else ""}} for p in w.people],
+            "donotcall": "Yes" if p.no_calls and not (w.second_no and p.no_mail) else "false",
+            "keep_away": "Asked in May" if p.no_calls else None}} for p in w.people],
         "deals": [{"id": d.id, "properties": {
             "dealstage": d.stage, "amount": None if d.amount is None else str(d.amount), "createdate": iso(d.created),
             "closedate": iso(d.closed), "hs_is_closed": str(bool(d.outcome)).lower(),
@@ -465,11 +520,13 @@ def salesforce_pages(w: World) -> dict[str, list[dict[str, Any]]]:
     return {
         "Account": [{"Id": rid, "Name": name, "Website": site, "LastActivityDate": iso(c.talked, day=True)}
                     for c, rid, name, site in rows_of(w)],
-        "Contact": [{"Id": p.id, "AccountId": p.record, "Email": p.email} for p in w.people if p.contact],
+        "Contact": [{"Id": p.id, "AccountId": p.record, "Email": p.email, "Phone": p.phone, "DoNotCall": p.no_calls,
+                     "HasOptedOutOfEmail": p.no_mail} for p in w.people if p.contact],
         "Opportunity": [{"Id": d.id, "AccountId": d.record, "StageName": d.stage, "Amount": d.amount,
                          "CreatedDate": iso(d.created), "CloseDate": iso(d.closed, day=True),
                          "IsClosed": bool(d.outcome), "IsWon": d.outcome == "won",
-                         "LastActivityDate": iso(d.last, day=True), "HasOpenActivity": d.task, "HasOverdueTask": d.overdue}
+                         "LastActivityDate": iso(d.last, day=True), "HasOpenActivity": d.task or d.overdue,
+                         "HasOverdueTask": d.overdue, "Why_Lost__c": d.reason}
                         for d in w.deals],
         "Lead": [{"Id": p.id, "Company": p.says, "Email": p.email, "MobilePhone": p.phone, "CreatedDate": iso(p.created),
                   "Status": p.status, "IsConverted": p.moved, "DoNotCall": p.no_calls, "HasOptedOutOfEmail": p.no_mail,
@@ -486,10 +543,10 @@ def write_csv(w: World, folder: Path) -> list[Path]:
                       *([rid, name, site, stamp(c.talked)] for c, rid, name, site in rows_of(w))],
         "contacts": [["Record ID - Contact", "Email", "Mobile Phone", "Associated Company IDs", "Create Date",
                       "Last Activity Date", "Next Activity Date", "Lead Status", "Lifecycle Stage", "Do Not Call",
-                      "Unsubscribed from all email", "LinkedIn"],
+                      "Unsubscribed from all email", *["Do Not Contact"] * w.second_no, "LinkedIn"],
                      *([p.id, p.email or "", p.phone or "", p.record or "", stamp(p.created), stamp(p.last),
-                        stamp(p.next), p.status or "", "Customer" if p.moved else "Lead", "Yes" if p.no_calls else "",
-                        "true" if p.no_mail else "", f"https://www.linkedin.com/in/{p.page}/" if p.page else ""] for p in w.people)],
+                        stamp(p.next), p.status or "", "Customer" if p.moved else "Lead",
+                        *(("No", "Yes")[no] for no in no_fields(w, p)[: 2 + w.second_no]), f"https://www.linkedin.com/in/{p.page}/" if p.page else ""] for p in w.people)],
         "deals": [["Record ID - Deal", "Deal Stage", "Amount", "Currency", "Create Date", "Close Date", "Is Closed",
                    "Is Closed Won", "Closed Lost Reason", "Last Activity Date", "Next Activity Date",
                    "Associated Company IDs"],
@@ -509,10 +566,12 @@ def write_csv(w: World, folder: Path) -> list[Path]:
 def read(w: World, folder: Path) -> crm.Import | None:
     how: dict[str, Any] = {"audit": guard.ListAudit(), "monitor": client.Monitor()}
     if w.crm == "hubspot":
-        mapping = crm.fieldmap.parse({"hubspot": {"fields": {"do_not_call": ["donotcall"]}}}, "hubspot")
+        mapping = crm.fieldmap.parse({"hubspot": {"fields": {"do_not_call": ["donotcall", "keep_away"]}}},
+                                     "hubspot")
         return hubspot.pull("t", transport=Fake(hubspot_pages(w)), mapping=mapping, **how)
     if w.crm == "salesforce":
-        return salesforce.pull(SF, "t", transport=Fake(salesforce_pages(w)), **how)
+        mapping = crm.fieldmap.parse({"salesforce": {"fields": {"loss_reason": ["Why_Lost__c"]}}}, "salesforce")
+        return salesforce.pull(SF, "t", transport=Fake(salesforce_pages(w)), mapping=mapping, **how)
     for old in folder.glob("*.csv"):
         old.unlink()
     paths = write_csv(w, folder)
@@ -536,12 +595,12 @@ def check(w: World, folder: Path, full: bool = False) -> list[str]:
                 for k in person_ids.phone_keys(p.phone or "")}  # fmt: skip
     stopped |= {person_ids.digest(("linkedin", p.page)) for p in w.people if p.asked_off == "page" and p.page}
     found = revenue.find(tables, now=NOW, rules=w.rules, contacted=contacted, stopped=stopped)
-    want, total = expect(w)
-    got = {(x.kind, ids[x.record_id]): (not x.check, x.amount, x.currency if x.amount else "", x.company)
+    answer = expect(w)
+    want, total = answer.rows, answer.total
+    got = {(x.kind, ids[x.record_id]): (not x.check, x.amount, x.currency if x.amount else "", x.reach, x.company)
            for x in found.rows}  # fmt: skip
-    want = {k: (v[0], v[1], v[2] if v[1] else "", v[3]) for k, v in want.items()}
     wrong = [f"{k}: listed {got.get(k)}, expected {want.get(k)}" for k in sorted({*want, *got})
-             if (want.get(k) or ())[:3] != (got.get(k) or ())[:3]
+             if (want.get(k) or ())[:4] != (got.get(k) or ())[:4]
              or not named((want.get(k) or ("",))[-1], (got.get(k) or ("",))[-1])]  # fmt: skip
     seen: Counter[str] = Counter(x.kind for x in found.rows)
     for (kind, _), n in found.left_out.items():
@@ -594,7 +653,7 @@ def command(w: World, imp: crm.Import, found: revenue.Found, contacted: dict[str
         warehouse.migrate(conn)
         crm.load(conn, imp)
         with conn:
-            crm.mark_read(conn, w.crm, NOW)
+            crm.mark_read(conn, imp, NOW)
         conn.close()
         own = warehouse.connect(out / "warehouse.db")
         warehouse.migrate(own)
@@ -619,7 +678,7 @@ def command(w: World, imp: crm.Import, found: revenue.Found, contacted: dict[str
                 wrong.append(f"the command's list differs from the module's (turn {turn})")
             if [tuple(k) for k in kept] != ready:
                 wrong.append(f"the record of first listings is wrong (turn {turn})")
-        if "  0 listed for the first time" not in said:
+        if "  0 of these were never on this list before" not in said:
             wrong.append("a second run listed a record for the first time again")
         own.close()
         return wrong
@@ -642,7 +701,7 @@ def batch(job: tuple[int, int, bool]) -> tuple[int, Counter[str], list[tuple[int
             except Exception as err:  # a crash is a finding, with its seed
                 bad = [f"crash: {type(err).__name__}: {err}"]
             wrong += [(seed, b) for b in bad]
-            held.update({w.crm: 1, "deals": len(w.deals), "people": len(w.people), "listed": len(expect(w)[0])})
+            held.update({w.crm: 1, "deals": len(w.deals), "people": len(w.people), "listed": len(expect(w).rows)})
     return stop - start, held, wrong, prints
 
 

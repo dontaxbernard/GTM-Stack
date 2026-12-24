@@ -42,6 +42,10 @@ NAMES = {revenue.QUIET: "Deal gone quiet", revenue.LOST: "Lost, worth another tr
          revenue.NEW_LEAD: "Lead nobody followed up with"}  # fmt: skip
 
 
+NO_CALLS = {"hubspot": "section 3b: map do_not_call", "salesforce": "section 1: let the user read contacts' DoNotCall",
+            "csv": "section 2c: add a Do Not Call column to every file of people"}  # fmt: skip
+
+
 class Refused(RuntimeError):
     """The list can't be made safely; the message says what to do."""
 
@@ -60,21 +64,24 @@ def money(value: Mapping[str, int]) -> str:
     return " + ".join(f"{n:,}{f' {c}' if c else ''}" for c, n in value.items()) or "no amounts"
 
 
-def tables(db: Path, name: str, now: datetime) -> tuple[dict[str, list[dict[str, object]]], str]:
-    """The CRM copy's rows, and when it was read."""
+def tables(db: Path, name: str, now: datetime) -> tuple[dict[str, list[dict[str, object]]], str, bool]:
+    """The CRM copy's rows, when it was read, and whether that covered a "do not call" field."""
     again = "make csv-import" if name == "csv" else f"make crm-import CRM={name} or make crm-sync CRM={name}"
     if not db.is_file():
         raise Refused(f"nothing has been read from {name} yet; run {again} first")
     conn = warehouse.connect(db)
     try:
         warehouse.migrate(conn)
-        row = conn.execute("SELECT at FROM crm_reads WHERE crm = ?", (name,)).fetchone()
+        row = conn.execute("SELECT at, no_calls_read FROM crm_reads WHERE crm = ?", (name,)).fetchone()
         if row is None:
             raise Refused(f"this copy of {name} was read before the list needed activity dates; run {again} first")
         if now - sync.when(row["at"]) > MAX_AGE:
             raise Refused(f"{name} was last read on {row['at'][:10]}, so the list would name deals people have worked "
                           f"since; run {again} first")  # fmt: skip
-        return {t: warehouse.rows(conn, t) for t in sync.OBJECTS}, row["at"]
+        if sync.runs(conn, name) and sync.needs_recovery(conn, name):
+            raise Refused(f"the last {name} sync didn't finish, so deals and people may be missing or out of date; run "
+                          f"make crm-sync CRM={name} and check it passes first")  # fmt: skip
+        return {t: warehouse.rows(conn, t) for t in sync.OBJECTS}, row["at"], bool(row["no_calls_read"])
     finally:
         conn.close()
 
@@ -83,7 +90,7 @@ def _list(args: argparse.Namespace, rules: revenue.Rules, env: Mapping[str, str]
           say: Callable[[str], None]) -> None:  # fmt: skip
     folder = args.out / "crm" / args.crm
     base = link_base(args.crm, env)
-    data, read_at = tables(folder / "warehouse.db", args.crm, now)
+    data, read_at, no_calls_read = tables(folder / "warehouse.db", args.crm, now)
     conn = warehouse.connect(args.db or args.out / "warehouse.db")
     try:
         warehouse.migrate(conn)
@@ -98,9 +105,11 @@ def _list(args: argparse.Namespace, rules: revenue.Rules, env: Mapping[str, str]
             "crm": args.crm, "made_at": sync.iso(now), "crm_read_at": read_at,
             "ready": {k: {"records": len(found.ready(k)), "value": found.value(k)} for k in revenue.KINDS},
             "check_first": sum(bool(r.check) for r in found.rows),
+            "with_an_activity_date": {k: {"records": n, "of": of} for k, (n, of) in found.logged.items()},
+            "do_not_call_read": no_calls_read,
             "left_out": [{"kind": k, "why": w, "records": n} for (k, w), n in sorted(found.left_out.items())],
         }  # fmt: skip
-        halves = {f: folder / f"{f}.partial" for f in listed.FILES}
+        halves = {f: folder / half for f, half in zip(listed.FILES, listed.HALVES, strict=True)}
         review_lists.save(halves[listed.CALL_LIST], HEADER, rows)
         halves[listed.SUMMARY].write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         new = listed.remember(conn, args.tenant, args.crm, found.rows, now)
@@ -118,9 +127,15 @@ def _list(args: argparse.Namespace, rules: revenue.Rules, env: Mapping[str, str]
     if n := summary["check_first"]:
         say(f"  {n} more to check before calling, at the end of the list and in no total")
     say("  this is what the deals say they are worth, not money won")
+    (deals, all_deals), (people, all_people) = found.logged["deals"], found.logged["leads"]
+    say(f"  {deals} of {all_deals} deals and {people} of {all_people} people have an activity date; a call nobody "
+        "wrote down looks like silence")  # fmt: skip
+    if not no_calls_read:
+        say("  WARNING: no \"do not call\" field was read for everyone, so check each record before you call "
+            f"(runbook {NO_CALLS[args.crm]})")  # fmt: skip
     for (kind, why), n in sorted(found.left_out.items()):
         say(f"  left out: {n} {'leads' if kind == revenue.NEW_LEAD else f'{kind} deals'}: {why}")
-    if args.crm == "salesforce" and not data["leads"]:
+    if args.crm == "salesforce" and not any(p["is_lead"] for p in data["leads"]):
         say("  no Salesforce leads were read; if you use leads, let the integration user read them (runbook section 1)")
     if args.crm == "salesforce" and not any(d["currency"] for d in data["opportunities"]):
         say("  the totals take every amount to be in one currency; if your org uses more, map currency (runbook 3b)")
@@ -128,7 +143,7 @@ def _list(args: argparse.Namespace, rules: revenue.Rules, env: Mapping[str, str]
         say("  no lost deal has a reason, so any lost for good are here too; map loss_reason (runbook 3b)")
     if args.crm == "hubspot" and not base:
         say("  set HUBSPOT_PORTAL_ID to add a link that opens each record")
-    say(f"  {new} listed for the first time")
+    say(f"  {new} of these were never on this list before")
     say(f"missed-revenue: the call list is {folder / listed.CALL_LIST}")
 
 
@@ -156,9 +171,15 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     try:
         with sync.lock(folder / "sync.lock"), sync.lock(args.out / "exports.lock"):
             briefs.ready(args.out)
-            for name in listed.FILES:
+            if (args.out / "brief-owner.json").exists():
+                briefs.bind(args.out, args.tenant)
+            for name in (*listed.FILES, *listed.HALVES):
                 (folder / name).unlink(missing_ok=True)
-            _list(args, rules, os.environ if env is None else env, clock(), say)
+            try:
+                _list(args, rules, os.environ if env is None else env, clock(), say)
+            finally:
+                for name in listed.HALVES:
+                    (folder / name).unlink(missing_ok=True)
     except (Refused, crm.ImportFailed, lifecycle.LifecycleError, sync.Busy) as err:
         say(f"missed-revenue: refused: {err}")
         return 1

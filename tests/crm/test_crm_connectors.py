@@ -101,7 +101,8 @@ def test_hubspot_pulls_every_page_and_maps_each_record_to_one_counted_outcome() 
     imp, audit, monitor = pull_hs(fake)
     assert dict(imp.counts) == {"accounts:loaded": 3, "accounts:skipped:no_id": 1, "contacts:loaded": 2,
                                 "contacts:skipped:no_email": 2, "opportunities:loaded": 3,
-                                "opportunities:skipped:no_created_at": 1, "leads:skipped:no_create_date": 4}  # fmt: skip
+                                "opportunities:skipped:no_created_at": 1, "leads:skipped:no_create_date": 2,
+                                "leads:skipped:no_way_to_reach": 2}  # fmt: skip
     assert [imp.returned(o) for o in ("accounts", "contacts", "opportunities")] == [4, 4, 4]
     a1, a2, a3 = imp.tables["accounts"]
     assert a1 == {"account_id": "hubspot:1", "domain": "birch1.test", "name": "Birch Labs 1",
@@ -334,7 +335,7 @@ def test_an_import_loads_into_the_warehouse_and_never_stores_an_email(tmp_path: 
     conn = warehouse.connect(tmp_path / "w.db")
     warehouse.migrate(conn)
     assert crm.load(conn, imp) == {"segments": 1, "accounts": 3, "contacts": 2, "opportunities": 3, "signals": 0,
-                                    "leads": 0}
+                                    "leads": 2}
     conn.close()
     raw = (tmp_path / "w.db").read_bytes().lower()
     assert b"ana.fern" not in raw and b"kit@" not in raw and b"@birch" not in raw
@@ -521,7 +522,8 @@ def test_a_lead_is_kept_only_when_someone_could_reach_them_and_see_how_long_they
     assert {k: n for k, n in imp.counts.items() if k.startswith("leads")} == {
         "leads:loaded": 1, "leads:skipped:duplicate_id": 1, "leads:skipped:no_way_to_reach": 2,
         "leads:skipped:no_create_date": 1, "leads:skipped:no_id": 1}  # fmt: skip
-    (row,) = imp.tables["leads"]
+    row, undated = imp.tables["leads"]
+    assert (row["is_lead"], undated["is_lead"], undated["created_at"]) == (1, 0, "")  # kept for what they said
     assert row["email_hash"] is None and len(row["phone_ids"]) == 64  # a mailbox nobody reads is no way to reach them
     assert row["last_activity_at"] == row["next_activity_at"] == crm.UNREADABLE  # never taken for "nothing logged"
     assert "555" not in json.dumps(imp.tables) and "birch" not in json.dumps(imp.tables)

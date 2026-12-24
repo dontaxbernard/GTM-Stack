@@ -117,8 +117,11 @@ DEFAULTS: dict[str, dict[str, tuple[str, ...]]] = {
         "lifecycle": ("Lifecycle Stage",),
         "deal_count": ("Number of Associated Deals",),
         "converted": ("Converted", "Is Converted"),
-        "do_not_call": ("Do Not Call",),
-        "email_opt_out": ("Unsubscribed from all email", "Email Opt Out", "Has Opted Out Of Email"),
+        # Any of these with a yes in it counts. "Do Not Contact" means both.
+        "do_not_call": ("Do Not Call", "DNC", "Do Not Contact", "Do Not Phone", "Don't Call", "Don't Contact"),
+        "email_opt_out": ("Unsubscribed from all email", "Email Opt Out", "Has Opted Out Of Email", "Do Not Contact",
+                          "Don't Contact", "Do Not Email", "Don't Email", "Email Opted Out", "Opted Out Of Email",
+                          "Opted Out", "Opt Out", "Unsubscribed"),
         **EMPTY,
         "signal_source": ("Signal Source", "Signal Source URL", "Signal URL", "Source URL", "Source Link", "Source"),
         "signal_confirmed": ("Confirmed Source Domain", "Confirmed Signal Source"),
@@ -139,6 +142,12 @@ NAMES = {"hubspot": re.compile(r"[a-z0-9][a-z0-9_]{0,99}"), "salesforce": re.com
          "csv": re.compile(r"[^\x00-\x1f\x7f]{1,100}")}  # fmt: skip
 SEGMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_PROPERTIES = 5  # per field: a fallback chain, not a field dump
+
+
+def refused(value: Any) -> bool:
+    """A "do not call" or "opted out" field: anything in it but a no counts, because calling one person who said no is
+    worse than leaving one out."""
+    return (str("" if value is None else value).strip() or "no").lower() not in {"no", "n", "false", "0"}
 
 
 class MappingError(ValueError):
@@ -178,6 +187,11 @@ class Mapping_:
                 self.hits[prop] += 1
                 found = value if found is None else found
         return found
+
+    def said_no(self, record: Mapping[str, Any], name: str) -> bool:
+        """Whether any of a "do not call" field's properties holds a yes: a "no" in the first hides none in the next."""
+        one = (Mapping_(self.crm, {name: (p,)}, hits=self.hits) for p in self.fields[name])
+        return any([refused(m.pick(record, name)) for m in one])
 
     def signals(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """Each signal kind's date from an account record (None where the mapping names no field, or it's empty)."""

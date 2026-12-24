@@ -105,6 +105,10 @@ class Import:
     unproven_ids: list[str] = field(default_factory=list)
     # Tables the token may not read, and why. Only leads may be missing: everything else stops the import.
     unread: dict[str, str] = field(default_factory=dict)
+    # Tables read without some of the fields only the missed revenue list needs, because the user may not see them.
+    partly: dict[str, list[str]] = field(default_factory=dict)
+    # Whether a field that says "do not call" was read for the people at companies.
+    no_calls_read: bool = False
 
     def __post_init__(self) -> None:
         if self.mapping is None:
@@ -364,10 +368,7 @@ def yes(value: Any) -> bool:
     return value is True or str(value).strip().lower() == "true"
 
 
-def refused(value: Any) -> bool:
-    """A "do not call" or "opted out" field: anything in it but a no counts, because calling one person who said no is
-    worse than leaving one out."""
-    return (text(value) or "no").lower() not in {"no", "n", "false", "0"}
+refused = fieldmap.refused
 
 
 def outcome(closed: Any, won: Any) -> str | None:
@@ -473,7 +474,7 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any, v
 def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, created: Any, closed: Any,
              is_closed: Any, is_won: Any, loss_reason: Any, undated: bool = False, owner: Any = None,
              activity: Any = None, next_activity: Any = None, open_task: bool | None = None,
-             currency: Any = None) -> None:  # fmt: skip
+             overdue_task: bool | None = None, currency: Any = None) -> None:  # fmt: skip
     """`undated` keeps a deal with no created date (a spreadsheet often has none) with that field empty, because a
     dropped deal would make a customer look like a prospect. A CRM always has the date, so there it is skipped."""
     key, created_at, acc = text(rid), timestamp(created), text(account)
@@ -497,32 +498,36 @@ def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, cr
         "last_activity_at": _activity(imp, "opportunities", key, activity),
         "next_activity_at": _activity(imp, "opportunities", key, next_activity, "next_activity_at"),
         "has_open_task": None if open_task is None else int(open_task),
+        "has_overdue_task": None if overdue_task is None else int(overdue_task),
         "expected_close_at": None if result else timestamp(closed), "currency": (text(currency) or "").upper() or None,
     })  # fmt: skip
     imp.counts["opportunities:loaded"] += 1
     imp.added()
 
 
-def add_lead(imp: Import, rid: Any, *, account: Any, email: Any, phones: Iterable[Any], created: Any,
+def add_lead(imp: Import, rid: Any, *, account: Any, email: Any, phones: Iterable[Any], created: Any, lead: bool = True,
              company: Any = None, role: Any = None, status: Any = None, owner: Any = None, activity: Any = None,
              next_activity: Any = None, do_not_call: bool = False, email_opt_out: bool = False,
              moved_on: bool = False, pages: Iterable[str] = ()) -> None:  # fmt: skip
-    """Someone who may be a lead nobody followed up with (`gtm_stack.revenue`). One with no phone number and no address
-    anybody reads can't be followed up with, and one with no create date can't be shown to have waited, so neither is
-    kept. A phone number is kept only as a hash, like an address, to match people who asked not to be called."""
+    """Someone who may be a lead nobody followed up with (`gtm_stack.revenue`), and what they said about being called.
+    One with no phone number and no address anybody reads can't be followed up with, so it isn't kept. One with no
+    create date can't be shown to have waited, and a Salesforce contact (`lead` False) is no lead: those are kept only
+    for what they said. A phone number is kept only as a hash, like an address, to match people who
+    asked not to be called."""
     key, made, digest, acc = text(rid), timestamp(created), hashed_email(email), text(account)
     if digest and (plausible.machine_address(str(email)) or plausible.placeholder_address(str(email))):
         digest = None
     numbers = sorted({person_ids.digest(("phone", k)) for p in phones for k in person_ids.phone_keys(text(p) or "")})
-    if key is None or made is None or not (digest or numbers):
-        why = "no_id" if key is None else "no_way_to_reach" if made else "no_create_date"
-        imp.counts[f"leads:skipped:{why}"] += 1
+    if key is None or not (digest or numbers):
+        if lead:
+            imp.counts[f"leads:skipped:{'no_id' if key is None else 'no_way_to_reach'}"] += 1
         return
     if not _first(imp, "leads", key):
         return
     imp.tables["leads"].append({
-        "lead_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "", "company": text(company),
-        "role": text(role), "status": text(status), "owner_id": owner_id(imp, owner), "created_at": made,
+        "lead_id": f"{imp.crm}:{key}", "is_lead": int(lead and made is not None),
+        "account_id": f"{imp.crm}:{acc}" if acc else "", "company": text(company),
+        "role": text(role), "status": text(status), "owner_id": owner_id(imp, owner), "created_at": made or "",
         "last_activity_at": _activity(imp, "leads", key, activity),
         "next_activity_at": _activity(imp, "leads", key, next_activity, "next_activity_at"),
         "email_hash": digest, "phone_ids": ",".join(numbers),
@@ -530,14 +535,17 @@ def add_lead(imp: Import, rid: Any, *, account: Any, email: Any, phones: Iterabl
         "do_not_call": int(do_not_call), "email_opt_out": int(email_opt_out), "moved_on": int(moved_on),
         "deleted_in_crm_at": None,
     })  # fmt: skip
-    imp.counts["leads:loaded"] += 1
+    if lead:
+        imp.counts["leads:loaded" if made else "leads:skipped:no_create_date"] += 1
     imp.added()
 
 
-def mark_read(conn: Any, name: str, at: datetime) -> None:
-    """Note when a CRM was read, for whoever works from the copy (`crm_reads`). The caller commits."""
-    conn.execute("INSERT INTO crm_reads (crm, at) VALUES (?, ?) ON CONFLICT (crm) DO UPDATE SET at = excluded.at",
-                 (name, at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")))
+def mark_read(conn: Any, imp: Import, at: datetime) -> None:
+    """Note when a CRM was read, and whether that covered "do not call", for whoever works from the copy (`crm_reads`).
+    The caller commits."""
+    conn.execute("INSERT INTO crm_reads (crm, at, no_calls_read) VALUES (?, ?, ?) ON CONFLICT (crm) DO UPDATE SET "
+                 "at = excluded.at, no_calls_read = excluded.no_calls_read",
+                 (imp.crm, at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), int(imp.no_calls_read)))
 
 
 def load(conn: Any, imp: Import) -> dict[str, int]:

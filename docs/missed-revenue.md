@@ -17,11 +17,16 @@ deals since. It calls no service, changes nothing in the CRM and contacts nobody
 | Kind | On the list when | Left out when |
 | --- | --- | --- |
 | Deal gone quiet | Open, with nothing logged for 30 days | Something is scheduled, or it has been untouched for 18 months |
-| Lost, worth another try | Lost 3 to 18 months ago. The last deal lost at each company | The reason rules it out ("not a fit", "out of business"), they have an open deal, they bought since, or someone is talking to them |
-| Lead nobody followed up with | Came in 2 days to 18 months ago with nothing logged. One person for each company | Their status says somebody tried, they became a deal or a customer, or their company has a deal |
+| Lost, worth another try | Lost 3 to 18 months ago. The last deal lost at each company, not counting duplicates and tests | The reason rules it out ("not a fit", "out of business"), any deal there was lost because they asked to be left alone, they have an open deal, they bought since, or someone is talking to them |
+| Lead nobody followed up with | Came in 2 days to 18 months ago with nothing logged. One person for each company | Their status says somebody tried, they became a deal or a customer, or their company has an open deal or one that ended since |
 
-Test records are left out, and so is anyone who asked not to be contacted or whom GTM Stack itself emailed, wrote to or
-called. A company listed twice counts as one when the copies are safe to merge.
+Test records are left out, and so is any lead whom GTM Stack itself emailed, wrote to or called. A company listed twice
+counts as one when the copies are safe to merge.
+
+**People who asked to be left alone.** A no counts when it is in the CRM's own "do not call" and email opt-out fields, in
+the reason a deal was lost, or told to GTM Stack, on any record of that person. A lead who said no is left out, or listed
+only with the way that is still open (Reach By). A deal is left out when everyone at the company said no to everything, and
+goes under Check First when anyone there asked not to be called.
 
 To change the days: `ARGS="--quiet-days 45 --lost-after-days 60 --lead-days 1 --oldest-days 365"`.
 
@@ -30,11 +35,19 @@ To change the days: `ARGS="--quiet-days 45 --lost-after-days 60 --lead-days 1 --
 In `out/crm/<crm>/`:
 
 - `missed_revenue.csv`: the call list. Each row has the company, the value, what happened, how many days ago, how a lead
-  can be reached, the owner and the record. It has no names, addresses or phone numbers: open the record for those.
+  can be reached, the owner and the record. It doesn't have the names, addresses or phone numbers of the people to call:
+  open the record for those. Why a deal was lost is given as a kind ("price or budget"), because people type names into
+  that field. The owner is as your CRM gives it: a number in HubSpot, a name or a code from a file.
 - `missed_revenue.json`: the counts and totals, and how many records were left out for each reason.
 
 **Check First.** Rows with something in this column come last and are in no total. Each says what to settle before
-calling, such as "someone at this company was contacted on 2026-11-20, outside this deal".
+calling, such as "someone at this company was contacted on 2026-11-20, outside this deal". These rows are common:
+
+- Nothing was ever logged on the deal, so someone may have talked to them and not written it down.
+- The deal isn't linked to a company, so nobody can say who asked not to be called or whether they bought since.
+- Another open deal there has the same amount, or another company record looks like the same company.
+- A lead whose company had a deal before: a former or current customer.
+- Salesforce says a task is overdue, but not whether another one is still ahead.
 
 **A link to each record.** For HubSpot, set `HUBSPOT_PORTAL_ID` to the number at the top right of your HubSpot account
 before you run it. For Salesforce the link uses `SALESFORCE_INSTANCE_URL`, which you already set to import. For CSV files
@@ -52,9 +65,13 @@ the record is the id in your file, or the file and row.
 ## What it needs from your CRM
 
 - **Activity dates.** HubSpot and Salesforce fill them when emails, calls and meetings are logged. If nobody logs them,
-  every deal looks quiet. When no deal in the whole copy has an activity date, each one says so under Check First.
-- **CSV files.** Add Last Activity Date (or Last Contacted) to the deals and contacts files, and Create Date and Lead
-  Status to the contacts file. Someone with no create date is left out and counted by the import, because nobody can say
+  nothing here can be called ready: a deal with no activity date goes under Check First. The printed summary says how
+  many deals and people have one.
+- **A "do not call" field.** HubSpot has no standard one: map yours (`do_not_call = ["your_property"]` under
+  `[hubspot.fields]`, [runbook](runbook.md) section 3b). Salesforce needs Read on DoNotCall for contacts and leads. When
+  none was read, the command prints a warning, and you check each record before you call.
+- **CSV files.** Add Last Activity Date (or Last Contacted) to the deals and contacts files, and Create Date, Lead
+  Status, Do Not Call and Unsubscribed to the contacts file. Do Not Contact and DNC are read too. Someone with no create date is left out and counted by the import, because nobody can say
   how long they have waited.
 - **Salesforce.** Leads need Read on the Lead object ([runbook](runbook.md) section 1). Salesforce has no standard field
   for why a deal was lost: map yours as `loss_reason`, or deals lost for good stay on the list.
@@ -68,9 +85,16 @@ Being on the list doesn't mean the list won the deal.
 ## What it can't do
 
 - It knows only what was logged. A call nobody wrote down looks like silence.
-- Reasons and statuses are read as common English words. One it doesn't know stays on the list, with the reason shown.
+- Reasons and statuses are read as common English words. One it doesn't know stays on the list as
+  "the reason is in the record": read it before you call.
+- An email opt-out alone doesn't stop a call: the row says to call instead of email.
+- For CSV files, 7 days is counted from the import, not from the day the file was exported. Export just before you import.
+- In Salesforce, logging a call may not mark the deal as changed, so an hourly sync can miss it until the daily full one.
+  Run a full sync (`make crm-sync CRM=salesforce SYNC_ARGS="--mode full"`) before a day of calls.
+- A sync refuses to drop over 10% of the leads at once. After a big cleanup, run it once with `--allow-large-delete`.
 - HubSpot marketing emails don't count as activity, so a deal or lead that got only those is listed.
-- Deal names aren't read, because they often hold a person's name. Use the link to see which deal it is.
+- Deal names aren't read, because they often hold a person's name. Use the link to see which deal it is, or for a CSV file its id or
+  row.
 - A deal in a CSV file with no id of its own is known by its file and row. Keep the same file names and row order, or it
   counts as listed for the first time again.
 - It hasn't run on a live CRM yet, only on made-up records in each system's format.

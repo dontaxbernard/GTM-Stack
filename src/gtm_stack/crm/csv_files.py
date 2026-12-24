@@ -103,6 +103,10 @@ class Row:
     def get(self, name: str) -> str | None:
         return self._first(self.file.columns.get(name, ()))
 
+    def said_no(self, name: str) -> bool:
+        """Whether any of a "do not call" field's columns holds a yes."""
+        return any(crm.refused(self._first([i])) for i in self.file.columns.get(name, ()))
+
     def _first(self, columns: Iterable[int]) -> str | None:
         return next((v for i in columns if i < len(self.cells) and (v := self.cells[i].strip())
                      and v.lower() not in EMPTY), None)  # fmt: skip
@@ -565,6 +569,8 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
     _contacts(imp, sorted((r for r in rest if "contacts" in r.file.has),
                           key=lambda r: r.file.kind != "contacts" or r.record_id() is None))  # fmt: skip
     _leads(imp, [r for r in rest if "contacts" in r.file.has])
+    people = [f for f in files if "contacts" in f.has]
+    imp.no_calls_read = bool(people) and all("do_not_call" in f.columns for f in people)
     ids, unsaid = Ids(), 0
     for row in rest:
         # In a list of people, a row with no stage or amount is a lead with no deal, not an open one.
@@ -650,8 +656,7 @@ def _leads(imp: crm.Import, rows: Iterable[Row]) -> None:
                      pages=[v for kind, v in found if kind == "linkedin"], created=row.follow_up("created_at"),
                      role=row.get("role"), status=row.get("lead_status"), owner=owner_key(row.get("owner")),
                      activity=row.follow_up("last_activity"), next_activity=row.follow_up("next_activity"),
-                     do_not_call=crm.refused(row.get("do_not_call")),
-                     email_opt_out=crm.refused(row.get("email_opt_out")),
+                     do_not_call=row.said_no("do_not_call"), email_opt_out=row.said_no("email_opt_out"),
                      moved_on=deals or _yes(row.get("converted")) or (crm.whole(row.get("deal_count")) or 0) > 0
                      or (row.get("lifecycle") or "").lower() in crm.PAST_LEAD)  # fmt: skip
 

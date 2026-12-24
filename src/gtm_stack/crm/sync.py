@@ -218,7 +218,7 @@ def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto"
             conn.execute("INSERT INTO crm_sync_state (crm, object, since) VALUES (?, ?, ?) "
                          "ON CONFLICT (crm, object) DO UPDATE SET since = excluded.since "
                          "WHERE excluded.since > crm_sync_state.since", (name, obj, newest))  # fmt: skip
-        crm.mark_read(conn, name, started)
+        crm.mark_read(conn, imp, started)
         _finish(conn, run_id, "ok", clock(), loaded=loaded, skipped=skipped, deleted=sum(deleted.values()))
     return Result(run_id, mode, imp, deleted)
 

@@ -11,10 +11,11 @@ What keeps the list honest:
 
 - **Money is the CRM's own.** A deal's value is its amount, or empty. A lead has none, and none is guessed. Totals are
   per currency, and open deals are never added to lost ones.
-- **"Nobody" needs proof.** When no deal (or no person) in the whole copy has an activity date, the dates weren't
-  exported or logged, so silence proves nothing. Such a row, and any other with a reason to doubt it, says what to check
-  first and is left out of the totals.
-- **Nobody who asked to be left alone**, and nobody GTM Stack itself has already contacted, is put forward as new.
+- **"Nobody" needs proof.** A deal with no activity date may have been worked by someone who wrote nothing down. It, and
+  any other row with a reason to doubt it, says what to check first and is left out of the totals.
+- **A no holds**: on any record of a person, in the CRM's own fields, in the reason a deal was lost, or told to GTM
+  Stack. Nobody GTM Stack itself has already contacted is put forward as new.
+- **No words a person typed about someone.** Why a deal was lost is given as a kind of reason, never copied.
 - **Every record is accounted for**: on the list, or counted in `Found.left_out` with why.
 """
 
@@ -39,10 +40,18 @@ STAMP = "%Y-%m-%dT%H:%M:%SZ"
 # judge; add a list per business to the mapping file when one asks.
 DEAD = re.compile(
     r"\b(?:un ?qualified|dis ?qualified|(?:bad|poor|wrong) (?:fit|data|number|contact|person|info\w*)|junk|spam|bogus"
-    r"|duplicate\w*|dupe|test (?:deal|record|lead)|(?:out of|no longer in) business|went under|bankrupt\w*|insolven\w+"
-    r"|(?:closed|shut|shutting) (?:down|their doors)|ceased (?:trading|operati\w+)|(?:do not|don t|dont|stop)"
-    r" (?:contact|call|email|mail)(?:ing)?|unsubscribed?|opted out|asked (?:us |me )?(?:to stop|not to be"
-    r"|to be removed)|remove me|deceased|job ?seeker)\b")  # fmt: skip
+    r"|(?:out of|no longer in) business|went under|bankrupt\w*|insolven\w+"
+    r"|(?:closed|shut|shutting) (?:down|their doors)|ceased (?:trading|operati\w+)|deceased"
+    r"|job ?seeker)\b")  # fmt: skip
+# They asked to be left alone, which no later record takes back.
+REFUSAL = re.compile(
+    r"\b(?:(?:do not|don t|dont|stop|never|no more|quit) (?:contact|call|phon|email|mail|messag|reach)(?:e|s|ing)?"
+    r"|dnc"
+    r"|unsubscribed?|opted out|(?:asked|asks|wants?|wanted|begged|told) (?:us |me )?(?:to stop"
+    r"|not to (?:be|call|contact|email)|to be (?:removed|left alone))|not (?:want )?to be (?:called|contacted|emailed)"
+    r"|(?:remove|take|leave) (?:me|us|them|him|her) (?:from|off|alone)|remove me)\b")  # fmt: skip
+# This says what the record is, not what the customer said, so it says nothing about their other deals.
+NO_RECORD = re.compile(r"\b(?:duplicate\w*|dupe|test (?:deal|record|lead))\b")
 # The same, unless it was only said for now ("no need this year").
 DEAD_UNLESS_LATER = re.compile(r"\b(?:not (?:a |an )?(?:good )?(?:fit|qualified|interested|relevant)"
                                r"|no (?:need|interest))\b")  # fmt: skip
@@ -57,6 +66,26 @@ WORKED = re.compile(r"\b(?:contacted|attempted|attempting|connected|working|in p
                     r"|(?:demo|call) (?:booked|scheduled|held|done)|proposal|won|lost)\b")  # fmt: skip
 NOT_YET = re.compile(r"\b(?:not yet|not|never|to be|needs? to be)(?: been)? (?:contacted|attempted|worked|connected"
                      r"|called|emailed|messaged|reached|followed up|engaged|spoken to|talked to)\b")  # fmt: skip
+# Somebody waiting for a call, in words that would otherwise say they had one or are no lead.
+ASKING = re.compile(r"\b(?:(?:customer|partner|vendor|client) referral|referred by .*|(?:meeting|demo|call|callback)"
+                    r" requested|requested an? .*|(?:reached out to|contacted|called|emailed|messaged)"
+                    r" us)\b")  # fmt: skip
+# What a lost deal's reason is about. The words themselves stay in the CRM: people type names and numbers there.
+REASONS = tuple((re.compile(rf"\b(?:{found})\b"), kind) for found, kind in (
+    (r"pric\w+|budget\w*|costs?|expensive|afford\w*|funding|money", "price or budget"),
+    (r"compet\w+|(?:another|other|different) (?:vendor|provider|supplier|tool)|someone else|went with|chose",
+     "went with someone else"),
+    (r"timing|(?:right|good|bad) time|on hold|postponed|delay\w*|priority|not now|not yet|next (?:year|quarter)|until",
+     "timing"),
+    (r"no (?:decision|response|reply|answer)|went dark|ghosted|unresponsive|never (?:called|replied|answered)"
+     r"|stopped (?:answering|replying|responding)", "no decision or no answer"),
+    (r"features?|missing|integrations?|functionality", "something the product lacked"),
+    (r"champion|contact left|left the (?:company|firm)", "their contact left"),
+))  # fmt: skip
+OTHER_REASON = "the reason is in the record"
+NOT_WANTED = "asked not to be contacted"
+NO_MAIL = "; someone there opted out of email, so call"
+SILENT = "nothing was ever logged on it, so someone may have talked to them: ask first"
 AGAIN = "another record of a person or company on the list"
 
 
@@ -97,6 +126,8 @@ class Listed:
 class Found:
     rows: list[Listed] = field(default_factory=list)  # ready ones first, each part in the order to call
     left_out: Counter[tuple[str, str]] = field(default_factory=Counter)  # (kind, why) -> records
+    # "deals" and "leads": how many have any activity date, of how many: what silence is worth here.
+    logged: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     def ready(self, kind: str) -> list[Listed]:
         return [r for r in self.rows if r.kind == kind and not r.check]
@@ -114,13 +145,44 @@ def words(value: object) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", str(value or "").casefold()).split())
 
 
+def refusal(reason: object) -> bool:
+    return bool(REFUSAL.search(words(reason)))
+
+
+def no_record(reason: object) -> bool:
+    text = words(reason)
+    return bool(NO_RECORD.search(text)) and not refusal(text)
+
+
 def dead_end(reason: object) -> bool:
     text = words(reason)
-    return bool(DEAD.search(text) or (DEAD_UNLESS_LATER.search(text) and not LATER.search(text)))
+    return bool(DEAD.search(text) or refusal(text) or no_record(text)
+                or (DEAD_UNLESS_LATER.search(text) and not LATER.search(text)))  # fmt: skip
+
+
+def waiting(status: object) -> str:
+    """A lead status without the words that say they are still waiting."""
+    return NOT_YET.sub(" ", ASKING.sub(" ", words(status)))
 
 
 def worked(status: object) -> bool:
-    return bool(WORKED.search(NOT_YET.sub(" ", words(status))))
+    return bool(WORKED.search(waiting(status)))
+
+
+def reason_kind(reason: object) -> str:
+    text = words(reason)
+    return next((kind for found, kind in REASONS if found.search(text)), OTHER_REASON) if text else "no reason given"
+
+
+def plain(label: Any) -> str | None:
+    """A stage or status as the CRM has it, unless someone typed an address or a phone number there."""
+    text = None if label is None else str(label)
+    return "see the record" if text and ("@" in text or len(re.sub(r"\D", "", text)) >= 7) else text
+
+
+def later(day: str | None, other: str) -> str:
+    """The later of two days, where "" is one nobody wrote down and None is no day yet."""
+    return other if day is None else max(day, other) if day and other else ""
 
 
 class _Companies:
@@ -170,11 +232,18 @@ class _Companies:
 
 @dataclass
 class _Company:
-    deals: int = 0
     open: int = 0
     won: str | None = None  # the last day one was won; "" when the day of any isn't known
+    ended: str | None = None  # the last day any deal was won or lost, the same way
+    refused: bool = False  # a deal was lost because they asked not to be contacted
     touched: str = ""  # the last time anybody there was talked to
     people: dict[str, bool] = field(default_factory=dict)  # each person, and whether they asked to be left alone
+    no_calls: bool = False  # someone there did, or asked not to be called
+    no_mail: bool = False  # someone there opted out of email
+
+    @property
+    def dealt(self) -> bool:
+        return bool(self.open) or self.ended is not None
 
 
 class _Finder:
@@ -183,7 +252,8 @@ class _Finder:
                  stopped: Collection[str]) -> None:  # fmt: skip
         self.now, self.rules, self.contacted, self.stopped = now, rules, contacted, stopped
         self.today = now.astimezone(UTC).strftime(STAMP)
-        self.accounts, self.deals, self.leads = accounts, deals, leads
+        self.accounts, self.deals, self.leads = accounts, deals, [p for p in leads if p.get("is_lead", 1)]
+        self.everyone = (*contacts, *leads)
         self.companies = _Companies(accounts)
         self.known: dict[str, _Company] = defaultdict(_Company)
         self.out = Found()
@@ -191,26 +261,41 @@ class _Finder:
             self._touch(self.companies.find(str(a["account_id"])), a.get("last_activity_at"))
         for d in deals:
             if key := self.companies.find(str(d["account_id"])):
-                c = self.known[key]
-                c.deals += 1
+                c, day = self.known[key], d.get("closed_at") or ""
                 c.open += not d.get("outcome")
+                if d.get("outcome"):
+                    c.ended = later(c.ended, day)
                 if d.get("outcome") == "won":
-                    day = d.get("closed_at") or ""
-                    c.won = day if c.won is None else max(c.won, day) if c.won and day else ""
+                    c.won = later(c.won, day)
+                c.refused = c.refused or refusal(d.get("loss_reason"))
                 self._touch(key, d.get("last_activity_at"))
-        for p in (*contacts, *leads):
+                self._touch(key, self.ahead(d))
+        # What each person said, from every record of theirs (`marks`).
+        self.off: set[str] = {i for p in self.everyone if self.asked(p) for i in self.marks(p)}
+        self.no_calls: set[str] = set()
+        self.no_mail: set[str] = set()
+        for p in self.everyone:
+            mine = {i for i in (p.get("email_hash"), *self.numbers(p)) if i}
+            if p.get("do_not_call"):
+                self.no_calls |= mine
+            if p.get("email_opt_out") and p.get("email_hash"):
+                self.no_mail.add(p["email_hash"])
+        for p in self.everyone:
             if key := self.companies.find(str(p["account_id"])):
-                person, people = p.get("email_hash") or str(p["lead_id"]), self.known[key].people
-                people[person] = people.get(person, False) or self.is_stopped(p)
+                person, c = p.get("email_hash") or str(p["lead_id"]), self.known[key]
+                c.people[person] = c.people.get(person, False) or self.left_alone(p)
+                c.no_calls = c.no_calls or c.people[person] or self.no_call(p)
+                c.no_mail = c.no_mail or person in self.no_mail
                 self._touch(key, contacted.get(person))
                 self._touch(key, p.get("last_activity_at"))
+                self._touch(key, self.ahead(p))
         # Every company a person is on a record of: a Salesforce lead names none, and one person can be at two.
         self.homes: dict[str, set[str]] = defaultdict(set)
-        for p in (*contacts, *leads):
+        for p in self.everyone:
             if (key := self.companies.find(str(p["account_id"]))) and (person := p.get("email_hash")):
                 self.homes[person].add(key)
-        self.deals_logged = any(d.get("last_activity_at") for d in deals)
-        self.leads_logged = any(p.get("last_activity_at") for p in leads)
+        for name, records in (("deals", deals), ("leads", self.leads)):
+            self.out.logged[name] = (sum(bool(r.get("last_activity_at")) for r in records), len(records))
 
     def _touch(self, company: str, at: str | None) -> None:
         if company and at and at != UNREADABLE:
@@ -246,38 +331,93 @@ class _Finder:
         people = self.known[company].people.values() if company else ()
         return bool(people) and all(people)
 
+    def ahead(self, row: Row) -> str | None:
+        """When something is scheduled, if that is still to come."""
+        at = row.get("next_activity_at") or ""
+        return at if at > self.today else None
+
+    @staticmethod
+    def numbers(person: Row) -> list[str]:
+        return [i for i in (person.get("phone_ids") or "").split(",") if i]
+
+    def marks(self, person: Row) -> list[str]:
+        """What another record of the same person would be found by (`known_by`). A number may be a whole office's, so
+        it makes two records one person only when one of them has no address."""
+        email, numbers = person.get("email_hash"), self.numbers(person)
+        return [email, *numbers] if email else [*numbers, *(f"only {n}" for n in numbers)]
+
+    def known_by(self, person: Row) -> list[str]:
+        email, numbers = person.get("email_hash"), self.numbers(person)
+        return [email, *(f"only {n}" for n in numbers)] if email else numbers
+
+    def asked(self, person: Row) -> bool:
+        """Whether they told GTM Stack not to contact them, by what this one record says."""
+        ids = (person.get("email_hash"), *self.numbers(person), *(person.get("page_ids") or "").split(","))
+        return any(i in self.stopped for i in ids if i)
+
     def is_stopped(self, person: Row) -> bool:
-        ids = f"{person.get('phone_ids') or ''},{person.get('page_ids') or ''}".split(",")
-        return person.get("email_hash") in self.stopped or any(i in self.stopped for i in ids)
+        """The same, by every record of theirs."""
+        return self.asked(person) or any(i in self.off for i in self.known_by(person))
+
+    def no_call(self, person: Row) -> bool:
+        """Whether they, or anyone who answers one of their numbers, asked not to be called."""
+        return any(i in self.no_calls for i in (person.get("email_hash"), *self.numbers(person)) if i)
+
+    def reach(self, person: Row) -> tuple[str, ...]:
+        email = person.get("email_hash")
+        return (*["phone"] * (bool(self.numbers(person)) and not self.no_call(person)),
+                *["email"] * (bool(email) and email not in self.no_mail))  # fmt: skip
+
+    def left_alone(self, person: Row) -> bool:
+        return self.is_stopped(person) or (self.no_call(person) and "email" not in self.reach(person))
 
     def twins(self, companies: Collection[str], extra: Collection[str] = ()) -> list[str]:
-        """A company that may be one of these and has an open or a won deal."""
+        """A company that may be one of these and has a deal, open or not: the same money could be here twice."""
         maybe = {m for c in companies for m in self.companies.maybe.get(c, ())}
         others = sorted({*maybe, *extra} - set(companies))
-        live = next((o for o in others if self.known[o].open or self.known[o].won is not None), None)
-        return [f"it may be the same company as {live}, which has an open or a won deal"] if live else []
+        live = next((o for o in others if self.known[o].dealt), None)
+        return [f"it may be the same company as {live}, which has a deal"] if live else []
+
+    @staticmethod
+    def busy(d: Row) -> bool:
+        return bool(d.get("has_open_task")) and not d.get("has_overdue_task")
+
+    def doubts(self, d: Row, company: str, last: str, unread: list[str], since: str) -> list[str]:
+        """What to settle before calling about any deal, open or lost."""
+        c = self.known[company] if company else _Company()
+        check = [*unread, *([SILENT] if not last and not unread else []), *self.twins([company])]
+        if d.get("has_overdue_task"):
+            check.append("it has an overdue task, and something else may be scheduled")
+        if c.touched > since:
+            check.append(self.talked(c.touched) + ", outside this deal")
+        if c.no_calls:
+            check.append("someone at this company asked not to be called: see who this deal is with")
+        return check
 
     def add_deal(self, kind: str, d: Row, since: str, why: str, check: list[str]) -> None:
         amount = d.get("amount")
         account = str(d["account_id"])
         self.out.rows.append(Listed(
             kind, str(d["opp_id"]), account, self.companies.name(account), amount if (amount or 0) > 0 else None,
-            d.get("currency") or "", d.get("stage"), d.get("outcome"),
+            d.get("currency") or "", plain(d.get("stage")), d.get("outcome"),
             d.get("owner_id") or (self.companies.rows.get(account) or {}).get("owner_id"), since,
             self.days(since) if since else None, why, check=tuple(check)))  # fmt: skip
 
     def quiet(self, odd: Mapping[str, list[str]]) -> None:
         cut, oldest = self.ago(self.rules.quiet), self.ago(self.rules.oldest)
-        for d in self.deals:
-            if d.get("outcome"):
-                continue
+        worth: set[tuple[str, int, str]] = set()
+        for d in sorted((d for d in self.deals if not d.get("outcome")),
+                        key=lambda d: (d.get("created_at") or "", str(d["opp_id"]))):  # fmt: skip
             made, due = (d.get(k) or "" for k in ("created_at", "expected_close_at"))
             last, ahead, unread = self.activity(d)
             company = self.companies.find(str(d["account_id"]))
             touch = max(last, made)
+            same = (company, d.get("amount") or 0, d.get("currency") or "")
+            copy = bool(company) and same[1] > 0 and same in worth
+            worth.add(same)
             if self.is_test(str(d["account_id"])):
                 self.leave(QUIET, "a test record")
-            elif max(last, ahead) > self.today or d.get("has_open_task"):
+            elif max(last, ahead) > self.today or self.busy(d):
                 self.leave(QUIET, "something is scheduled")
             elif touch > cut:
                 self.leave(QUIET, "new, or talked to lately")
@@ -286,22 +426,19 @@ class _Finder:
             elif self.all_stopped(company):
                 self.leave(QUIET, "everyone there asked not to be contacted")
             else:
-                check = list(odd.get(str(d["opp_id"]), ()))
-                late = bool(due) and due <= cut
-                check += unread
-                if not touch and not late:
-                    check.append("it has no dates, so it may be new")
-                elif not last and not unread and not self.deals_logged and not late:
-                    check.append("no deal here has an activity date, so someone may have talked to them")
+                check = [*odd.get(str(d["opp_id"]), ()), *self.doubts(d, company, last, unread, cut)]
                 c = self.known[company] if company else _Company()
-                if c.touched > cut:
-                    check.append(self.talked(c.touched) + ", outside this deal")
+                if copy:
+                    check.append("another open deal there has the same amount, so it may be one deal entered twice")
+                if c.refused:
+                    check.append("an earlier deal there was lost because they asked not to be contacted")
                 if c.won is not None and (not c.won or c.won > made):
                     check.append("this company has won a deal since: is this one still open?")
                 why = (f"nothing logged since {last[:10]}" if last else
                        "nothing logged on it" + (f" since it was created on {made[:10]}" if made else ""))  # fmt: skip
                 if due and due <= self.today:
                     why += f"; it was expected to close on {due[:10]}"
+                why += NO_MAIL if c.no_mail else ""
                 self.add_deal(QUIET, d, touch, why, check)
 
     def lost(self, odd: Mapping[str, list[str]]) -> None:
@@ -312,8 +449,15 @@ class _Finder:
                 # One with no company stands alone.
                 by_company[self.companies.find(str(d["account_id"])) or f"deal {d['opp_id']}"].append(d)
         for key, lost in by_company.items():
-            # Several lost deals at one company are often one purchase asked about again: the last is what they said.
-            lost.sort(key=lambda d: (d.get("closed_at") or "", str(d["opp_id"])))
+            real = [d for d in lost if not no_record(d.get("loss_reason"))]
+            if len(real) < len(lost):
+                self.leave(LOST, "a duplicate or a test, by the reason it was lost", len(lost) - len(real))
+            if not real:
+                continue
+            # Several lost deals at one company are often one purchase asked about again: the last is what they said,
+            # and a blank reason takes nothing back. Of two on one day the larger is shown.
+            lost = sorted(real, key=lambda d: (d.get("closed_at") or "", d.get("amount") or 0, str(d["opp_id"])))
+            reason = next((r for d in reversed(lost) if words(r := d.get("loss_reason"))), None)
             d, closed = lost[-1], lost[-1].get("closed_at") or ""
             c = self.known[key] if key in self.known else _Company()
             company = key if key in self.known else ""
@@ -322,7 +466,7 @@ class _Finder:
             last, ahead, unread = self.activity(d)
             if self.is_test(str(d["account_id"])):
                 self.leave(LOST, "a test record")
-            elif dead_end(d.get("loss_reason")):
+            elif c.refused or dead_end(reason):
                 self.leave(LOST, "lost for a reason a call won't change")
             elif c.open:
                 self.leave(LOST, "the company has an open deal")
@@ -332,38 +476,34 @@ class _Finder:
                 self.leave(LOST, "lost too recently")
             elif closed and closed < oldest:
                 self.leave(LOST, "lost too long ago")
-            elif max(last, ahead) > lately or d.get("has_open_task"):
+            elif max(last, ahead) > lately or self.busy(d):
                 self.leave(LOST, "someone is already talking to them")
             elif self.all_stopped(company):
                 self.leave(LOST, "everyone there asked not to be contacted")
             else:
-                check = [*odd.get(str(d["opp_id"]), ()), *self.twins([company])]
-                check += unread
+                check = [*odd.get(str(d["opp_id"]), ()), *self.doubts(d, company, last, unread, lately)]
                 if not closed:
                     check.append("it has no close date, so it may be too recent or too old")
-                if c.touched > lately:
-                    check.append(self.talked(c.touched) + ", outside this deal")
-                reason = " ".join(str(d.get("loss_reason") or "").split())
-                why = f"lost on {closed[:10]}" if closed else "lost"
-                why += f": {reason[:120]}" if reason else ", no reason given"
+                why = (f"lost on {closed[:10]}" if closed else "lost") + f": {reason_kind(d.get('loss_reason'))}"
                 why += "; already a customer" if c.won is not None else ""
                 why += f"; {len(lost) - 1} earlier lost deal(s) there" if len(lost) > 1 else ""
+                why += NO_MAIL if c.no_mail else ""
                 self.add_deal(LOST, d, closed, why, check)
 
     def settled(self, p: Row) -> str:
         """Why this record says its person needs no call, or "". It holds for every other record of the same person."""
-        reach = (p["phone_ids"] and not p["do_not_call"]) or (p.get("email_hash") and not p["email_opt_out"])
-        return ("already moved on: converted, a deal or a customer" if p["moved_on"] else
+        status = waiting(p.get("status"))
+        return ("already moved on: converted, a deal or a customer" if p.get("moved_on") else
                 "followed up with" if p.get("last_activity_at") or p.get("email_hash") in self.contacted else
                 "something is scheduled" if (p.get("next_activity_at") or "") > self.today else
                 "a status that says it was worked" if worked(p.get("status")) else
-                "a status that rules it out" if dead_end(p.get("status")) or NO_LEAD.search(words(p.get("status"))) else
-                "asked not to be contacted" if not reach or self.is_stopped(p) else "")  # fmt: skip
+                "a status that rules it out" if dead_end(p.get("status")) or NO_LEAD.search(status) else
+                NOT_WANTED if self.left_alone(p) else "")  # fmt: skip
 
     def new_leads(self) -> None:
         cut, oldest = self.ago(self.rules.lead_after), self.ago(self.rules.oldest)
-        said = {i: why for p in self.leads if (why := self.settled(p))
-                for i in (p.get("email_hash"), *p["phone_ids"].split(",")) if i}  # fmt: skip
+        said = {i: why for p in self.everyone if (why := self.settled(p))
+                for i in self.marks(p)}  # fmt: skip
         seen: set[str] = set()
         waiting: dict[str, list[tuple[Row, list[str], str]]] = defaultdict(list)
         for p in sorted(self.leads, key=lambda p: (p["created_at"], str(p["lead_id"])), reverse=True):  # newest first
@@ -371,11 +511,13 @@ class _Finder:
             own = self.companies.find(account)
             at = [own] * bool(own) + sorted(self.homes.get(person or "", set()) - {own})
             label = p.get("company") or self.companies.name(account)
-            # A number may be a whole office's, so it stands for the person only when there is no address.
-            ids = [person] if person else p["phone_ids"].split(",")
+            ids = self.known_by(p)
             why = (
                 self.settled(p) or next((said[i] for i in ids if i in said), "") or
-                ("the company already has a deal" if any(self.known[c].deals for c in at) else
+                (NOT_WANTED if not self.reach(p) or any(self.known[c].refused for c in at) else
+                 "the company has an open deal" if any(self.known[c].open for c in at) else
+                 "the company had a deal since" if any(not e or e >= p["created_at"] for c in at
+                                                       if (e := self.known[c].ended) is not None) else
                  "a test record" if plausible.test_record(label) or self.is_test(account) else
                  "came in too recently" if p["created_at"] > cut else
                  "came in too long ago" if p["created_at"] < oldest else
@@ -383,19 +525,18 @@ class _Finder:
             if why:
                 self.leave(NEW_LEAD, why)
                 continue
-            seen.update(ids)
+            seen.update(self.marks(p))
             name = dedupe.split_name(label)[0] if label else ""
             waiting[at[0] if at else f"name {name}" if name else f"lead {p['lead_id']}"].append((p, at, label))
         for people in waiting.values():
             p, at, label = people[0]
-            reach = tuple(way for way, ok in (("phone", p["phone_ids"] and not p["do_not_call"]),
-                                              ("email", p.get("email_hash") and not p["email_opt_out"]))
-                          if ok)  # fmt: skip
             if len(people) > 1:
                 self.leave(NEW_LEAD, AGAIN, len(people) - 1)
             alike = self.companies.named.get(dedupe.split_name(label)[0], set()) if label else set()
             check = self.twins(at, alike)
-            if not self.leads_logged:
+            if before := max((self.known[c].ended or "" for c in at), default=""):
+                check.append(f"their company had a deal, which ended on {before[:10]}: someone may know them")
+            if not self.out.logged["leads"][0]:
                 check.append("nobody here has an activity date, so someone may have talked to them")
             touched = max((self.known[c].touched for c in at), default="")
             if touched >= p["created_at"]:
@@ -403,8 +544,8 @@ class _Finder:
             why = f"came in on {p['created_at'][:10]}, and nothing has been logged since"
             why += f"; {len(people) - 1} more there like this" if len(people) > 1 else ""
             self.out.rows.append(Listed(NEW_LEAD, str(p["lead_id"]), str(p["account_id"]), label, None, "",
-                                        p.get("status"), None, p.get("owner_id"), p["created_at"],
-                                        self.days(p["created_at"]), why, reach, p.get("email_hash"),
+                                        plain(p.get("status")), None, p.get("owner_id"), p["created_at"],
+                                        self.days(p["created_at"]), why, self.reach(p), p.get("email_hash"),
                                         tuple(check)))  # fmt: skip
 
 
@@ -418,8 +559,7 @@ def find(tables: Mapping[str, Sequence[Row]], *, now: datetime, rules: Rules | N
         for t in ("accounts", "contacts", "opportunities", "leads"))  # fmt: skip
     f = _Finder(accounts, contacts, deals, leads, now=now, rules=rules or Rules(), contacted=contacted or {},
                 stopped=stopped)  # fmt: skip
-    # A deal with no company can still be called: opening it shows who it is with.
-    odd = {k: [w for w in why if w != plausible.NOT_LINKED] for k, why in plausible.deals(deals, accounts, now).items()}
+    odd = plausible.deals(deals, accounts, now)
     f.quiet(odd)
     f.lost(odd)
     f.new_leads()
