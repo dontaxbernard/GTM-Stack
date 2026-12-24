@@ -615,6 +615,7 @@ A `no` is kept in `out/cleanup/acme/csv/said-no.json` and filled in for you next
 | `changed or moved since the CSV import`, `the files were imported again` | Import again, then make the list again. Answers about the same records carry over on the page, and a `no` to a pair does here too |
 | `an answer changed after run ... was planned` | `ARGS=--plan` again: an old run is never carried out |
 | `not merging ...: its record id is on rows with different company names` | Give each company its own id in the file, and import again |
+| `the name that would stay has a semicolon in it` | Correct the name on the list of details, then plan again |
 | `row N of ... may name it, and can't be read` | That row has more cells than the header. Fix it and import again |
 | `is not saved as UTF-8` | Open the file, save it as **CSV UTF-8**, and import again. Only letters like é are at stake; other merges go on |
 | `don't say "do not contact"` (last question) | That file has no column for it. Add one if someone works from that file alone |

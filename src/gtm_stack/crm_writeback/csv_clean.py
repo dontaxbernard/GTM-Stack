@@ -187,6 +187,8 @@ class Cleaner:
         group = [keep, *others, gone]
         if self.shared & set(group):
             return SHARED
+        if ";" in str(next((v for k in group if (v := self.values[k].get("name"))), "")):
+            return "the name that would stay has a semicolon in it, and would read as two companies: correct it first"
         for key in group:
             for r in self.by[key]:
                 for i in _parents(r):
@@ -237,13 +239,13 @@ class Cleaner:
         own |= {*r.file.own_id, *_parents(r)}
         for i, (a, b) in enumerate(zip(stay.cells, r.cells, strict=False)):
             key = squash(r.file.header[i])
-            if _empty(b) or _tidy(a) == _tidy(b) or _refuses(key, a, "") or _refuses(key, b, ""):
+            if _empty(b) or _tidy(a) == _tidy(b) or any(_refuses(key, x, "") for x in (a, b) if not _empty(x)):
                 continue  # one no is as good as two, and is the one kept
-            about = ABOUT.search(key) and not SUMS.search(key)
-            if _empty(a) and (not about or _says_no(b) or self._agree(stay, r, i)):
-                continue  # it takes this one's, or has no use for it
+            if _empty(a) and (_says_no(b) or self._agree(stay, r, i)):
+                continue  # it takes this one's
             if _says_no(a) or _says_no(b):
                 return True
+            about = ABOUT.search(key) and not SUMS.search(key)
             if i not in own and (about or not (records or TOGETHER[0].search(key))):
                 return True
         return False
@@ -350,8 +352,8 @@ class Cleaner:
     def _fill(self, stay: Row, r: Row) -> None:
         """Empty cells of the row that stays take the values of the one taken out of the same file."""
         why = f"from row {r.number} of {r.file.name}, the same company"
-        found = [(i, value) for i, h in enumerate(r.file.header) if (value := _cell(r, i)) and not _cell(stay, i)
-                 and (_says_no(value) or (h.strip() and self._agree(stay, r, i)))
+        found = [(i, value) for i in range(len(r.file.header)) if (value := _cell(r, i)) and not _cell(stay, i)
+                 and (_says_no(value) or self._agree(stay, r, i))
                  and not (i in r.file.own_id and r.record_id() != r.account)]  # fmt: skip
         for i, value in found:
             self._set(stay, i, value, why)

@@ -294,9 +294,9 @@ def cleaner(tmp_path: Path, **files: str) -> csv_clean.Cleaner:
 def test_two_columns_of_one_name_are_each_kept_or_told(tmp_path: Path) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company name,Notes,Notes,\n1,Acme,old,,\n2,Acme Inc,new,call Ana,loose\n")
     c.merge("1", ["2"])
-    assert c.tables()["companies.csv"][0][1] == ["1", "Acme", "old", "call Ana", ""]
+    assert c.tables()["companies.csv"][0][1] == ["1", "Acme", "old", "call Ana", "loose"]
     assert [(x.column, x.before, x.after) for x in c.list_of_changes() if not x.kept] == [
-        (0, "2", "1"), (1, "Acme Inc", "Acme"), (2, "new", "old"), (4, "loose", "")]  # fmt: skip
+        (0, "2", "1"), (1, "Acme Inc", "Acme"), (2, "new", "old")]
 
 
 def test_three_that_are_one_are_each_compared_with_what_is_left_in_the_end(tmp_path: Path) -> None:
@@ -386,9 +386,18 @@ def of(c: csv_clean.Cleaner, name: str = "companies.csv") -> Rows:
      [["1", "Acme", "acme.example", "Do not contact"]]),
     ("Record ID,Company,Website,Industry\n1,Acme,acme.example,Retail\n2,Acme Inc,acme.example,Do not contact\n",
      [["1", "Acme", "acme.example", "Retail"], ["1", "Acme", "acme.example", "Do not contact"]]),
+    # any other list: a plan is not a detail of the company, so the second one is not a copy
+    ("Company,Website,Plan\nAcme,acme.example,Gold\nAcme Inc,acme.example,Basic\n",
+     [["Acme", "acme.example", "Gold"], ["Acme", "acme.example", "Basic"]]),
     # one no is as good as two, however it is written
     ("Company,Website,Unsubscribed\nAcme,acme.example,yes\nAcme Inc,acme.example,2026-01-02\n",
      [["Acme", "acme.example", "yes"]]),
+    # somebody who opted in beside another one's name
+    ("Company,Website,Main contact,Email opt in\nAcme,acme.example,Ana Ruiz,\nAcme Inc,acme.example,,yes\n",
+     [["Acme", "acme.example", "Ana Ruiz", ""], ["Acme", "acme.example", "", "yes"]]),
+    # a phone there is no room for beside the other one's name, in a list where a row may be more than a company
+    ("Company,Website,Main contact,Phone\nAcme,acme.example,Ana Ruiz,\nAcme Inc,acme.example,,212-555-0102\n",
+     [["Acme", "acme.example", "Ana Ruiz", ""], ["Acme", "acme.example", "", "212-555-0102"]]),
     # a person there is no room for beside the other one's phone
     ("Record ID,Company,Website,Main contact,Phone\n1,Acme,acme.example,,212-555-0101\n"
      "2,Acme Inc,acme.example,Ben Oh,212-555-0102\n",
@@ -449,6 +458,28 @@ def test_a_no_nobody_can_read_still_counts_as_one(tmp_path: Path) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Email Opt In\n1,Acme,yes\n2,Acme Inc,non désiré\n")
     c.merge("1", ["2"])
     assert of(c) == [["1", "Acme", "non désiré"]]
+
+
+def test_a_name_that_reads_as_two_companies_is_corrected_before_a_merge(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website\n1,Acme;Birch,acme.example\n2,Acme,acme.example\n")
+    pair = "1", "2", (), ("Acme;Birch", "Acme")
+    assert "semicolon" in str(c.cannot(*pair))
+    assert c.correct("accounts", "1", "name", "Acme;Birch", "Acme Birch") is None and c.cannot(*pair) is None
+
+
+def test_a_kept_company_with_no_name_or_website_takes_the_others(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website\n1,,acme.example\n", more="Company,Website\nAcme,\n",
+                people="Email,Company ID,Company\na@acme.example,1,\n")  # fmt: skip
+    c.merge("1", ["more-row-2"])
+    assert [of(c), of(c, "more.csv"), of(c, "people.csv")] == [
+        [["1", "Acme", "acme.example"]], [["Acme", "acme.example"]], [["a@acme.example", "1", "Acme"]]]
+
+
+def test_an_id_another_company_has_is_not_copied(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, other="Record ID,Company,Website\n9,Dove,dove.example\n",
+                companies="Record ID,Company,Website\n,Acme,acme.example\n9,Acme Inc,acme.example\n")  # fmt: skip
+    c.merge("companies-row-2", ["companies-row-3"])
+    assert of(c) == [["", "Acme", "acme.example"]]
 
 
 def test_an_id_other_rows_point_to_is_followed_or_kept(tmp_path: Path) -> None:

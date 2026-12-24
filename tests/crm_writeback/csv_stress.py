@@ -264,6 +264,8 @@ ADDRESS = ("Billing Street", "Billing City", "Country", "Company Country")
 SITE = ("Website", "Domain", "Company Domain Name", "Company Website")
 FACTS = (*ID, *SITE, *ADDRESS, "Company Name", "Industry", "Number of Employees", "Company Owner", "Parent Company",
          "Parent Company ID")  # fmt: skip
+PARTS = ("Main Contact", "Phone", "Currency", "Annual Revenue", "Status", "Funding Date", "Signal Source", "Email Opt In",
+         "Do Not Contact", "Unsubscribed")  # cells that mean something only with another  # fmt: skip
 FORMS = re.compile(r"\b(inc|llc|ltd|co)\b|[^\w&]")
 
 
@@ -323,6 +325,11 @@ def lost(made: Made, x: Left) -> Iterator[str]:
                 yield f"row {n} of {f} lost what it said"
     group = made.group()
     shown = {_plain(x.names[k]) for k in (*made.done, *made.done.values())} | {""}
+    lists = set()  # files that list something else than each company once
+    for f in x.heads:
+        ids = [next((_same_id(v) for h, v in x.cells(f, n, was=True) if h in ID and _said(v)), "")
+               for g, n in x.companies if g == f]  # fmt: skip
+        lists |= {f} if "" in ids or len(set(ids)) < len(ids) else set()
     for f, n in x.out:
         stays = [m for g, m in x.companies if g == f and (g, m) in x.at and group.get(x.links[g, m]) == group.get(x.links[f, n])]
         was = x.cells(f, n, was=True)
@@ -336,6 +343,9 @@ def lost(made: Made, x: Left) -> Iterator[str]:
                 yield f"what row {n} of {f} said is neither kept nor on the list"
             if h in ("Main Contact", "Order No") and _said(v) and _said(v).lower() not in (_said(y).lower() for y in has):
                 yield f"the only row with a person or an order was taken out: {n} of {f}"
+            if f in lists and h.rstrip(";|") not in FACTS and not _no(h, v) and _said(v) and _said(v).lower() not in (
+                    _said(y).lower() for y in has) and not any(_no(h, y) for y in has):  # fmt: skip
+                yield f"row {n} of {f}, a list of its own, said something else and was taken out"
             if _marked(h, v) and not any(_marked(j, y) for m in stays for j, y in x.cells(f, m)):
                 yield f"a no on row {n} of {f} is not in the clean file"
 
@@ -390,8 +400,8 @@ def left_behind(made: Made, x: Left) -> Iterator[str]:
                 x.cells(f, n, was=True), x.cells(f, j, was=True), strict=False)]  # fmt: skip
             if all((h in FACTS and not (_marked("", a) or _marked("", b))) or not _said(a) or not _said(b)
                    or _said(a).lower() == _said(b).lower() for h, a, b in pairs):  # fmt: skip
-                if any(h == "Main Contact" and _said(b) and not _said(a) for h, b, a in pairs):
-                    continue  # there is no room for this person beside the other one's phone
+                if any(h in PARTS and _said(b) and not _said(a) for h, b, a in pairs):
+                    continue  # there may be no room for this person beside the other one's phone
                 yield f"rows {first} and {n} of {f} are one company and nothing keeps them two"
     skipped = [(f, n) for f, t in x.before.items() for n, row in enumerate(t, 1) if len(row) > len(x.heads[f])]
     for f, n in skipped:  # nobody can link such a row, so a merge may not leave it behind
@@ -542,24 +552,32 @@ def whole(seed: int, folder: Path, stats: Counter[str]) -> list[str]:
     taken = {n: parse(made, n, took.read_bytes())[1:] if (took := where / "taken-out" / n).is_file() else [] for n in made.raw}
     differ = 0
     for n, table in made.tables.items():
-        clean, gone = parse(made, n, (where / "clean" / n).read_bytes()), list(taken[n])
-        at = 0
-        for row in table:
-            if gone and row == gone[0] and (at >= len(clean) or clean[at] != row or len(table) - len(clean) == len(gone)):
-                least = sum(a != b for a, b in zip(row, clean[at], strict=False)) if at < len(clean) else 1
-                if least or at >= len(clean):
-                    gone.pop(0)
-                    continue
-            if at >= len(clean):
-                bad.append(f"a row of {n} is missing")
-                break
-            differ += sum((row[i] if i < len(row) else "") != v for i, v in enumerate(clean[at]))
-            at += 1
+        clean = parse(made, n, (where / "clean" / n).read_bytes())
+        if (least := _least(table, clean, taken[n])) is None:
+            bad.append(f"a row of {n} is missing")
+        differ += least or 0
     stats["runs with every changed cell counted"] += not any(taken.values())
     if not any(taken.values()) and differ != sum(x["what"] == "cell" for x in shown):
         bad.append("the screen doesn't show every cell that changed")
     done = {x for p in plan.pairs for x in (p.keep, p.merge)}
     return bad + _next_month(made, out, folder / "in", where, asked, said, done, asked_for.warning, stats)
+
+
+def _least(table: Table, clean: Table, gone: Table) -> int | None:
+    """The fewest changed cells that make the file out of its clean copy and the rows taken out, both in order."""
+    if len(table) != len(clean) + len(gone):
+        return None
+    best: dict[int, int] = {0: 0}  # rows taken out so far, and the fewest changed cells up to here
+    for n, row in enumerate(table):
+        now: dict[int, int] = {}
+        for k, cost in best.items():
+            if k < len(gone) and gone[k] == row:
+                now[k + 1] = min(cost, now.get(k + 1, cost))
+            if n - k < len(clean) and len(clean[n - k]) >= len(row):
+                more = sum((row[i] if i < len(row) else "") != v for i, v in enumerate(clean[n - k]))
+                now[k] = min(cost + more, now.get(k, cost + more))
+        best = now
+    return best.get(len(gone))
 
 
 def _next_month(made: Made, out: Path, drop: Path, where: Path, asked: list[worklist.Proposal], said: dict[str, Any],
