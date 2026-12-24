@@ -281,11 +281,17 @@ class Desk:
                            "we know. A link of a kind we don't know is not in it. It doesn't hold the text of notes "
                            "and emails, and it can't undo a merge.")  # fmt: skip
             unread: dict[str, list[str]] = {}
+            behind: set[str] = set()
             for o in pairs:
-                if parts[o]["links_not_read"]:
-                    unread.setdefault(", ".join(parts[o]["links_not_read"]), []).append(cleanup.PLURAL[o])
+                own = {k for k in parts[o]["links_not_read"] if cleanup.MERGERS[self.crm].behind.fullmatch(k)}
+                behind |= own
+                if named := [k for k in parts[o]["links_not_read"] if k not in own]:
+                    unread.setdefault(", ".join(named), []).append(cleanup.PLURAL[o])
             warning += [f"We don't read links from {listed(which)} to {kinds}, so the file doesn't list any, and we "
                         "can't tell whether they all move." for kinds, which in unread.items()]  # fmt: skip
+            if behind:
+                warning.append(f"Nor do we read {len(behind)} kind(s) of record {self.crm} keeps for itself, such as "
+                               f"feeds and insights. {run / cleanup.BEFORE} names each one under links_not_read.")
         phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + [f"CHANGE {len(fixes)}"] * bool(fixes))
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
         shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)
@@ -312,7 +318,8 @@ class Desk:
 
     # --- the change, and after it ---
 
-    def apply(self, run_id: str, *, name: str, phrase: str, digest: str, user: str) -> cleanup.Outcome:
+    def apply(self, run_id: str, *, name: str, phrase: str, digest: str, user: str,
+              tell: Callable[[int, int], None] = lambda n, of: None) -> cleanup.Outcome:  # fmt: skip
         """Carry out a plan. `name` and `phrase` are what a person typed, `digest` is the confirmation they were
         shown, and `user` is the account they were signed in with, for the record."""
         asked = self.confirmation(run_id)
@@ -325,7 +332,7 @@ class Desk:
         return cleanup.apply(self.conn, self.tenant, self.adapter, run_id, folder=self.run_folder(run_id),
                              who=f"{asked.approver} ({user})", client=self.approved(updates, calls),
                              once=self.approved({self.adapter.merges[obj] for obj in asked.pairs}, len(asked.merges),
-                                                attempts=1, timeout=self.merge_seconds),
+                                                attempts=1, timeout=self.merge_seconds), tell=tell,
                              **self.waits)  # fmt: skip
 
     def check(self, run_id: str, *, now: datetime | None = None) -> cleanup.Outcome:

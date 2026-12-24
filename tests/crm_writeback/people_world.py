@@ -425,6 +425,8 @@ class Force(World):
             out["companies"] = set(near)
         if users := {u for u, c in self.users.items() if c == i}:
             out["Users"] = users
+        if under := {c for c, v in self.recs["contacts"].items() if v.get("ReportsToId") == i}:
+            out["people reporting to them"] = under
         return out
 
     def add_link(self, obj: str, i: str) -> str:
@@ -499,6 +501,8 @@ class Force(World):
     def answer(self, request: Request) -> Response:
         url = urlsplit(request.url)
         path = url.path
+        if "Idempotency-Key" in request.headers:  # as a live org does
+            return Response(400, {}, b'[{"errorCode": "IDEMPOTENCY_NOT_SUPPORTED"}]')
         if asked := self.merge_asked(request):
             obj, keep, gone, fill = asked
             if why := self.refused(obj, keep, gone):
@@ -520,11 +524,14 @@ class Force(World):
         if path.rsplit("/", 1)[-1] in self.pages:
             return _json(self.pages[path.rsplit("/", 1)[-1]])
         q = parse_qs(url.query)["q"][0]
-        kind = re.findall(r" FROM (\w+)(?: WHERE Id IN| WHERE ContactId IN| LIMIT)", q)[-1]
+        kind = re.findall(r" FROM (\w+)(?: WHERE Id IN| WHERE ContactId IN| WHERE ReportsToId IN| LIMIT)", q)[-1]
         ids = re.findall(r"'(\w{18})'", q)
         if kind == "User":
             return _json({"done": True, "records": [{"Id": u, "ContactId": c} for u, c in self.users.items() if c in ids]})
         obj = of[kind]
+        if " WHERE ReportsToId IN" in q:
+            return _json({"done": True, "records": [{"Id": i, "ReportsToId": v["ReportsToId"]} for i, v in
+                                                    self.recs[obj].items() if v.get("ReportsToId") in ids]})  # fmt: skip
         if q.endswith("LIMIT 1"):
             return _json({"done": True, "records": [{"Id": i} for i in sorted(self.recs[obj])[:1]]})
         if "MasterRecordId" in q:
@@ -550,7 +557,8 @@ class Force(World):
 
     def describe(self, obj: str) -> dict[str, Any]:
         lists = [{"childSObject": k.removesuffix("s"), "field": "X", "relationshipName": k} for k in self.lists[obj]]
-        lists += [{"childSObject": "User", "field": "ContactId", "relationshipName": None}] * (obj == "contacts")
+        lists += [{"childSObject": "User", "field": "ContactId", "relationshipName": None},
+                  {"childSObject": "Contact", "field": "ReportsToId", "relationshipName": None}] * (obj == "contacts")
         lists += [{"childSObject": "TopicAssignment", "field": "EntityId", "relationshipName": "TopicAssignments"}]
         return {"fields": [{"name": "Id", "type": "id"}, *({"name": n, **f} for n, f in self.fields(obj).items())],
                 "childRelationships": lists}  # fmt: skip

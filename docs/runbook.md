@@ -575,7 +575,8 @@ HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads a
 4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
    A mistyped name is asked for again, three times in all. Any other refusal ends the command and says how to start it again.
-   Each merge took about 23 seconds on a live HubSpot test account (16 to 54), so 100 take about 40 minutes. Leave the terminal open.
+   Each merge took about 23 seconds on a live HubSpot test account (16 to 54), so 100 take about 40 minutes. Leave the terminal open:
+   it says which merge it is on.
 5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones.
 
 | It says | Do this |

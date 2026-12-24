@@ -304,6 +304,9 @@ def test_three_of_one_company_merge_one_after_another(desk: Desk) -> None:
                                            "source_ids": '{"hubspot": "6"}', "merged_into": None,  "deleted_in_crm_at": None}])  # fmt: skip
     run = desk.planned()
     assert desk.go("--apply", run, answers=("ana  ruiz", "MERGE 3")) == 0, desk.lines
+    said = [x.strip() for x in desk.lines]
+    assert [x for x in said if x.startswith("merge ") and x.endswith("...")] == [f"merge {n} of 3 ..." for n in (1, 2, 3)]
+    assert next(i for i, x in enumerate(said) if x.startswith("Working on it.")) < said.index("merge 1 of 3 ...")
     whole = next(r for i, r in desk.fake.links.items() if "72" in r.get("deals", []))
     assert set(whole["contacts"]) == {"51", "52", "53"} and set(whole["deals"]) == {"71", "72"}
 

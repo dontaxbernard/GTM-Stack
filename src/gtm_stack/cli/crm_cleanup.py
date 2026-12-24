@@ -164,7 +164,10 @@ def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], inter
            command: Callable[[str], str]) -> bool:  # fmt: skip
     c = d.confirmation(run_id)
     name, phrase, c = _asked(c, d.tenant, f"{d.crm} account {c.account}", say, ask, interactive, command)
-    return _report(d, d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser()), say, command)
+    say("Working on it. A merge can take a minute. Leave this window open until it says what happened.")
+    done = d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser(),
+                   tell=lambda n, of: say(f"  merge {n} of {of} ..."))  # fmt: skip
+    return _report(d, done, say, command)
 
 
 def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callable[[str], str],

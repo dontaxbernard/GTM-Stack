@@ -467,6 +467,8 @@ class Org(Account):
         return {"primaryObjectId": cells.pop("Id"), "objectIdToMerge": gone[0], "fill": cells}
 
     def send(self, request: Request, timeout: float) -> Response:
+        if "Idempotency-Key" in request.headers:  # as a live org does
+            return Response(400, {}, b'[{"errorCode": "IDEMPOTENCY_NOT_SUPPORTED"}]')
         if request.method == "PATCH":  # the shape the base class looks for
             request = Request("POST", request.url + "/update", request.headers, request.body)
         return super().send(request, timeout)

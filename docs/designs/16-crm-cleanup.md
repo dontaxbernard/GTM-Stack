@@ -102,8 +102,11 @@ Salesforce merges only through its SOAP API or its own Apex code, so that one ca
 - An automatic number, such as a customer number, can't be carried over. The one that goes is listed as replaced too.
 - The kept account keeps its id. Salesforce deletes the other, and what was linked to it moves. The last question says so.
 - Old tasks and events are archived, and an ordinary query leaves them out, so those are read with `queryAll`.
-- Links with no name to ask for them by, and Salesforce's own records (approvals, topics, followers), aren't read. The
-  approver is told of each kind by name.
+- Some links to a contact have no name to ask for them by. Who reports to them, their portal sign-ins and their orders
+  are asked for by field. Any other link with no name, and Salesforce's own records (approvals, topics), isn't read. The
+  last question names each kind a business uses. Feeds, insights and the like are counted there and named in `before.json`.
+- An update or a merge carries no `Idempotency-Key`: a live org refuses an update that has one. An update sets fixed
+  values, so sending it twice changes nothing more, and a merge is sent once.
 - Some lists, such as pending orders, are answered for one record and refused for two (seen on a live org). They are read
   one record at a time. A list refused for a single record during the plan stops it, so no file is ever short of one.
 - The call needs the access token in its body. `core/client.py` puts it in, once, so nothing else holds, hashes or logs it.

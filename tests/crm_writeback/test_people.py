@@ -646,6 +646,49 @@ def test_a_boss_is_saved_as_a_link(org: Office[Force]) -> None:
     assert links == {"contacts labelled Reports To": (THREE,)}
 
 
+def test_whoever_reports_to_a_person_is_saved_and_follows_the_merge(org: Office[Force]) -> None:
+    """Salesforce gives this list no name, so it is asked for by its field, and a merge that dropped one would be told."""
+    org.w.recs["contacts"][THREE] = human("Cy") | {"ReportsToId": ONE}
+    org.listed()
+    plan = org.plan()
+    saved = json.loads((org.folder(plan) / "before.json").read_text())["parts"]["contacts"]
+    assert saved["records"][ONE]["links"]["people reporting to them"] == [THREE]
+    assert "people reporting to them" in saved["links_read"]
+    assert org.apply(plan).status == "applied" and org.w.recs["contacts"][THREE]["ReportsToId"] == TWO
+
+
+BY = [("Order", "BillToContactId", "orders billed to them"), ("Order", "ShipToContactId", "orders shipped to them"),
+      ("Order", "CustomerAuthorizedById", "orders they authorized")]  # fmt: skip
+
+
+@pytest.mark.parametrize(("of", "field", "name"), BY)
+def test_a_persons_orders_are_read_by_their_field(org: Office[Force], of: str, field: str, name: str) -> None:
+    org.w.answers["/describe"] = _json({"childRelationships": [{"childSObject": of, "field": field}]})
+    org.w.answers[f"+WHERE+{field}+IN"] = _json({"done": True, "records": [{"Id": sf("", 7), field: ONE}]})
+    c, sfa = org.client(), salesforce.ADAPTER
+    assert sfa.kinds(c, "contacts", ONE) == ([name], [])
+    assert sfa.kinds(c, "accounts", ONE) == ([], [f"{of}.{field}"])  # a contact's links only
+    assert sfa.snapshot(c, "contacts", [ONE, TWO], ["Name"], [name])[ONE].links == {name: (sf("", 7),)}
+    org.w.answers[f"+WHERE+{field}+IN"] = _json({"done": True, "records": [{"Id": sf("", 7), field: THREE}]})
+    with pytest.raises(wb.WritebackError, match=f"{name} linked to a contact could not be read"):
+        sfa.snapshot(c, "contacts", [ONE], ["Name"], [name])
+
+
+def test_orders_this_user_may_not_read_are_told_of_and_portal_users_must_be_read(org: Office[Force]) -> None:
+    no = Response(400, {}, b'[{"errorCode": "INVALID_TYPE"}]')
+    c, sfa = org.client(), salesforce.ADAPTER
+    org.w.answers["/describe"] = _json({"childRelationships": [{"childSObject": "Order", "field": "BillToContactId"}]})
+    org.w.answers["+FROM+Order+"] = no
+    assert sfa.kinds(c, "contacts", ONE) == ([], ["orders billed to them"]) and c.monitor.alerts(0) == []
+    org.w.answers["+FROM+Order+"] = Response(403, {}, b"[]")
+    with pytest.raises(CallFailed, match="403"):
+        sfa.kinds(c, "contacts", ONE)
+    org.w.answers["/describe"] = _json({"childRelationships": [{"childSObject": "User", "field": "ContactId"}]})
+    org.w.answers["+FROM+User+"] = no
+    with pytest.raises(CallFailed, match="400"):
+        sfa.kinds(c, "contacts", ONE)
+
+
 def test_the_merge_of_each_kind_needs_its_own_yes(hs: Office[Hub], org: Office[Force]) -> None:
     for office, adapter, a, b in ((hs, hubspot.ADAPTER, "1", "2"), (org, salesforce.ADAPTER, ONE, TWO)):
         for obj, op in adapter.merges.items():

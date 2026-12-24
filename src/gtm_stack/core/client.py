@@ -172,7 +172,9 @@ class Client:
         sleep: Callable[[float], None] = time.sleep,
         timeout: float = 10.0,
         headers: Mapping[str, str] | None = None,
+        write_key: bool = True,
     ) -> None:
+        self.write_key = write_key  # whether this API takes an Idempotency-Key: some refuse a write that has one
         self.system, self.base_url, self.policy = system, base_url.rstrip("/"), policy
         self.transport, self.audit, self.monitor, self.approve = transport, audit, monitor, approve
         self.attempts, self.backoff, self.sleep, self.timeout = attempts, backoff, sleep, timeout
@@ -215,7 +217,8 @@ class Client:
             headers |= {"Content-Type": "text/xml; charset=utf-8", "Accept": "text/xml", "SOAPAction": '""'}
         # A read sent as POST (a search, free/busy, a sign-in) changes nothing, so it needs no idempotency key, and
         # a key made from a sign-in form would be a hash of its secrets.
-        if method not in guard.SAFE_METHODS and operation not in self.policy.post_reads.get(self.system, ()):
+        post_read = operation in self.policy.post_reads.get(self.system, ())
+        if self.write_key and method not in guard.SAFE_METHODS and not post_read:
             headers["Idempotency-Key"] = guard.idempotency_key(action, body or form or {"xml": xml})
         request = Request(method, url, headers, data)
         tries = 0

@@ -60,6 +60,12 @@ TIED = {SHARED: ("AccountId", "Roles"), "CampaignMembers": ("CampaignId", "Statu
 NO_DEALS = "Salesforce has no way to merge two deals, so we don't look for duplicate deals there"
 LEAD = "00Q"  # how every Lead's id starts
 USERS = "Users"  # who signs in to a portal as this contact
+# Links to a contact that have no name to ask for them by, so each is asked for by its field.
+BY_FIELD = {("User", "ContactId"): USERS, ("Contact", "ReportsToId"): "people reporting to them",
+            ("Order", "BillToContactId"): "orders billed to them",
+            ("Order", "ShipToContactId"): "orders shipped to them",
+            ("Order", "CustomerAuthorizedById"): "orders they authorized"}  # fmt: skip
+FIELD_OF = {name: at for at, name in BY_FIELD.items()}
 MANAGER = f"contacts{cleanup.LABELLED}Reports To"
 # Lists that only repeat other kinds we read, and what `also_lost` tells the approver of in words.
 REPEATS = re.compile(r".*(Share|History|Feed|ChangeEvent)|OpenActivity|CombinedAttachment|NoteAndAttachment"
@@ -126,6 +132,12 @@ def wire(value: str | None, f: wb.Field) -> Any:
     return value
 
 
+# What Salesforce keeps for itself about a record: feeds, insights, routing, copies of what we read under another name.
+BEHIND = re.compile(r"(AIInsightValue|AIRecordInsight|AgentWork|ContentDistribution|ContentVersion|EmailBounceEvent"
+                    r"|FeedComment|FeedItem|FlowExecutionErrorEvent|MatchingInformation|OutgoingEmail|PendingServiceRouting"
+                    r"|PendingServiceRoutingInteractionInfo|UserPrioritizedRecord)\.\w+|CampaignMember\.LeadOrContactId"
+                    r"|FlowRecordRelation\.\w+|DuplicateRecordItems|FeedSubscriptionsForEntity|OutgoingEmailRelations"
+                    r"|RecordActions")  # fmt: skip
 NOT_LISTED = frozenset({400})  # how Salesforce says that a list of links can't be asked for
 ALONE = frozenset({"PendingOrderSummaries"})  # seen live: refused with UNSUPPORTED_QUERY for more than one record
 
@@ -140,6 +152,7 @@ class Salesforce:
     decides: Mapping[str, Mapping[str, str]] = {o: {"IndividualId": "the org's own setting"}
                                                 for o in ("contacts", "leads")}  # fmt: skip
     merge_seconds: float = MERGE_SECONDS
+    behind: re.Pattern[str] = BEHIND
     also_lost: Mapping[str, tuple[str, ...]] = {
         "accounts": (DELETED,),
         "contacts": (DELETED, "When both people are in one campaign, or have a role on one deal, Salesforce keeps one "
@@ -301,9 +314,14 @@ class Salesforce:
         readable, unread = [], []
         for c in self._describe(client, obj, "childRelationships"):
             name, of = crm.text(c.get("relationshipName")), str(c.get("childSObject"))
-            if obj == "contacts" and (of, c.get("field")) == ("User", "ContactId"):
-                self._users(client, [rid])  # asked for by itself: the relationship may have no name
-                readable.append(USERS)
+            if obj == "contacts" and (by := BY_FIELD.get((of, str(c.get("field"))))):
+                try:  # asked for by itself: the relationship may have no name
+                    self._by_field(client, by, [rid], may_refuse=() if by == USERS else NOT_LISTED)
+                    readable.append(by)
+                except CallFailed as err:
+                    if by == USERS or err.status not in NOT_LISTED:  # no merge without knowing who signs in through it
+                        raise
+                    unread.append(by)
                 continue
             if name == CHILDREN or c.get("deprecatedAndHidden") is True or REPEATS.fullmatch(of):
                 continue
@@ -333,13 +351,14 @@ class Salesforce:
                 for rid, found in part.items():
                     values.setdefault(rid, {}).update(found)
             links: dict[str, dict[str, set[str]]] = {rid: {} for rid in values}
-            kinds = [CHILDREN] * (obj == "accounts") + [k for k in more if k != USERS and k not in ALONE]
+            kinds = [CHILDREN] * (obj == "accounts") + [k for k in more if k not in FIELD_OF and k not in ALONE]
             groups = [kinds[n:n + KINDS_PER_QUERY] for n in range(0, len(kinds), KINDS_PER_QUERY)]
             for group in [*groups, *([k] for k in more if k in ALONE)] if values else []:
                 for rid, by_kind in self._linked_apart(client, obj, sorted(values), group).items():
                     links[rid] |= by_kind
-            for rid, users in (self._users(client, sorted(values)) if USERS in more and values else {}).items():
-                links[rid][USERS] = users
+            for by in (k for k in more if k in FIELD_OF and values):
+                for rid, linked in self._by_field(client, by, sorted(values)).items():
+                    links[rid][by] = linked
             for rid, found in values.items():
                 kept = {k: _text(v) for k, v in found.items() if v is not None and v != ""}
                 if parent := kept.get("ParentId"):
@@ -350,13 +369,15 @@ class Salesforce:
                 out[rid] = cleanup.Snapshot(kept, {k: cleanup.in_order(v) for k, v in links[rid].items()})
         return out
 
-    def _users(self, client: Client, rids: Sequence[str]) -> dict[str, set[str]]:
-        soql = f"SELECT Id, ContactId FROM User WHERE ContactId IN ({_ids(rids)})"  # nosec B608
+    def _by_field(self, client: Client, by: str, rids: Sequence[str],
+                  may_refuse: Collection[int] = ()) -> dict[str, set[str]]:  # fmt: skip
+        of, field = FIELD_OF[by]
+        soql = f"SELECT Id, {field} FROM {of} WHERE {field} IN ({_ids(rids)})"  # nosec B608
         out: dict[str, set[str]] = {}
-        for r in self._query(client, soql):
-            if r.get("ContactId") not in rids or not ID.fullmatch(str(r.get("Id"))):
-                raise wb.WritebackError(_short("portal users", "contacts"))
-            out.setdefault(r["ContactId"], set()).add(str(r["Id"]))
+        for r in self._query(client, soql, may_refuse=may_refuse):
+            if r.get(field) not in rids or not ID.fullmatch(str(r.get("Id"))):
+                raise wb.WritebackError(_short("portal users" if by == USERS else by, "contacts"))
+            out.setdefault(r[field], set()).add(str(r["Id"]))
         return out
 
     def _linked_apart(self, client: Client, obj: str, rids: Sequence[str],
@@ -524,6 +545,9 @@ ig.register(ig.Provider(
     writes={"update": f"{DATA}/composite/sobjects", "merge_companies": SOAP, "merge_contacts": SOAP,
             "merge_leads": SOAP},
     test=cleanup.tested(ADAPTER, ADAPTER.check_links),
+    # A live org refuses an update that carries one (IDEMPOTENCY_NOT_SUPPORTED). An update sets fixed values, so a retry
+    # changes nothing more, and a merge is never sent twice.
+    write_key=False,
     headers=lambda s: {"Authorization": f"Bearer {s.get('access_token') or s['token']}"},
     # An access token lasts hours and a cleanup comes once a month, so it can sign in with the app the import uses.
     or_needs=ig.APP_NEEDS, oauth=ig.OAuth("{instance_url}" + reader.TOKEN_PATH, grant="client_credentials"),

@@ -97,12 +97,14 @@ class Pair:
 class Merger(Protocol):
     """The calls a CRM needs before its records can be merged, for each kind in the adapter's `merges`. `decides` are
     the fields where the CRM doesn't simply keep the kept record's value, with its rule in words; `merge_seconds` is how
-    long one merge may take; `also_lost` tells the approver what else a merge ends, in this CRM."""
+    long one merge may take; `also_lost` tells the approver what else a merge ends, in this CRM; `behind` is each kind
+    of link the CRM keeps for itself, which the last question counts and the before file names."""
 
     crm: str
     decides: Mapping[str, Mapping[str, str]]
     merge_seconds: float
     also_lost: Mapping[str, tuple[str, ...]]
+    behind: re.Pattern[str]
 
     def fields(self, client: Client, obj: str) -> dict[str, bool]:
         """Every field of a kind by name, and whether a person can edit it (the CRM changes the others itself)."""
@@ -725,9 +727,10 @@ def missing(sources: Sequence[Snapshot], result: Snapshot | None, part: Mapping[
 
 
 def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: str, *, client: Client, once: Client,
-          folder: Path, who: str, sleep: Callable[[float], None] = time.sleep) -> Outcome:  # fmt: skip
+          folder: Path, who: str, sleep: Callable[[float], None] = time.sleep,
+          tell: Callable[[int, int], None] = lambda n, of: None) -> Outcome:  # fmt: skip
     """Carry out a stored plan. `client` and `once` carry the person's yes; `once` never retries, because a merge
-    whose answer was lost must not be sent again."""
+    whose answer was lost must not be sent again. `tell` hears which merge of how many is next."""
     _, _, todo = check_apply(conn, tenant, adapter, run_id, folder)
     before, data = load(folder)
     with conn:
@@ -743,7 +746,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     if fixed.status != "applied" or fixed.counts.get("failed") or fixed.counts.get("sending"):
         done.reason = fixed.reason or "a correction was not written"
     elif todo:
-        done.reason = _merge_all(conn, tenant, adapter, todo, before, data, client, once, folder, sights, sleep)
+        done.reason = _merge_all(conn, tenant, adapter, todo, before, data, client, once, folder, sights, sleep, tell)
     if done.reason:
         done.status = "stopped"
     done.merges = Counter(m["status"] for m in merges(conn, tenant, run_id))
@@ -767,7 +770,8 @@ def _same_sight(merger: Merger, client: Client, obj: str, data: Mapping[str, Any
 
 def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo: Sequence[dict[str, Any]],
                state: dict[str, dict[str, Snapshot]], data: Mapping[str, Any], client: Client, once: Client,
-               folder: Path, sights: Mapping[str, _Sight], sleep: Callable[[float], None]) -> str:  # fmt: skip
+               folder: Path, sights: Mapping[str, _Sight], sleep: Callable[[float], None],
+               tell: Callable[[int, int], None]) -> str:  # fmt: skip
     """Merge each pair in turn. Returns why it stopped, or "" when it reached the end."""
     merger, at = MERGERS[adapter.crm], dict[tuple[str, str], str]()
     pairs = {(p.object, p.keep, p.merge): p for p in (Pair(**p) for p in data["merges"])}
@@ -777,7 +781,8 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
         if x["object"] in sights:
             ours.setdefault((x["object"], x["record_id"]), set()).add(
                 _spelled(x["field"], sights[x["object"]].editable))  # fmt: skip
-    for m in todo:
+    for n, m in enumerate(todo, 1):
+        tell(n, len(todo))
         if not ig.get(conn, tenant, wb.provider_name(adapter.crm)).enabled:  # the kill switch
             return "write-back was turned off during the run"
         obj, gone = m["object"], m["merge_id"]

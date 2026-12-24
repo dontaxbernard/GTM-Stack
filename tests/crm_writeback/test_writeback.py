@@ -138,6 +138,8 @@ class FakeSalesforce:
             names = q.split("SELECT Id, ")[1].split(" FROM ")[0].split(", ")
             return _json(200, {"done": True, "records": [{"Id": i, **{n.upper(): self.records[i].get(n) for n in names}}
                                                          for i in ids if i in self.records] + [{"Id": None}]})  # fmt: skip
+        if "Idempotency-Key" in request.headers:  # as a live org does
+            return _json(400, [{"errorCode": "IDEMPOTENCY_NOT_SUPPORTED"}])
         body = json.loads(request.body or b"{}")
         if self.fail == "short":
             return _json(200, [])

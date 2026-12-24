@@ -66,6 +66,7 @@ class HubSpot:
     merge_seconds: float = MERGE_SECONDS
     merges: Mapping[str, str] = {
         "accounts": "merge_companies", "contacts": "merge_contacts", "opportunities": "merge_deals"}
+    behind: re.Pattern[str] = re.compile("(?!)")  # none: each kind this key can't read is one a business uses
     also_lost: Mapping[str, tuple[str, ...]] = {
         "accounts": ("A contact whose main company was the other one loses that mark.", ID_TOLD),
         "contacts": ("Both email addresses stay on the person, the other one as a second address. The other record "

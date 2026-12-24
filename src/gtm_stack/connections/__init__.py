@@ -89,6 +89,7 @@ class Provider:
     check_settings: Callable[[Mapping[str, str]], None] | None = None  # raises IntegrationError on bad settings
 
     timeout: float = 10.0  # seconds per call; a model writing an answer needs longer
+    write_key: bool = True  # False for an API that refuses an Idempotency-Key; its writes must be safe to repeat
     base_for: Callable[[Mapping[str, str]], str] | None = None  # the API address from settings (Mailgun's region)
 
     def policy(self, base_url: str | None = None, settings: Mapping[str, str] | None = None) -> guard.Policy:
@@ -269,7 +270,7 @@ def client(c: Connection, *, transport: Transport, audit: guard.AuditSink, monit
     # A paid lookup is sent once: a timed-out call the provider did serve would be billed again on a retry.
     return Client(c.provider.name, base, c.provider.policy(base, c.settings), transport=transport, audit=audit,
                   monitor=monitor, approve=approve, attempts=1 if c.provider.paid else attempts, sleep=sleep,
-                  timeout=timeout, headers=headers)  # fmt: skip
+                  timeout=timeout, headers=headers, write_key=c.provider.write_key)  # fmt: skip
 
 
 def token_url(c: Connection, oauth: OAuth) -> str:

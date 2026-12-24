@@ -52,9 +52,13 @@ class Shop(Org):
         self.alone = {"PendingOrderSummaries"}
         self.answers: dict[str, Response] = {}
         self.sent: list[Request] = []
+        self.also: list[dict[str, Any]] = []  # more kinds of link this org describes
 
     def send(self, request: Request, timeout: float) -> Response:
         self.sent.append(request)
+        if self.also and request.url.endswith("/Account/describe"):
+            said = json.loads(super().send(request, timeout).body)
+            return _json(said | {"childRelationships": said["childRelationships"] + self.also})
         for part, reply in self.answers.items():
             if part in request.url:
                 return reply
@@ -96,7 +100,7 @@ def client(shop: Shop, *, approve: bool = False) -> Client:
     base = "https://acme.my.salesforce.com"
     return Client("salesforce-write", base, provider.policy(base, {}), transport=shop, audit=guard.ListAudit(),
                   monitor=Monitor(), approve=lambda a: approve, attempts=1, sleep=lambda s: None,
-                  headers={"Authorization": f"Bearer {ENV['GTM_ACME_HS']}"})  # fmt: skip
+                  headers={"Authorization": f"Bearer {ENV['GTM_ACME_HS']}"}, write_key=provider.write_key)  # fmt: skip
 
 
 def merged(d: desk.Desk) -> cleanup.Outcome:
@@ -376,6 +380,26 @@ def test_text_xml_cannot_hold_is_not_sent(shop: Shop) -> None:
     with pytest.raises(CallFailed, match="UNSENDABLE_TEXT_IN_Tier__c") as err:
         SFA.merge(client(shop, approve=True), "accounts", A, B, {"Tier__c": "a\x0bb"})
     assert err.value.status == 400 and not shop.sent
+
+
+def test_what_salesforce_keeps_for_itself_is_counted_and_named_in_the_file(shop: Shop, work: Any) -> None:
+    """On a live org the last question named 80 kinds of link, and the few that matter to a business were lost in them."""
+    behind = [("FeedItem", "ParentId", None), ("AIInsightValue", "SobjectLookupValueId", None),
+              ("DuplicateRecordItem", "RecordId", "DuplicateRecordItems")]  # fmt: skip
+    shop.also = [{"childSObject": o, "field": f, "relationshipName": n} for o, f, n in behind]
+    with work() as d:
+        plan = d.plan()
+        said = " ".join(d.confirmation(plan.run_id).warning)
+        saved = json.loads((d.run_folder(plan.run_id) / cleanup.BEFORE).read_text())["parts"]["accounts"]["links_not_read"]
+    assert "from companies to Odd.Acc__c, TopicAssignments, so the file" in said and "FeedItem" not in said
+    assert "Nor do we read 3 kind(s) of record salesforce keeps for itself" in said
+    assert {"FeedItem.ParentId", "AIInsightValue.SobjectLookupValueId", "DuplicateRecordItems"} < set(saved)
+
+
+@pytest.mark.parametrize("name", ["CaseTeamMember.MemberId", "ProcessInstances", "Invoice__c.Contact__c", "Order.BillToContactId",
+                                  "XFeedItem.ParentId", "Lead.ConvertedContactId", "ContentVersion"])
+def test_a_kind_a_business_uses_is_named_in_the_last_question(name: str) -> None:
+    assert not salesforce.BEHIND.fullmatch(name)
 
 
 # --- answers to a read -----------------------------------------------------------------------------------------------
