@@ -369,7 +369,7 @@ def test_build_5_books_on_the_businesss_own_calendar_once_a_person_approves(conn
 def test_a_client_sends_a_body_or_a_form_never_both() -> None:
     c = Client("x", "https://x.test", guard.Policy(reads={"x": frozenset({"r"})}), transport=Fake(),
                audit=guard.ListAudit(), monitor=Monitor())  # fmt: skip
-    with pytest.raises(ValueError, match="not both"):
+    with pytest.raises(ValueError, match="not two of them"):
         c.call("r", "POST", "/", body={"a": 1}, form={"b": "2"})
     with pytest.raises(CallFailed):
         c.call("r", "GET", "/missing")

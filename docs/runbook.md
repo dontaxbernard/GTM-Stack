@@ -534,7 +534,7 @@ are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, s
 
 Fixes empty and misspelled fields and merges duplicate companies, with a person's yes on every change. **A merge can't be
 undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
-not run on a live CRM yet: run it on a HubSpot test account first. How it works: [design](designs/16-crm-cleanup.md).
+not run on a live CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
 
 **Set up once** (HubSpot), on the write-back connection of section 3d:
 
@@ -549,6 +549,11 @@ not run on a live CRM yet: run it on a HubSpot test account first. How it works:
 make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:GTM_ACME_HUBSPOT_WRITE \
   --setting fields=accounts:city,country,industry --setting approver='Ana Ruiz' --setting max_merges=25"
 ```
+
+For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
+(`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, and must be able to **see every
+account field and every record linked to an account** (the permissions **View All Fields** on Account and **View All
+Data**): a merge drops what the user can't see, and we can't warn about it. In the steps below, use `CRM=salesforce`.
 
 **Each month:**
 
@@ -565,9 +570,9 @@ make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:G
 | It says | Do this |
 |---|---|
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
-| `need a look` | Open `result.csv` in the run's folder and compare the company in HubSpot with `before.csv` |
+| `need a look` | Open `result.csv` in the run's folder and compare the company in the CRM with `before.csv` |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
-| `not merging ...` | It says why. Merge by hand in HubSpot only if you are sure |
+| `not merging ...` | It says why. Merge by hand in the CRM only if you are sure |
 | `is missing` or `changed after it was saved` | Nothing was sent. Plan again, and don't open the files in a spreadsheet that saves them |
 
 **Undo.** Corrections: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`, except on a company merged since.

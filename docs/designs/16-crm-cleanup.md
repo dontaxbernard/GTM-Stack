@@ -1,12 +1,12 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
-Status: built for HubSpot companies, run only on made-up records so far. Builds on [07 CRM sync](07-crm-sync.md) and
+Status: built for HubSpot companies and Salesforce accounts, run only on made-up records so far. Builds on [07 CRM sync](07-crm-sync.md) and
 [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
 
 A small sales team's CRM fills with the same company twice, empty fields, and one country spelled three ways. The
-business wants it cleaned every month, and wants to be sure nothing it had is gone. A HubSpot merge can't be undone, by
+business wants it cleaned every month, and wants to be sure nothing it had is gone. A merge can't be undone, by
 the business or by us.
 
 **Internal customer:** the person at the business who answers for its CRM (the *approver*).
@@ -54,11 +54,28 @@ was the one merged away loses that mark, so the marks are saved too. A merge giv
 2027; the journal keeps both, and later lists and answers follow it. Source:
 [HubSpot, merge records](https://knowledge.hubspot.com/records/merge-records).
 
+## Salesforce's own rules
+
+Salesforce merges only through its SOAP API or its own Apex code, so that one call is XML. Differences from HubSpot:
+
+- It leaves the kept account's empty fields empty. The other account's values for them go in the same call, so both
+  happen or neither does.
+- The kept account keeps its id. The other goes to the recycle bin, and what was linked to it moves.
+- The call needs the access token in its body. `core/client.py` puts it in, once, so nothing else holds, hashes or logs it.
+- A refusal of one merge names its code. A refusal of the whole call comes as an HTTP 500, which is treated as "unknown"
+  and settled by reading.
+
+Four more kinds of pair are never merged there: one of the two is a person account, or people sign in to a portal through
+the one merged away; another system finds the one merged away by an external id; the connection's user may not edit a
+field that holds a value only the other account has (it would be lost), or can only see it as asterisks; the merge would
+break a Salesforce rule we can see coming (a contact related to both, or a loop of parents). Source:
+[Salesforce, merge()](https://developer.salesforce.com/docs/platform/api/guide/sforce-api-calls-merge.html).
+
 ## Where it lives
 
 `crm_writeback/cleanup.py` (plan, files, merge, check), `worklist.py` (the two lists), `desk.py` (the steps, shared by the
-command line and a page) and `hubspot.py` (the calls). It adds one write, `hubspot-write.merge_companies`, and nine reads
-HubSpot takes only as POST, `hubspot-write.links_*`, all in `writes.toml`. Merging is off until `max_merges` is set (at most
+command line and a page) `hubspot.py` and `salesforce.py` (the calls). It adds two writes, `hubspot-write.merge_companies` and
+`salesforce-write.merge_companies`, and nine reads HubSpot takes only as POST, `hubspot-write.links_*`, all in `writes.toml`. Merging is off until `max_merges` is set (at most
 100 a run). Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state.
 
 ## Tests
@@ -69,13 +86,16 @@ answers, a crash at any call, people editing, lost data, slow reads, tampered fi
 checks every promise above. The same seed gives the same run.
 
 ```
-python -m tests.crm_writeback.stress --runs 40000 --workers 4 [--only faults] [--start 1000000]
+python -m tests.crm_writeback.stress --runs 40000 --workers 4 [--crm salesforce] [--only faults] [--start 1000000]
 ```
 
 ## Not covered
 
-- Salesforce companies: Salesforce merges only through its older SOAP interface, which comes next. Until then those pairs
-  are listed and merged by hand; Salesforce corrections work.
+- Salesforce fields and records the connection's user may not see. Nothing tells us they exist, so the last question asks
+  that an admin gives the user sight of every account field and record first.
+- The merged-away Salesforce account's own field history and Chatter posts. The last question says so.
+- Which kinds of link Salesforce really moves: the list is from its documentation and needs a live test org. A kind that
+  doesn't move stops the run with "needs a look".
 - Duplicate contacts and deals, and a cleaned file for a business that works from CSV files.
 - The text of notes and emails. They move to the merged company; the files hold their ids.
 - An edit made in the instant between the last look and the merge. It stays in the CRM if it was on the kept company.

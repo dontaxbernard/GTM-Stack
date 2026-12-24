@@ -22,8 +22,11 @@ from gtm_stack.cli.page_work import Work
 from gtm_stack.core.client import Monitor, Response
 from gtm_stack.crm_writeback import cleanup, desk, worklist
 from tests.cli.page_browser import Person, Seen
+from tests.crm_writeback.stress import ENV as ORG_ENV
+from tests.crm_writeback.stress import SF_SETTINGS as ORG_SETTINGS
 from tests.crm_writeback.test_cleanup import Desk, seed
-from tests.crm_writeback.test_writeback import ENV, HS, SF, SF_ID, SF_SETTINGS, FakeSalesforce
+from tests.crm_writeback.test_salesforce_merge import A, B, Shop
+from tests.crm_writeback.test_writeback import ENV, HS
 
 KEY = HS["token"].removeprefix("env:")
 TOKEN = ENV[KEY]
@@ -421,36 +424,30 @@ def test_a_business_without_cleaning_turned_on_is_told(tmp_path: Path) -> None:
     assert "not turned on yet" in b.p.see().text and b.work.last("hubspot") is None
 
 
-def test_salesforce_values_are_changed_and_its_merges_are_refused_for_now(tmp_path: Path) -> None:
-    d, fake = Desk(tmp_path), FakeSalesforce()
-    fake.records[SF_ID]["Tier__c"] = None
+def test_salesforce_is_cleaned_from_the_page_too(tmp_path: Path) -> None:
+    d, shop = Desk(tmp_path), Shop()
     with d.conn() as conn:
-        ig.connect(conn, "acme", "salesforce-write", SF, settings={**SF_SETTINGS, "fields": "accounts:Tier__c",
-                                                                   "approver": "Ana Ruiz"})  # fmt: skip
-        assert ig.test(conn, "acme", "salesforce-write", transport=fake, audit=guard.ListAudit(), monitor=Monitor(),
-                       env=ENV)[0]  # fmt: skip
+        ig.connect(conn, "acme", "salesforce-write", {"token": "env:GTM_ACME_HS"}, settings=ORG_SETTINGS)
+        assert ig.test(conn, "acme", "salesforce-write", transport=shop, audit=guard.ListAudit(), monitor=Monitor(),
+                       env=ORG_ENV)[0]  # fmt: skip
         ig.enable(conn, "acme", "salesforce-write")
-    twin = {"name": "Alder", "domain": "alder.example"}
-    seed(d.out, "salesforce", {SF_ID: twin, SF_ID[:-1] + "B": twin})
+    seed(d.out, "salesforce", {A: {"name": "Alder Labs", "domain": "alder.example"},
+                               B: {"name": "ALDER  LABS", "domain": "alder.example"}})  # fmt: skip
     (d.out / "crm" / "salesforce" / "records_to_fix.csv").write_text("record,record_id,name,problem\n")
-    work = Work("acme", d.out, d.db, {}, transport=fake)
+    work = Work("acme", d.out, d.db, {}, transport=shop)
     p = Person(page.App(work))
     work._lists("salesforce")
-    p.press(p.see().form("/key"), key=ENV["GTM_ACME_SF_WRITE"])
+    p.press(p.see().form("/key"), key=ORG_ENV["GTM_ACME_HS"])
     work._lists("salesforce")
     p.press(p.see().questions()[0][1], "yes")
-    p.press(p.see().form("/plan"))
-    seen = p.wait()
-    assert "merge salesforce records yet" in seen.text and "answer no" in seen.text
-    p.press(seen.questions()[0][1], "no")
-    for form in p.see("/?details=1").details().values():
-        p.press(form, "yes", change_to="Gold")
     p.press(p.see().form("/plan"))
     p.wait()
     r = p.press(p.see("/confirm").form("/approve"), name="Ana Ruiz")
     seen = p.see(r.headers["Location"])
-    p.press(seen.form("/clean"), phrase=re.findall(r"type (CHANGE \d)", seen.text)[0])
-    assert "Salesforce is cleaned." in p.wait().text and fake.records[SF_ID]["Tier__c"] == "Gold"
+    assert "salesforce can't separate them" in seen.text and "hubspot" not in seen.text.lower()
+    p.press(seen.form("/clean"), phrase="MERGE 1")
+    assert "Salesforce is cleaned." in p.wait().text
+    assert B not in shop.co and shop.co[A]["Score__c"] == "5.0"
 
 
 def test_an_unlocked_file_error_is_told_without_the_path(biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:

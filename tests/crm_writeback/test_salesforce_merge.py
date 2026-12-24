@@ -121,7 +121,7 @@ def test_a_merge_saves_both_fills_the_gaps_and_moves_everything(shop: Shop, work
         assert "alder.example" in shown.merges[0]
         folder = d.run_folder(plan.run_id)
         saved = json.loads((folder / cleanup.BEFORE).read_text())["records"][gone]
-        assert saved["values"]["BillingCity"] == "Sparks"
+        assert (saved["values"]["BillingCity"], saved["values"]["Flag__c"]) == ("Sparks", "false")
         assert saved["links"] == {"Contacts": [link("c2")], "Tasks": [link("t1"), link("t2"), link("t3")]}
         after = {r["field"]: r for r in rows(folder / cleanup.AFTER_CSV) if r["what"] == "field"}
         assert (after["BillingCity"]["value_after"], after["BillingCity"]["value_replaced"]) == ("Reno", "Sparks")
@@ -156,6 +156,9 @@ def test_the_token_is_put_in_once_and_never_in_a_value(shop: Shop) -> None:
     assert SFA.merge(cl, A, B, {"Tier__c": TOKEN_HERE}) == A
     assert shop.co[A]["Tier__c"] == TOKEN_HERE
     assert (shop.sent[-1].body or b"").count(ENV["GTM_ACME_HS"].encode()) == 1
+    shop.answers["/Soap/"] = Response(200, {}, b"")
+    cl.call("merge_companies", "POST", salesforce.SOAP, xml=f"{TOKEN_HERE} {TOKEN_HERE}")  # a caller that forgot
+    assert shop.sent[-1].body == f"{ENV['GTM_ACME_HS']} {TOKEN_HERE}".encode()
 
 
 def test_a_merge_needs_a_persons_yes(shop: Shop) -> None:
@@ -214,6 +217,29 @@ def test_two_under_the_same_parent_merge(shop: Shop, work: Any) -> None:
     with work() as d:
         assert merged(d).status == "applied"
     assert shop.co[A]["ParentId"] == C
+
+
+def planned(shop: Shop, work: Any, pairs: list[tuple[str, str]]) -> tuple[cleanup.Plan, cleanup.Outcome]:
+    with work() as d:
+        yes = [cleanup.Pair(k, m, shop.co[k]["Name"], shop.co[m]["Name"]) for k, m in pairs]
+        plan = cleanup.plan(d.conn, "acme", d.adapter, yes, [], [], client=d.client, runs=d.folder / "runs")
+        shown = d.confirmation(plan.run_id)
+        return plan, d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+
+
+def test_a_parent_merged_earlier_in_the_run_is_no_change_to_its_child(shop: Shop, work: Any) -> None:
+    shop.co[C]["ParentId"] = B
+    _, done = planned(shop, work, [(A, B), (C, D)])
+    assert (done.status, dict(done.merges)) == ("applied", {"merged": 2}), done
+    assert shop.co[C]["ParentId"] == A
+
+
+def test_two_merging_into_the_same_one_are_checked_against_each_other(shop: Shop, work: Any) -> None:
+    shop.links[B]["AccountContactRelations"], shop.links[C]["AccountContactRelations"] = {link("r1")}, {link("r2")}
+    shop.who = {link("r1"): link("p"), link("r2"): link("p")}
+    plan, done = planned(shop, work, [(A, B), (A, C)])
+    assert [p.merge for p in plan.pairs] == [B] and "related to both" in plan.blocked[0][1]
+    assert done.status == "applied" and not shop.refused
 
 
 # --- answers to a merge ----------------------------------------------------------------------------------------------

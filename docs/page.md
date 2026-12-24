@@ -51,8 +51,7 @@ step away.
 ## Known limits
 
 - The approver's typed name records who said yes. It doesn't prove who is typing.
-- It cleans HubSpot companies. In Salesforce it changes values, and merges are done by hand for now. A cleaned file from
-  CSV isn't made yet; the answers can be downloaded.
+- It cleans companies in HubSpot and Salesforce. A cleaned file from CSV isn't made yet; the answers can be downloaded.
 - It has not been run against a live CRM yet, only made-up ones.
 - One person at a time on one computer. The answers are files on that computer.
 - Mac and Linux only. The file to double-click has been tried on Linux, not yet on a Mac.

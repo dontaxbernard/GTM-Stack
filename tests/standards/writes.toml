@@ -20,6 +20,7 @@ writes = [
     "outlook.delete_event",
     "outlook_mail.create_draft",
     "outlook_mail.send",
+    "salesforce-write.merge_companies",
     "salesforce-write.update",
     "sendgrid.send",
 ]
