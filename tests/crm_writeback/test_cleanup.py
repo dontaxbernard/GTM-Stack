@@ -312,15 +312,23 @@ def test_three_of_one_company_merge_one_after_another(desk: Desk) -> None:
 
 
 @pytest.mark.parametrize(("answers", "why"), [
-    (("Someone Else",), "not the approver"), (("",), "not the approver"), (("Ana Ruiz", ""), "not confirmed"),
+    (("Someone Else", "Some One", "Else"), "not the approver"), (("Someone Else", " "), "not the approver"), (("",), "not the approver"), (("Ana Ruiz", ""), "not confirmed"),
     (("Ana Ruiz", "yes"), "not confirmed"), (("Ana Ruiz", "merge 2"), "not confirmed"),
     (("Ana Ruiz", "MERGE 1"), "not confirmed"),
 ])  # fmt: skip
 def test_a_wrong_name_or_phrase_changes_nothing(desk: Desk, answers: tuple[str, ...], why: str) -> None:
     run = desk.planned()
     assert desk.go("--apply", run, answers=answers) == 1 and desk.said(why)
-    assert desk.fake.writes() == 0
+    assert desk.lines[-1].endswith("The command has stopped. To start again: make crm-cleanup TENANT=acme CRM=hubspot "
+                                   f"ARGS='--apply {run}'")  # fmt: skip
+    assert sum("Step" in line for line in desk.lines) == len(answers) and desk.fake.writes() == 0
     assert desk.go("--apply", run, answers=CONFIRM) == 0  # and it can still be confirmed later
+
+
+def test_a_mistyped_name_can_be_typed_again(desk: Desk) -> None:
+    run = desk.planned()
+    assert desk.go("--apply", run, answers=("Ana Wade", "Ann Ruiz", *CONFIRM)) == 0, desk.lines
+    assert sum("nothing changed. Try again, or press Enter to stop." in line for line in desk.lines) == 2
 
 
 def test_a_pipe_cannot_confirm(desk: Desk) -> None:
