@@ -74,7 +74,8 @@ class HubSpot:
         "opportunities": ("Two deals become one, so their amounts are no longer added up in your reports. The other "
                          "record leaves its static lists and its workflows.",
                          "HubSpot counts a merged deal as entering its stage on the day of the merge, so reports on "
-                         "time in a stage start over for it. The old dates stay in the before file.", ID_TOLD)}  # fmt: skip
+                         "time in a stage start over for it. The old dates stay in the before file.",
+                         ID_TOLD)}  # fmt: skip
     # Where the kept record's value doesn't simply win.
     decides: Mapping[str, Mapping[str, str]] = {
         "accounts": {"hs_object_id": NEW_ID, "createdate": OLDEST, "lifecyclestage": FURTHEST,

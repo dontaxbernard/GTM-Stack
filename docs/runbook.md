@@ -489,8 +489,8 @@ preview first (nothing sent), it writes only the fields you list, and each write
    `gtm_score`; Salesforce: a custom field such as `GTM_Score__c`).
 2. **A key that can write them.** HubSpot: a service key or private-app token with, for each object written,
    `crm.objects.<obj>.read`, `crm.objects.<obj>.write` and `crm.schemas.<obj>.read` (`companies`, `contacts`,
-   `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: an access token for a user with edit access
-   to the fields. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
+   `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: the app of section 1
+   (its Consumer Key and Secret), run as a user with edit access to the fields; or an access token for one, which lasts a few hours. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
    refuses anything else. Keep it in the environment as `GTM_<TENANT>_...`, as for every connection.
 3. **Connect, test, turn on.** `fields` is the allow-list, per warehouse object (`accounts`, `contacts`,
    `opportunities`). Contact details and record-keeping fields are refused. The test checks each listed field
@@ -504,7 +504,9 @@ make integrations ARGS="--tenant acme test hubspot-write"
 make integrations ARGS="--tenant acme enable hubspot-write"
 ```
 
-Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.salesforce.com`.
+Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.salesforce.com` and, in place of the token,
+`--secret client_id=env:GTM_ACME_SF_ID --secret client_secret=env:GTM_ACME_SF_SECRET`. It signs in on its own at each run.
+(With an access token instead: `--secret token=env:...`, and a new one each time it runs out.)
 
 4. **Preview.** From an outbound plan (each account's best score, and the owner GTM Stack picked when the CRM had
    none) or from a changes file (`{"crm": "hubspot", "changes": [{"object": "accounts", "record_id":

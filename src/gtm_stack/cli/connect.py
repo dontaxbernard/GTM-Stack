@@ -164,7 +164,7 @@ def _step(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink, mo
             c = have.get(name)
             state = "not connected" if c is None else f"{'on' if c.enabled else 'off'}, test {c.status}, " \
                 f"priority {c.priority}"
-            say(f"{p.kind:<10} {name:<10} {p.title:<18} {state}  (needs {', '.join(p.needs)}; test: {p.test_cost})")
+            say(f"{p.kind:<10} {name:<10} {p.title:<18} {state}  (needs {ig.needed(p)}; test: {p.test_cost})")
         return 0
     if args.cmd == "events":
         for e in ig.events(conn, t):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -266,15 +266,20 @@ def button(action: str, label: str, **fields: str) -> str:
     return f'<form method="post" action="{action}">{hidden}<button class="go">{html.escape(label)}</button></form>'
 
 
-def key_box(crm: str) -> str:
-    return (f'<form method="post" action="/key" autocomplete="off">{_field("key", "Cleaning key", secret=True)}'
+KEY_NAMES = {"token": "Cleaning key", "client_id": "Consumer key", "client_secret": "Consumer secret"}
+
+
+def key_box(crm: str, asked: Iterable[str]) -> str:
+    """A box for each thing that signs in to clean, by its name in `KEY_NAMES`."""
+    boxes = "".join(_field(k, KEY_NAMES[k], secret=True) for k in asked)
+    return (f'<form method="post" action="/key" autocomplete="off">{boxes}'
             f'<p class="soft">Cleaning needs the {work.NAMES[crm]} key that may make changes. It is held until you '
             "close this page, and never saved.</p><button>Use this key</button></form>")  # fmt: skip
 
 
-def result(crm: str, last: work.Last, *, key: bool) -> str:
+def result(crm: str, last: work.Last, *, key: bool, asked: Iterable[str] = ()) -> str:
     """What the last cleanup did, from the journal. `key`: the cleaning key is here, to check it with."""
-    check = button("/check", "Check what happened", run=last.run_id) if key else key_box(crm)
+    check = button("/check", "Check what happened", run=last.run_id) if key else key_box(crm, asked)
     if last.open:
         return message(f"The last cleanup of {work.NAMES[crm]} was cut off before it finished. Check what it did "
                        "before anything else.", bad=True) + check  # fmt: skip

@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -104,8 +105,11 @@ def test_settings_are_parsed_and_bad_ones_refused_at_connect(conn: sqlite3.Conne
 def test_an_oauth_provider_must_need_the_app_and_refresh_token() -> None:
     p = ig.Provider("half", "calendar", "Half", "https://x.test", ("client_id",), {}, test=lambda c, s, o: "",
                     headers=dict, oauth=ig.OAuth("https://x.test/token"))  # fmt: skip
-    with pytest.raises(ValueError, match="OAuth provider needs"):
+    with pytest.raises(ValueError, match="OAuth provider needs client_id, client_secret, refresh_token"):
         ig.register(p)
+    app = ig.OAuth("https://x.test/token", grant="client_credentials")
+    with pytest.raises(ValueError, match=r"needs client_id, client_secret$"):
+        ig.register(replace(p, oauth=app))
 
 
 # --- sign-in ------------------------------------------------------------------------------------------------------

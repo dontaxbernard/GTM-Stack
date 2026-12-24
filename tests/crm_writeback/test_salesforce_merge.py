@@ -11,6 +11,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -487,6 +488,55 @@ def test_the_connection_test_reads_what_a_merge_needs(shop: Shop, tmp_path: Path
     shop.answers["ChildAccounts"] = query([])
     ok, why = tried()
     assert not ok and "came or went" in why
+    conn.close()
+
+
+APP = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_PASS"}
+APP_ENV = {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"}
+
+
+def app_tried(shop: Shop, db: Path, **settings: str) -> tuple[bool, str]:
+    conn = warehouse.connect(db)
+    warehouse.migrate(conn)
+    try:
+        ig.connect(conn, "acme", "salesforce-write", APP, settings=SF_SETTINGS | settings)
+        return ig.test(conn, "acme", "salesforce-write", transport=shop, audit=guard.ListAudit(), monitor=Monitor(),
+                       env=APP_ENV, sleep=lambda s: None)  # fmt: skip
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("url", ["https://acme.my.salesforce.com", " https://acme.my.salesforce.com/ "])
+def test_it_signs_in_with_the_same_app_as_the_import(shop: Shop, tmp_path: Path, url: str) -> None:
+    """An access token lasts hours and a cleanup comes once a month."""
+    shop.answers["/services/oauth2/token"] = _json({"access_token": ENV["GTM_ACME_HS"]})
+    assert app_tried(shop, tmp_path / "w.db", instance_url=url)[0]
+    asked, *rest = shop.sent
+    assert asked.url == "https://acme.my.salesforce.com/services/oauth2/token" and asked.method == "POST"
+    assert parse_qs((asked.body or b"").decode()) == {
+        "grant_type": ["client_credentials"], "client_id": ["app-id"], "client_secret": ["app-pass"]}  # fmt: skip
+    assert rest and all(r.headers["Authorization"] == f"Bearer {ENV['GTM_ACME_HS']}" for r in rest)
+    kept = (tmp_path / "w.db").read_bytes()
+    assert b"app-pass" not in kept and ENV["GTM_ACME_HS"].encode() not in kept
+
+
+@pytest.mark.parametrize(("reply", "why"), [
+    (Response(400, {}, b'{"error": "invalid_client"}'), "HTTP 400 (the client id or secret was refused, or the client-cred"),
+    (_json({}), "gave no access token"),
+])  # fmt: skip
+def test_a_refused_sign_in_says_why_and_reads_nothing(shop: Shop, tmp_path: Path, reply: Response, why: str) -> None:
+    shop.answers["/services/oauth2/token"] = reply
+    ok, said = app_tried(shop, tmp_path / "w.db")
+    assert not ok and why in said and "app-pass" not in said and "refresh" not in said
+    assert {urlsplit(r.url).path for r in shop.sent} == {"/services/oauth2/token"}
+
+
+@pytest.mark.parametrize("refs", [{"client_id": "env:GTM_ACME_ID"}, APP | {"token": "env:GTM_ACME_HS"}, {}])
+def test_half_an_app_or_both_ways_at_once_is_refused(tmp_path: Path, refs: dict[str, str]) -> None:
+    conn = warehouse.connect(tmp_path / "w.db")
+    warehouse.migrate(conn)
+    with pytest.raises(ig.IntegrationError, match="needs secrets token or client_id, client_secret"):
+        ig.connect(conn, "acme", "salesforce-write", refs, settings=SF_SETTINGS)
     conn.close()
 
 

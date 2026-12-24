@@ -91,8 +91,9 @@ works beside a write-back connection; `cli/connect.py` imports it so `make integ
 | `salesforce-write` | `describe` `/services/data/v61.0/sobjects/`; `query` `/services/data/v61.0/query` | | `update` PATCH `/services/data/v61.0/composite/sobjects`, 200 a call, `allOrNone: false` |
 
 HubSpot: a service key or private-app token with `crm.objects.<obj>.read` and `.write` for each object written,
-`crm.schemas.<obj>.read`, and `crm.objects.owners.read` when an owner is written. Salesforce: a ready access token
-for a user with edit access to the fields, against the org's My Domain host (setting `instance_url`, checked as
+`crm.schemas.<obj>.read`, and `crm.objects.owners.read` when an owner is written. Salesforce: the
+app the import signs in with (client id and secret, traded for an access token when a run starts) or a ready access
+token, for a user with edit access to the fields, against the org's My Domain host (setting `instance_url`, checked as
 the sync checks it). Secrets are `env:GTM_<TENANT>_...` references.
 
 **Settings.** `fields`, `max_records`, `score_field`, `owner_field`, Salesforce `instance_url`. Field names pass
@@ -130,8 +131,8 @@ and after) and `audit.json`; `writeback.lock` beside `runs/`.
 - A field changed in the CRM after a batch's re-read and before it lands (seconds, longer under retries) is
   overwritten.
 - HubSpot's reads and writes share the portal's daily limit with the sync and Clay.
-- Salesforce needs a fresh access token per run; an expiry mid-run stops it, and the rest can be applied again
-  from a new preview.
+- A Salesforce access token is got once, when a run starts; an expiry mid-run stops it, and the rest can be applied
+  again from a new preview.
 - Validation rules and required fields can refuse a record; it is `failed` with the CRM's code.
 - Rows keep before and after values until the business deletes them; erase-one-person does not reach them
   (contact-detail fields are never written). A retention rule can come with the hosted app.
