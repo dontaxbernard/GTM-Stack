@@ -173,6 +173,7 @@ def test_hubspot_contacts_and_deals_are_found_saved_and_merged(hs: Office[Hub]) 
     assert shown.phrase == "MERGE 2" and shown.pairs == {"contacts": 1, "opportunities": 1}
     assert "1 pair(s) of contacts and 1 pair(s) of deals become one record each" in said
     assert "Both email addresses stay on the person" in said and "no longer added up in your reports" in said
+    assert "reports on time in a stage start over" in said and "main company may show its new id" in said
     assert shown.merges[1] == (
         "merge deal 'renewal' (at Alder Labs, amount 100, stage demo, closes 2026-01-02, id 2, 1 companies, 1 contacts) "
         "into 'Renewal' (at Alder Labs, amount 100, stage demo, closes 2026-01-02, id 1, 1 companies, 1 contacts). "

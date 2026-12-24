@@ -47,7 +47,7 @@ RESULT_HEADER = ("change", "record", "record_id", "name", "field", "before", "af
                  "result_record_id", "outcome", "detail")  # fmt: skip
 OLD_PART = ("records", "editable", "links_read", "links_not_read", "rules", "decides")
 # shortcut: the waits, in seconds, for a CRM to show a merged record whole; set them from the first live test CRM.
-WAITS = (2.0, 5.0, 10.0, 20.0)
+WAITS = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)  # HubSpot took over 17 seconds to show one of 12 live merges
 NOT_READ = "not read back yet"
 # Two companies linked to each other as parent and child are two companies on purpose, and so are two linked people.
 FAMILY = "companies"
@@ -590,7 +590,7 @@ def _spelled(name: str, editable: Mapping[str, bool]) -> str:
     return next((n for n in editable if n.casefold() == name.casefold()), name)
 
 
-WORKED_OUT = "it sets this field itself, not a person"  # a count or a date: it keeps one or works out a new one
+WORKED_OUT = "it sets this field itself, and may work out a new value"  # a count or a date
 
 
 def _ruled(rule: str, values: str) -> str:

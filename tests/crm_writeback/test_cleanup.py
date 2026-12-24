@@ -555,9 +555,13 @@ def test_the_first_merge_that_goes_wrong_stops_the_run_and_is_sent_once(desk: De
     assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.fake.merges == merges
 
 
-def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk) -> None:
+@pytest.mark.parametrize(("times", "waited", "settled"), [
+    (3, [2.0, 5.0, 10.0], True), (6, [2.0, 5.0, 10.0, 20.0, 40.0, 60.0], True),
+    (99, [2.0, 5.0, 10.0, 20.0, 40.0, 60.0], False),
+])  # fmt: skip
+def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk, times: int, waited: list[float], settled: bool) -> None:
     run = desk.planned()
-    fake, slow, real = desk.fake, [3], desk.fake._links
+    fake, slow, real = desk.fake, [times], desk.fake._links
 
     def late(kind: str, body: dict[str, Any]) -> Response:
         if fake.merges and kind == "contacts" and slow[0]:
@@ -566,8 +570,8 @@ def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk) -> None:
         return real(kind, body)
 
     fake._links = late  # type: ignore[method-assign]
-    assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
-    assert desk.waited[-3:] == [2.0, 5.0, 10.0]
+    assert (desk.go("--apply", run, answers=CONFIRM) == 0) is settled, desk.lines
+    assert desk.waited[-len(waited):] == waited and desk.said("need a look") is not settled
 
 
 def test_a_result_that_cannot_be_read_stops_the_run_and_check_settles_it(desk: Desk) -> None:

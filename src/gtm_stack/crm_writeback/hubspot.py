@@ -52,7 +52,8 @@ OLDER = "the older source, unless one was set by hand"
 OLDEST = "the oldest date"
 NEW_ID = "HubSpot may give the merged record a new id, and both old ids still lead to it"
 ID_TOLD = ("HubSpot may give each merged record a new id. Both old ids still lead to it in HubSpot, but a file or tool "
-           "that keeps HubSpot ids still holds the old ones.")  # fmt: skip
+           "that keeps HubSpot ids still holds the old ones. A person's main company may show its new id "
+           "too.")  # fmt: skip
 FURTHEST = "the stage furthest along"
 KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option",
         "date": "date", "datetime": "date"}
@@ -71,7 +72,9 @@ class HubSpot:
                     "leaves its static lists and its workflows, and the one that stays may leave its workflows too.",
                     ID_TOLD),
         "opportunities": ("Two deals become one, so their amounts are no longer added up in your reports. The other "
-                         "record leaves its static lists and its workflows.", ID_TOLD)}  # fmt: skip
+                         "record leaves its static lists and its workflows.",
+                         "HubSpot counts a merged deal as entering its stage on the day of the merge, so reports on "
+                         "time in a stage start over for it. The old dates stay in the before file.", ID_TOLD)}  # fmt: skip
     # Where the kept record's value doesn't simply win.
     decides: Mapping[str, Mapping[str, str]] = {
         "accounts": {"hs_object_id": NEW_ID, "createdate": OLDEST, "lifecyclestage": FURTHEST,
