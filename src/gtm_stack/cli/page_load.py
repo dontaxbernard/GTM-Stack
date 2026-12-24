@@ -211,14 +211,15 @@ def found(crm: str, p: load_run.Plan) -> str:
             cells = SAYS[obj], n["add"], n["fill"] + n["same"], n["check"], n["skip"]
             rows += f"<tr>{''.join(f'<td>{x}</td>' for x in cells)}</tr>"
     quiet = view.message(f"{p.quiet} row(s) that ask to be left alone are not loaded. If {NAMES[crm]} has those "
-                         "people, mark them there by hand. The list of every row names them.", bad=True) if p.quiet else ""
+                         "people, mark them there by hand. The list of every row names them.",
+                         bad=True) if p.quiet else ""  # fmt: skip
     left = (f"<p>Columns that are not loaded: {view.text(', '.join(p.unknown), view.WARNING)}</p>"
             if p.unknown else "")  # fmt: skip
     differ = (f"<p>{p.differences} value(s) differ from {NAMES[crm]} and stay as they are there: "
               f"{link(load_run.DIFFERENT_CSV, 'see them')}.</p>" if p.differences else "")  # fmt: skip
     head = "".join(f"<th>{h}</th>" for h in ("Rows", "To add", "Already there", "Need your answer", "Not loaded"))
-    return (f"<table><tr>{head}</tr>{rows}</table>{quiet}<p>{p.changes} field(s) of records already there would change.</p>{differ}{left}"
-            f"<p>{link(load_run.ROWS_CSV, 'Every row, and why')}</p>")  # fmt: skip
+    return (f"<table><tr>{head}</tr>{rows}</table>{quiet}<p>{p.changes} field(s) of records already there would "
+            f"change.</p>{differ}{left}<p>{link(load_run.ROWS_CSV, 'Every row, and why')}</p>")  # fmt: skip
 
 
 def card(crm: str, q: load_run.Question) -> str:

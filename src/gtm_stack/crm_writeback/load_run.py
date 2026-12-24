@@ -512,7 +512,9 @@ class _Sender:
             at = str(x["company"])
             if at.startswith(NEW):
                 at = self.ids.get(("accounts", at.removeprefix(NEW)), "")
-            if x["company"] and at not in world.known.firms and at not in ours:
+            if gone := sorted(set(x["values"]) - set(world.schema[obj])):
+                marks.append((obj, x["key"], "blocked", None, f"your CRM no longer lets us write {', '.join(gone)}"))
+            elif x["company"] and at not in world.known.firms and at not in ours:
                 marks.append((obj, x["key"], "blocked", None, "its company was not added, or is no longer there"))
             elif other := sorted(load.like_it(world.known, x, at) - {*x["seen"], *ours}):
                 marks.append((obj, x["key"], "skipped_changed", other[0], "one like it came in after the plan"))

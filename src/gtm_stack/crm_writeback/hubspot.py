@@ -13,6 +13,7 @@ handled: the id is read from the answer.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
@@ -342,7 +343,8 @@ class HubSpot:
 
     def create(self, client: Client, obj: str, rows: Sequence[load.New],
                fields: Mapping[str, wb.Field]) -> dict[str, load.Told]:  # fmt: skip
-        """A trace id on each row makes HubSpot answer for each (207) when some fail."""
+        """A trace id on each row makes HubSpot answer for each (207) when some fail. Its docs don't promise the id on
+        a record that was added, so one without it is told by its name, website or address."""
         kind = OBJECT[obj]
         inputs = [{"objectWriteTraceId": x.item, "properties": dict(x.values), "associations": [
             {"to": {"id": x.company}, "types": [{"associationCategory": "HUBSPOT_DEFINED",
@@ -359,10 +361,16 @@ class HubSpot:
             code = str(crm.dig(e, "category"))
             for item in crm.dig(e, "context", "objectWriteTraceId") or [] if isinstance(e, dict) else []:
                 out[str(item)] = load.Told(None, code if wb.CODE.fullmatch(code) else "error")
+        by_name: dict[tuple[str, ...], list[str]] = defaultdict(list)
+        for x in rows:
+            by_name[_named(x.values)].append(x.item)
         for r in reply.get("results") or []:
-            rid = str(crm.dig(r, "id"))
-            if DIGITS.fullmatch(rid):  # one with no trace id of ours stays unanswered, and is settled by reading
-                out[str(crm.dig(r, "objectWriteTraceId"))] = load.Told(rid)
+            rid, item = str(crm.dig(r, "id")), str(crm.dig(r, "objectWriteTraceId") or "")
+            if item not in sent:
+                same = by_name[_named(crm.obj(crm.dig(r, "properties")))]
+                item = same[0] if len(same) == 1 else ""  # two alike stay unanswered, and are settled by reading
+            if DIGITS.fullmatch(rid):
+                out[item] = load.Told(rid)
         return {item: told for item, told in out.items() if item in sent}
 
     def now_at(self, client: Client, obj: str, rid: str) -> str | None:
@@ -386,6 +394,11 @@ def _add(found: dict[str, set[str]] | None, kind: str, to: Any, to_what: str) ->
         labels = [str(x) for a in crm.dig(t, "associationTypes") or [] if (x := crm.dig(a, "label"))]
         for k in (kind, *(f"{kind}{cleanup.LABELLED}{x}" for x in labels)):
             found.setdefault(k, set()).add(i)
+
+
+def _named(values: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(str(values.get(n) or "").strip().casefold() for n in
+                 ("name", "domain", "firstname", "lastname", "email", "dealname"))  # fmt: skip
 
 
 ADAPTER = HubSpot()

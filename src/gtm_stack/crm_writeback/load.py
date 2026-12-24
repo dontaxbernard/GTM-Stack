@@ -337,8 +337,6 @@ def told(values: Mapping[str, str]) -> set[str]:
 
 def refusals(r: Row) -> set[str]:
     """What a row says no to. A no in any other words means both."""
-    # shortcut: a "do not contact" on a deal's own row, with no person in it, is not acted on; it stays in the file's
-    # list of rows. Revisit if a business keeps its opt-outs on deals.
     out = {kind for kind in NOES if r.said_no(kind)}
     known = {i for kind in NOES for i in r.file.columns.get(kind, ())}
     if any(csv_clean.is_no(r, i, v) for i, v in enumerate(r.cells) if i not in known and v.strip()):
@@ -460,20 +458,22 @@ class Sorter:
                                            why=f"its record id is also on {first.here}, another company"))  # fmt: skip
                 else:
                     rows[r.account].append(r)
+        noes: dict[str, set[str]] = defaultdict(set)
+        for r in self.rows:  # a no on a row with no person in it is the company's
+            if r.account and (r.listed or not any(csv_clean.person(r))):
+                noes[r.account] |= refusals(r)
         for key, c in self.book.companies.items():
-            x = self.at[key] = self._company(c, rows[key])
+            x = self.at[key] = self._company(c, rows[key], noes[key])
             self.items.append(x)
 
-    def _company(self, c: csv_files.Company, mine: Sequence[Row]) -> Item:
+    def _company(self, c: csv_files.Company, mine: Sequence[Row], noes: set[str]) -> Item:
         said = {col: str(c.values.get(f) or next((v for r in mine if (v := r.get(f))), ""))
                 for col, f in FROM_BOOK.items()}  # fmt: skip
         name = said["name"] = " ".join(said["name"].split())
-        x = Item("accounts", mine[0].here, name, [r.here for r in mine])
+        x = Item("accounts", mine[0].here, name, [r.here for r in mine], noes=set(noes))
         self._fill(x, {col: v for col, v in said.items() if v})
         if c.mail and not said["website"]:
             x.notes.append(f"website: not in the file; its people write from {c.mail}")
-        for r in mine:
-            x.noes |= refusals(r) if r.listed else set()
         x.mail = _base(c.mail)
         base = _base(said["website"]) or x.mail
         x.about = "; ".join(v for v in (said["website"] or c.mail, said["country"]) if v)
@@ -636,7 +636,12 @@ class Sorter:
                     x.answer, x.why = "same", "already in Salesforce as a lead"
                     if x.noes:  # a load changes no lead, so a person has to
                         x.answer, x.why = "skip", "asks to be left alone, and is in Salesforce as a lead: mark it there"
+                        return
         if x.answer == "skip":
+            mail = x.values.get("email", "") if (self.w.crm, x.object) == ("hubspot", "contacts") else ""
+            if mail and (taken := self.known.ones[x.object].get(("email", mail))):
+                x.why = f"HubSpot holds each email address once, and {taken[0].name or 'another record'} has this one"
+                return
             needs = [n for n in NEEDS[self.w.crm, x.object]
                      if next(c for c in COLUMNS[x.object] if c.name == n).fields[self.w.crm] not in x.values]
             if needs:

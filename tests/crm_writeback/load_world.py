@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
-from gtm_stack.core.client import Request, Response
+from gtm_stack.core.client import Request, Response, TransientError
 
 Values = dict[str, Any]
 STAGES = (("Discovery", "11", "false", "0.2"), ("Proposal", "12", "false", "0.4"), ("Negotiation", "13", "false", "0.8"),
@@ -57,10 +57,10 @@ class World:
         if isinstance(said, Response):
             return said
         if said == "lost":
-            raise TimeoutError("no answer")
+            raise TransientError("no answer")
         done = do()
         if said == "landed":
-            raise TimeoutError("no answer")
+            raise TransientError("no answer")
         return reply("<html>", 200) if said == "garbled" else done
 
     def answer(self, method: str, path: str, query: dict[str, str], body: Any) -> Response:

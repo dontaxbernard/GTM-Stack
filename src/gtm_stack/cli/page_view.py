@@ -278,7 +278,7 @@ def key_box(crm: str, asked: Iterable[str], *, load: bool = False) -> str:
     where = f'<input type="hidden" name="load" value="{crm}">' if load else ""
     return (f'<form method="post" action="/key" autocomplete="off">{where}{boxes}'
             f'<p class="soft">{"Loading files" if load else "Cleaning"} needs the {work.NAMES[crm]} key that may make '
-            "changes. It is held until you close this page, and never saved.</p><button>Use this key</button></form>")  # fmt: skip
+            "changes. It is held until you close this page, and never saved.</p><button>Use this key</button></form>")
 
 
 def result(crm: str, last: work.Last, *, key: bool, asked: Iterable[str] = ()) -> str:
