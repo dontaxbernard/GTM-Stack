@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -897,6 +898,15 @@ def test_a_company_deleted_while_its_links_are_tried_is_not_taken_for_a_closed_k
     assert json.loads((desk.run_dir(run) / "before.json").read_text())["links_not_read"] == ["quotes", "carts"]
 
 
+def test_an_unreadable_answer_about_a_company_is_not_taken_for_gone(desk: Desk) -> None:
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
+    real = desk.fake.send
+    desk.fake.send = lambda request, timeout: (  # type: ignore[method-assign]
+        _json(200, {}) if re.search(r"/companies/[0-9]+$", request.url) else real(request, timeout))
+    assert desk.go("--plan") == 1 and desk.said("whether a company is still there could not be read")
+
+
 def test_a_field_the_crm_works_out_is_never_promised_as_it_was(desk: Desk) -> None:
     run = desk.planned()
     score = next(r for r in desk.rows(desk.run_dir(run) / "after.csv") if r["field"] == "hs_score")
@@ -1235,7 +1245,8 @@ def test_company_fields_and_merged_ids_are_read_or_refused(desk: Desk) -> None:
         desk.fake.send = lambda request, timeout: _json(200, {"id": "odd"})  # type: ignore[method-assign]
         with pytest.raises(wb.WritebackError, match="company fields could not be read"):
             HSA.fields(c)
-        assert HSA.now_at(c, "1") is None
+        with pytest.raises(wb.WritebackError, match="still there could not be read"):
+            HSA.now_at(c, "1")
         desk.fake.send = lambda request, timeout: _json(403, {})  # type: ignore[method-assign]
         with pytest.raises(CallFailed) as err:
             HSA.now_at(c, "1")

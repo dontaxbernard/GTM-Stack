@@ -251,7 +251,9 @@ class HubSpot:
             if err.status == 404:
                 return None
             raise
-        return result if DIGITS.fullmatch(result) else None
+        if not DIGITS.fullmatch(result):  # not a "gone": taking it for one would leave links out of the files
+            raise wb.WritebackError("hubspot: whether a company is still there could not be read")
+        return result
 
 
 def _add(found: dict[str, set[str]] | None, kind: str, to: Any) -> None:
