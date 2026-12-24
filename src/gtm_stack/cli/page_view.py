@@ -14,6 +14,7 @@ from gtm_stack.cli import page_work as work
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
 
 LONGEST = 300
+WARNING = 5_000  # our own lines, which quote a few names: a warning must be read to its end
 FIELDS = (("Name", "name"), ("Website", "domain"), ("Industry", "segment_id"), ("Country", "region"),
           ("Employees", "employees"), ("Owner", "owner_id"))  # fmt: skip
 
@@ -59,16 +60,16 @@ def _hidden(ch: str, before: str) -> bool:
     return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") or ord(ch) in UNSEEN
 
 
-def text(value: object) -> str:
+def text(value: object, most: int = LONGEST) -> str:
     """Untrusted text, safe in HTML and shown as it is: characters that would hide or reorder it are spelled out."""
     raw = "" if value is None else str(value)
     out = []
-    for before, ch in zip(" " + raw, raw[:LONGEST], strict=False):
+    for before, ch in zip(" " + raw, raw[:most], strict=False):
         if _hidden(ch, before):
             out.append(f'<span class="hidden">[hidden character {ord(ch):X}]</span>')
         else:
             out.append(html.escape(ch))
-    more = f' <span class="hidden">[cut: {len(raw)} characters]</span>' if len(raw) > LONGEST else ""
+    more = f' <span class="hidden">[cut: {len(raw)} characters]</span>' if len(raw) > most else ""
     return f"<bdi>{''.join(out)}</bdi>{more}"
 
 
@@ -319,7 +320,8 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
             f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
             f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
     if c.merges:
-        body += "<h3>Companies that become one</h3><ul>" + "".join(f"<li>{text(m)}</li>" for m in c.merges) + "</ul>"
+        body += ("<h3>Companies that become one</h3><ul>"
+                 + "".join(f"<li>{text(m, WARNING)}</li>" for m in c.merges) + "</ul>")  # fmt: skip
     if lost:
         body += ("<h3>Values that will not be kept</h3><table><tr><th>Company</th><th>Detail</th><th>Stays</th>"
                  f"<th>Not kept</th></tr>{lost}</table>")  # fmt: skip
@@ -333,10 +335,10 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
                  f"{fixes}</table>")  # fmt: skip
     if r.blocked:
         body += ("<h3>Not merged, although you said yes</h3><ul>"
-                 + "".join(f"<li>{text(a)}: {text(why)}</li>" for a, why in r.blocked) + "</ul>")  # fmt: skip
+                 + "".join(f"<li>{text(a)}: {text(why, WARNING)}</li>" for a, why in r.blocked) + "</ul>")  # fmt: skip
     if r.left_out:
         body += ("<h3>Not changed, although you said yes</h3><ul>"
-                 + "".join(f"<li>{text(x)}</li>" for x in r.left_out) + "</ul>")  # fmt: skip
+                 + "".join(f"<li>{text(x, WARNING)}</li>" for x in r.left_out) + "</ul>")  # fmt: skip
     if r.waiting:
         body += (f'<p class="note">{r.waiting} more merge(s) with a yes are over the limit for one cleanup. After this '
                  "one, read your CRM in again and clean once more: your answers are kept.</p>")  # fmt: skip
@@ -354,7 +356,9 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
 
 def sure(r: work.Ready, c: desk.Confirmation) -> str:
     """The second: what is permanent, and the words to type."""
-    lines = "".join(f"<li>{text(line)}</li>" for line in c.warning)
+    lines = "".join(f"<li>{text(line, WARNING)}</li>" for line in c.warning)
+    if any(csv_desk.LOOK in line for line in c.warning):
+        lines += f'<li><a href="/file/{csv_desk.LOOK}">Every row and company to look at</a>, in full.</li>'
     return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul><p><b>Nothing has changed yet.</b></p>'
             f'<form method="post" action="/clean" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{_field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'

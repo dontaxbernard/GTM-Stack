@@ -604,7 +604,8 @@ copy of what that said.
 
 What a merge does in files: the rows of the company merged away take the kept company's name and website, and in the same
 file its record id. A second row about it in the same file is taken out only when nothing it says would be lost sight of:
-a row with another person, another order or another status stays, with the kept name. The row that stays gets its empty
+a row with another person, another order or anything else that is not a detail of the company stays, with the kept name
+and its own record id. The row that stays gets its empty
 cells filled from the other. A "do not contact" on one row goes to every row of that company that has the column. A row
 never leaves a file because of a row in another file, and a person's or a deal's row never leaves.
 
@@ -615,10 +616,13 @@ A `no` is kept in `out/cleanup/acme/csv/said-no.json` and filled in for you next
 | `changed or moved since the CSV import`, `the files were imported again` | Import again, then make the list again. Answers about the same records carry over on the page, and a `no` to a pair does here too |
 | `an answer changed after run ... was planned` | `ARGS=--plan` again: an old run is never carried out |
 | `not merging ...: its record id is on rows with different company names` | Give each company its own id in the file, and import again |
-| `the name that would stay has a semicolon in it` | Correct the name on the list of details, then plan again |
+| `the name that would stay has a semicolon in it` | Change the name in the file, and import again |
 | `row N of ... may name it, and can't be read` | That row has more cells than the header. Fix it and import again |
 | `is not saved as UTF-8` | Open the file, save it as **CSV UTF-8**, and import again. Only letters like é are at stake; other merges go on |
 | `don't say "do not contact"` (last question) | That file has no column for it. Add one if someone works from that file alone |
+| `stay beside the first` (last question) | Nothing, if they are orders or people. If they are one company twice, delete the row you don't want in the clean file |
+| `fit no company, or more than one` (last question) | Look at each row named. If the company is wrong, put the right website or company id on that row in your file, and import again |
+| `all in .../look-at.csv` (last question) | That list has every row and company the question warns about |
 | `would not all read as one` (last question) | The file has no website or company id column. The rows have one name now, but the next import may still ask about them |
 | `would be read differently from now on` (last question) | Two companies look alike now. Check the ones it names in the clean files before you say yes |
 

@@ -86,6 +86,22 @@ def test_a_very_long_list_of_cells_is_cut_and_says_so(tmp_path: Path, monkeypatc
     assert "more, all in the list below." in p.see("/confirm").text
 
 
+def test_a_warning_is_shown_to_its_end_with_the_whole_list_beside_it(tmp_path: Path) -> None:
+    names = [f"{n} Family Dentistry of the Greater Region" for n in ("Acme", "Birch", "Cedar", "Dune", "Elm", "Fir")]
+    p = person(tmp_path)
+    p.choose({"a.csv": ("Company,Website\n" + "".join(f"{n},{n[:3]}.test\n" for n in names)).encode(),
+              "b.csv": ("Company,Website,Do Not Contact\n"
+                        + "".join(f"{n} Inc,{n[:3]}.test,yes\n" for n in names)).encode()})  # fmt: skip
+    p.wait()
+    for i in range(len(names)):
+        p.press(p.see().questions()[i][1], "yes")
+    p.press(p.see().form("/plan"))
+    p.wait()
+    sure = p.see(p.press(p.see("/confirm").form("/approve"), name="Ana Ruiz").headers["Location"])
+    assert f"{names[4]} (row 6 of a.csv) and 1 more" in sure.text and "[cut:" not in sure.text
+    assert "/file/look-at.csv" in sure.links and names[5].encode() in p.get("/file/look-at.csv").body
+
+
 def test_a_file_name_with_any_letters_is_downloaded_under_it(tmp_path: Path) -> None:
     p = brought(tmp_path)
     ready(p)

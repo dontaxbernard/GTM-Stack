@@ -37,13 +37,14 @@ SITES = ("acme.example", "www.acme.example", "https://acme.example/about", "acme
          "gmail.com", "linkedin.com/company/acme", "", "", "n/a", "dove.example", "not a site")  # fmt: skip
 WORDS = ("", "", "Software", "software", " Software", "Retail", "USA", "United States", "Austin", "Boston", "78701", "x;y",
          "=1+1", "+1 212-555-0101", "'quoted", "a\r\nb", "tab\there", "pipe|bar", "N/A", "0", "$1,200", "EUR", "yes", "no",
-         "2026-01-02", "unknown", "Łódź", "Köln", "Ромашка", "Do not contact - legal")  # fmt: skip
+         "2026-01-02", "unknown", "Łódź", "Köln", "Ромашка", "Do not contact - legal",
+         "Do not call", "DNC")  # fmt: skip
 SAID = ("yes", "no", "", "TRUE", "x", "false", "asked by phone")
 COMPANY = ("Industry", "Country", "Company Country", "Number of Employees", "Company Owner", "Phone", "Billing Street",
            "Billing City", "Annual Revenue", "Currency", "Do Not Contact", "Unsubscribed", "Email Opt In", "Notes",
            "Parent Company ID", "Parent Company", "Funding Date", "Signal Source", "", "Notes", "Main Contact",
-           "Order No", "Status")  # fmt: skip
-PERSON = ("Job Title", "First Name", "Last Name", "Industry", "Country", "Owner", "Notes", "Do Not Call")
+           "Order No", "Status", "Decision Maker", "Product", "Lead Status")  # fmt: skip
+PERSON = ("Job Title", "Website URL", "First Name", "Last Name", "Industry", "Country", "Owner", "Notes", "Do Not Call")
 DEAL = ("Amount", "Close Date", "Currency", "Owner", "Notes")
 BOX = Path("/dev/shm") if Path("/dev/shm").is_dir() else Path(tempfile.gettempdir())  # nosec B108
 Table = list[list[str]]
@@ -243,8 +244,10 @@ class Left:
     alike: dict[str, tuple[str, str]]  # each company's name and website then
     companies: set[tuple[str, int]]  # the rows of files that list companies
     names: dict[str, str]  # every company's name before
-    doubts: tuple[set[str], set[str]]
+    sites: dict[str, str]  # and website
+    doubts: tuple[set[str], set[str], list[tuple[csv_files.Row, str]]]
     unsaid: list[str]
+    unplaced: set[tuple[str, int]]  # rows that fit no company, or several
 
     def __post_init__(self) -> None:
         self.heads = {f: next(x for x in t if x[:1] != ["My list"]) for f, t in self.before.items()}
@@ -264,6 +267,7 @@ ADDRESS = ("Billing Street", "Billing City", "Country", "Company Country")
 SITE = ("Website", "Domain", "Company Domain Name", "Company Website")
 FACTS = (*ID, *SITE, *ADDRESS, "Company Name", "Industry", "Number of Employees", "Company Owner", "Parent Company",
          "Parent Company ID")  # fmt: skip
+CRMS = (*FACTS, "Phone", "Currency", "Annual Revenue", "Funding Date", "Signal Source", "Lead Status")  # what a CRM keeps of a company
 PARTS = ("Main Contact", "Phone", "Currency", "Annual Revenue", "Status", "Funding Date", "Signal Source", "Email Opt In",
          "Do Not Contact", "Unsubscribed")  # cells that mean something only with another  # fmt: skip
 FORMS = re.compile(r"\b(inc|llc|ltd|co)\b|[^\w&]")
@@ -271,6 +275,11 @@ FORMS = re.compile(r"\b(inc|llc|ltd|co)\b|[^\w&]")
 
 def _plain(name: str) -> str:
     return " ".join(FORMS.sub(" ", name.casefold()).split())
+
+
+def _host(site: str) -> str:
+    said = re.sub(r"[^ -~]|^(https?://)?(www\.)?", "", site.strip().lower())  # and without a byte nobody can read
+    return re.split(r"[/?#]", said)[0]
 
 
 def _same_id(cell: str) -> str:
@@ -284,7 +293,7 @@ def _said(cell: str) -> str:
 
 
 def _marked(h: str, v: str) -> bool:
-    return bool(_said(v)) and (_no(h, v) or v.lower().startswith("do not contact"))
+    return bool(_said(v)) and (_no(h, v) or v.lower().startswith("do not c") or v == "DNC")
 
 
 def lost(made: Made, x: Left) -> Iterator[str]:
@@ -293,6 +302,7 @@ def lost(made: Made, x: Left) -> Iterator[str]:
     told = {(f, int(n), h, a) for f, n, h, a, _, _ in x.listed}
     typed = {v for *_, v in made.fixes}
     asked = {rid for _, rid, *_ in made.fixes}
+    fixed = {(f, int(n), h) for f, n, h, _, _, why in x.listed if "corrected" in why}
     touched = set(made.done) | set(made.done.values()) | asked
     cells = [c for t in x.before.values() for row in t for c in row]
     held = {*cells, *(p.strip() for c in cells for p in c.split(";"))}
@@ -320,6 +330,10 @@ def lost(made: Made, x: Left) -> Iterator[str]:
                 yield f"row {n} of {f} changed and nobody asked"
             if (f, n) not in x.companies and header in ("Country", "Owner"):
                 yield f"row {n} of {f}: a company's detail was written over a person's own"
+            if (f, n) not in x.companies and who in made.done and _said(a) and (f, n, header) not in fixed and (
+                    (header == "Associated Company" and ";" not in a and _plain(a) != _plain(x.names[who]))
+                    or (header in (*SITE, "Website URL") and _host(a) != _host(x.sites[who]))):  # fmt: skip
+                yield f"row {n} of {f}: a person's own {header} was written over"
             if (f, n) in x.companies and _said(a) and b not in typed and not (
                     pointer or _no(header, b) or header in SITE):  # fmt: skip
                 yield f"row {n} of {f} lost what it said"
@@ -341,11 +355,9 @@ def lost(made: Made, x: Left) -> Iterator[str]:
             has = [x.at[f, m][i] if i < len(x.at[f, m]) else "" for m in stays]
             if _said(v) and _said(v).lower() not in (_said(y).lower() for y in has) and (f, n, h, v) not in told:
                 yield f"what row {n} of {f} said is neither kept nor on the list"
-            if h in ("Main Contact", "Order No") and _said(v) and _said(v).lower() not in (_said(y).lower() for y in has):
-                yield f"the only row with a person or an order was taken out: {n} of {f}"
-            if f in lists and h.rstrip(";|") not in FACTS and not _no(h, v) and _said(v) and _said(v).lower() not in (
+            if h.rstrip(";|") not in (FACTS if f in lists else CRMS) and not _no(h, v) and _said(v) and _said(v).lower() not in (
                     _said(y).lower() for y in has) and not any(_no(h, y) for y in has):  # fmt: skip
-                yield f"row {n} of {f}, a list of its own, said something else and was taken out"
+                yield f"row {n} of {f} said something of its own and was taken out"
             if _marked(h, v) and not any(_marked(j, y) for m in stays for j, y in x.cells(f, m)):
                 yield f"a no on row {n} of {f} is not in the clean file"
 
@@ -379,7 +391,7 @@ def left_behind(made: Made, x: Left) -> Iterator[str]:
                 if h == "Parent Company" and listed and _said(cell) in old:
                     yield f"row {n} of {f} still names a parent company that is gone"
                 if about and h == ("Company Name" if listed else "Associated Company") and ";" not in cell and x.links[f, n] != root \
-                        and _said(cell) not in ("", named):  # fmt: skip
+                        and _said(cell) != named and _said(cell) and _plain(cell) == _plain(x.names[x.links[f, n]]):  # fmt: skip
                     yield f"row {n} of {f} still has the old name"
         for f, n in ours:
             for h, cell in x.cells(f, n, was=True):
@@ -435,6 +447,10 @@ def next_time(made: Made, x: Left) -> Iterator[str]:
         one = len(to) == 1 or (len({x.alike.get(k) for k in to}) == 1 and all(x.alike.get(next(iter(to)), ("", ""))))
         if ("" in to or not one) and root not in x.doubts[0]:
             yield "a merge still reads as two companies, and nobody is told"
+    told = {(r.file.name, r.number) for r, _ in x.doubts[2]}
+    for key, where in x.now.items():
+        if key in x.unplaced and x.again.get(where, "") in x.alike and key not in told:
+            yield f"row {key[1]} of {key[0]} fit no company and does now, and nobody is told"
     roots = Counter(k for some in ends.values() for k in some)
     for root, some in ends.items():
         split = root not in merged and (len(some) > 1 or "" in some)
@@ -462,6 +478,7 @@ def run(seed: int, folder: Path, stats: Counter[str]) -> list[str]:
             for x in (c_, *c_.split(";"))}  # fmt: skip
     names = {key: really(made, *said[n]) if (n := " ".join(str(v.values.get("name") or "").split())) else ""
              for key, v in c.book.companies.items()}  # fmt: skip
+    sites = {key: str(v.values.get("domain") or "") for key, v in c.book.companies.items()}
     answer(r, made, c)
     tables, encoding = c.tables(), {f.name: csv_clean.encoding(f) for f in opened}
     copies, gone = ({f.name: csv_clean.write(t, f.delimiter, encoding[f.name]) for f in opened
@@ -485,7 +502,8 @@ def run(seed: int, folder: Path, stats: Counter[str]) -> list[str]:
         listed=[(x[0], x[1], *(really(made, x[0], v) for v in x[2:5]), x[5]) for x in listed], links=links,
         again={(x.file.name, x.number): x.account for x in rows},
         alike={k: (str(v.values.get("name") or ""), str(v.values.get("domain") or "")) for k, v in book.companies.items()},
-        companies=companies, names=names, doubts=csv_clean.read_again(c, reread, made.done), unsaid=c.unsaid)  # fmt: skip
+        companies=companies, names=names, sites=sites, doubts=csv_clean.read_again(c, reread, made.done), unsaid=c.unsaid,
+        unplaced={(x.file.name, x.number) for x in c.rows} - set(links))  # fmt: skip
     stats["merges"] += len(made.done)
     stats["merges refused"] += len(made.merges) - len(made.done)
     stats["values corrected"] += len(made.fixes)
@@ -603,7 +621,7 @@ def _next_month(made: Made, out: Path, drop: Path, where: Path, asked: list[work
             stats["a no looked for the next month"] += 1
             if "" in {q.decision for q in now if sides(q) == sides(p)}:
                 bad.append("a no was forgotten")
-    told = any("would not all read as one" in w or "would be read differently" in w for w in warning)
+    told = any("would not all read as one" in w or "would be read differently" in w or "fit no company" in w for w in warning)
     merged = {(p.name or p.merge_name, p.details["keep_domain"] or p.details["merge_domain"]) for p in pairs
               if (a := said.get(p.id)) and a.decision == "yes" and {p.record_id, p.merge_record_id} <= done}
     merged |= {(p.merge_name, p.details["merge_domain"]) for p in pairs if p.record_id in done

@@ -220,7 +220,7 @@ def test_two_files_that_number_their_rows_alike_are_never_mixed_up(tmp_path: Pat
     ("Do Not Contact,Unsubscribed", "yes,TRUE", "no,", "yes,TRUE"),
     ("Email Opt In,Phone", "yes,", "no,", "no,"), ("Email Opt In,Phone", ",", "asked by phone,", "asked by phone,"),
     ("Email Opt In,Phone", "no,", "yes,", "no,"), ("Email Opt In,Phone", ",", "yes,", "yes,"),
-    ("Phone,Notes", "N/A,x", "212-555-0101,y", "212-555-0101,x"),
+    ("Phone,Rating", "N/A,x", "212-555-0101,y", "212-555-0101,x"),
 ])  # fmt: skip
 def test_an_empty_cell_is_filled_only_when_that_is_safe(tmp_path: Path, head: str, keep: str, gone: str,
                                                         left: str) -> None:  # fmt: skip
@@ -292,7 +292,7 @@ def cleaner(tmp_path: Path, **files: str) -> csv_clean.Cleaner:
 
 
 def test_two_columns_of_one_name_are_each_kept_or_told(tmp_path: Path) -> None:
-    c = cleaner(tmp_path, companies="Record ID,Company name,Notes,Notes,\n1,Acme,old,,\n2,Acme Inc,new,call Ana,loose\n")
+    c = cleaner(tmp_path, companies="Record ID,Company name,Rating,Rating,\n1,Acme,old,,\n2,Acme Inc,new,call Ana,loose\n")
     c.merge("1", ["2"])
     assert c.tables()["companies.csv"][0][1] == ["1", "Acme", "old", "call Ana", "loose"]
     assert [(x.column, x.before, x.after) for x in c.list_of_changes() if not x.kept] == [
@@ -371,7 +371,7 @@ def of(c: csv_clean.Cleaner, name: str = "companies.csv") -> Rows:
      [["Acme", "acme.example", "1001", "50"], ["Acme", "acme.example", "1002", "900"]]),
     # also where every row is a record of its own: the person would be gone from the file
     ("Record ID,Company,Website,Primary Contact\n1,Acme,acme.example,Ana\n2,Acme Inc,acme.example,Ben\n",
-     [["1", "Acme", "acme.example", "Ana"], ["1", "Acme", "acme.example", "Ben"]]),
+     [["1", "Acme", "acme.example", "Ana"], ["2", "Acme", "acme.example", "Ben"]]),
     # but a CRM's own count of people is no person, and an address is the company's
     ("Record ID,Company,Website,Number of Associated Contacts\n1,Acme,acme.example,3\n2,Acme Inc,acme.example,1\n",
      [["1", "Acme", "acme.example", "3"]]),
@@ -379,13 +379,13 @@ def of(c: csv_clean.Cleaner, name: str = "companies.csv") -> Rows:
      [["Acme", "acme.example", "Austin"]]),
     # a no under another header, on either row
     ("Record ID,Company,Website,Status\n1,Acme,acme.example,Active\n2,Acme Inc,acme.example,Do not contact - legal\n",
-     [["1", "Acme", "acme.example", "Active"], ["1", "Acme", "acme.example", "Do not contact - legal"]]),
+     [["1", "Acme", "acme.example", "Active"], ["2", "Acme", "acme.example", "Do not contact - legal"]]),
     ("Record ID,Company,Website,Status,Renewal\n1,Acme,acme.example,,2026\n2,Acme Inc,acme.example,Do not contact,\n",
      [["1", "Acme", "acme.example", "Do not contact", "2026"]]),
     ("Record ID,Company,Website,\n1,Acme,acme.example,\n2,Acme Inc,acme.example,Do not contact\n",
      [["1", "Acme", "acme.example", "Do not contact"]]),
     ("Record ID,Company,Website,Industry\n1,Acme,acme.example,Retail\n2,Acme Inc,acme.example,Do not contact\n",
-     [["1", "Acme", "acme.example", "Retail"], ["1", "Acme", "acme.example", "Do not contact"]]),
+     [["1", "Acme", "acme.example", "Retail"], ["2", "Acme", "acme.example", "Do not contact"]]),
     # any other list: a plan is not a detail of the company, so the second one is not a copy
     ("Company,Website,Plan\nAcme,acme.example,Gold\nAcme Inc,acme.example,Basic\n",
      [["Acme", "acme.example", "Gold"], ["Acme", "acme.example", "Basic"]]),
@@ -401,13 +401,81 @@ def of(c: csv_clean.Cleaner, name: str = "companies.csv") -> Rows:
     # a person there is no room for beside the other one's phone
     ("Record ID,Company,Website,Main contact,Phone\n1,Acme,acme.example,,212-555-0101\n"
      "2,Acme Inc,acme.example,Ben Oh,212-555-0102\n",
-     [["1", "Acme", "acme.example", "", "212-555-0101"], ["1", "Acme", "acme.example", "Ben Oh", "212-555-0102"]]),
+     [["1", "Acme", "acme.example", "", "212-555-0101"], ["2", "Acme", "acme.example", "Ben Oh", "212-555-0102"]]),
 ])  # fmt: skip
 def test_a_row_leaves_only_when_nothing_is_lost_sight_of(tmp_path: Path, text: str, left: Rows) -> None:
     c = cleaner(tmp_path, companies=text)
     keep, *gone = c.values
     c.merge(keep, gone)
     assert of(c) == left
+
+
+@pytest.mark.parametrize("header", ["Product", "PO Number", "Project", "Quote", "Attendee", "CEO", "Decision Maker",
+                                    "Purchase Date", "Description", "Notes", "Status", "Type", "Total", "Number",
+                                    "Job Address", "CEO LinkedIn", "Attendee Phone", ""])  # fmt: skip
+def test_a_second_record_with_something_of_its_own_stays_under_its_own_id(tmp_path: Path, header: str) -> None:
+    c = cleaner(tmp_path, companies=f"ID,Company Name,Website,{header}\n101,Acme,acme.example,one\n"
+                                    "102,Acme Inc,acme.example,two\n",
+                people="Email,Company ID,Company\na@acme.example,102,Acme Inc\n")  # fmt: skip
+    c.merge("101", ["102"])
+    assert of(c) == [["101", "Acme", "acme.example", "one"], ["102", "Acme", "acme.example", "two"]]
+    assert of(c, "people.csv") == [["a@acme.example", "101", "Acme"]]
+
+
+@pytest.mark.parametrize("header", [
+    "Phone Number", "Billing Address Line 2", "Annual Revenue", "Company Owner", "Create Date", "Created Date",
+    "Last Modified Date", "Last Activity Date", "Lifecycle Stage", "Lead Status", "Account Source", "LinkedIn Company Page",
+    "Number of Associated Deals", "Number of Employees", "NAICS Code", "Original Source Type", "Time Zone", "City"])
+def test_what_a_crm_keeps_of_a_company_is_no_reason_to_keep_two(tmp_path: Path, header: str) -> None:
+    c = cleaner(tmp_path, companies=f"ID,Company Name,Website,{header}\n1,Acme,acme.example,one\n"
+                                    "2,Acme Inc,acme.example,two\n")  # fmt: skip
+    c.merge("1", ["2"])
+    assert of(c) == [["1", "Acme", "acme.example", "one"]]
+    assert ("two", "one") in [(x.before, x.after) for x in c.list_of_changes() if not x.kept]
+
+
+def test_a_parent_a_row_takes_from_a_merged_one_is_followed_too(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website,Parent Company ID,Parent Company\n1,Acme,acme.example\n"
+                                    "2,Acme Inc,acme.example,4,Birch Inc\n3,Birch,birch.example\n"
+                                    "4,Birch Inc,birch.example\n")  # fmt: skip
+    c.merge("1", ["2"])
+    c.merge("3", ["4"])
+    assert of(c)[0] == ["1", "Acme", "acme.example", "3", "Birch"]
+
+
+def test_a_value_the_first_row_is_too_short_for_is_not_passed_over(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website,Main Contact,Email Opt In\n1,Acme,acme.example,Ana\n"
+                                    "2,Acme Inc,acme.example,,yes\n")  # fmt: skip
+    c.merge("1", ["2"])
+    assert of(c)[1] == ["2", "Acme", "acme.example", "", "yes"]
+
+
+@pytest.mark.parametrize("said", ["Do not call - legal", "DNC", "Don't call", "Don\u2019t phone", "No calls please",
+                                  "Never contact again", "Stop emailing", "Customer - do not disturb", "Opted out 3/4"])
+def test_a_no_in_any_words_is_never_left_out(tmp_path: Path, said: str) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website,Lead Status\n1,Acme,acme.example,Open\n"
+                                    f"2,Acme Inc,acme.example,{said}\n")  # fmt: skip
+    c.merge("1", ["2"])
+    assert [r[3] for r in of(c)] == ["Open", said] and c.unsaid == ["Acme (row 2 of companies.csv)"]
+
+
+@pytest.mark.parametrize("said", ["Never contacted", "No contact yet", "Not called", "Dance studio", "Called no answer"])
+def test_words_that_are_no_no(tmp_path: Path, said: str) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website,Lead Status\n1,Acme,acme.example,Open\n"
+                                    f"2,Acme Inc,acme.example,{said}\n")  # fmt: skip
+    c.merge("1", ["2"])
+    assert [r[3] for r in of(c)] == ["Open"] and c.unsaid == []
+
+
+def test_a_persons_own_website_and_other_employer_stay(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company name,Website\n1,Acme,acme.example\n2,Acme Inc,acme.test\n",
+                people="Email,Company ID,Company,Website\na@acme.test,2,Acme Inc,anasblog.example\n"
+                       "b@acme.test,2,Previously: Birch / Cedar,https://www.acme.test/team\n"
+                       "c@acme.test,2,ACME,\n")  # fmt: skip
+    c.merge("1", ["2"])
+    assert of(c, "people.csv") == [["a@acme.test", "1", "Acme", "anasblog.example"],
+                                   ["b@acme.test", "1", "Previously: Birch / Cedar", "acme.example"],
+                                   ["c@acme.test", "1", "Acme", "acme.example"]]
 
 
 def test_two_rows_that_both_stay_are_asked_about_once(tmp_path: Path) -> None:
@@ -827,11 +895,11 @@ def test_a_company_a_correction_makes_look_like_another_is_told(tmp_path: Path) 
     path = tmp_path / "people.csv"
     path.write_bytes(csv_clean.write(c.tables()["people.csv"][0], ","))
     again = csv_files.read(path, fieldmap.Mapping_("csv", dict(fieldmap.DEFAULTS["csv"])))
-    assert csv_clean.read_again(c, [again], {}) == (set(), {"people-row-2", "people-row-4"})
+    assert csv_clean.read_again(c, [again], {})[:2] == (set(), {"people-row-2", "people-row-4"})
 
 
 def test_what_would_be_mixed_up_is_in_the_last_question(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(csv_clean, "read_again", lambda *a: (set(), {"3"}))
+    monkeypatch.setattr(csv_clean, "read_again", lambda *a: (set(), {"3"}, []))
     run = shop.plan().run_id
     with shop.desk() as d:
         assert any(w.startswith("1 companies would be read differently") and w.endswith("Birch")
@@ -839,7 +907,38 @@ def test_what_would_be_mixed_up_is_in_the_last_question(shop: Shop, monkeypatch:
 
 
 def test_some_names_only() -> None:
-    assert csv_desk._some("abcdefg") == "a, b, c, d, e and 2 more"
+    assert csv_desk._some("abcdefg", Path("x.csv")) == "a, b, c, d, e and 2 more, all in x.csv"
+    assert csv_desk._some(["a" * 300, "b"], Path("x.csv")) == "a" * 120 + "..., b"
+
+
+def test_a_row_nobody_could_place_that_now_reads_as_a_company_is_told(tmp_path: Path) -> None:
+    """`Delta` was two companies. With one of them renamed by a merge, the deal would go to the other in silence."""
+    s = Shop(tmp_path, c="ID,Company Name,Website\n1,Delta Air Freight,deltafreight.example\n"
+                         "2,Delta,deltafreight.example\n3,Delta,deltafaucets.example\n",
+             d="Deal Name,Deal Stage,Amount,Company\nBig,Open,100,Delta\nOther,Open,5,Nobody Inc\n")  # fmt: skip
+    run = s.plan({"2": "yes"}).run_id
+    with s.desk() as d:
+        said = [w for w in d.confirmation(run).warning if "fit no company, or more than one" in w]
+    assert len(said) == 1 and said[0].startswith("1 row(s)")
+    assert said[0].endswith("row 2 of d.csv: Delta deltafaucets.example")
+
+
+def test_every_row_the_last_question_warns_about_is_in_one_list(tmp_path: Path) -> None:
+    names = ("Acme", "Birch", "Cedar", "Dune", "Elm", "Fir", "Gum")
+    s = Shop(tmp_path, a="Company,Website\n" + "".join(f"{n},{n}.example\n" for n in names),
+             b="Company,Website,Do Not Contact\n" + "".join(f"{n} Inc,{n}.example,yes\n" for n in names))  # fmt: skip
+    run = s.plan().run_id
+    with s.desk() as d:
+        said = next(w for w in d.confirmation(run).warning if "do not contact" in w and "7 row(s)" in w)
+    assert said.endswith(f"Elm (row 6 of a.csv) and 2 more, all in {s.folder(run) / csv_desk.LOOK}")
+    with (s.folder(run) / csv_desk.LOOK).open(encoding="utf-8-sig", newline="") as f:
+        listed = list(csv.DictReader(f))
+    assert [x["which"] for x in listed] == [f"{n} (row {i} of a.csv)" for i, n in enumerate(names, 2)]
+    assert all(said.startswith(x["why"]) for x in listed)
+
+
+def test_a_plan_with_nothing_to_look_at_has_no_such_list(shop: Shop) -> None:
+    assert not (shop.folder(shop.plan({"2": "yes"}).run_id) / csv_desk.LOOK).exists()
 
 
 # --- from one month to the next -------------------------------------------------------------------------------------

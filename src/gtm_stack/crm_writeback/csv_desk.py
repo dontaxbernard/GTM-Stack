@@ -46,6 +46,7 @@ from gtm_stack.quality import review_lists
 CRM = "csv"
 BEFORE, DRAFT, CLEAN, TAKEN = "before", "to-approve", "clean", "taken-out"
 PLAN, FROM, NO = "plan.json", "files.json", "said-no.json"
+LOOK = "look-at.csv"  # every row and company the last question warns about
 ROW_ID = re.compile(r".+-row-[0-9]+\Z")  # what stands for a record's id where the file gives none
 Side = tuple[str, str, str]  # one company of a pair a person said no to: its id if the file gives one, name, website
 CHANGES_HEADER = ("file", "row", "column", "before", "after", "why")
@@ -230,23 +231,27 @@ class CsvDesk:
             again.append(csv_files.read(folder / DRAFT / f.name, fields))
         review_lists.save(folder / cleanup.AFTER_CSV, CHANGES_HEADER, csv_clean.lines(listed))
         names = {r: cleaner.label(r) or r for r in set(groups.values())}
-        apart, mixed = csv_clean.read_again(cleaner, again, groups)
-        doubts = []
-        if cleaner.unsaid:
-            doubts.append(f"{len(cleaner.unsaid)} row(s) don't say \"do not contact\", though another row about the "
-                          "same company does. They stay as they are: " + _some(cleaner.unsaid))  # fmt: skip
-        if wrong := [f.name for f in files if f.guessed_text]:
-            doubts.append("Letters like é may look wrong on this page and in the lists, because these files are not "
-                          "saved as UTF-8. In the clean files they are just as they were: " + _some(wrong))  # fmt: skip
-        if apart:
-            doubts.append(f"{len(apart)} of the companies you said to merge would not all read as one if you bring "
-                          "the clean files in again, because their rows have no website or id to join them by: "
-                          + _some(names[r] for r in sorted(apart)))  # fmt: skip
-        if mixed:
-            doubts.append(f"{len(mixed)} companies would be read differently from now on, mixed up with another or "
-                          "split, because their names or websites no longer tell them apart: "
-                          + _some(names.get(r) or cleaner.label(r) or r for r in sorted(mixed)))  # fmt: skip
-        return doubts
+        apart, mixed, placed = csv_clean.read_again(cleaner, again, groups)
+        doubts: list[tuple[str, list[str]]] = [
+            ("{n} row(s) don't say \"do not contact\", though another row about the same company does. They stay as "
+             "they are", cleaner.unsaid),
+            ("{n} second row(s) about a company you merged stay beside the first, because they say something of their "
+             "own, such as another person or order. Each keeps its own record id, so another tool may still count "
+             "them apart", [f"{cleaner.label(groups.get(r.account, r.account))} (row {r.number} of {r.file.name})"
+                            for r, _ in cleaner.beside.values()]),
+            ("{n} row(s) that fit no company, or more than one, would be read as about one from now on. Check that it "
+             "is the right one", [f"row {r.number} of {r.file.name}: {at}" for r, at in placed]),
+            ("Letters like é may look wrong on this page and in the lists, because these files are not saved as UTF-8. "
+             "In the clean files they are just as they were", [f.name for f in files if f.guessed_text]),
+            ("{n} of the companies you said to merge would not all read as one if you bring the clean files in again, "
+             "because their rows have no website or id to join them by", [names[r] for r in sorted(apart)]),
+            ("{n} companies would be read differently from now on, mixed up with another or split, because their names "
+             "or websites no longer tell them apart",
+             [names.get(r) or cleaner.label(r) or r for r in sorted(mixed)])]  # fmt: skip
+        doubts = [(why.format(n=len(some)), some) for why, some in doubts if some]
+        if doubts:
+            review_lists.save(folder / LOOK, ("why", "which"), [(why, x) for why, some in doubts for x in some])
+        return [f"{why}: {_some(some, folder / LOOK)}" for why, some in doubts]
 
     def _store(self, run: str, now: datetime, fixes: list[dict[str, Any]],
                pairs: list[tuple[cleanup.Pair, str, str | None]]) -> None:  # fmt: skip
@@ -305,10 +310,12 @@ class CsvDesk:
                    "the old and the new value."]  # fmt: skip
         if merges:
             warning.append(f"{len(merges)} pair(s) of companies become one each: every row about either has the one "
-                           f"name and website. {data['taken_out']} row(s) are left out of the clean files, because "
-                           "another row of the same file is about that company. "
-                           + (f"Each is saved whole in {folder / TAKEN}. " if data["taken_out"] else "")
-                           + "A row with another person or order on it is never left out.")  # fmt: skip
+                           "name and website. "
+                           + (f"{data['taken_out']} row(s) are left out of the clean files, because another row of the "
+                              f"same file is about that company. Each is saved whole in {folder / TAKEN}. "
+                              if data["taken_out"] else "No row is left out of any file. ")
+                           + "A row that says something of its own, such as another person or order, is never left "
+                           "out.")  # fmt: skip
             warning.append("Where a row that is left out disagrees with the one that stays, the clean file has the "
                            "value of the one that stays, except that a \"do not contact\" on either is kept. The "
                            "list of changes has the other value.")  # fmt: skip
@@ -400,9 +407,10 @@ def _sides(a: Sequence[object], b: Sequence[object]) -> tuple[Side, Side]:
     return one, two
 
 
-def _some(names: Any) -> str:
-    named = list(names)
-    return ", ".join(named[:5]) + (f" and {len(named) - 5} more" if len(named) > 5 else "")
+def _some(names: Sequence[str], path: Path) -> str:
+    """The first few, each short enough to read, and where the rest are."""
+    first = ", ".join(n if len(n) <= 120 else f"{n[:120]}..." for n in names[:5])
+    return first + (f" and {len(names) - 5} more, all in {path}" if len(names) > 5 else "")
 
 
 @contextmanager

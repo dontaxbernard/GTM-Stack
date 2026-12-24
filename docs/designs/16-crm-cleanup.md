@@ -93,21 +93,25 @@ a clean file in the place of its own; the last question says so, and that `befor
 - **A merge** gives every row about the company merged away the kept company's name and website, and rows that named it by
   record id, in a list of several, or as a parent, now name the one that stays.
 - **A row is taken out** only into another row of the same file, and only when nothing it says would be lost sight of. In a
-  file with a record id on every row, another person or order keeps both rows. In any other list, anything but the
-  company's own details (name, website, address, industry, size, owner) does. So does a "do not contact" that has no
-  column of its own. The row is kept whole in `taken-out/`. A person's or a deal's row never leaves.
+  file with a record id on every row, both rows stay unless they differ only in columns a CRM keeps about a company
+  (`csv_clean.DETAIL`: phone, revenue, owner, life cycle stage and the like). A header not on that list keeps both, so an
+  order, a person or a note is never dropped. In any other list only the name, website, address, industry, size and owner
+  may differ. A "do not contact" or "do not call" in any words, with no column of its own, keeps both too. Rows that stay
+  keep their own record id and are named in the last question. A row taken out is kept whole in `taken-out/`. A person's
+  or a deal's row never leaves.
 - **Filling empty cells** goes by column header, within one file. Cells that belong together (an address, a person and their
   phone, a status and its date, an amount and its currency, a signal and its source) are filled only when the rows agree
   on the rest. A "do not contact" goes to every row of the company that has the column; rows that can't say it are named
   in the last question.
 - **A correction** changes the cells that say what the list showed. A company's country or owner is never written over a
-  person's own, and a "do not contact" is never corrected away.
+  person's own, a merge replaces a website or company name on a person's row only where it was the merged company's, and a "do not contact" is never corrected away.
 - **Checked before anyone is asked.** The copies are read back from the disk. Every cell of the original must be in the
   copy, on the list of changes with exactly that value, or in a row taken out, or no plan is stored. They are also
-  imported again, in memory: a merge that would not hold, and a company that would now be mixed up with another, are named
-  in the last question. The page shows every cell that changes.
+  imported again, in memory: a merge that would not hold, a company that would now be mixed up with another, and a row
+  that fit no company and now would, are named in the last question. `look-at.csv` has all of them. The page shows every
+  cell that changes.
 - **Never merged:** a parent and its child, a company the files no longer show as the list did, a company whose record id is
-  on rows with different names, and one that a row nobody could read may name.
+  on rows with different names, one whose name would stay with a semicolon in it, and one that a row nobody could read may name.
 - A row's number is its id where the file gives none, and next month that number is someone else. So a `no` is kept in
   `said-no.json` by both companies' ids (where the file gives them), names and websites, and filled in only when exactly
   one pair fits.

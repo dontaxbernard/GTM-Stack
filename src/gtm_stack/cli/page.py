@@ -51,7 +51,7 @@ FORM_BYTES = 64_000
 FILES_BYTES = 200_000_000
 PER_PAGE = 20  # companies, or details, on one screen
 FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
-         cleanup.LIVE_CSV)  # fmt: skip
+         cleanup.LIVE_CSV, csv_desk.LOOK)  # fmt: skip
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
                                "frame-ancestors 'none'",
