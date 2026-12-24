@@ -998,11 +998,14 @@ def test_a_quick_sync_keeps_the_note_of_the_full_one(tmp_path: Path) -> None:
 
 def test_a_field_hidden_part_way_through_stops_the_import_instead_of_reading_twice() -> None:
     def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
-        if " FROM Contact" in q.get("q", "FROM Contact") and "Phone" not in q.get("q", ""):
-            return reply(400, [{"errorCode": "INVALID_FIELD"}])  # from the second page on, and when asked for alone
-        obj = {"Contact": [{"Id": "003A"}]} if " FROM Contact" in q["q"] else {}
-        return reply(200, {"totalSize": 2 if obj else 0, "done": not obj, "records": obj.get("Contact", []),
+        asked = q.get("q")
+        if asked is None or asked.endswith("LIMIT 1"):  # from the second page on, and when asked for alone
+            return reply(400, [{"errorCode": "INVALID_FIELD"}])
+        found = [{"Id": "003A"}] if " FROM Contact" in asked else []
+        return reply(200, {"totalSize": 2 * len(found), "done": not found, "records": found,
                            "nextRecordsUrl": "/services/data/v61.0/query/01g-1"})  # fmt: skip
 
+    fake = Fake(route)
     with pytest.raises(crm.ImportFailed, match="contacts page 2"):
-        pull_sf(Fake(route))
+        pull_sf(fake)
+    assert len([r for r in fake.sent if "+FROM+Contact" in r.url or "%20FROM%20Contact" in r.url]) == 1
