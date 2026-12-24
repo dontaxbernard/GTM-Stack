@@ -13,7 +13,7 @@ handled: the id is read from the answer.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from gtm_stack import connections as ig
@@ -50,6 +50,9 @@ TIES = (SYNCED, "salesforcecontactid", "salesforceleadid", "salesforceopportunit
 # https://knowledge.hubspot.com/records/merge-records
 OLDER = "the older source, unless one was set by hand"
 OLDEST = "the oldest date"
+NEW_ID = "HubSpot may give the merged record a new id, and both old ids still lead to it"
+ID_TOLD = ("HubSpot may give each merged record a new id. Both old ids still lead to it in HubSpot, but a file or tool "
+           "that keeps HubSpot ids still holds the old ones.")  # fmt: skip
 FURTHEST = "the stage furthest along"
 KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option",
         "date": "date", "datetime": "date"}
@@ -63,20 +66,21 @@ class HubSpot:
     merges: Mapping[str, str] = {
         "accounts": "merge_companies", "contacts": "merge_contacts", "opportunities": "merge_deals"}
     also_lost: Mapping[str, tuple[str, ...]] = {
-        "accounts": ("A contact whose main company was the other one loses that mark.",),
+        "accounts": ("A contact whose main company was the other one loses that mark.", ID_TOLD),
         "contacts": ("Both email addresses stay on the person, the other one as a second address. The other record "
-                    "leaves its static lists and its workflows, and the one that stays may leave its workflows too.",),
+                    "leaves its static lists and its workflows, and the one that stays may leave its workflows too.",
+                    ID_TOLD),
         "opportunities": ("Two deals become one, so their amounts are no longer added up in your reports. The other "
-                         "record leaves its static lists and its workflows.",)}  # fmt: skip
+                         "record leaves its static lists and its workflows.", ID_TOLD)}  # fmt: skip
     # Where the kept record's value doesn't simply win.
     decides: Mapping[str, Mapping[str, str]] = {
-        "accounts": {"createdate": OLDEST, "lifecyclestage": FURTHEST, "hs_additional_domains": "the domains of both",
-                     "hs_analytics_source": OLDER},
-        "contacts": {"createdate": OLDEST, "lifecyclestage": FURTHEST, "hs_analytics_source": OLDER,
-                     "hs_additional_emails": "the addresses of both",
+        "accounts": {"hs_object_id": NEW_ID, "createdate": OLDEST, "lifecyclestage": FURTHEST,
+                     "hs_additional_domains": "the domains of both", "hs_analytics_source": OLDER},
+        "contacts": {"hs_object_id": NEW_ID, "createdate": OLDEST, "lifecyclestage": FURTHEST,
+                     "hs_analytics_source": OLDER, "hs_additional_emails": "the addresses of both",
                      "hs_marketable_status": "the one that may be marketed to most",
                      "hs_legal_basis": "the most recent"},
-        "opportunities": {"createdate": OLDEST}}  # fmt: skip
+        "opportunities": {"hs_object_id": NEW_ID, "createdate": OLDEST}}  # fmt: skip
 
     def valid_id(self, rid: str) -> bool:
         return bool(DIGITS.fullmatch(rid))
@@ -181,7 +185,7 @@ class HubSpot:
         """What else a record can be linked to in this account, and what this key can't read, tried on one record."""
         more, unread = list(MORE_LINKS), []
         try:
-            found = crm.dig(wb.reply(client.call("schemas", "GET", "/crm/v3/schemas")), "results")
+            found = crm.dig(wb.reply(client.call("schemas", "GET", "/crm/v3/schemas", may_refuse=REFUSED)), "results")
             if not isinstance(found, list):
                 raise wb.WritebackError("hubspot: the list of custom objects could not be read")
             more += [i for s in found if OBJECT_TYPE.fullmatch(i := str(crm.dig(s, "objectTypeId")))]
@@ -192,7 +196,7 @@ class HubSpot:
         readable = []
         for kind in more:
             try:
-                self._linked(client, obj, kind, rid)
+                self._linked(client, obj, kind, rid, may_refuse=REFUSED)
                 readable.append(kind)
             except CallFailed as err:
                 if err.status not in REFUSED:
@@ -216,14 +220,15 @@ class HubSpot:
                 out[rid] = cleanup.Snapshot(kept, {k: cleanup.in_order(v) for k, v in ids.items()})
         return out
 
-    def _linked(self, client: Client, obj: str, kind: str, rid: str) -> dict[str, set[str]]:
+    def _linked(self, client: Client, obj: str, kind: str, rid: str,
+                may_refuse: Collection[int] = ()) -> dict[str, set[str]]:  # fmt: skip
         """What one record is linked to, of one kind, all pages: like `_links`, for what has no batch read."""
         out: dict[str, set[str]] = {}
         params = {"limit": "500"}
         for _ in range(MAX_LINK_PAGES):
             reply = wb.reply(client.call(f"linked_{OBJECT[obj]}", "GET",
                                          f"/crm/v4/objects/{OBJECT[obj]}/{rid}/associations/{kind}",
-                                         params=params))  # fmt: skip
+                                         params=params, may_refuse=may_refuse))  # fmt: skip
             _add(out, kind, crm.dig(reply, "results"), RECORD[obj])
             if not (after := crm.text(crm.dig(reply, "paging", "next", "after"))):
                 return out

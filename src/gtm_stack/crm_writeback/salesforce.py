@@ -16,7 +16,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from gtm_stack import connections as ig
@@ -126,6 +126,9 @@ def wire(value: str | None, f: wb.Field) -> Any:
     return value
 
 
+NOT_LISTED = frozenset({400})  # how Salesforce says that a list of links can't be asked for
+
+
 class Salesforce:
     crm = NAME
     batch = 200
@@ -166,10 +169,11 @@ class Salesforce:
                                  options=options if kind == "option" else frozenset())  # fmt: skip
         return out
 
-    def _query(self, client: Client, soql: str, *, old: bool = False) -> list[dict[str, Any]]:
+    def _query(self, client: Client, soql: str, *, old: bool = False,
+               may_refuse: Collection[int] = ()) -> list[dict[str, Any]]:  # fmt: skip
         """`old` also answers with archived records, and with deleted ones."""
-        reply = wb.reply(client.call("with_deleted", "GET", f"{DATA}/queryAll", params={"q": soql}) if old else
-                         client.call("query", "GET", f"{DATA}/query", params={"q": soql}))  # fmt: skip
+        where = ("with_deleted", "GET", f"{DATA}/queryAll") if old else ("query", "GET", f"{DATA}/query")
+        reply = wb.reply(client.call(*where, params={"q": soql}, may_refuse=may_refuse))
         return self._all(client, reply, "salesforce: a lookup gave no complete records list")
 
     def read(self, client: Client, obj: str, rids: Sequence[str], names: Sequence[str]) -> dict[str, dict[str, Any]]:
@@ -303,10 +307,10 @@ class Salesforce:
             if not NAMED.fullmatch(name):
                 raise wb.WritebackError(f"salesforce: the kinds of link {A[obj]} has could not be read")
             try:
-                self._linked(client, obj, [rid], [name])
+                self._linked(client, obj, [rid], [name], may_refuse=NOT_LISTED)
                 readable.append(name)
             except CallFailed as err:
-                if err.status != 400:  # how Salesforce says a list can't be asked for; anything else stops the plan
+                if err.status not in NOT_LISTED:  # anything else stops the plan
                     raise
                 unread.append(name)
         return sorted(readable), sorted(unread)
@@ -350,24 +354,24 @@ class Salesforce:
         return out
 
     def _linked(self, client: Client, obj: str, rids: Sequence[str],
-                kinds: Sequence[str]) -> dict[str, dict[str, set[str]]]:  # fmt: skip
+                kinds: Sequence[str], may_refuse: Collection[int] = ()) -> dict[str, dict[str, set[str]]]:  # fmt: skip
         """The ids of everything linked to each record, by kind, all pages. Anything but a whole answer is an error:
         a list that came back short would be saved as if it were whole."""
         out: dict[str, dict[str, set[str]]] = {rid: {} for rid in rids}
         for old in (False, True):
             if some := [k for k in kinds if (k in ARCHIVED) is old]:
-                self._linked_of(client, obj, out, some, old)
+                self._linked_of(client, obj, out, some, old, may_refuse)
         return out
 
     def _linked_of(self, client: Client, obj: str, out: dict[str, dict[str, set[str]]], kinds: Sequence[str],
-                   old: bool) -> None:  # fmt: skip
+                   old: bool, may_refuse: Collection[int]) -> None:  # fmt: skip
         alive = " WHERE IsDeleted = false" if old else ""  # asked for archived records, Salesforce adds deleted ones
         # Kinds passed the naming rules, and each id is 18 letters and digits.
         also = {k: ("ContactId",) if obj == "accounts" else TIED[k] for k in kinds
                 if k in (TIED if obj != "accounts" else (SHARED,))}  # fmt: skip
         lists = ", ".join(f"(SELECT {', '.join(('Id', *also.get(k, ())))} FROM {k}{alive})" for k in kinds)  # nosec B608
         soql = f"SELECT Id, {lists} FROM {SOBJECT[obj]} WHERE Id IN ({_ids(sorted(out))})"  # nosec B608
-        found = {str(r.get("Id")): r for r in self._query(client, soql, old=old)}
+        found = {str(r.get("Id")): r for r in self._query(client, soql, old=old, may_refuse=may_refuse)}
         if set(found) != set(out):
             raise wb.WritebackError(f"salesforce: {A[obj]} came or went while it was read")
         for rid, r in found.items():

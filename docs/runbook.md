@@ -569,6 +569,7 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
    will no longer hold. Give the business its copy of the run's folder now.
 4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
+   Each merge took about 25 seconds on a live HubSpot test account, so 100 take about 40 minutes. Leave the terminal open.
 5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones.
 
 | It says | Do this |

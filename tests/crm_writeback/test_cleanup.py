@@ -694,6 +694,17 @@ def test_hubspot_s_own_rules_are_told_before_the_yes_and_are_no_surprise_after(d
     assert desk.fake.records["companies"]["1001"]["lifecyclestage"] == "2customer"
 
 
+def test_a_merged_record_s_new_id_is_told_before_the_yes(desk: Desk) -> None:
+    for i, r in desk.fake.records["companies"].items():
+        r["hs_object_id"] = i
+    desk.fake.props["hs_object_id"] = {"type": "number", "modificationMetadata": {"readOnlyValue": True}}
+    run = desk.planned()
+    told = [r["value_after"] for r in desk.rows(desk.run_dir(run) / "after.csv") if r["field"] == "hs_object_id"]
+    assert told and all("HubSpot may give the merged record a new id, and both old ids still lead to it" in v for v in told)
+    assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
+    assert desk.said("a file or tool that keeps HubSpot ids still holds the old ones")
+
+
 def test_every_kind_of_link_and_its_label_is_saved_or_named(desk: Desk) -> None:
     desk.fake.links["2"] |= {"2-77": ["900", "901", "902"], "invoices": ["31"]}
     desk.fake.labels[("2", "53")], desk.fake.page = "Primary", 2
@@ -711,6 +722,7 @@ def test_custom_objects_the_key_cannot_list_are_named_and_an_outage_is_not_taken
     with desk.conn() as conn:
         c = client_for(conn, "hubspot", desk.fake)
         assert HSA.kinds(c, "accounts", "1")[1] == ["custom objects", "quotes", "carts"]
+        assert c.monitor.alerts(0) == []  # a kind this account doesn't have is an answer, not a failed call
         real = desk.fake.send
         desk.fake.send = lambda request, timeout: (  # type: ignore[method-assign]
             _json(200, {}) if request.url.endswith("schemas") else real(request, timeout))
@@ -720,7 +732,7 @@ def test_custom_objects_the_key_cannot_list_are_named_and_an_outage_is_not_taken
         desk.fake.closed["orders"] = 503
         with pytest.raises(CallFailed) as err:
             HSA.kinds(c, "accounts", "1")
-        assert err.value.status == 503
+        assert err.value.status == 503 and "R2 calls_failed" in c.monitor.alerts(0)
         desk.fake.send = lambda request, timeout: (  # type: ignore[method-assign]
             _json(503, {}) if request.url.endswith("schemas") else real(request, timeout))
         with pytest.raises(CallFailed) as err:

@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
@@ -190,9 +190,12 @@ class Client:
         body: Mapping[str, Any] | None = None,
         form: Mapping[str, str] | None = None,
         xml: str | None = None,
+        may_refuse: Collection[int] = (),
     ) -> Response:
         """`body` is sent as JSON; `form` (for an OAuth token endpoint) as a URL-encoded form; `xml` as a SOAP call,
-        with the client's bearer token put at its first `TOKEN_HERE`. One of them at most."""
+        with the client's bearer token put at its first `TOKEN_HERE`. One of them at most. A status in
+        `may_refuse` is an answer the caller asked about: it raises all the same, but counts as `declined`, not as
+        `failed`."""
         if sum(x is not None for x in (body, form, xml)) > 1:
             raise ValueError("send a JSON body, a form or XML, not two of them")
         method = method.upper()
@@ -243,7 +246,8 @@ class Client:
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
             raise
         if not 200 <= resp.status < 300:
-            self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
+            self.monitor.record(self.system, operation, attempts=tries,
+                                outcome="declined" if resp.status in may_refuse else "failed")  # fmt: skip
             raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}", resp.body, tries)
         self.monitor.record(self.system, operation, attempts=tries, outcome="ok")
         return resp
