@@ -112,7 +112,8 @@ def test_a_failed_part_way_or_old_read_is_refused(tmp_path: Path) -> None:
         conn.execute("INSERT INTO crm_sync_runs (run_id, crm, mode, started_at, status) VALUES ('x', 'hubspot', "
                      "'incremental', '2027-01-04T10:00:00Z', 'running')")
     said, detail = refused(tmp_path, "hubspot", now=T0)
-    assert "failed or stopped part-way; run make crm-sync CRM=hubspot" in said and detail == "check refused: bad_read"
+    assert f'failed or stopped part-way; run make crm-sync CRM=hubspot SYNC_ARGS="--out {tmp_path}" (or' in said
+    assert detail == "check refused: bad_read"
     with conn:
         conn.execute("UPDATE crm_sync_runs SET status = 'failed'")
     conn.close()
@@ -123,7 +124,7 @@ def test_an_import_that_did_not_finish_is_refused(tmp_path: Path) -> None:
     out = imported(tmp_path, FIRMS)
     (out / "crm" / "csv" / "import.json").unlink()  # it is removed before the warehouse is built, and written after
     said, detail = refused(out, "csv")
-    assert "the last import didn't finish; run make csv-import again" in said and detail == "check refused: bad_read"
+    assert f"the last import didn't finish; run make csv-import FILES=\"...\" IMPORT_ARGS=\"--out {out}\" again" in said and detail == "check refused: bad_read"
 
 
 def test_an_import_of_a_live_crm_can_be_checked_too(tmp_path: Path) -> None:
@@ -372,3 +373,9 @@ def test_erasing_a_person_when_the_copy_is_not_whole_drops_the_last_check_and_sa
     crm_watch.forget(folder, "csv", said.append)
     assert not (folder / crm_watch.STATE).exists() and not (folder / (crm_watch.NEW + ".partial")).exists()
     assert "the next crm-watch is a first check again" in said[0]
+
+
+def test_the_usual_folder_is_not_named_in_a_command_to_type() -> None:
+    folder = crm_watch.DEFAULT_OUT / "crm"
+    assert crm_watch._read_again(folder / "csv", "csv") == 'run make csv-import FILES="..." again'
+    assert crm_watch._read_again(folder / "salesforce", "salesforce") == "run make crm-sync CRM=salesforce (or crm-import) again"

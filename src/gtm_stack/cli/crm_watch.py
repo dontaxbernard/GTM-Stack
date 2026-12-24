@@ -31,12 +31,20 @@ from gtm_stack.quality import review_lists
 
 STATE, NEW = "last_check.json", "new_problems.csv"
 DEFAULT_OUT = crm_import.ROOT / "out"
-READ_AGAIN = {"csv": "run make csv-import again"}
+
+
+def _read_again(folder: Path, name: str) -> str:
+    """The whole command, with the business's folder when it has its own."""
+    out = folder.parent.parent
+    args = "" if out == DEFAULT_OUT else f'="--out {out}"'
+    if name == "csv":
+        return 'run make csv-import FILES="..."' + (f" IMPORT_ARGS{args}" if args else "") + " again"
+    return f"run make crm-sync CRM={name}" + (f" SYNC_ARGS{args}" if args else "") + " (or crm-import) again"
 
 
 def last_read(conn: sqlite3.Connection, folder: Path, name: str) -> tuple[str, str]:
     """When the copy was last read from the CRM, whole, and the field mapping it was read with."""
-    again = READ_AGAIN.get(name, f"run make crm-sync CRM={name} (or crm-import) again")
+    again = _read_again(folder, name)
     if sync.has_history(folder / "warehouse.db", name):
         row = conn.execute("SELECT finished_at, mapping FROM crm_sync_runs WHERE crm = ? AND status = 'ok' "
                            "ORDER BY rowid DESC LIMIT 1", (name,)).fetchone()  # fmt: skip
@@ -123,10 +131,10 @@ def _check(args: argparse.Namespace, folder: Path, now: datetime, say: Callable[
     age = now - sync.when(read_at)
     if age > timedelta(hours=args.max_age_hours):
         raise watch.Refused("old_copy", f"the CRM was last read {age.total_seconds() / 3600:.0f} hours ago, so new "
-                            "problems would be missed; read it again first")  # fmt: skip
+                            f"problems would be missed; {_read_again(folder, args.crm)}")  # fmt: skip
     if last and read_at < last["data_at"]:
         raise watch.Refused("old_copy", "this copy of the CRM is older than the one last checked (a restored backup?); "
-                            "read the CRM again first")  # fmt: skip
+                            f"{_read_again(folder, args.crm)}")  # fmt: skip
     accounts, contacts, deals = (tables[t] for t in crm_import.OBJECTS)
     if not accounts:
         raise watch.Refused("no_companies", "the copy of the CRM holds no companies, so there is nothing to check")

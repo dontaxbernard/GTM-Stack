@@ -362,17 +362,20 @@ def loss(number: int) -> int:
         del accounts[k]
         contacts = [c for c in contacts if c["account_id"] != f"hubspot:{k}"]
         deals = [d for d in deals if d["account_id"] != f"hubspot:{k}"]
+    moved_to = set[str]()
     for c in contacts:
         if c["account_id"] != "hubspot:999" and r.random() < 0.3:
             c["account_id"] = f"hubspot:{r.choice(list(accounts))}"
+            moved_to.add(c["account_id"])
     later = T0 + timedelta(days=r.randint(1, 900))
     watch.check_sudden(watch.carry(last, scan(later)), scan(later))
 
     field = r.choice(FIELDS)
     what = r.choice(("contacts", "deals", "contact links", "deal links", "amounts", "a field", "companies"))
     linked = [v for v in (contacts if what == "contact links" else deals) if v["account_id"] != "hubspot:999"]
+    # A contact that moved to a company that then goes has lost its link, and is refused as one: not what is asked here.
     choices: dict[str, list[Any]] = {"contacts": contacts, "deals": deals, "amounts": deals, "a field": list(accounts.values()),
-                       "companies": [accounts[k] for k in alone if k in accounts]}  # fmt: skip
+                       "companies": [accounts[k] for k in alone if k in accounts and f"hubspot:{k}" not in moved_to]}  # fmt: skip
     rows = choices.get(what, linked)
     hit = r.sample(rows, r.choice((len(rows), r.randint(0, len(rows)), min(len(rows), r.randint(0, 12)))))
     was, others = len(rows), 0
