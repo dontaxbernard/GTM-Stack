@@ -104,6 +104,8 @@ Salesforce merges only through its SOAP API or its own Apex code, so that one ca
 - Old tasks and events are archived, and an ordinary query leaves them out, so those are read with `queryAll`.
 - Links with no name to ask for them by, and Salesforce's own records (approvals, topics, followers), aren't read. The
   approver is told of each kind by name.
+- Some lists, such as pending orders, are answered for one record and refused for two (seen on a live org). They are read
+  one record at a time. A list refused for a single record during the plan stops it, so no file is ever short of one.
 - The call needs the access token in its body. `core/client.py` puts it in, once, so nothing else holds, hashes or logs it.
 - A refusal of one merge names its code. A refusal of the whole call comes as an HTTP 500, which is treated as "unknown"
   and settled by reading.

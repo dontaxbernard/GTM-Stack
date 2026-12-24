@@ -375,8 +375,10 @@ class Force(World):
                      "ParentId": _f("reference")},
         "contacts": {**person, "AccountId": _f("reference"), "ReportsToId": _f("reference")},
         "leads": {**person, "Company": _f(), "IsConverted": {"type": "boolean"}}}
-    lists: ClassVar[Mapping[str, Any]] = {"accounts": ("Tasks", "Cases", "Contacts", "AccountContactRelations"),
-             "contacts": ("Tasks", "Cases", "CampaignMembers", "OpportunityContactRoles", "AccountContactRelations"),
+    lists: ClassVar[Mapping[str, Any]] = {"accounts": ("Tasks", "Cases", "Contacts", "AccountContactRelations",
+                                                            "PendingOrderSummaries"),
+             "contacts": ("Tasks", "Cases", "CampaignMembers", "OpportunityContactRoles", "AccountContactRelations",
+                          "PendingOrderSummaries"),
              "leads": ("Tasks", "CampaignMembers")}  # fmt: skip
     page = 2
 
@@ -385,6 +387,7 @@ class Force(World):
         # Each row belongs to one record. A tie also has what it ties the record to, and how.
         self.rows: dict[str, dict[str, dict[str, str]]] = {k: {} for some in self.lists.values() for k in some}
         self.hides: frozenset[str] = frozenset()  # fields this user may not see
+        self.alone = {"PendingOrderSummaries"}  # lists answered for one record and refused for two, as seen live
         self.users: dict[str, str] = {}  # a portal user's id -> the contact it signs in as
         self.next = 0
         self.pages: dict[str, Any] = {}
@@ -534,6 +537,8 @@ class Force(World):
             asked_for = re.findall(r"\(SELECT ([\w, ]+) FROM (\w+)(?: WHERE IsDeleted = false)?\)", q)
             if not {k for _, k in asked_for} <= {*self.lists[obj], "ChildAccounts"}:
                 return Response(400, {}, b'[{"errorCode": "INVALID_FIELD"}]')
+            if len(ids) > 1 and {k for _, k in asked_for} & self.alone:
+                return Response(400, {}, b'[{"errorCode": "UNSUPPORTED_QUERY"}]')
             return _json({"done": True, "records": [
                 {"Id": i} | {k: self._list(obj, i, k, cols.split(", ")) for cols, k in asked_for} for i in some]})  # fmt: skip
         self.last_read = self.calls

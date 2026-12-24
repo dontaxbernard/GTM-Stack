@@ -127,6 +127,7 @@ def wire(value: str | None, f: wb.Field) -> Any:
 
 
 NOT_LISTED = frozenset({400})  # how Salesforce says that a list of links can't be asked for
+ALONE = frozenset({"PendingOrderSummaries"})  # seen live: refused with UNSUPPORTED_QUERY for more than one record
 
 
 class Salesforce:
@@ -332,10 +333,10 @@ class Salesforce:
                 for rid, found in part.items():
                     values.setdefault(rid, {}).update(found)
             links: dict[str, dict[str, set[str]]] = {rid: {} for rid in values}
-            kinds = [CHILDREN] * (obj == "accounts") + [k for k in more if k != USERS]
-            for n in range(0, len(kinds) if values else 0, KINDS_PER_QUERY):
-                for rid, by_kind in self._linked(client, obj, sorted(values),
-                                                 kinds[n:n + KINDS_PER_QUERY]).items():  # fmt: skip
+            kinds = [CHILDREN] * (obj == "accounts") + [k for k in more if k != USERS and k not in ALONE]
+            groups = [kinds[n:n + KINDS_PER_QUERY] for n in range(0, len(kinds), KINDS_PER_QUERY)]
+            for group in [*groups, *([k] for k in more if k in ALONE)] if values else []:
+                for rid, by_kind in self._linked_apart(client, obj, sorted(values), group).items():
                     links[rid] |= by_kind
             for rid, users in (self._users(client, sorted(values)) if USERS in more and values else {}).items():
                 links[rid][USERS] = users
@@ -356,6 +357,25 @@ class Salesforce:
             if r.get("ContactId") not in rids or not ID.fullmatch(str(r.get("Id"))):
                 raise wb.WritebackError(_short("portal users", "contacts"))
             out.setdefault(r["ContactId"], set()).add(str(r["Id"]))
+        return out
+
+    def _linked_apart(self, client: Client, obj: str, rids: Sequence[str],
+                      kinds: Sequence[str]) -> dict[str, dict[str, set[str]]]:  # fmt: skip
+        """Every link, though Salesforce answers some lists for one record and refuses them for two: what it refuses
+        together is asked for in smaller parts, down to one list of one record. Refused even then, it is an error."""
+        if len(kinds) == len(rids) == 1:
+            return self._linked(client, obj, rids, kinds)
+        try:
+            return self._linked(client, obj, rids, kinds, may_refuse=NOT_LISTED)
+        except CallFailed as err:
+            if err.status not in NOT_LISTED:
+                raise
+        out: dict[str, dict[str, set[str]]] = {rid: {} for rid in rids}
+        half = len(kinds) // 2
+        parts = [(rids, kinds[:half]), (rids, kinds[half:])] if half else [([rid], kinds) for rid in rids]
+        for some, group in parts:
+            for rid, by_kind in self._linked_apart(client, obj, some, group).items():
+                out[rid] |= by_kind
         return out
 
     def _linked(self, client: Client, obj: str, rids: Sequence[str],

@@ -49,6 +49,7 @@ class Shop(Org):
         self.links = {A: {"Contacts": {link("c1")}}, B: {"Contacts": {link("c2")}, "Tasks": {link("t1"), link("t2"),
                                                                                           link("t3")}}, C: {}, D: {}}  # fmt: skip
         self.people, self.closed, self.page, self.family, self.old = {}, {}, 2, set(), {link("t1")}
+        self.alone = {"PendingOrderSummaries"}
         self.answers: dict[str, Response] = {}
         self.sent: list[Request] = []
 
@@ -409,6 +410,43 @@ def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop, 
     with pytest.raises(CallFailed, match=str(status)):
         SFA.kinds(c, "accounts", A)
     assert "R2 calls_failed" in c.monitor.alerts(0)
+
+
+@pytest.mark.parametrize("alone", [{"PendingOrderSummaries"}, {"Tasks"}, {"Cases", "Notes"}, {"ChildAccounts", "PendingOrderSummaries", "Tasks"}])
+def test_a_list_salesforce_refuses_for_two_records_is_read_for_each(shop: Shop, alone: set[str]) -> None:
+    """Seen on a live org: it lists the pending orders of one account and refuses those of two, which stopped the plan."""
+    for i, x in ((A, "a"), (B, "b")):
+        shop.links[i] |= {k: {link(f"{x}{n}")} for n, k in enumerate(("Cases", "Notes", "PendingOrderSummaries"))}
+    shop.co[C]["ParentId"] = A
+    c = client(shop)
+    more, _ = SFA.kinds(c, "accounts", A)
+    shop.alone = set()
+    whole = SFA.snapshot(c, "accounts", [A, B, C], ["Name", "ParentId"], more)
+    shop.alone = alone
+    assert SFA.snapshot(c, "accounts", [A, B, C], ["Name", "ParentId"], more) == whole
+    assert list(whole[B].links["PendingOrderSummaries"]) == [link("b2")]
+    assert list(whole[A].links[cleanup.FAMILY]) == [C]
+    assert c.monitor.alerts(0) == []  # an answer of this kind is not a failed call
+
+
+def test_a_list_known_to_be_refused_for_two_costs_the_others_nothing(shop: Shop) -> None:
+    c = client(shop)
+    more, _ = SFA.kinds(c, "accounts", A)
+    shop.sent.clear()
+    SFA.snapshot(c, "accounts", [A, B], ["Name"], more)
+    asked = [r.url for r in shop.sent if "%28SELECT" in r.url]
+    assert len(asked) == 5 and sum("PendingOrderSummaries" in u for u in asked) == 3  # together, then one by one
+
+
+@pytest.mark.parametrize(("status", "calls"), [(400, 4), (403, 1), (500, 1)])
+def test_a_list_refused_for_one_record_too_stops_the_plan(shop: Shop, status: int, calls: int) -> None:
+    """Halved down to one list of one record, a refusal is an error: a list is never left out of the saved file."""
+    shop.answers["%28SELECT"] = Response(status, {}, b'[{"errorCode": "UNSUPPORTED_QUERY"}]')
+    c = client(shop)
+    with pytest.raises(CallFailed, match=str(status)):
+        SFA.snapshot(c, "accounts", [A, B], ["Name"], ["Cases", "Notes", "Orders", "Quotes__r"])
+    assert "R2 calls_failed" in c.monitor.alerts(0)
+    assert sum("%28SELECT" in r.url for r in shop.sent) == calls
 
 
 def query(rows: Any, done: bool = True) -> Response:

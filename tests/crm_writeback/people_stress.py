@@ -102,6 +102,7 @@ def hub(r: random.Random, w: Hub) -> None:
 
 def force(r: random.Random, w: Force) -> None:
     w.page = r.choice((1, 2, 100))
+    w.alone |= {k for k in ("Tasks", "CampaignMembers", "AccountContactRelations") if r.random() < 0.1}
     firms = [sf("accounts", i) for i in r.sample(range(1, 90), r.randint(1, 4))]
     for i in firms:
         w.recs["accounts"][i] = {"Name": r.choice(("Alder Labs", "ALDER  LABS", "Birch")), "ParentId": "",
@@ -130,7 +131,7 @@ def force(r: random.Random, w: Force) -> None:
             for to in {at, r.choice(firms) if r.random() < 0.15 else ""} - {""}:
                 w.row("AccountContactRelations", (obj, i), to, r.choice(("", "Buyer")))
         for i in ids:
-            for kind in ("Tasks", *(("Cases",) if obj == "contacts" else ())):
+            for kind in ("Tasks", *(("Cases", "PendingOrderSummaries") if obj == "contacts" else ())):
                 for _ in range(r.choice((0, 0, 1, 3))):
                     w.row(kind, (obj, i))
             for to in {sf("", 900 + r.randint(1, 3)) for _ in range(r.choice((0, 0, 1, 2)))}:
