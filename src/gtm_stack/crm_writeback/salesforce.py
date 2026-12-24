@@ -69,7 +69,7 @@ class Salesforce:
         return _instance(settings).removeprefix("https://")
 
     def schema(self, client: Client, obj: str, names: Sequence[str]) -> dict[str, wb.Field]:
-        reply = client.call("describe", "GET", f"{DATA}/sobjects/{SOBJECT[obj]}/describe").json()
+        reply = wb.reply(client.call("describe", "GET", f"{DATA}/sobjects/{SOBJECT[obj]}/describe"))
         found = {str(f.get("name")).lower(): f for f in crm.dig(reply, "fields") or [] if isinstance(f, dict)}
         out = {}
         for name in names:
@@ -85,7 +85,7 @@ class Salesforce:
         return out
 
     def _query(self, client: Client, soql: str) -> list[dict[str, Any]]:
-        reply = client.call("query", "GET", f"{DATA}/query", params={"q": soql}).json()
+        reply = wb.reply(client.call("query", "GET", f"{DATA}/query", params={"q": soql}))
         records = crm.dig(reply, "records")
         if not isinstance(records, list) or crm.dig(reply, "done") is not True:
             raise wb.WritebackError("salesforce: a lookup gave no complete records list")
@@ -140,6 +140,6 @@ ig.register(ig.Provider(
     reads={"describe": f"{DATA}/sobjects/", "query": f"{DATA}/query"},
     writes={"update": f"{DATA}/composite/sobjects"},
     test=wb.test(ADAPTER), headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
-    settings=("fields", "max_records", "score_field", "owner_field", "instance_url"), check_settings=_check,
+    settings=("fields", "max_records", "score_field", "owner_field", "approver", "instance_url"), check_settings=_check,
     base_for=_instance,
 ))  # fmt: skip

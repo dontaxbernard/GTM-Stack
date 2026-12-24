@@ -30,7 +30,7 @@ from typing import Any, Protocol
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm
-from gtm_stack.core.client import CallFailed, Client
+from gtm_stack.core.client import CallFailed, Client, Response
 from gtm_stack.crm import mapping as fieldmap
 
 OBJECTS = ("accounts", "contacts", "opportunities")
@@ -38,6 +38,7 @@ DEFAULT_MAX = 100
 MAX_RECORDS = 1_000  # planned fields a preview may hold, whatever the setting says
 PREVIEW_HOURS = 24
 MAX_TEXT = 1_000
+MAX_MERGES = 100  # merges one cleanup may hold, whatever the setting says; merging is off until `max_merges` is set
 # Contact details are never written, whatever the allow-list says (lower-case parts of a field name).
 CONTACT_WORDS = ("email", "phone", "mobile", "fax", "linkedin", "address", "street", "zip", "postal")
 # Each CRM's record-keeping fields, which no allow-list may name (compared in lower case).
@@ -147,10 +148,19 @@ def max_records(settings: Mapping[str, str]) -> int:
     return int(raw)
 
 
+def max_merges(settings: Mapping[str, str]) -> int:
+    """How many pairs one cleanup may merge. Not set means none: a merge can't be undone, so it is asked for."""
+    raw = settings.get("max_merges", "0")
+    if not (raw.isascii() and raw.isdigit() and int(raw) <= MAX_MERGES):
+        raise ig.IntegrationError(f"max_merges must be a whole number from 0 to {MAX_MERGES}")
+    return int(raw)
+
+
 def check_settings(crm: str) -> Callable[[Mapping[str, str]], None]:
     def check(s: Mapping[str, str]) -> None:
         listed = allowed(s, crm)
         max_records(s)
+        max_merges(s)
         for key in ("score_field", "owner_field"):
             if key in s and s[key] not in listed.get("accounts", ()):
                 raise ig.IntegrationError(f"{key} must also be on the accounts allow-list (fields)")
@@ -262,8 +272,21 @@ def check_value(value: Any, f: Field) -> str | None:
 # --- the journal ---------------------------------------------------------------------------------------------------
 
 
-def _now(at: datetime) -> str:
+def stamp(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def shown(value: Any) -> str | None:
+    """A CRM value as text, for a file a person reads."""
+    return None if value is None or value == "" else str(value)
+
+
+def reply(resp: Response) -> Any:
+    """The JSON answer to a read. A 200 can still carry a proxy's web page: refused, never a traceback."""
+    try:
+        return resp.json()
+    except ValueError:
+        raise WritebackError("the CRM's answer to a read was not JSON") from None
 
 
 def new_run_id(at: datetime) -> str:
@@ -305,12 +328,12 @@ def _store(conn: sqlite3.Connection, tenant: str, c: ig.Connection, p: Preview, 
     with conn:
         conn.execute("INSERT INTO crm_write_runs (tenant, run_id, crm, account, kind, undo_of, made_at, "
                      "settings_sha256, status, dropped, counts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'previewed', ?, ?)",
-                     (tenant, p.run_id, p.crm, account, p.kind, undo_of, _now(at), digest(c), p.dropped,
+                     (tenant, p.run_id, p.crm, account, p.kind, undo_of, stamp(at), digest(c), p.dropped,
                       json.dumps(dict(sorted(p.counts.items())))))  # fmt: skip
         conn.executemany("INSERT INTO crm_writes (tenant, run_id, crm, object, record_id, field, before, after, "
                          "status, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?)",
                          [(tenant, p.run_id, p.crm, r["object"], r["record_id"], r["field"], r["before"], r["after"],
-                           _now(at)) for r in p.rows])  # fmt: skip
+                           stamp(at)) for r in p.rows])  # fmt: skip
         ig.log_event(conn, tenant, c.provider.name, "write-back previewed",
                      f"{p.kind} {p.run_id}: {len(p.rows)} planned, {p.dropped} dropped")  # fmt: skip
 
@@ -319,7 +342,7 @@ def _mark(conn: sqlite3.Connection, tenant: str, run_id: str, obj: str, rid: str
           detail: str | None, at: datetime) -> None:  # fmt: skip
     conn.execute("UPDATE crm_writes SET status = ?, detail = ?, at = ? WHERE tenant = ? AND run_id = ? AND "
                  "object = ? AND record_id = ? AND field = ?",
-                 (status, detail, _now(at), tenant, run_id, obj, rid, name))  # fmt: skip
+                 (status, detail, stamp(at), tenant, run_id, obj, rid, name))  # fmt: skip
 
 
 def _schemas(adapter: Adapter, client: Client, wanted: Mapping[str, Iterable[str]]) -> dict[str, dict[str, Field]]:
@@ -413,7 +436,8 @@ def undo(conn: sqlite3.Connection, tenant: str, adapter: Adapter, of: str, *, cl
     now = now or datetime.now(UTC)
     c = connection(conn, tenant, adapter.crm, undo=True)
     old = run(conn, tenant, of)
-    if old["crm"] != adapter.crm or old["status"] not in ("applied", "stopped"):
+    # `applying` is a run whose process died: only one run holds the lock, so it can't still be going.
+    if old["crm"] != adapter.crm or old["status"] not in ("applied", "stopped", "applying"):
         raise WritebackError(f"run {of} was not applied to {adapter.crm}, so there is nothing to undo")
     account = adapter.account(client, c.settings)
     if account != old["account"]:
@@ -464,14 +488,17 @@ def batches(adapter: Adapter, planned: Sequence[Mapping[str, Any]]) -> list[tupl
     return out
 
 
-def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *,
-                now: datetime | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, now: datetime | None = None,
+                cleanup: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
     """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""
     now = now or datetime.now(UTC)
     r = run(conn, tenant, run_id)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if r["crm"] != adapter.crm:
         raise WritebackError(f"run {run_id} is a {r['crm']} preview, not {adapter.crm}")
+    held = conn.execute("SELECT 1 FROM crm_cleanups WHERE tenant = ? AND run_id = ?", (tenant, run_id)).fetchone()
+    if held is not None and not cleanup:  # its saved files and last question would be passed by
+        raise WritebackError(f"run {run_id} is a cleanup: apply it with make crm-cleanup")
     if r["status"] != "previewed":
         raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
     if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=PREVIEW_HOURS):
@@ -485,9 +512,10 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
 
 
 def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, client: Client,
-          who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Applied:  # fmt: skip
+          who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC),
+          cleanup: bool = False) -> Applied:  # fmt: skip
     """Send a stored preview's planned rows. `client` carries the person's yes (`approver`)."""
-    r, planned = check_apply(conn, tenant, adapter, run_id, now=now())
+    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if adapter.account(client, c.settings) != r["account"]:
         raise WritebackError(f"run {run_id} was previewed on another {adapter.crm} account than this connection "
@@ -496,7 +524,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
                                          for o in {x["object"] for x in planned}})  # fmt: skip
     with conn:
         conn.execute("UPDATE crm_write_runs SET status = 'applying', approved_by = ?, approved_at = ? WHERE "
-                     "tenant = ? AND run_id = ?", (who, _now(now()), tenant, run_id))  # fmt: skip
+                     "tenant = ? AND run_id = ?", (who, stamp(now()), tenant, run_id))  # fmt: skip
     counts: Counter[str] = Counter()
     status, reason = "applied", ""
     for obj, rids in batches(adapter, planned):
@@ -505,7 +533,12 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
             break
         mine = [x for x in planned if x["object"] == obj and x["record_id"] in rids]
         names = sorted({x["field"] for x in mine})
-        current = adapter.read(client, obj, rids, names)
+        try:
+            current = adapter.read(client, obj, rids, names)
+        except (CallFailed, WritebackError) as err:  # nothing of this batch was sent; earlier ones stay undoable
+            why = error_code(err) if isinstance(err, CallFailed) else str(err)
+            status, reason = "stopped", f"the CRM could not be read ({why})"
+            break
         send: list[dict[str, Any]] = []
         with conn:
             for x in mine:
@@ -548,7 +581,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
             for x in rows(conn, tenant, run_id, "written"):
                 conn.execute("UPDATE crm_writes SET status = 'undone', at = ? WHERE tenant = ? AND run_id = ? AND "
                              "object = ? AND record_id = ? AND field = ? AND status IN ('written', 'sending')",
-                             (_now(now()), tenant, r["undo_of"], x["object"], x["record_id"], x["field"]))  # fmt: skip
+                             (stamp(now()), tenant, r["undo_of"], x["object"], x["record_id"], x["field"]))  # fmt: skip
         ig.log_event(conn, tenant, c.provider.name, f"write-back {status}",
                      f"{r['kind']} {run_id}: {counts['written']} written, {counts['failed']} failed")  # fmt: skip
     return Applied(run_id, status, dict(counts), reason)

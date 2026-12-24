@@ -44,19 +44,30 @@ def links(accounts: Rows, contacts: Rows, deals: Rows) -> tuple[Counter[str], Co
     return people, money, weight
 
 
-def write(out: Path, accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.Result, *, now: datetime,
-          mail: Mapping[str, str] | None = None, clash: Collection[str] = ()) -> dict[str, int]:  # fmt: skip
-    """Write both lists into `out` and return how many merges look safe, how many need a check, and how many records
-    have something to fix."""
+def duplicates(accounts: Rows, contacts: Rows, deals: Rows) -> dedupe.Result:
+    """Duplicate accounts, keeping the record with the most linked contacts and deals."""
+    return dedupe.find_duplicates(accounts, links(accounts, contacts, deals)[2])
+
+
+def merge_rows(accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.Result) -> list[tuple[object, ...]]:
+    """One row per proposed merge under MERGE_HEADER, the ones that look safe first, with no decision yet."""
     people, money, _ = links(accounts, contacts, deals)
     by_id = {str(a["account_id"]): a for a in accounts}
 
     def side(key: str) -> tuple[object, ...]:
         return key, by_id[key]["name"], by_id[key]["domain"], people[key], money[key]
 
-    merges = [("", "merge" if m.action == "safe" else "check first", *side(m.survivor_id), *side(m.duplicate_id),
-               WHY[m.kind]) for m in sorted(found.matches, key=lambda m: (m.action != "safe", m.survivor_id,
-                                                                         m.duplicate_id))]  # fmt: skip
+    return [("", "merge" if m.action == "safe" else "check first", *side(m.survivor_id), *side(m.duplicate_id),
+             WHY[m.kind]) for m in sorted(found.matches, key=lambda m: (m.action != "safe", m.survivor_id,
+                                                                       m.duplicate_id))]  # fmt: skip
+
+
+def write(out: Path, accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.Result, *, now: datetime,
+          mail: Mapping[str, str] | None = None, clash: Collection[str] = ()) -> dict[str, int]:  # fmt: skip
+    """Write both lists into `out` and return how many merges look safe, how many need a check, and how many records
+    have something to fix."""
+    people, money, _ = links(accounts, contacts, deals)
+    merges = merge_rows(accounts, contacts, deals, found)
     fixes: list[tuple[object, ...]] = []
     # Companies with the most deals, then contacts, first: those gaps cost the most.
     for a in sorted(accounts, key=lambda a: (-money[a["account_id"]], -people[a["account_id"]])):

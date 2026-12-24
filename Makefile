@@ -8,7 +8,7 @@ ENGINE_COMMIT := 24a7846e8ded52fd899b21538a342d63f212af11
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback outbound-run outbound-send by-hand metrics-launcher inbound-run integrations data dns-check
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher inbound-run integrations data dns-check
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -91,6 +91,11 @@ crm-sync:
 # Example: make crm-writeback TENANT=acme CRM=hubspot ARGS='--from-outbound out/outbound/hubspot/plan.json'
 crm-writeback:
 	$(PY) -m gtm_stack.cli.crm_writeback --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
+# Clean the CRM once a month: ARGS=--list, a person's yes or no on each row, ARGS=--plan (saves every affected record),
+# then ARGS='--apply <run>' with two typed confirmations. Merges are permanent. See src/gtm_stack/cli/crm_cleanup.py.
+crm-cleanup:
+	$(PY) -m gtm_stack.cli.crm_cleanup --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
 # Today's outbound leads from the synced CRM, as a plan in out/outbound/<crm>/ (nothing sent or written). See
 # src/gtm_stack/cli/outbound_run.py. Example: make outbound-run CRM=hubspot ARGS=--paid-lookups

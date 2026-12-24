@@ -717,11 +717,12 @@ def test_hubspot_owner_lookup_errors_are_loud(conn: sqlite3.Connection) -> None:
     assert err.value.status == 500
 
 
-def test_hubspot_read_ignores_a_reply_with_no_results(conn: sqlite3.Connection) -> None:
+def test_hubspot_read_refuses_a_reply_with_no_results(conn: sqlite3.Connection) -> None:
     fake = FakeHubSpot()
     turn_on(conn, "hubspot", fake)
     fake.send = lambda request, timeout: _json(200, [])  # type: ignore[method-assign]
-    assert HSA.read(client(conn, "hubspot", fake), "accounts", ["1"], ["gtm_score"]) == {}
+    with pytest.raises(wb.WritebackError, match="could not be read"):  # else every record would look deleted
+        HSA.read(client(conn, "hubspot", fake), "accounts", ["1"], ["gtm_score"])
 
 
 def test_error_codes_keep_only_plain_codes() -> None:

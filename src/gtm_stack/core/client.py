@@ -6,6 +6,7 @@ the wire cannot differ. This is the only module allowed to open a network connec
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -95,7 +96,7 @@ class UrllibTransport:
         except urllib.error.HTTPError as err:
             with err:
                 return Response(err.code, dict(err.headers), _read(err))
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
+        except (OSError, http.client.HTTPException) as err:  # also an answer cut off part way
             raise TransientError(f"network: {type(err).__name__}") from err
 
 
