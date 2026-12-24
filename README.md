@@ -307,6 +307,8 @@ make demo
   ([how to get it on a Mac](docs/runbook.md#get-python-git-and-make-on-a-mac)).
 - `make test` runs ruff, mypy strict, Bandit, pip-audit and pytest at 100% coverage.
 - `make page TENANT=<business>` opens GTM Stack as a page with buttons instead of commands ([docs/page.md](docs/page.md)).
+- `make customer-package ENGINE=../gtm-platform` makes a zip a business installs from by opening one file
+  ([docs/delivery.md](docs/delivery.md#the-customer-package)). Not run on a real Mac yet.
 - `make demo` runs every module end to end on sample data, and exits 1 if any answer is wrong.
 
 `make setup` installs the engine from GitHub at commit `ebd4373`; `make setup ENGINE_SRC=../gtm-platform` uses a

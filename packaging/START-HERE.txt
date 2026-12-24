@@ -1,0 +1,15 @@
+GTM Stack: start here
+
+1. Double-click "Install GTM Stack".
+
+   On a Mac, the first time, a message may say Apple can't check this file. Press Done. Open System Settings,
+   Privacy & Security, scroll down and press Open Anyway next to its name. Then double-click it again.
+
+   On Linux, open a terminal in this folder and run: bash "Install GTM Stack.command"
+
+2. Type your business's name when it asks.
+
+3. When it says GTM Stack is installed, double-click "GTM Stack" on your Desktop.
+
+It never asks for a password or a CRM key while it installs, and nothing in your CRM changes.
+If it stops, it says what to do. Do that, then open the same file again.

@@ -50,10 +50,44 @@ Every pull request also checks that the schedule is alive (`scripts/audit_freshn
 cached. To clear a false alarm, run the audit by hand: Actions, audit, Run workflow. A pull request that fixes a
 red audit carries the `fixes-audit` label and passes when its own audit run is green.
 
+## The customer package
+
+One zip for a business whose team doesn't use a terminal. They unzip it and open one file, *Install GTM Stack*. It needs
+no GitHub, git or make. From a clean checkout of a released commit, with an engine checkout beside it:
+
+```
+make customer-package ENGINE=../gtm-platform
+```
+
+It writes `dist/GTM-Stack-setup-<version>.zip` and its SHA-256. The zip holds this commit without its tests and design
+notes, and the engine at its pinned commit. Opening the file again, or a newer package's, updates.
+
+What the installer does, in order, stopping with one plain sentence when something is wrong:
+
+1. Checks the computer: Mac or Linux, and on a Mac that FileVault is on.
+2. Checks the package against its SHA-256 list.
+3. Finds Python 3.11 or newer. A Mac without one gets the python.org download page.
+4. Asks for the business's name, the first time only.
+5. Builds the new copy beside the old one, checks that it starts, then swaps it in. The old copy is kept as
+   `~/gtm/gtm-stack.previous`.
+6. Puts *GTM Stack* on the Desktop, which opens [the page](page.md).
+
+Records and answers live in `~/gtm/gtm-stack-data`, which an update never touches. To go back a version, open the older
+package's file. Offboarding clears the records ([runbook](runbook.md#10-offboard-a-business)); then delete `~/gtm/gtm-stack`,
+`~/gtm/gtm-stack.previous` and the Desktop file.
+
+Known limits:
+
+- The package isn't signed with an Apple developer account, so a Mac asks for *Open Anyway* in System Settings the first
+  time. `START HERE.txt` in the zip says how.
+- Python isn't in the package, and its parts are downloaded from PyPI, each checked against its hash.
+- It has been run on Linux, and with stand-ins for a Mac's own programs. It has not been run on a real Mac yet.
+- What the page doesn't do, offboarding included, still takes typed commands, and those need make.
+
 ## Deploying to a business
 
-GTM Stack runs where the business's data is: its own machine or server, with its own keys. To install or
-upgrade, put a tag from the [Releases page](https://github.com/dontaxbernard/gtm-stack/releases), such as
+GTM Stack runs where the business's data is: its own machine or server, with its own keys. For a business that uses the
+page, use the package above. To install or upgrade from the repository, put a tag from the [Releases page](https://github.com/dontaxbernard/gtm-stack/releases), such as
 `v0.1.0+20261201.abc1234`, in place of `TAG`:
 
 ```
