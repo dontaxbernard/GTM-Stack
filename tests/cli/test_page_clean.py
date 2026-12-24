@@ -17,7 +17,7 @@ import pytest
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import crm_import, page, page_work
+from gtm_stack.cli import crm_import, page, page_view, page_work
 from gtm_stack.cli.page_work import Work
 from gtm_stack.core.client import Monitor, Response
 from gtm_stack.crm_writeback import cleanup, desk, worklist
@@ -477,6 +477,9 @@ def test_an_app_that_signs_in_itself_is_asked_for_by_both_its_names(tmp_path: Pa
     assert "Consumer key" in p.see().text and "Consumer secret" in p.see().text and "Cleaning key" not in p.see().text
     assert refused(p.press(form, client_id="app-id", client_secret=" "), 400, "Paste the key first")
     assert not work.keys("salesforce")[1] and not work.env
+    assert not Work("acme", work.out, work.db, {"GTM_ACME_ID": "app-id"}).keys("salesforce")[1]  # one of the two
+    after = page_view.result("salesforce", page_work.Last("r1", {}, {}, open=True), key=False, asked=page_view.KEY_NAMES)
+    assert "Consumer key" in after and "Consumer secret" in after
     p.press(form, client_id=" app-id ", client_secret="app-pass")
     assert work.env == {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"} and work.keys("salesforce")[1]
     p.press(p.see().questions()[0][1], "yes")
@@ -490,6 +493,17 @@ def test_the_app_pasted_to_read_salesforce_also_cleans_it(tmp_path: Path) -> Non
     work._go = lambda *a, **k: None  # type: ignore[method-assign]  # what is held is the question here, not the read
     work.read("salesforce", {"SALESFORCE_CLIENT_SECRET": " app-pass "})
     assert work.env == {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"} and work.keys("salesforce")[1]
+
+
+def test_what_reads_salesforce_is_never_taken_for_an_access_token(tmp_path: Path) -> None:
+    d = Desk(tmp_path)
+    with d.conn() as conn:
+        ig.connect(conn, "acme", "salesforce-write", {"token": "env:GTM_ACME_HS"}, settings=ORG_SETTINGS)
+        conn.execute("UPDATE integrations SET enabled = 1, status = 'ok'")
+    work = Work("acme", d.out, d.db, {"GTM_ACME_HS": "held"}, transport=Shop())
+    work._go = lambda *a, **k: None  # type: ignore[method-assign]
+    work.read("salesforce", {"SALESFORCE_CLIENT_ID": "app-id", "SALESFORCE_CLIENT_SECRET": "app-pass"})
+    assert work.env == {"GTM_ACME_HS": "held"}
 
 
 def test_an_unlocked_file_error_is_told_without_the_path(biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -496,6 +496,8 @@ def test_command_line_evaluate(tmp_path: Any) -> None:
     assert run(["enable", "gemini"], Fake("gemini")) == 0
     assert run(["list"], Fake("gemini")) == 0
     assert any(line.startswith("llm") and "gemini" in line and "on, test ok" in line for line in out)
+    # a provider that signs in either of two ways says both
+    assert any("salesforce-write" in x and "(needs token or client_id, client_secret; " in x for x in out)
 
 
 # --- live checks, limits and attribution ------------------------------------------------------------------------
