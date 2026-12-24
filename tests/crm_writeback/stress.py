@@ -73,9 +73,13 @@ class Account:
                                                           for k in r.sample(KINDS, r.randint(0, 4))} for i in ids}  # fmt: skip
         for i in ids:  # the companies kind holds other companies
             self.links[i].pop("companies", None)
-        if r.random() < 0.15:
+        self.family: set[tuple[str, str]] = set()
+        self.follows = r.random() < 0.7  # whether the other company's link follows a merge to the new id
+        for _ in range(r.choice((0, 0, 0, 1, 2))):
             a, b = r.sample(ids, 2)
-            self.links[a]["companies"] = {b}
+            self.family.add((a, b))
+            for x, y in ((a, b), (b, a)):
+                self.links[x].setdefault("companies", set()).add(y)
         self.labels = {(i, x): "Primary" for i in ids for x in self.links[i].get("contacts", ()) if r.random() < 0.5}
         self.closed = {k: r.choice((403, 404)) for k in ("quotes", "invoices", "schemas") if r.random() < 0.2}
         self.late: tuple[str, str] | None = None  # a merge HubSpot is still working on
@@ -247,6 +251,7 @@ class Account:
     def _merge(self, keep: str, gone: str) -> Response:
         if keep == gone or keep not in self.co or gone not in self.co:
             return Response(400, {}, b'{"category": "VALIDATION_ERROR"}')
+        related = any({self.now(x), self.now(y)} == {keep, gone} for x, y in self.family)
         saved = self.saved_links(keep), self.saved_links(gone)
         a, b, la, lb = self.co.pop(keep), self.co.pop(gone), self.links.pop(keep), self.links.pop(gone)
         new = str(100_000 + len(self.merged)) if self.new_ids else keep
@@ -258,6 +263,9 @@ class Account:
         self.labels |= {(new, x): v for (i, x), v in self.labels.items() if i == keep}  # the other's marks are dropped
         self.links[new] = {k: la.get(k, set()) | lb.get(k, set()) for k in {*la, *lb}}
         self.moved |= {i: new for i in (keep, gone) if i != new}
+        for links in self.links.values() if self.follows else ():
+            if links.get("companies", set()) & {keep, gone}:
+                links["companies"] = {new if i in (keep, gone) else i for i in links["companies"]}
         lost = False
         if self.attack in ("loses", "everything") and self.r.random() < (0.3 if self.attack == "loses" else 0.03):
             # Only what one of the two stuck and the key can read: a loss anywhere else can't be seen, and the approver
@@ -276,7 +284,8 @@ class Account:
         if self.attack in ("slow", "everything"):
             self.hidden[new] = self.r.choice((0, 0, 3, 9, 40, 200))
         self.merged.append({"keep": keep, "gone": gone, "result": new, "values": {keep: a, gone: b},
-                            "links": {keep: saved[0], gone: saved[1]}, "unseen": self.unseen(), "at": self.calls})  # fmt: skip
+                            "links": {keep: saved[0], gone: saved[1]}, "unseen": self.unseen(), "at": self.calls,
+                            "related": related})  # fmt: skip
         return _json({"id": new})
 
 
@@ -510,14 +519,18 @@ def run(seed: int, attack: str, home: Path) -> str:
                 break
             plan = d.plan()
             stuck |= {p.merge for p, _ in plan.blocked}
+            need(not any("no longer" in why for _, why in plan.blocked), "nobody deletes in a calm run", plan.blocked)
             if not plan.pairs:
                 break
             shown = d.confirmation(plan.run_id)
-            d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
+            end = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
+            need(end.status == "applied" and end.merges["merged"] == len(plan.pairs), "a calm run merges all it planned",
+                 end)  # fmt: skip
         need(not plan.waiting, "every yes gets its turn", plan.waiting)
-        gone = {m["gone"] for m in a.merged}
+        need(not any(m["related"] for m in a.merged), "a parent and child are never merged, whatever their ids became")
+        joined = {m["gone"] for m in a.merged}
         for keep, merge in truly or ():
-            need(merge in gone or merge in stuck, "a yes is merged or named as blocked", keep, merge)
+            need(merge in joined or merge in stuck, "a yes is merged or named as blocked", keep, merge)
     return ended
 
 
@@ -538,7 +551,9 @@ def told_true(a: Account, rows: Sequence[dict[str, Any]], conn: sqlite3.Connecti
             continue
         rec, name = a.co[a.now(i)], str(x["field"])
         if x["what"] == "linked":
-            need(str(x["value_after"]) in a.saved_links(a.now(i)).get(name, ()), "each link the after file shows is there", x)
+            left = a.saved_links(a.now(i)).get(name, set())
+            need(str(x["value_after"]) in left or a.now(str(x["value_after"])) in {a.now(j) for j in left},
+                 "each link the after file shows is there", x)  # fmt: skip
         elif name == "hs_calc" and str(x["value_after"]).startswith("decided by the CRM (worked out"):
             need(rec[name], "a worked-out field still has a value", x)
         elif name in OWN_RULE and str(x["value_after"]).startswith("decided by the CRM"):
@@ -584,9 +599,12 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
                     need(f in late, "every value a merge replaces is in the before file", first, i, f, v)
             for k in set(KINDS) - named:
                 seen = {*before[i].links.get(k, ()), *look[m["keep"], m["gone"]][i]["links"].get(k, ())}
-                need(k in late or m["links"][i].get(k, set()) <= seen, "every link a merge moves was saved", i, k)
-                need(k in late or k in cleanup.ACTIVITY or m["links"][i].get(k, set()) == set(before[i].links.get(k, ())),
+                was, then = set(before[i].links.get(k, ())), m["links"][i].get(k, set())
+                if k == "companies":  # one of our merges can give a linked company a new id: that is no one's change
+                    was, then, seen = ({a.now(x) for x in ids} for ids in (was, then, seen))
+                need(k in late or k in cleanup.ACTIVITY or was == then,
                      "a company whose links changed since the plan is left alone", i, k)  # fmt: skip
+                need(k in late or then <= seen, "every link a merge moves was saved", i, k)
         made.add(m["result"])
     if done is not None and done.status == "applied":
         need(a.trouble_at is None or not a.merged, "a run with trouble never reads as finished", done)

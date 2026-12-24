@@ -22,4 +22,5 @@ def test_the_stress_run_reports_what_broke(monkeypatch: pytest.MonkeyPatch, caps
     real = cleanup.blocked
     monkeypatch.setattr(cleanup, "blocked", lambda *a: None if "parent" in (real(*a) or "") else real(*a))
     ends, broken = stress.batch((0, 300, "calm"))
-    assert ends["calm: BROKEN"] == len(broken) > 0 and "no family in one merged record" in broken[0]
+    assert ends["calm: BROKEN"] == len(broken) > 0
+    assert any("no family in one merged record" in b for b in broken)

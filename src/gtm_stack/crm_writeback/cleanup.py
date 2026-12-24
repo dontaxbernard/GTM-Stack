@@ -40,7 +40,7 @@ SAVED_HEADER = ("record", "record_id", "name", "what", "field", "value")
 AFTER_HEADER = ("record", "record_id", "name", "what", "field", "value_after", "value_replaced", "from_record_id")
 RESULT_HEADER = ("change", "record_id", "name", "field", "before", "after", "merged_record_id",
                  "result_record_id", "outcome", "detail")  # fmt: skip
-# A CRM can take a few seconds to show a merged record whole: the waits, in seconds, before it is read again.
+# shortcut: the waits, in seconds, for a CRM to show a merged record whole; set them from the first live test CRM.
 WAITS = (2.0, 5.0, 10.0, 20.0)
 NOT_READ = "not read back yet"
 # Two companies linked to each other as parent and child are two companies on purpose.
@@ -191,6 +191,13 @@ def blocked(p: Pair, found: Mapping[str, Snapshot], group: Sequence[str] = ()) -
     return None
 
 
+def followed(s: Snapshot, now_id: Callable[[str], str]) -> Snapshot:
+    """The record with each company it is linked to by the id that company has now, since our merges change some. For
+    comparing only: the files keep what the CRM answered."""
+    return Snapshot(s.values, {k: in_order({now_id(i) for i in ids}) if k.startswith(FAMILY) else ids
+                               for k, ids in s.links.items()})  # fmt: skip
+
+
 def in_order(ids: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(ids, key=_order))
 
@@ -227,13 +234,14 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
     found: dict[str, Snapshot] = {}
     go: list[Pair] = []
     stop: list[tuple[Pair, str]] = []
-    waiting = list(pairs)
+    waiting, now_id = list(pairs), now_ids(conn, tenant, adapter.crm)
     while merger and waiting and len(go) < limit:  # a blocked pair doesn't use up the limit: the next takes its place
         some, waiting = waiting[:limit - len(go)], waiting[limit - len(go):]
         found |= merger.snapshot(client, in_order({i for p in some for i in (p.keep, p.merge)} - set(found)),
                                  sorted(editable), more)  # fmt: skip
+        family = {i: followed(s, now_id) for i, s in found.items()}
         for p in some:
-            if (why := blocked(p, found, [x.merge for x in go if x.keep == p.keep])) is None:
+            if (why := blocked(p, family, [x.merge for x in go if x.keep == p.keep])) is None:
                 go.append(p)
             else:
                 stop.append((p, why))
@@ -437,9 +445,13 @@ def last_declined(conn: sqlite3.Connection, tenant: str, crm: str) -> set[frozen
 def now_ids(conn: sqlite3.Connection, tenant: str, crm: str) -> Callable[[str], str]:
     """Which record an id stands for since our merges: one can give the kept company a new id, and an answer about the
     old one still holds."""
-    moved = {i: r["result_id"] for r in conn.execute(
-        "SELECT keep_id, merge_id, result_id FROM crm_merges WHERE tenant = ? AND crm = ? AND result_id IS NOT NULL "
-        "ORDER BY run_id, position", (tenant, crm)) for i in (r["keep_id"], r["merge_id"])}  # fmt: skip
+    moved: dict[str, str] = {}
+    at: dict[tuple[str, str], str] = {}  # a run writes every merge of a group under the id it was kept by at the start
+    for r in conn.execute("SELECT run_id, keep_id, merge_id, result_id FROM crm_merges WHERE tenant = ? AND crm = ? "
+                          "AND result_id IS NOT NULL ORDER BY run_id, position", (tenant, crm)):  # fmt: skip
+        group = r["run_id"], r["keep_id"]
+        moved |= dict.fromkeys((r["keep_id"], r["merge_id"], at.get(group, r["keep_id"])), r["result_id"])
+        at[group] = r["result_id"]
 
     def now_id(i: str) -> str:
         for _ in range(len(moved)):
@@ -549,8 +561,9 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
             found = merger.snapshot(client, [keep, gone], sorted(editable), data["links_read"])
         except (CallFailed, wb.WritebackError) as err:
             return f"a record could not be read before its merge ({_why(err)}): it was not merged"
-        if keep not in found or gone not in found or changed(state[gone], found[gone], editable) or changed(
-                state[keep], found[keep], editable, ours.get(keep, ())):  # fmt: skip
+        now_id = now_ids(conn, tenant, adapter.crm)
+        if any(i not in found or changed(followed(state[i], now_id), followed(found[i], now_id), editable,
+                                         ours.get(i, ())) for i in (keep, gone)):  # fmt: skip
             _set(conn, m, "skipped_changed", "a record changed after the before file was saved")
             continue
         with (folder / LAST_LOOK).open("a", encoding="utf-8") as f:
@@ -574,7 +587,8 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
         except wb.Unknown:
             return "the CRM's answer to a merge was unreadable: whether it landed is unknown"
         _set(conn, m, "merged_check", NOT_READ, result)  # "merged" only once it is read back whole
-        why, now = _verify(merger, client, [found[keep], found[gone]], result, data, {keep, gone, result}, sleep)
+        why, now = _verify(merger, client, [found[keep], found[gone]], result, data, now_ids(conn, tenant, adapter.crm),
+                           sleep)  # fmt: skip
         if now is None or why is not None:
             _set(conn, m, "merged_check", why)
             return f"two companies were merged, but {why}"
@@ -588,7 +602,7 @@ def _why(err: CallFailed | wb.WritebackError) -> str:
 
 
 def _verify(merger: Merger, client: Client, sources: Sequence[Snapshot], result: str, data: Mapping[str, Any],
-            own: Iterable[str], sleep: Callable[[float], None], *,
+            now_id: Callable[[str], str], sleep: Callable[[float], None], *,
             strict: bool = True) -> tuple[str | None, Snapshot | None]:  # fmt: skip
     """Read a merged record back until it holds what both records held, or the waits run out."""
     why: str | None = None
@@ -601,7 +615,8 @@ def _verify(merger: Merger, client: Client, sources: Sequence[Snapshot], result:
         except (CallFailed, wb.WritebackError) as err:
             why = f"the result could not be read ({_why(err)})"
             continue
-        why = missing(sources, now, data["editable"], data["decides"], own, strict=strict)
+        why = missing([followed(s, now_id) for s in sources], now and followed(now, now_id), data["editable"],
+                      data["decides"], [now_id(result)], strict=strict)  # fmt: skip
         if why is None:
             break
     return why, now
@@ -634,10 +649,8 @@ def check(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
         if m["status"] == "merged_check":
             why: str | None = f"{LAST_LOOK} can't be read, so compare the two by hand"
             if m["merge_id"] in looks:
-                own = {i for x in all_of if x["keep_id"] == m["keep_id"] and x["result_id"]
-                       for i in (x["keep_id"], x["merge_id"], x["result_id"])}  # fmt: skip
-                why, _ = _verify(_merger(adapter.crm), client, looks[m["merge_id"]], m["result_id"], data, own, sleep,
-                                 strict=False)  # fmt: skip
+                why, _ = _verify(_merger(adapter.crm), client, looks[m["merge_id"]], m["result_id"], data,
+                                 now_ids(conn, tenant, adapter.crm), sleep, strict=False)  # fmt: skip
             _set(conn, m, "merged" if why is None else "merged_check", why)
     wb.settle(conn, tenant, adapter, run_id, client=client, now=now)
     fixes = Counter(r["status"] for r in wb.rows(conn, tenant, run_id, *wb.STATUSES))

@@ -48,6 +48,7 @@ CODE = re.compile(r"[A-Z][A-Z0-9_]{0,59}")  # an error code worth keeping; anyth
 RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 FORMULA_START = ("=", "+", "-", "@")
 DATE = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T[0-9:.]{5,12}(Z|[+-]\d{2}:?\d{2}))?|\d{10,13}")
+# shortcut: a guess on the long side; set it from the first live test CRM.
 SETTLE_MINUTES = 10  # how long after a lost answer a call may still land: before that, nobody calls it failed
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Status of each journaled field; see the module docstring and the spec for the allowed moves.

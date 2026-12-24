@@ -152,6 +152,7 @@ class Desk:
         now_id, own = cleanup.now_ids(self.conn, self.tenant, self.crm), f"{self.crm}:"
         yes, no = ([cleanup.Pair(now_id(p.keep), now_id(p.merge), p.keep_name, p.merge_name, p.suggestion, p.why)
                     for p in some if now_id(p.keep) != now_id(p.merge)] for some in (yes, no))  # fmt: skip
+        no = list({frozenset((p.keep, p.merge)): p for p in no}.values())  # two may have become one pair
         changes = [wb.Change(x.object, own + now_id(x.record_id.removeprefix(own)), x.field, x.value, x.was, x.name)
                    if x.object == "accounts" else x for x in changes]  # fmt: skip
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,

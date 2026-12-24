@@ -932,6 +932,67 @@ def test_the_same_list_follows_a_company_to_its_new_id(desk: Desk) -> None:
     assert desk.fake.gone == {"1": "1001", "2": "1001", "1001": "1002", "5": "1002", "1002": "1003", "4": "1003"}
 
 
+def test_a_parent_and_child_stay_apart_after_the_parent_gets_a_new_id(desk: Desk) -> None:
+    desk.fake.links["5"]["companies"] = ["1"]  # the child's side still names the parent's old id after the merge
+    pairs = [("yes", "merge", "hubspot:1", "Alder Labs", "", 0, 0, i, name, "", 0, 0, "w") for i, name in (
+        ("hubspot:2", "ALDER  LABS"), ("hubspot:5", "Cobalt Foods"))]  # fmt: skip
+    desk.work.mkdir(parents=True, exist_ok=True)
+    worklist.save(desk.work, pairs, [])
+    assert desk.go("--plan") == 0 and desk.said("parent and child")
+    run = desk.lines[0].split("plan ")[1].split(":")[0]
+    assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
+    assert desk.go("--plan") == 0 and desk.said("0 merge(s)") and desk.said("parent and child")
+
+
+def test_a_linked_company_merged_in_the_same_run_is_not_a_persons_change(desk: Desk) -> None:
+    desk.fake.links["1"]["companies"], desk.fake.links["3"]["companies"] = ["3"], ["1"]
+    run = desk.planned()
+
+    def follow() -> None:  # HubSpot moves the other side's link to the new id
+        for links in desk.fake.links.values():
+            if "companies" in links:
+                links["companies"] = [desk.fake.gone.get(i, i) for i in links["companies"]]
+
+    desk.fake.on_merge = follow
+    assert desk.go("--apply", run, answers=CONFIRM) == 0 and desk.said("2 merged"), desk.lines
+
+
+def test_an_id_is_followed_through_a_group_merged_in_one_run(desk: Desk) -> None:
+    pairs = [("yes", "merge", "hubspot:1", "Alder Labs", "", 0, 0, i, name, "", 0, 0, "w") for i, name in (
+        ("hubspot:2", "ALDER  LABS"), ("hubspot:5", "Cobalt Foods"))]  # fmt: skip
+    desk.work.mkdir(parents=True, exist_ok=True)
+    worklist.save(desk.work, pairs, [])
+    assert desk.go("--plan") == 0
+    run = desk.lines[0].split("plan ")[1].split(":")[0]
+    assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 2")) == 0, desk.lines
+    with desk.conn() as conn:
+        now_id = cleanup.now_ids(conn, "acme", "hubspot")
+    assert [now_id(i) for i in ("1", "2", "5", "1001", "1002", "3")] == ["1002"] * 5 + ["3"]
+
+
+def test_two_noes_that_became_one_pair_are_one_no(desk: Desk) -> None:
+    head = ("merge", "hubspot:3", "Birch Works", "", 0, 0)
+    pairs = [("yes", "merge", "hubspot:1", "Alder Labs", "", 0, 0, "hubspot:2", "ALDER  LABS", "", 0, 0, "w"),
+             ("no", *head, "hubspot:1", "Alder Labs", "", 0, 0, "w"),
+             ("no", *head, "hubspot:2", "ALDER  LABS", "", 0, 0, "w"),
+             ("yes", *head, "hubspot:4", "Birch Works", "", 0, 0, "w")]  # fmt: skip
+    desk.work.mkdir(parents=True, exist_ok=True)
+    worklist.save(desk.work, pairs, [])
+    desk.on({**SETTINGS, "max_merges": "1"})
+    for _ in range(2):
+        assert desk.go("--plan") == 0, desk.lines
+        run = desk.lines[0].split("plan ")[1].split(":")[0]
+        assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
+
+
+@pytest.mark.parametrize("status", [408, 423])
+def test_a_passing_error_is_not_taken_for_a_kind_the_key_cannot_read(status: int, desk: Desk) -> None:
+    desk.fake.closed["orders"] = status
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
+    assert desk.go("--plan") == 1 and desk.said("read failed")
+
+
 def test_a_timeout_answered_by_the_crm_is_unknown_not_failed(desk: Desk) -> None:
     run = desk.planned()
     desk.fake.trouble = "408-landed"

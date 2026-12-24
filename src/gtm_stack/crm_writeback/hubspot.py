@@ -27,8 +27,9 @@ OBJECT = {"accounts": "companies", "contacts": "contacts", "opportunities": "dea
 DIGITS = re.compile(r"\d{1,20}")
 # What most companies are linked to, read for many companies in one call. Each kind is its own declared read.
 LINKS = ("contacts", "deals", "tickets", "companies", "notes", "calls", "emails", "meetings", "tasks")
-# What some accounts link to a company too, read one company at a time, as are the account's own custom objects. A kind
-# the account or the key doesn't have is left out, and the last question names it.
+# What some accounts link to a company too, and the account's own custom objects. A kind the account or the key doesn't
+# have is left out, and the last question names it.
+# shortcut: one call per company and kind, up to 200 companies a run; batch these when a customer's plan takes minutes.
 MORE_LINKS = ("quotes", "invoices", "orders", "carts", "subscriptions", "commerce_payments", "leads",
               "communications", "postal_mail", "appointments", "courses", "listings", "services", "projects")
 OBJECT_TYPE = re.compile(r"\d{1,4}-\d{1,20}")
@@ -36,6 +37,7 @@ MERGE_SECONDS = 60.0  # a big company takes HubSpot a while, and a merge is neve
 NO_LINKS = "NO_ASSOCIATIONS_FOUND"  # how HubSpot says a record has none of a kind: an error, beside the others' results
 MAX_LINK_PAGES = 200
 MERGE = "/crm/objects/2026-09/companies/merge"
+REFUSED = {400, 401, 403, 404, 405, 410, 422}  # a clear no; anything else may be a passing error, and stops the plan
 SNAPSHOT_BATCH = 50
 KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option",
         "date": "date", "datetime": "date"}
@@ -156,7 +158,7 @@ class HubSpot:
                 raise wb.WritebackError("hubspot: the list of custom objects could not be read")
             more += [i for s in found if OBJECT_TYPE.fullmatch(i := str(crm.dig(s, "objectTypeId")))]
         except CallFailed as err:
-            if not 400 <= err.status < 429:
+            if err.status not in REFUSED:
                 raise
             unread.append("custom objects")
         readable = []
@@ -165,7 +167,7 @@ class HubSpot:
                 self._linked(client, kind, rid)
                 readable.append(kind)
             except CallFailed as err:
-                if not 400 <= err.status < 429:
+                if err.status not in REFUSED:
                     raise
                 unread.append(kind)  # whatever the reason, the approver is told
         return readable, unread
