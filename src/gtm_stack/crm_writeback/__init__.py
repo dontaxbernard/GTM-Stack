@@ -20,7 +20,7 @@ import math
 import re
 import sqlite3
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -38,6 +38,7 @@ DEFAULT_MAX = 100
 MAX_RECORDS = 1_000  # planned fields a preview may hold, whatever the setting says
 PREVIEW_HOURS = 24
 MAX_TEXT = 1_000
+MAX_ADDS = 100_000  # records one load may add or change; loading is off until `max_adds` is set
 MAX_MERGES = 100  # merges one cleanup may hold, whatever the setting says; merging is off until `max_merges` is set
 # Contact details are never written, whatever the allow-list says (lower-case parts of a field name).
 CONTACT_WORDS = ("email", "phone", "mobile", "fax", "linkedin", "address", "street", "zip", "postal")
@@ -162,6 +163,14 @@ def max_merges(settings: Mapping[str, str]) -> int:
     return int(raw)
 
 
+def max_adds(settings: Mapping[str, str]) -> int:
+    """How many records one load of a file may add or change. Not set means none: loading has a switch of its own."""
+    raw = settings.get("max_adds", "0")
+    if not (raw.isascii() and raw.isdigit() and int(raw) <= MAX_ADDS):
+        raise ig.IntegrationError(f"max_adds must be a whole number from 0 to {MAX_ADDS}")
+    return int(raw)
+
+
 def merge_records(settings: Mapping[str, str], able: Iterable[str]) -> tuple[str, ...]:
     """The kinds of record a cleanup looks for duplicates of (setting `merge_records`): all this CRM can merge, unless
     the business names fewer, such as for a key that may not read its contacts."""
@@ -177,6 +186,7 @@ def check_settings(crm: str) -> Callable[[Mapping[str, str]], None]:
         listed = allowed(s, crm)
         max_records(s)
         max_merges(s)
+        max_adds(s)
         merge_records(s, ADAPTERS[crm].merges)
         for key in ("score_field", "owner_field"):
             if key in s and s[key] not in listed.get("accounts", ()):
@@ -204,14 +214,15 @@ def connection(conn: sqlite3.Connection, tenant: str, crm: str, *, undo: bool = 
     return c
 
 
-def check_schema(fields: Mapping[str, Field], names: Iterable[str], obj: str) -> None:
+def check_schema(fields: Mapping[str, Field], names: Iterable[str], obj: str, *, contact: bool = False) -> None:
+    """`contact` lets contact details through: for a load the approver ticked them for, and for undoing one."""
     for name in names:
         f = fields.get(name)
         if f is None:
             raise WritebackError(f"{obj}.{name} does not exist in the CRM")
         if not f.writable:
             raise WritebackError(f"{obj}.{name} is read-only or calculated in the CRM")
-        if f.contact:
+        if f.contact and not contact:
             raise WritebackError(f"{obj}.{name} holds contact details, which write-back never writes")
 
 
@@ -345,7 +356,8 @@ def rows(conn: sqlite3.Connection, tenant: str, run_id: str, *statuses: str) -> 
 
 
 def _store(conn: sqlite3.Connection, tenant: str, c: ig.Connection, p: Preview, account: str, at: datetime,
-           undo_of: str | None) -> None:  # fmt: skip
+           undo_of: str | None, also: Callable[[], None] = lambda: None) -> None:  # fmt: skip
+    """`also` stores what belongs to the run in the same breath, so a crash never leaves one without the other."""
     with conn:
         conn.execute("INSERT INTO crm_write_runs (tenant, run_id, crm, account, kind, undo_of, made_at, "
                      "settings_sha256, status, dropped, counts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'previewed', ?, ?)",
@@ -357,6 +369,7 @@ def _store(conn: sqlite3.Connection, tenant: str, c: ig.Connection, p: Preview, 
                            stamp(at)) for r in p.rows])  # fmt: skip
         ig.log_event(conn, tenant, c.provider.name, "write-back previewed",
                      f"{p.kind} {p.run_id}: {len(p.rows)} planned, {p.dropped} dropped")  # fmt: skip
+        also()
 
 
 def _mark(conn: sqlite3.Connection, tenant: str, run_id: str, obj: str, rid: str, name: str, status: str,
@@ -366,12 +379,13 @@ def _mark(conn: sqlite3.Connection, tenant: str, run_id: str, obj: str, rid: str
                  (status, detail, stamp(at), tenant, run_id, obj, rid, name))  # fmt: skip
 
 
-def _schemas(adapter: Adapter, client: Client, wanted: Mapping[str, Iterable[str]]) -> dict[str, dict[str, Field]]:
+def _schemas(adapter: Adapter, client: Client, wanted: Mapping[str, Iterable[str]], *,
+             contact: bool = False) -> dict[str, dict[str, Field]]:  # fmt: skip
     out = {}
     for obj, names in wanted.items():
         found = sorted(set(names))
         out[obj] = adapter.schema(client, obj, found)
-        check_schema(out[obj], found, obj)
+        check_schema(out[obj], found, obj, contact=contact)
     return out
 
 
@@ -481,7 +495,7 @@ def undo(conn: sqlite3.Connection, tenant: str, adapter: Adapter, of: str, *, cl
     p.counts["merged_since"] = sum((r["object"], r["record_id"]) in merged for r in keep)
     keep = [r for r in keep if (r["object"], r["record_id"]) not in merged]
     schemas = _schemas(adapter, client, {o: [r["field"] for r in keep if r["object"] == o]
-                                         for o in {r["object"] for r in keep}})  # fmt: skip
+                                         for o in {r["object"] for r in keep}}, contact=True)  # fmt: skip
     for obj in OBJECTS:
         mine = [r for r in keep if r["object"] == obj]
         if not mine:
@@ -524,7 +538,7 @@ def batches(adapter: Adapter, planned: Sequence[Mapping[str, Any]]) -> list[tupl
 
 
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, now: datetime | None = None,
-                cleanup: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+                cleanup: bool = False, load: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
     """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""
     now = now or datetime.now(UTC)
     r = run(conn, tenant, run_id)
@@ -534,6 +548,9 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
     held = conn.execute("SELECT 1 FROM crm_cleanups WHERE tenant = ? AND run_id = ?", (tenant, run_id)).fetchone()
     if held is not None and not cleanup:  # its saved files and last question would be passed by
         raise WritebackError(f"run {run_id} is a cleanup: apply it with make crm-cleanup")
+    held = conn.execute("SELECT 1 FROM crm_loads WHERE tenant = ? AND run_id = ?", (tenant, run_id)).fetchone()
+    if held is not None and not load:
+        raise WritebackError(f"run {run_id} loads a file: apply it with make crm-load")
     if r["status"] != "previewed":
         raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
     if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=PREVIEW_HOURS):
@@ -548,25 +565,29 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
 
 def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, client: Client,
           who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC),
-          cleanup: bool = False) -> Applied:  # fmt: skip
+          cleanup: bool = False, load: bool = False) -> Applied:  # fmt: skip
     """Send a stored preview's planned rows. `client` carries the person's yes (`approver`)."""
-    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup)
+    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup, load=load)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if adapter.account(client, c.settings) != r["account"]:
         raise WritebackError(f"run {run_id} was previewed on another {adapter.crm} account than this connection "
                              "reaches")  # fmt: skip
     schemas = _schemas(adapter, client, {o: [x["field"] for x in planned if x["object"] == o]
-                                         for o in {x["object"] for x in planned}})  # fmt: skip
+                                         for o in {x["object"] for x in planned}},
+                       contact=load or r["kind"] == "undo")  # fmt: skip
     with conn:
         conn.execute("UPDATE crm_write_runs SET status = 'applying', approved_by = ?, approved_at = ? WHERE "
                      "tenant = ? AND run_id = ?", (who, stamp(now()), tenant, run_id))  # fmt: skip
     counts: Counter[str] = Counter()
     status, reason = "applied", ""
+    by_record: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for x in planned:
+        by_record[x["object"], x["record_id"]].append(x)
     for obj, rids in batches(adapter, planned):
         if r["kind"] == "write" and not ig.get(conn, tenant, c.provider.name).enabled:  # the kill switch
             status, reason = "stopped", "write-back was turned off during the run"
             break
-        mine = [x for x in planned if x["object"] == obj and x["record_id"] in rids]
+        mine = [x for rid in rids for x in by_record[obj, rid]]
         names = sorted({x["field"] for x in mine})
         try:
             current = adapter.read(client, obj, rids, names)
@@ -633,7 +654,7 @@ def settle(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str,
     unknown. Sends nothing."""
     mine = rows(conn, tenant, run_id, "sending")
     schemas = _schemas(adapter, client, {o: [r["field"] for r in mine if r["object"] == o]
-                                         for o in {r["object"] for r in mine}})  # fmt: skip
+                                         for o in {r["object"] for r in mine}}, contact=True)  # fmt: skip
     for obj, fields in schemas.items():
         rids = sorted({r["record_id"] for r in mine if r["object"] == obj})
         current = _current(adapter, client, obj, rids, sorted(fields))

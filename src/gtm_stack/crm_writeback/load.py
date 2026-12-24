@@ -1,0 +1,741 @@
+"""Which rows of a CSV file the CRM already has, and which are new (docs/designs/19-csv-to-crm.md).
+
+Each company, person and deal in the files is held against every record of its kind, read from the CRM now, and against
+the rows before it, by the rules the cleanup finds duplicates with (`twins`, `quality.dedupe`). It gets one answer:
+
+    add     nothing looks like it
+    fill    one record is clearly the same: only its empty fields are filled
+    same    it says what another row or record already says
+    check   it may be the same as another, or more than one fits: nothing is sent until a person picks
+    skip    it can't be loaded, with why
+
+A "leave me alone" anywhere in the files is carried by every record of that person this load touches. Nothing here
+sends.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Protocol
+
+from gtm_stack import crm
+from gtm_stack import crm_writeback as wb
+from gtm_stack.core.client import Client
+from gtm_stack.crm import csv_files, person_ids
+from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.crm.csv_files import EMPTY, Row, squash
+from gtm_stack.crm_writeback import cleanup, csv_clean, twins
+from gtm_stack.quality import dedupe
+
+NEW = "+"  # starts the id of a record this load adds, before the CRM gives it one
+ANSWERS = ("add", "fill", "same", "check", "skip")
+MANY = 20  # of the records alike in one way, how many a row is held against
+NOES = ("email_opt_out", "do_not_call")
+# The CRM's own yes or no fields for them, by the headers the import reads as such (`HasOptedOutOfEmail`).
+NO_FIELDS = {kind: {squash(h) for h in fieldmap.DEFAULTS["csv"][kind]} for kind in NOES}
+ABOUT = {"email_opt_out": re.compile(r"mail|contact|optout|optedout|subscri"),
+         "do_not_call": re.compile(r"call|phone|contact|dnc")}  # fmt: skip
+NO_IN_WORDS = {"email_opt_out": "email", "do_not_call": "calls"}
+
+
+@dataclass(frozen=True)
+class Record:
+    """One record of the CRM as a load needs it, and the company it is at."""
+
+    values: Mapping[str, str]
+    company: str = ""
+
+
+@dataclass(frozen=True)
+class Stage:
+    names: tuple[str, ...]  # what a file may call it
+    pipeline: str
+    values: Mapping[str, str]  # the fields that put a deal in it
+    state: str  # open, won or lost
+
+
+@dataclass(frozen=True)
+class New:
+    """A record to add. `item` names it in the plan and the journal."""
+
+    item: str
+    values: Mapping[str, str]
+    company: str = ""  # its company's id in the CRM
+
+
+@dataclass(frozen=True)
+class Told:
+    """What the CRM said of one new record: its id, or why not."""
+
+    id: str | None
+    code: str | None = None
+
+
+class Loader(wb.Adapter, Protocol):
+    """What a CRM's adapter needs beside the write-back's own calls. `adds` names the write that adds each kind."""
+
+    adds: Mapping[str, str]
+
+    def fields(self, client: Client, obj: str) -> dict[str, bool]: ...
+
+    def everyone(self, client: Client, obj: str, names: Sequence[str]) -> dict[str, Record]:
+        """Every record of a kind, with the named fields that hold something."""
+        ...
+
+    def stages(self, client: Client) -> list[Stage]: ...
+
+    def create(self, client: Client, obj: str, rows: Sequence[New],
+               fields: Mapping[str, wb.Field]) -> dict[str, Told]:  # fmt: skip
+        """Add records and return what was said of each. One missing from the answer may or may not be there. Raises
+        `CallFailed` when the whole call was refused, `wb.Unknown` when it may have landed."""
+        ...
+
+
+LOADERS: dict[str, Loader] = {}
+
+
+# --- the columns ---------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Column:
+    """A value a file may hold, and the CRM's field for it. `detail` is a way to reach a person: it is written over an
+    empty field of a record that is there only when the approver ticks that."""
+
+    name: str
+    fields: Mapping[str, str]  # by CRM
+    detail: bool = False
+    headers: tuple[str, ...] = ()  # squashed, when the import itself doesn't read it
+
+
+def _column(name: str, hubspot: str, salesforce: str, *headers: str, detail: bool = False) -> Column:
+    return Column(name, {"hubspot": hubspot, "salesforce": salesforce}, detail, headers)
+
+
+COLUMNS: dict[str, tuple[Column, ...]] = {
+    "accounts": (
+        _column("name", "name", "Name"), _column("website", "domain", "Website"),
+        _column("industry", "industry", "Industry"), _column("employees", "numberofemployees", "NumberOfEmployees"),
+        _column("country", "country", "BillingCountry")),
+    "contacts": (
+        _column("first name", "firstname", "FirstName", "firstname"),
+        _column("last name", "lastname", "LastName", "lastname"),
+        _column("job title", "jobtitle", "Title"), _column("email", "email", "Email", detail=True),
+        _column("phone", "phone", "Phone", "phone", "phonenumber", "workphone", "directphone", "directline",
+                "businessphone", "contactphone", "telephone", "phone1", detail=True),
+        _column("mobile", "mobilephone", "MobilePhone", "mobile", "mobilephone", "mobilenumber", "mobilephonenumber",
+                "cell", "cellphone", "cellnumber", detail=True)),
+    "opportunities": (
+        _column("name", "dealname", "Name"), _column("amount", "amount", "Amount"),
+        _column("currency", "deal_currency_code", "CurrencyIsoCode"), _column("close date", "closedate", "CloseDate")),
+}  # fmt: skip
+# What a CRM refuses a record without.
+NEEDS = {("salesforce", "accounts"): ("name",), ("hubspot", "accounts"): ("name",),
+         ("salesforce", "contacts"): ("last name",), ("hubspot", "contacts"): (),
+         ("salesforce", "opportunities"): ("name", "close date"), ("hubspot", "opportunities"): ("name",)}  # fmt: skip
+FROM_BOOK = {"name": "name", "website": "domain", "industry": "industry", "employees": "employees", "country": "region"}
+CODE = re.compile(r"\b([A-Z]{3})\b")
+SIGNS = {"€": "EUR", "£": "GBP", "¥": "JPY"}  # a dollar sign may be any of a dozen dollars, so it says nothing
+PHONE = re.compile(r"\+?[\d\s().x/,;-]*(ext\.?\s*\d+)?", re.IGNORECASE)
+LOOKS = twins.LOOKS | {("salesforce", "opportunities"): twins.Look(
+    named=("Name",), amount=("Amount",), currency=("CurrencyIsoCode",), closes=("CloseDate",), stage=("StageName",),
+    closed=("IsClosed",), won=("IsWon",), company=("AccountId",))}  # fmt: skip
+
+
+# --- the CRM -------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Firm:
+    id: str
+    name: str
+    base: str  # its website's registrable domain, "" for none
+    full: int = 0
+
+
+class Known:
+    """Every record there is, by what a row can be recognized by. A record this load adds is put in as it is decided."""
+
+    def __init__(self, crm_name: str) -> None:
+        self.crm = crm_name
+        self.firms: dict[str, Firm] = {}
+        self.bases: dict[str, list[Firm]] = defaultdict(list)
+        self.labels: dict[str, list[Firm]] = defaultdict(list)
+        self.names: dict[str, list[Firm]] = defaultdict(list)
+        self.one: dict[str, str] = {}  # a copy of a company -> the copy that stands for them all
+        self.ones: dict[str, dict[tuple[str, ...], list[twins.One]]] = {
+            "contacts": defaultdict(list), "opportunities": defaultdict(list)}  # fmt: skip
+
+    @classmethod
+    def of(cls, crm_name: str, found: Mapping[str, Mapping[str, Record]]) -> Known:
+        known = cls(crm_name)
+        name, site = (c.fields[crm_name] for c in COLUMNS["accounts"][:2])
+        firms = [Firm(i, r.values.get(name, ""), _base(r.values.get(site)), len(r.values))
+                 for i, r in found["accounts"].items()]  # fmt: skip
+        for f in sorted(firms, key=lambda f: (-f.full, len(f.id), f.id)):
+            known.add_firm(f)
+        for obj in ("contacts", "leads", "opportunities"):
+            for i, r in found.get(obj, {}).items():
+                known.add(obj, known.read(obj, i, r.values, r.company))
+        return known
+
+    def add_firm(self, f: Firm) -> None:
+        self.firms[f.id] = f
+        same, _ = self.firm(f.name, f.base) if f.base else ([], "")
+        self.one[f.id] = self.one[same[0].id] if same else f.id
+        if f.base:
+            self.bases[f.base].append(f)
+            self.labels[f.base.split(".")[0]].append(f)
+        if key := dedupe.split_name(f.name)[0]:
+            self.names[key].append(f)
+
+    def firm(self, name: str, base: str) -> tuple[list[Firm], str]:
+        """The companies a name and a website may be, and why that is not sure ("" when it is)."""
+        word, form = dedupe.split_name(name)
+        here = self.bases.get(base, []) if base else []
+        if same := [f for f in here if word and dedupe.same_name(name, f.name)]:
+            forms = {dedupe.split_name(f.name)[1] for f in same} | {form}
+            return same, "" if len(forms - {""}) < 2 else "same website and name, but the legal forms differ"
+        if here:
+            alone = not word and len({dedupe.split_name(f.name)[0] for f in here} - {""}) == 1
+            return here, "" if alone else "same website, but another name"
+        if named := [f for f in self.names.get(word, []) if word and dedupe.same_name(name, f.name)]:
+            both = base and all(f.base for f in named)
+            return named, "same name, but another website" if both else "same name, but no website to tell them by"
+        near = [f for f in self.labels.get(base.split(".")[0], []) if base and dedupe.typo(name, f.name)]
+        return near, "almost the same name and website" if near else ""
+
+    def place(self, i: str) -> str:
+        """One id for all the copies of a company."""
+        return self.one.get(i, i)
+
+    def named(self, i: str) -> str:
+        return self.firms[i].name if i in self.firms else ""
+
+    def read(self, obj: str, i: str, values: Mapping[str, str], company: str) -> twins.One:
+        """A record, or a row with the values it would have, as the matching needs it."""
+        look = LOOKS[self.crm, obj]
+        make = twins._deal_of if obj == "opportunities" else twins._person_of
+        values = {n: v for n, v in values.items() if n not in look.company}  # `company` says it, for a row as well
+        return make(i, values, look, company, lambda at: (self.place(at), self.named(at)), obj)
+
+    def add(self, obj: str, x: twins.One) -> None:
+        index = self.ones["opportunities" if obj == "opportunities" else "contacts"]
+        for k in self._keys(obj, x):
+            index[k].append(x)
+
+    @staticmethod
+    def _keys(obj: str, x: twins.One) -> list[tuple[str, ...]]:
+        name = twins.plain(x.name)
+        if obj == "opportunities":
+            return [("at", name, x.company)] * bool(name and x.company) + [("terms", name, *x.terms)] * bool(name)
+        return [*(("email", e) for e in sorted(x.emails)), *(("phone", name, p) for p in sorted(x.phones) if name),
+                *([("at", name, x.company)] if " " in name and x.company else [])]  # fmt: skip
+
+    def near(self, obj: str, x: twins.One, employer: str = "") -> list[tuple[twins.One, str]]:
+        """The records a row may be, the surest first, each with why it is not sure ("" when it is). `employer` is the
+        company's name: a Salesforce lead has nothing else to go by."""
+        index, seen, out = self.ones[obj], set[str](), []
+        keys, typed = self._keys(obj, x), f"named {dedupe.split_name(employer)[0]}" if employer else ""
+        if obj == "contacts" and typed and " " in (name := twins.plain(x.name)):
+            keys.append(("at", name, typed))
+        for k in keys:
+            for other in index.get(k, ())[:MANY]:
+                if other.id not in seen and other.id != x.id:
+                    seen.add(other.id)
+                    if typed and other.company == typed:  # a company's name typed on a person, linked to none
+                        other = replace(other, company=x.company)
+                    why = _deal(other, x) if obj == "opportunities" else _person(other, x)
+                    if why is not None:
+                        out.append((other, why))
+        return sorted(out, key=lambda f: bool(f[1]))
+
+
+def _base(site: object) -> str:
+    return dedupe.base_domain(crm.own_site(site)) or ""
+
+
+def _person(there: twins.One, x: twins.One) -> str | None:
+    if there.id.startswith("00Q"):  # a lead is another kind of record: it can't be filled as a contact
+        return "already in Salesforce as a lead"
+    found = twins._person(there, x)
+    return None if found is None else "" if found.safe else found.why
+
+
+def _deal(there: twins.One, x: twins.One) -> str | None:
+    if there.company and x.company and there.company != x.company:
+        return None  # two customers can buy the same thing on the same day
+    if not (there.terms[1] and x.terms[1]):  # one says no currency
+        there, x = (replace(o, terms=(o.terms[0], "", o.terms[2])) for o in (there, x))
+    exact = (there.state, there.terms, twins.plain(there.stage)) == (x.state, x.terms, twins.plain(x.stage))
+    if exact and x.company and there.company and x.terms[0] and x.terms[2] and not there.id.startswith(NEW):
+        return ""  # a won deal too: a file loaded twice is not two sales
+    found = twins._deal(there, x)
+    return None if found is None else "" if found.safe else found.why
+
+
+@dataclass
+class World:
+    """What was read from the CRM for one load."""
+
+    crm: str
+    schema: Mapping[str, Mapping[str, wb.Field]]
+    found: Mapping[str, Mapping[str, Record]]
+    stages: Sequence[Stage]
+    known: Known
+
+
+def names_for(loader: Loader, client: Client, obj: str) -> tuple[list[str], dict[str, wb.Field]]:
+    """The fields of one kind to read, and those a load may write."""
+    there = loader.fields(client, obj)
+    look = LOOKS.get((loader.crm, obj), twins.Look())
+    mine = [c.fields[loader.crm] for c in COLUMNS.get(obj, ())]
+    noes = [n for n in sorted(there) if cleanup.about_consent(n)][:twins.MAX_NOES]
+    if obj == "opportunities":
+        mine += ["dealstage", "pipeline"] if loader.crm == "hubspot" else ["StageName"]
+    names = [n for n in dict.fromkeys([*mine, *look.names(), *noes]) if n in there]
+    can = [n for n in dict.fromkeys([*mine, *(n for n in noes if kinds_of(n))]) if there.get(n)]
+    return names, loader.schema(client, obj, can) if obj != "leads" else {}
+
+
+def read_world(loader: Loader, client: Client, kinds: Sequence[str] = wb.OBJECTS) -> World:
+    """Every record of `kinds`, and what may be written. Companies are always read: people and deals are at them."""
+    found: dict[str, dict[str, Record]] = {}
+    schema: dict[str, dict[str, wb.Field]] = {}
+    also = ("leads",) if loader.crm == "salesforce" and "contacts" in kinds else ()
+    for obj in dict.fromkeys(("accounts", *kinds, *also)):
+        names, schema[obj] = names_for(loader, client, obj)
+        found[obj] = loader.everyone(client, obj, names)
+    stages = loader.stages(client) if "opportunities" in kinds else []
+    return World(loader.crm, schema, found, stages, Known.of(loader.crm, found))
+
+
+# --- "leave me alone" ----------------------------------------------------------------------------------------------
+
+
+def kinds_of(name: str) -> set[str]:
+    """What a yes in this yes or no field means, by our own words for it."""
+    key = squash(re.sub(r"__c\Z", "", name))
+    return {kind for kind, keys in NO_FIELDS.items() if key in keys}
+
+
+def yes_in(f: wb.Field) -> str | None:
+    """How a yes or no field takes a yes: some are a list with two choices."""
+    if f.kind == "bool":
+        return "true"
+    return next((o for o in sorted(f.options) if squash(o) in ("true", "yes")), None)
+
+
+def told(values: Mapping[str, str]) -> set[str]:
+    """What a record of the CRM already says no to."""
+    said = [squash(n) for n, v in values.items() if cleanup.asks(n, v)]
+    return {kind for kind in NOES if any(ABOUT[kind].search(n) for n in said)}
+
+
+def refusals(r: Row) -> set[str]:
+    """What a row says no to. A no in any other words means both."""
+    out = {kind for kind in NOES if r.said_no(kind)}
+    known = {i for kind in NOES for i in r.file.columns.get(kind, ())}
+    if any(csv_clean.is_no(r, i, v) for i, v in enumerate(r.cells) if i not in known and v.strip()):
+        return set(NOES)
+    return out
+
+
+# --- the rows ------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Item:
+    """One company, person or deal of the files, and what a load does with it."""
+
+    object: str
+    key: str  # the first row it is in
+    name: str
+    rows: list[str]
+    values: dict[str, str] = field(default_factory=dict)
+    about: str = ""
+    answer: str = "skip"
+    why: str = ""
+    id: str = ""  # the record it is, or `+` and its key when it is added
+    company: str = ""  # its company's id, or `+` and that one's key
+    employer: str = ""  # its company's name
+    seen: list[str] = field(default_factory=list)  # the records it was held against: a person has seen these
+    notes: list[str] = field(default_factory=list)  # values that are not loaded, with why
+    noes: set[str] = field(default_factory=set)
+    near: list[tuple[str, str, str]] = field(default_factory=list)  # id, name and what is known of each it may be
+    flags: dict[str, str] = field(default_factory=dict)  # a deal's state, in the CRM's own fields
+    mail: str = ""  # the domain a company's people write from, when the files give it no website
+
+
+@dataclass(frozen=True)
+class Pick:
+    """A person's answer about a row that needed one."""
+
+    decision: str  # same or new
+    id: str = ""
+
+
+Picks = Mapping[tuple[str, str, str], Pick]
+Value = tuple[str | None, str]
+
+
+def value(name: str, raw: str, f: wb.Field) -> Value:
+    """A cell as the CRM takes it, or None and why it is not loaded."""
+    raw = " ".join(raw.split())
+    if name == "website":
+        return (site, "") if (site := crm.own_site(raw)) else (None, "not a website of its own")
+    if name == "employees" and not re.fullmatch(r"\d{1,3}(,\d{3})+|\d+(\.0)?", raw):
+        return None, "a range or not a number"
+    if name in ("phone", "mobile"):
+        if not (PHONE.fullmatch(raw) and person_ids.phone_keys(raw)):
+            return None, "not a phone number"
+        return raw, ""
+    if name == "email":
+        raw = raw.lower()
+    if name in ("amount", "employees"):
+        raw = csv_files.money(raw)
+    if f.kind == "option":
+        raw = next((o for o in sorted(f.options) if squash(o) == squash(raw)), raw)
+    try:
+        return wb.check_value(raw, f), ""
+    except ValueError as err:
+        return None, str(err)
+
+
+def alike(name: str, a: str, b: str) -> bool:
+    """Whether two values of a column say the same."""
+    if name in ("phone", "mobile"):
+        return bool(person_ids.phone_keys(a) & person_ids.phone_keys(b))
+    if name == "website":
+        return crm.own_site(a) == crm.own_site(b)
+    if name == "close date":
+        return a[:10] == b[:10]
+    return (wb.number(a) or a.casefold().strip()) == (wb.number(b) or b.casefold().strip())
+
+
+class Sorter:
+    """The files against the CRM."""
+
+    def __init__(self, world: World, book: csv_files.Book, rows: Sequence[Row], stages: Mapping[str, str],
+                 picks: Picks, currency: str = "") -> None:  # fmt: skip
+        self.w, self.known, self.book, self.rows = world, world.known, book, rows
+        self.renamed, self.picks, self.currency = stages, picks, currency
+        self.items: list[Item] = []
+        self.adding: dict[str, Item] = {}  # by the id each stands under until the CRM gives it one
+        self.at: dict[str, Item] = {}  # each company of the files
+        self.quiet: dict[str, set[str]] = defaultdict(set)  # address -> what someone with it said no to
+        self.used: set[tuple[str, str, str]] = set()  # the picks that still answer something
+
+    def run(self) -> list[Item]:
+        self._companies()
+        people = [r for r in self.rows if "contacts" in r.file.has]
+        said = {r.here: refusals(r) for r in people}
+        for r in people:
+            if (mail := csv_files.first_email(r)) and said[r.here]:
+                self.quiet[mail.lower()] |= said[r.here]
+        for r in people:
+            self._person(r, said[r.here])
+        for r in self.rows:
+            if csv_clean.is_deal(r) and not r.listed:
+                self._deal(r)
+        self._leave_alone()
+        return self.items
+
+    # --- what each kind is ---
+
+    def _companies(self) -> None:
+        rows: dict[str, list[Row]] = defaultdict(list)
+        for r in self.rows:
+            if r.listed and not r.account:
+                self.items.append(Item("accounts", r.here, "", [r.here], why="no name and no website"))
+            elif r.account in self.book.companies and (r.listed or r.account not in rows):
+                first = rows[r.account][0] if rows[r.account] else r
+                if first is not r and not dedupe.same_name(first.company(), r.company()):
+                    self.items.append(Item("accounts", r.here, r.company() or "", [r.here],
+                                           why=f"its record id is also on {first.here}, another company"))  # fmt: skip
+                else:
+                    rows[r.account].append(r)
+        for key, c in self.book.companies.items():
+            x = self.at[key] = self._company(c, rows[key])
+            self.items.append(x)
+
+    def _company(self, c: csv_files.Company, mine: Sequence[Row]) -> Item:
+        said = {col: str(c.values.get(f) or next((v for r in mine if (v := r.get(f))), ""))
+                for col, f in FROM_BOOK.items()}  # fmt: skip
+        name = said["name"] = " ".join(said["name"].split())
+        x = Item("accounts", mine[0].here, name, [r.here for r in mine])
+        self._fill(x, {col: v for col, v in said.items() if v})
+        if c.mail and not said["website"]:
+            x.notes.append(f"website: not in the file; its people write from {c.mail}")
+        for r in mine:
+            x.noes |= refusals(r) if r.listed else set()
+        x.mail = _base(c.mail)
+        base = _base(said["website"]) or x.mail
+        x.about = "; ".join(v for v in (said["website"] or c.mail, said["country"]) if v)
+        found, why = self.known.firm(name, base)
+        if found and not why:
+            # Copies the CRM has of one company: people are linked to the fullest, and no copy is filled.
+            x.id = self.known.place(found[0].id)
+            x.answer = "fill" if len(found) == 1 else "same"
+            x.why = "" if len(found) == 1 else f"your CRM has this company {len(found)} times: clean those up first"
+        elif x.noes and not self._marks("accounts"):  # before its people are looked at: they would be linked to nobody
+            x.why = "asks to be left alone, and your CRM has no field we can mark for that on a company"
+            return x
+        self._decide(x, [(f.id, f.name, f.base, why) for f in found])
+        if x.answer == "add":
+            self.known.add_firm(Firm(x.id, name, base, -1))
+        return x
+
+    def _marks(self, obj: str) -> dict[str, tuple[str, str]]:
+        """The CRM's field for each kind of "leave me alone", where it has one we may write, and its word for yes."""
+        fields = [(n, yes) for n, f in self.w.schema[obj].items() if kinds_of(n) and (yes := yes_in(f))]
+        # A field about emails alone says more exactly what was asked than one about any contact.
+        return {kind: x for x in sorted(fields, key=lambda x: -len(kinds_of(x[0]))) for kind in kinds_of(x[0])}
+
+    def _company_of(self, x: Item, r: Row) -> str | None:
+        """Where a person or a deal is, or None when that has to be settled first."""
+        at = self.at.get(r.account)
+        if at is None:
+            if r.account or r.company() or r.site():
+                x.answer, x.why = "check", "its company can't be told: several fit, or the file gives only an id"
+                return None
+            return ""
+        if at.answer == "check":
+            x.answer, x.why = "check", f"its company needs an answer first ({at.name or at.key})"
+            return None
+        if at.answer == "skip" and at.name:
+            x.answer, x.why = "skip", f"its company is not loaded ({at.why})"
+            return None
+        if at.answer == "skip":
+            x.notes.append("company: the file gives it no name, so none is linked")
+        return self.known.place(at.id)
+
+    def _person(self, r: Row, noes: set[str]) -> None:
+        name, mail = csv_clean.person(r)
+        x = Item("contacts", r.here, name or mail, [r.here], noes=set(noes))
+        first, last = csv_clean.named(r, ("firstname",)), csv_clean.named(r, ("lastname",))
+        if not (first or last) and name != mail:
+            first, _, last = name.rpartition(" ")
+        cells = {"first name": first, "last name": last, "email": mail, "job title": r.get("role") or ""}
+        cells |= {c.name: csv_clean.named(r, c.headers) for c in COLUMNS["contacts"] if c.name in ("phone", "mobile")}
+        cells = {n: v for n, v in cells.items() if v}
+        if not mail and any(c.strip() and c.strip().lower() not in EMPTY for c in csv_files.email_cells(r)):
+            x.notes.append("email: not an address that can be read for sure")
+        self._fill(x, cells)
+        employer = x.employer = r.company() or ""
+        x.about = "; ".join(filter(None, [mail, cells.get("job title"), f"at {employer}" if employer else ""]))
+        self.items.append(x)
+        if not name and not mail:
+            x.why = "no name and no address"
+            return
+        if (at := self._company_of(x, r)) is None:
+            return
+        x.company, x.noes = at, x.noes | self.quiet.get(mail.lower(), set())
+        if r.account in self.at:
+            x.noes |= self.at[r.account].noes
+        one = self.known.read("contacts", NEW + x.key, self._as_read(x, name), at)
+        self._sort(x, one)
+
+    def _deal(self, r: Row) -> None:
+        name = csv_clean.named(r, csv_clean.DEAL_NAMES)
+        x = Item("opportunities", r.here, name, [r.here])
+        self.items.append(x)
+        stage, _ = csv_files.outcome(r, self.renamed)
+        amount, day = r.get("amount") or "", r.date("closed_at") or ""
+        money = r.get("currency") or next(iter(CODE.findall(amount)), "") or next(
+            (code for sign, code in SIGNS.items() if sign in amount), "")  # fmt: skip
+        x.about = "; ".join(filter(None, [f"at {r.company()}" if r.company() else "", amount, stage, day[:10]]))
+        if not name:
+            x.why = "no name"
+            return
+        there = self._stage(r, stage)
+        if there is None:
+            x.why = "no stage" if not stage else (
+                f"your CRM has no deal stage {stage!r}: rename it under [csv.stages] in a mapping file")  # fmt: skip
+            return
+        cells = {"name": name, "amount": amount, "currency": money.upper(), "close date": day}
+        field_ = {c.name: c.fields[self.w.crm] for c in COLUMNS["opportunities"]}["currency"]
+        if money and field_ not in self.w.schema["opportunities"]:
+            if money.upper() != self.currency.upper():
+                x.why = (f"its amount is in {money.upper()}, and your CRM has no field for that: say which currency it "
+                         "counts in (--currency USD), and rows in that one are loaded")  # fmt: skip
+                return
+            del cells["currency"]
+        self._fill(x, {n: v for n, v in cells.items() if v})
+        if cells.get("currency") and field_ not in x.values:
+            x.why = f"its amount is in {money.upper()}, which is not a currency your CRM uses"
+            return
+        x.values |= there.values
+        if (at := self._company_of(x, r)) is None:
+            return
+        x.company = at
+        closed, won = ("true" if yes else "false" for yes in (there.state != "open", there.state == "won"))
+        x.flags = {"hs_is_closed": closed, "IsClosed": closed, "hs_is_closed_won": won, "IsWon": won}
+        self._sort(x, self.known.read("opportunities", NEW + x.key, {**x.values, **x.flags}, at))
+
+    def _stage(self, r: Row, named: str) -> Stage | None:
+        """The stage a deal's row names, in the pipeline it names, or else in the first that has it."""
+        inside = re.search(r"\(([^()]*)\)$", r.get("stage") or "")
+        pipeline = squash(csv_clean.named(r, ("pipeline", "dealpipeline")) or (inside[1] if inside else ""))
+        some = [s for s in self.w.stages if squash(named) and squash(named) in map(squash, s.names)]
+        return next((s for s in some if squash(s.pipeline) == pipeline), some[0] if some else None)
+
+    def _as_read(self, x: Item, name: str) -> dict[str, str]:
+        """A person's row as the CRM would show it. Its phone numbers count even when they are not loaded."""
+        return {**x.values, "Name": name} if self.w.crm == "salesforce" else dict(x.values)
+
+    def _fill(self, x: Item, cells: Mapping[str, str]) -> None:
+        for c in COLUMNS[x.object]:
+            if raw := cells.get(c.name):
+                f = self.w.schema[x.object].get(c.fields[self.w.crm])
+                if c.name == "close date" and self.w.crm == "salesforce":
+                    raw = raw[:10]  # a day, with no time
+                got, why = value(c.name, raw, f) if f else (None, "your CRM doesn't let us write it")
+                if got is None:
+                    x.notes.append(f"{c.name}: {why}")
+                else:
+                    x.values[c.fields[self.w.crm]] = got
+
+    # --- the answer ---
+
+    def _sort(self, x: Item, one: twins.One) -> None:
+        found = self.known.near(x.object, one, x.employer)
+        sure = [o for o, why in found if not why]
+        if len(sure) == 1:
+            x.answer, x.id = "fill", sure[0].id
+        near = [(o.id, o.name, o.about, why) for o, why in found]
+        if len(sure) > 1:
+            twice = f"{len(sure)} records are this one: clean those up first"
+            near = [(i, n, a, why or twice) for i, n, a, why in near]
+        self._decide(x, near)
+        if x.answer == "add":
+            self.known.add(x.object, one)
+
+    def _decide(self, x: Item, near: Sequence[tuple[str, str, str, str]]) -> None:
+        """Settle what a row is, given what it may be and any answer a person gave."""
+        x.seen = [i for i, *_ in near]
+        pick = self.picks.get((x.object, x.key, x.name))
+        if pick:
+            self.used.add((x.object, x.key, x.name))
+        if x.answer == "skip":  # nothing is clearly the same
+            if near and not pick:
+                x.answer, x.why, x.near = "check", near[0][3], [n[:3] for n in near]
+                self._share_no(x)
+                return
+            if pick and pick.decision == "same":
+                x.id, x.answer = pick.id, "fill"
+                if not (x.id in self.adding or x.id in self.w.found[x.object] or x.id in self.w.found.get("leads", ())):
+                    raise wb.WritebackError(f"the record picked for {x.key} is not in the CRM (any more), or not in "
+                                            "these files: look at check.csv again")  # fmt: skip
+                if x.id in self.w.found.get("leads", ()):
+                    x.answer, x.why = "same", "already in Salesforce as a lead"
+        if x.answer == "skip":
+            needs = [n for n in NEEDS[self.w.crm, x.object]
+                     if next(c for c in COLUMNS[x.object] if c.name == n).fields[self.w.crm] not in x.values]
+            if needs:
+                x.why = f"no {' or '.join(needs)}"
+                return
+            x.answer, x.id = "add", NEW + x.key
+            self.adding[x.id] = x
+        elif x.id in self.adding:
+            # The same as a row before it: what only this one says is added too, and the first one's own values stay.
+            first = self.adding[x.id]
+            crm_field = {c.fields[self.w.crm]: c.name for c in COLUMNS[x.object]}
+            for n, v in x.values.items():
+                if not alike(crm_field.get(n, ""), first.values.setdefault(n, v), v):
+                    x.notes.append(f"{crm_field.get(n, n)}: {v!r} is not loaded, because {first.key} says another")
+            first.rows.append(x.key)
+            first.noes |= x.noes
+            x.answer, x.why, x.company = "same", f"the same as {first.key}", first.company
+
+    def _share_no(self, x: Item) -> None:
+        """A row that may be someone we add, and says to leave them alone: it counts for them whatever the answer."""
+        for i, *_ in x.near:
+            if i in self.adding:
+                self.adding[i].noes |= x.noes
+
+    def _leave_alone(self) -> None:
+        for x in self.items:
+            if not x.noes or x.answer not in ("add", "fill"):
+                continue
+            there = self.w.found[x.object].get(x.id, Record({})).values
+            can = self._marks(x.object)
+            left = sorted(x.noes - told(there))
+            if x.object == "accounts" and not can:
+                x.notes.append("asks to be left alone: your CRM has no field for that on a company, so its people here "
+                               "carry it")  # fmt: skip
+                continue
+            if missing := [NO_IN_WORDS[kind] for kind in left if kind not in can]:
+                x.answer, x.why = ("skip" if x.answer == "add" else "check"), (
+                    f"asks for no {' and no '.join(missing)}, and your CRM has no field we can mark for that")
+                self.adding.pop(x.id, None)
+            else:
+                x.values |= dict(can[kind] for kind in left)
+
+
+# --- what changes --------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Diff:
+    """One field of a record that is there, where the file says something. `written` is whether the load writes it."""
+
+    item: Item
+    column: str
+    field: str
+    before: str
+    after: str
+    written: bool
+    why: str = ""
+
+
+def differences(w: World, items: Iterable[Item], replace_: Collection[str], details: bool) -> list[Diff]:
+    """Each empty field a load fills, each value it replaces because the approver ticked that column
+    (`accounts.industry`), and each one that differs and stays."""
+    out: list[Diff] = []
+    taken: dict[tuple[str, str, str], tuple[Item, str]] = {}  # two rows can fill one record: the first one wins
+    for x in items:
+        if x.answer != "fill":
+            continue
+        there = w.found[x.object][x.id].values
+        columns = {c.fields[w.crm]: c for c in COLUMNS[x.object]}
+        for n, new in x.values.items():
+            c, was = columns.get(n), there.get(n, "")
+            quiet = c is None and bool(kinds_of(n))
+            word = c.name if c else "leave me alone" if quiet else "stage"
+            if was and alike(word, was, new):
+                continue
+            by, first = taken.setdefault((x.object, x.id, n), (x, new))
+            if by is not x and alike(word, first, new):
+                continue  # said already
+            why = ""
+            if by is not x:
+                why = "another row says something else, and came first"
+            elif quiet:  # never the other way: `new` is only ever a yes
+                pass
+            elif was and (c is None or c.detail or f"{x.object}.{word}" not in replace_):
+                why = "your CRM has a value"
+            elif c and c.detail and not details:
+                why = "a contact detail: tick that these may be filled"
+            out.append(Diff(x, word, n, was, new, not why, why))
+    return out
+
+
+def dates(files: Sequence[csv_files.File], given: str | None) -> None:
+    """Settle how each file with deals writes its dates, or refuse."""
+    for f in files:
+        if "deals" in f.has:
+            f.order = csv_files.date_order(f, given)
+
+
+def like_it(known: Known, x: Mapping[str, Any], company: str) -> set[str]:
+    """The records a planned one may be, looked for again just before it is sent."""
+    if x["object"] == "accounts":
+        site = next(c for c in COLUMNS["accounts"] if c.name == "website").fields[known.crm]
+        return {f.id for f in known.firm(x["name"], _base(x["values"].get(site)) or x["mail"])[0]}
+    values = {**x["values"], **x["flags"], **({"Name": x["name"]} if known.crm == "salesforce" else {})}
+    one = known.read(x["object"], NEW + x["key"], values, known.place(company))
+    return {o.id for o, _ in known.near(x["object"], one, x["employer"])}

@@ -7,7 +7,7 @@ https://developer.salesforce.com/docs/platform/api/guide/sforce-api-calls-merge.
 
 Needs a ready access token (secret `token`) for a user with edit access to the allow-listed fields, against the
 org's My Domain host (setting `instance_url`). Current values are read with SOQL built only from field names that
-passed the naming rules and record ids of exactly 18 letters and digits. The update is the only write, sent with
+passed the naming rules and record ids of exactly 18 letters and digits. Updates and new records are sent with
 `allOrNone: false` so each record is answered on its own; the guard asks a person for each call.
 """
 
@@ -25,7 +25,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client
 from gtm_stack.crm import mapping
 from gtm_stack.crm import salesforce as reader
-from gtm_stack.crm_writeback import cleanup
+from gtm_stack.crm_writeback import cleanup, load
 
 NAME = "salesforce"
 DATA = "/services/data/v61.0"
@@ -147,6 +147,7 @@ class Salesforce:
     crm = NAME
     batch = 200
     owner_fields = frozenset({"OwnerId"})
+    adds: Mapping[str, str] = {"accounts": "create", "contacts": "create", "opportunities": "create"}
     merges: Mapping[str, str] = {
         "accounts": "merge_companies", "contacts": "merge_contacts", "leads": "merge_leads"}
     # The kept record's value wins, but for a person's data privacy record.
@@ -227,9 +228,7 @@ class Salesforce:
             if crm.dig(answer, "success") is True:
                 out[rid] = None
             else:
-                errors = crm.dig(answer, "errors")
-                code = crm.text(crm.dig(errors[0], "statusCode")) if isinstance(errors, list) and errors else None
-                out[rid] = code if code and wb.CODE.fullmatch(code) else "error"
+                out[rid] = _said(answer)
         return out
 
     # --- cleanup: whole records, and merging two (`cleanup.Merger`) ---
@@ -478,6 +477,49 @@ class Salesforce:
         for rid in [str(r.get("Id")) for r in first]:
             self.snapshot(client, obj, [rid], names, self.kinds(client, obj, rid)[0])
 
+    # --- loading a file (`load.Loader`) ---
+
+    def everyone(self, client: Client, obj: str, names: Sequence[str]) -> dict[str, load.Record]:
+        at = "AccountId" if obj in ("contacts", "opportunities") else ""
+        # Names passed the naming rules; the object comes from SOBJECT, a constant.
+        soql = f"SELECT {', '.join(dict.fromkeys(['Id', *names, *([at] if at else [])]))} FROM {SOBJECT[obj]}"  # nosec B608
+        out = {}
+        for r in self._query(client, soql):
+            if not ID.fullmatch(rid := str(r.get("Id"))):
+                raise wb.WritebackError(f"salesforce: the list of {cleanup.PLURAL[obj]} could not be read")
+            out[rid] = load.Record({n: _text(v) for n in names if (v := r.get(n)) not in (None, "")},
+                                   crm.text(r.get(at)) or "")  # fmt: skip
+        return out
+
+    def stages(self, client: Client) -> list[load.Stage]:
+        soql = "SELECT MasterLabel, ApiName, IsClosed, IsWon FROM OpportunityStage WHERE IsActive = true"
+        out = [load.Stage((str(r.get("MasterLabel")), str(r.get("ApiName"))), "", {"StageName": str(r.get("ApiName"))},
+                          "won" if r.get("IsWon") is True else "lost" if r.get("IsClosed") is True else "open")
+               for r in self._query(client, soql)]  # fmt: skip
+        if not out:
+            raise wb.WritebackError("salesforce: the deal stages could not be read")
+        return out
+
+    def create(self, client: Client, obj: str, rows: Sequence[load.New],
+               fields: Mapping[str, wb.Field]) -> dict[str, load.Told]:  # fmt: skip
+        """Each row is answered on its own, in the order sent. A duplicate rule may refuse one: never forced through."""
+        records = [{"attributes": {"type": SOBJECT[obj]}, **{k: wire(v, fields[k]) for k, v in x.values.items()},
+                    **({"AccountId": x.company} if x.company else {})} for x in rows]  # fmt: skip
+        try:
+            reply = client.call("create", "POST", f"{DATA}/composite/sobjects",
+                                body={"allOrNone": False, "records": records}).json()  # fmt: skip
+        except ValueError:
+            raise wb.Unknown() from None
+        if not isinstance(reply, list) or len(reply) != len(rows):
+            raise wb.Unknown()
+        out = {}
+        for x, answer in zip(rows, reply, strict=True):
+            if crm.dig(answer, "success") is not True:
+                out[x.item] = load.Told(None, _said(answer))
+            elif ID.fullmatch(rid := str(crm.dig(answer, "id"))):
+                out[x.item] = load.Told(rid)
+        return out
+
     def now_at(self, client: Client, obj: str, rid: str) -> str | None:
         for _ in range(MAX_LINK_PAGES):  # one merged into one that was merged in turn
             soql = (f"SELECT Id, IsDeleted, MasterRecordId FROM {SOBJECT[obj]} WHERE "  # nosec B608
@@ -496,6 +538,13 @@ class Salesforce:
                 return None
             rid = str(into)
         raise wb.WritebackError(f"salesforce: whether {A[obj]} is still there could not be read")
+
+
+def _said(answer: Any) -> str:
+    """The error code Salesforce gives one record it refused."""
+    errors = crm.dig(answer, "errors")
+    code = crm.text(crm.dig(errors[0], "statusCode")) if isinstance(errors, list) and errors else None
+    return code if code and wb.CODE.fullmatch(code) else "error"
 
 
 def _editable(f: Mapping[str, Any]) -> bool:
@@ -541,11 +590,12 @@ def _refused(operation: str, code: str) -> CallFailed:
 ADAPTER = Salesforce()
 wb.ADAPTERS[NAME] = ADAPTER
 cleanup.MERGERS[NAME] = ADAPTER
+load.LOADERS[NAME] = ADAPTER
 ig.register(ig.Provider(
     "salesforce-write", "crm_write", "Salesforce write-back", "https://login.salesforce.com", ("token",),
     reads={"describe": f"{DATA}/sobjects/", "query": f"{DATA}/query", "with_deleted": f"{DATA}/queryAll"},
-    writes={"update": f"{DATA}/composite/sobjects", "merge_companies": SOAP, "merge_contacts": SOAP,
-            "merge_leads": SOAP},
+    writes={"update": f"{DATA}/composite/sobjects", "create": f"{DATA}/composite/sobjects",
+            "merge_companies": SOAP, "merge_contacts": SOAP, "merge_leads": SOAP},
     test=cleanup.tested(ADAPTER, ADAPTER.check_links),
     # A live org refuses an update that carries one (IDEMPOTENCY_NOT_SUPPORTED). An update sets fixed values, so a retry
     # changes nothing more, and a merge is never sent twice.
@@ -553,7 +603,7 @@ ig.register(ig.Provider(
     headers=lambda s: {"Authorization": f"Bearer {s.get('access_token') or s['token']}"},
     # An access token lasts hours and a cleanup comes once a month, so it can sign in with the app the import uses.
     or_needs=ig.APP_NEEDS, oauth=ig.OAuth("{instance_url}" + reader.TOKEN_PATH, grant="client_credentials"),
-    settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "merge_records", "approver",
-              "instance_url"),
+    settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "merge_records", "max_adds",
+              "approver", "instance_url"),
     check_settings=_check, base_for=_instance,
 ))  # fmt: skip

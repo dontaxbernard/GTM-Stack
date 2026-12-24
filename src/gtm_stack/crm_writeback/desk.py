@@ -430,8 +430,10 @@ def progress(db: Path, tenant: str, run_id: str) -> tuple[str, Mapping[str, int]
 @contextmanager
 def opened(tenant: str, crm: str, *, db: Path, out: Path, env: Mapping[str, str] | None = None,
            transport: Transport | None = None, sleep: Callable[[float], None] = time.sleep,
-           audit: guard.ListAudit | None = None, monitor: Monitor | None = None) -> Iterator[Desk]:  # fmt: skip
-    """Open one business's cleanup, holding the write-back lock so a cleanup and a write-back never run at once.
+           audit: guard.ListAudit | None = None, monitor: Monitor | None = None,
+           area: str = "cleanup") -> Iterator[Desk]:  # fmt: skip
+    """Open one business's cleanup (or `area`: its load of a file), holding the write-back lock so no two of a cleanup,
+    a load and a write-back run at once.
     What was allowed and refused is added to each touched run's `audit.jsonl` at the end."""
     if not ig.NAME.fullmatch(tenant):
         raise wb.WritebackError("bad tenant id")
@@ -440,7 +442,7 @@ def opened(tenant: str, crm: str, *, db: Path, out: Path, env: Mapping[str, str]
     send, log, watch = transport or UrllibTransport(), audit or guard.ListAudit(), monitor or Monitor()
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = warehouse.connect(db)
-    folder, d = out / "cleanup" / tenant / crm, None
+    folder, d = out / area / tenant / crm, None
     try:
         warehouse.migrate(conn)
         shared = out / "writeback" / tenant / crm
