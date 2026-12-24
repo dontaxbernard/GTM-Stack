@@ -285,9 +285,12 @@ def test_a_deal_on_another_record_of_the_company_counts(tmp_path: Path) -> None:
     """An old CRM holds a customer twice: the deal on one record, the person on the other."""
     world(tmp_path)
     edit(tmp_path, "INSERT INTO accounts (account_id, domain, name, source_ids) VALUES "
-                   "('hubspot:9', 'www.acme.example', 'Acme Inc', '[]'), ('hubspot:8', '', 'No site', '[]')")  # fmt: skip
+                   "('hubspot:9', 'www.acme.example', 'Acme Inc', '[]'), ('hubspot:8', '', 'No site', '[]'), "
+                   "('hubspot:7', 'facebook.com', 'Bakery', '[]')")  # fmt: skip
     edit(tmp_path, "INSERT INTO opportunities (opp_id, account_id, stage, created_at, outcome) VALUES "
-                   "('o', 'hubspot:9', 'closed', 'x', 'won'), ('p', 'hubspot:8', 'd', 'x', NULL)")  # fmt: skip
+                   "('o', 'hubspot:9', 'closed', 'x', 'won'), ('p', 'hubspot:8', 'd', 'x', NULL), "
+                   "('q', 'hubspot:7', 'd', 'x', NULL)")  # fmt: skip
+    edit(tmp_path, "UPDATE accounts SET domain = 'facebook.com' WHERE account_id = 'hubspot:2'")  # says nothing
     fake = Fake()
     code, text, _ = run(tmp_path, fake, answer="yes 2")
     assert code == 0 and "account hubspot:1: the account has an open or won deal" in text

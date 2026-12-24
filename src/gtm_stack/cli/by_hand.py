@@ -197,11 +197,12 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
                 why = "its text names another company on the list"
             why = why or pitch.held(copy, cells[person]).get(columns[0])
             strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
-            looked[channel] += known.greets(person, text)
-            moved[channel] += known.greeting(person, text)[0] is not None
-            if channel != "phone" and (key := profile_key(where)):
-                looked["page"] += 1
-                moved["page"] += known.page(person, key)[0] is not None
+            shown = {channel: known.greeting(person, text)} if known.greets(person, text) else {}
+            if channel != "phone" and person in known.by_person and (key := profile_key(where)):
+                shown["page"] = known.page(person, key)
+            for column, (other, unsure) in shown.items():
+                looked[column] += unsure is None
+                moved[column] += other is not None
             if why:
                 skip(lead, f"{WHAT[channel] if channel in LATER else channel}: {why}")
             else:

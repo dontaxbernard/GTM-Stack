@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import quote
 
 from gtm_stack import core as guard
-from gtm_stack import enrichment, scoring
+from gtm_stack import crm, enrichment, scoring
 from gtm_stack import evals as ev
 from gtm_stack.data import sample_data
 from gtm_stack.outbound import lists
@@ -202,9 +202,9 @@ def _pick_contact(contacts: Sequence[Mapping[str, Any]], touched: set[str]) -> M
 
 def in_a_deal(opportunities: Sequence[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]] = ()) -> set[str]:
     """Accounts that are customers or have an open deal: they never get cold outreach. An old CRM holds one company
-    several times with the deal on one record, so a deal counts for each of `accounts` on the same website."""
+    several times with the deal on one record, so a deal counts for each of `accounts` with the same website."""
     deals = {o["account_id"] for o in opportunities if o.get("outcome") == "won" or o.get("stage") != "closed"}
-    site = {a["account_id"]: base_domain(str(a.get("domain") or "")) for a in accounts}
+    site = {a["account_id"]: base_domain(crm.own_site(a.get("domain"))) for a in accounts}
     sites = {site.get(i) for i in deals} - {None}
     return deals | {i for i, s in site.items() if s in sites}
 
