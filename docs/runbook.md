@@ -332,8 +332,8 @@ The record to keep is the one with the most linked contacts and deals, then the 
 domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
 counts (the scorecard shows how many were skipped). Swap the two if the other record is the better one.
 
-The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in HubSpot, and GTM
-Stack never makes one. Duplicate contacts and deals are not looked for.
+The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in either.
+This list only suggests; section 3e merges, after a named person confirms. Duplicate contacts and deals are not looked for.
 
 ## 3b. Map your own fields (custom properties, Clay, stages, segments)
 
