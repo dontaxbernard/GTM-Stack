@@ -150,7 +150,7 @@ class Portal(FakeHubSpot):
         return sum(r.url.endswith(("/batch/update", "/merge")) for r in self.sent)
 
 
-SYNC = cleanup.SYNCED
+SYNC = hubspot.SYNCED
 
 
 def _always(reply: Any) -> Callable[[str, dict[str, Any]], Response]:
@@ -377,7 +377,7 @@ def test_a_merge_without_a_yes_is_refused_by_the_guard(desk: Desk) -> None:
         for approve in (None, lambda a: False, guard.approver({"update_companies"}, 5), guard.approver({"merge_companies"}, 0)):
             audit = guard.ListAudit()
             with pytest.raises(guard.GuardRefused) as err:
-                HSA.merge(client_for(conn, "hubspot", desk.fake, audit=audit, approve=approve), "1", "2")
+                HSA.merge(client_for(conn, "hubspot", desk.fake, audit=audit, approve=approve), "1", "2", {})
             assert err.value.result.rule_id == "GG6"
             assert [(r["rule_id"], r["outcome"]) for r in audit.records] == [("GG6", "not_approved")]
     assert desk.fake.merges == 0
@@ -687,7 +687,7 @@ def test_every_kind_of_link_and_its_label_is_saved_or_named(desk: Desk) -> None:
     assert links["2-77"] == ["900", "901", "902"] and links["invoices"] == ["31"]
     assert links["contacts"] == links["contacts labelled Primary"] == ["53"]
     assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
-    assert desk.said("can't read links to quotes, carts,") and desk.said("loses that mark")
+    assert desk.said("don't read links to quotes, carts,") and desk.said("loses that mark")
     assert desk.fake.links["1001"]["2-77"] == ["900", "901", "902"]
 
 
@@ -1315,10 +1315,10 @@ def test_offboarding_deletes_the_cleanup_files_and_the_journal(desk: Desk) -> No
     assert rec["deleted"]["crm_merges"] == 2 and not any(rec["remaining"].values())
 
 
-# --- Salesforce: corrections, with merges still by hand ----------------------------------------------------------------
+# --- Salesforce: corrections (its merges are in test_salesforce_merge.py) ----------------------------------------------------------------
 
 
-def test_salesforce_takes_corrections_and_refuses_merges(tmp_path: Path) -> None:
+def test_salesforce_takes_corrections_with_merging_off(tmp_path: Path) -> None:
     desk, fake = Desk(tmp_path), FakeSalesforce()
     fake.records[SF_ID]["Tier__c"] = None
     desk.work = desk.out / "cleanup" / "acme" / "salesforce"
@@ -1334,7 +1334,7 @@ def test_salesforce_takes_corrections_and_refuses_merges(tmp_path: Path) -> None
                                   "short": {"name": "Elm", "domain": "elm.example"}})  # fmt: skip
     assert desk.go("--list", crm="salesforce", fake=fake) == 0, desk.lines
     desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
-    assert desk.go("--plan", crm="salesforce", fake=fake) == 1 and desk.said("can't merge salesforce records yet")
+    assert desk.go("--plan", crm="salesforce", fake=fake) == 1 and desk.said("merging is off")
     desk.edit(worklist.MERGES, lambda r: r.update(decision=""))
     desk.edit(worklist.FIXES, lambda r: r.update(decision="yes", change_to="Gold"))
     assert desk.go("--plan", crm="salesforce", fake=fake) == 0, desk.lines

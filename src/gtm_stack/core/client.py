@@ -6,6 +6,7 @@ the wire cannot differ. This is the only module allowed to open a network connec
 
 from __future__ import annotations
 
+import html
 import json
 import time
 import urllib.error
@@ -21,6 +22,8 @@ from gtm_stack import core as guard
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_BODY = 10 * 1024 * 1024
 MAX_RETRY_RATE = 0.25
+# Where a SOAP envelope takes the access token. The client puts it in itself, so no caller holds or hashes the token.
+TOKEN_HERE = "<!--access token-->"  # nosec B105: a marker, not a secret
 
 
 @dataclass(frozen=True)
@@ -186,10 +189,12 @@ class Client:
         params: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
         form: Mapping[str, str] | None = None,
+        xml: str | None = None,
     ) -> Response:
-        """`body` is sent as JSON; `form` (for an OAuth token endpoint) as a URL-encoded form. Not both."""
-        if body is not None and form is not None:
-            raise ValueError("send a JSON body or a form, not both")
+        """`body` is sent as JSON; `form` (for an OAuth token endpoint) as a URL-encoded form; `xml` as a SOAP call,
+        with the client's bearer token put at its first `TOKEN_HERE`. One of them at most."""
+        if sum(x is not None for x in (body, form, xml)) > 1:
+            raise ValueError("send a JSON body, a form or XML, not two of them")
         method = method.upper()
         url = self.base_url + path + ("?" + urlencode(params) if params else "")
         action = guard.Action(self.system, operation, method, url, tuple(sorted(body or form or {})))
@@ -201,10 +206,14 @@ class Client:
         elif form is not None:
             data = urlencode(form).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif xml is not None:
+            token = html.escape(headers.get("Authorization", "").removeprefix("Bearer "))
+            data = xml.replace(TOKEN_HERE, token, 1).encode()  # the first only: a later one came in with a value
+            headers |= {"Content-Type": "text/xml; charset=utf-8", "Accept": "text/xml", "SOAPAction": '""'}
         # A read sent as POST (a search, free/busy, a sign-in) changes nothing, so it needs no idempotency key, and
         # a key made from a sign-in form would be a hash of its secrets.
         if method not in guard.SAFE_METHODS and operation not in self.policy.post_reads.get(self.system, ()):
-            headers["Idempotency-Key"] = guard.idempotency_key(action, body or form or {})
+            headers["Idempotency-Key"] = guard.idempotency_key(action, body or form or {"xml": xml})
         request = Request(method, url, headers, data)
         tries = 0
 

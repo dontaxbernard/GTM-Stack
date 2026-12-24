@@ -48,9 +48,8 @@ FAMILY = "companies"
 # A link's label ("Primary", "Parent Company") is saved as a kind of its own: "contacts labelled Primary".
 LABELLED = " labelled "
 # Logged by the hour on a busy account. A new one is no reason to skip a pair: a merge moves it like the others.
-ACTIVITY = frozenset({"notes", "calls", "emails", "meetings", "tasks", "communications", "postal_mail"})
-# The HubSpot field that ties a company to its Salesforce account: HubSpot stops syncing the record merged away.
-SYNCED = "salesforceaccountid"
+ACTIVITY = frozenset({"notes", "calls", "emails", "meetings", "tasks", "communications", "postal_mail",
+                      "Tasks", "Events", "Emails", "Notes", "Attachments", "ContentDocumentLinks"})  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -75,17 +74,24 @@ class Pair:
 
 class Merger(Protocol):
     """The calls a CRM needs before its companies can be merged. `decides` are the fields where the CRM doesn't
-    simply keep the kept record's value, with its rule in words; `merge_seconds` is how long one merge may take."""
+    simply keep the kept record's value, with its rule in words; `merge_seconds` is how long one merge may take;
+    `also_lost` tells the approver what else a merge ends, in this CRM."""
 
     decides: Mapping[str, str]
     merge_seconds: float
+    also_lost: str
 
     def fields(self, client: Client) -> dict[str, bool]:
         """Every company field by name, and whether a person can edit it (the CRM changes the others itself)."""
         ...
 
+    def rules(self, client: Client) -> dict[str, list[Any]]:
+        """`together`: sets of fields that only make sense side by side, such as an address. `numbered`: fields where
+        each record has a value of its own that nobody can carry over. Empty for a CRM that fills fields itself."""
+        ...
+
     def kinds(self, client: Client, rid: str) -> tuple[list[str], list[str]]:
-        """The kinds of link to read beside the usual ones, and those the key can't read."""
+        """The kinds of link to read beside the usual ones, and those we can't read, or know not to move."""
         ...
 
     def snapshot(self, client: Client, rids: Sequence[str], names: Sequence[str],
@@ -93,8 +99,13 @@ class Merger(Protocol):
         """Each record that exists, with every field and link, `more` being kinds of link beside the usual ones."""
         ...
 
-    def merge(self, client: Client, keep: str, merge: str) -> str:
-        """Merge one pair and return the id of the record the CRM kept. Raises `Unknown` when it may have landed."""
+    def refuses(self, client: Client) -> Callable[[Snapshot, Snapshot], str | None]:
+        """This CRM's own reasons not to merge a second record into a first one, or None."""
+        ...
+
+    def merge(self, client: Client, keep: str, merge: str, fill: Mapping[str, str]) -> str:
+        """Merge one pair and return the id of the record the CRM kept. `fill` are the values only the other record
+        has, for a CRM that doesn't fill the empty fields by itself. Raises `Unknown` when it may have landed."""
         ...
 
     def now_at(self, client: Client, rid: str) -> str | None:
@@ -137,13 +148,6 @@ def approver(settings: Mapping[str, str]) -> str:
     return name
 
 
-def _merger(crm: str) -> Merger:
-    if crm not in MERGERS:
-        raise wb.WritebackError(f"GTM Stack can't merge {crm} records yet: merge them in {crm} and leave their "
-                                "decision empty")  # fmt: skip
-    return MERGERS[crm]
-
-
 def check_pairs(pairs: Sequence[Pair], declined: Sequence[Pair], changes: Iterable[wb.Change], adapter: wb.Adapter,
                 limit: int) -> None:  # fmt: skip
     """Refuse a set of yeses that can't be carried out one pair at a time, in any order."""
@@ -171,13 +175,18 @@ def _same(a: str, b: str) -> bool:
     return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
 
 
+def title(s: Snapshot) -> str:
+    """The company's name, however the CRM spells the field."""
+    return s.values.get("name") or s.values.get("Name", "")
+
+
 def blocked(p: Pair, found: Mapping[str, Snapshot], group: Sequence[str] = ()) -> str | None:
     """Why this pair must not be merged, whatever the person said, or None. `group` are the other records merging into
     the same one."""
     if p.keep not in found or p.merge not in found:
         return "a record is no longer in the CRM"
     keep, merge = found[p.keep], found[p.merge]
-    if not _same(keep.values.get("name", ""), p.keep_name) or not _same(merge.values.get("name", ""), p.merge_name):
+    if not _same(title(keep), p.keep_name) or not _same(title(merge), p.merge_name):
         return "a company was renamed after the list was made"
     # A record already merging into the same one counts too: the pairs of a group end up as one company.
     if any(p.merge in found[i].links.get(FAMILY, ()) or i in merge.links.get(FAMILY, ()) for i in (p.keep, *group)):
@@ -186,29 +195,60 @@ def blocked(p: Pair, found: Mapping[str, Snapshot], group: Sequence[str] = ()) -
                 for i in ids} for s in (keep, *(found[i] for i in group), merge)]  # fmt: skip
     if parents[-1] and any(p and p != parents[-1] for p in parents[:-1]):
         return "the two companies have different parent companies, and one would be lost"
-    if merge.values.get(SYNCED):
-        return "the record merged away syncs with Salesforce, and a merge would stop that"
     return None
 
 
 def followed(s: Snapshot, now_id: Callable[[str], str]) -> Snapshot:
-    """The record with each company it is linked to by the id that company has now, since our merges change some. For
-    comparing only: the files keep what the CRM answered."""
-    return Snapshot(s.values, {k: in_order({now_id(i) for i in ids}) if k.startswith(FAMILY) else ids
-                               for k, ids in s.links.items()})  # fmt: skip
+    """The record with each company it names or is linked to by the id that company has now, since our merges change
+    some. For comparing only: the files keep what the CRM answered."""
+
+    def now(i: str) -> str:
+        return now_id(i) if len(i) == 18 else i  # a Salesforce id is one record; HubSpot numbers each kind on its own
+
+    return Snapshot({n: now(v) for n, v in s.values.items()},
+                    {k: in_order({now_id(i) if k.startswith(FAMILY) else now(i) for i in ids})
+                     for k, ids in s.links.items()})  # fmt: skip
+
+
+def tested(adapter: wb.Adapter, links: Callable[[Client], None]) -> Any:
+    """A connection test that also reads everything a merge needs, once merging is on."""
+    first = wb.test(adapter)
+
+    def test(client: Client, secrets: Mapping[str, str], settings: Mapping[str, str]) -> str:
+        said = first(client, secrets, settings)
+        if wb.max_merges(settings):
+            try:
+                links(client)
+            except wb.WritebackError as err:
+                raise ig.IntegrationError(str(err)) from None
+        return said
+
+    return test
 
 
 def in_order(ids: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(ids, key=_order))
 
 
-def expected(keep: Snapshot, merge: Snapshot, editable: Mapping[str, bool]) -> tuple[Snapshot, dict[str, str]]:
+def _apart(keep: Snapshot, merge: Snapshot, rules: Mapping[str, Any]) -> set[str]:
+    """Fields the kept record has empty and must not get from the other: half of another address beside its own, an
+    amount in another currency, a number that is the other record's own."""
+    return {n for n in rules.get("numbered", ()) if n in merge.values} | {
+        n for group in rules.get("together", ()) for n in group if n not in keep.values and any(
+            m in keep.values and not _same(keep.values[m], merge.values.get(m, "")) for m in group)}  # fmt: skip
+
+
+def expected(keep: Snapshot, merge: Snapshot, editable: Mapping[str, bool],
+             rules: Mapping[str, Any]) -> tuple[Snapshot, dict[str, str]]:  # fmt: skip
     """The record a merge should leave, and the values it won't: the kept record's value wins, a field it has empty is
-    filled from the other, and everything linked to either is linked to it (with the kept record's labels)."""
-    replaced = {n: v for n, v in merge.values.items() if editable.get(n) and keep.values.get(n, v) != v}
+    filled from the other unless the CRM's `rules` keep the two apart, and everything linked to either is linked to it
+    (with the kept record's labels)."""
+    apart, numbered = _apart(keep, merge, rules), rules.get("numbered", ())
+    replaced = {n: v for n, v in merge.values.items() if (editable.get(n) or n in numbered)
+                and (n in apart or n in keep.values) and keep.values.get(n) != v}  # fmt: skip
     links = {k: in_order({*keep.links.get(k, ()), *(() if LABELLED in k else merge.links.get(k, ()))})
              for k in sorted({*keep.links, *(k for k in merge.links if LABELLED not in k)})}  # fmt: skip
-    return Snapshot({**merge.values, **keep.values}, links), replaced
+    return Snapshot({**{n: v for n, v in merge.values.items() if n not in apart}, **keep.values}, links), replaced
 
 
 def _order(rid: str) -> tuple[int, str]:
@@ -226,22 +266,28 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
         raise wb.WritebackError("no row says yes, so there is nothing to clean")
     if any(ch.value is None or not str(ch.value).strip() for ch in changes):
         raise wb.WritebackError("a cleanup never empties a field")
-    merger = _merger(adapter.crm) if pairs else None
+    merger = MERGERS[adapter.crm] if pairs else None
     limit = wb.max_merges(c.settings)
     check_pairs(pairs, declined, changes, adapter, limit)
     editable = merger.fields(client) if merger else {}
+    refuses = merger.refuses(client) if merger else None
+    rules = merger.rules(client) if merger else {}
     more, unread = _kinds(merger, client, pairs) if merger else ([], [])
     found: dict[str, Snapshot] = {}
     go: list[Pair] = []
     stop: list[tuple[Pair, str]] = []
     waiting, now_id = list(pairs), now_ids(conn, tenant, adapter.crm)
-    while merger and waiting and len(go) < limit:  # a blocked pair doesn't use up the limit: the next takes its place
+    while merger and refuses and waiting and len(go) < limit:
+        # A blocked pair doesn't use up the limit: the next one takes its place.
         some, waiting = waiting[:limit - len(go)], waiting[limit - len(go):]
         found |= merger.snapshot(client, in_order({i for p in some for i in (p.keep, p.merge)} - set(found)),
                                  sorted(editable), more)  # fmt: skip
         family = {i: followed(s, now_id) for i, s in found.items()}
         for p in some:
-            if (why := blocked(p, family, [x.merge for x in go if x.keep == p.keep])) is None:
+            group = [x.merge for x in go if x.keep == p.keep]
+            why = blocked(p, family, group) or next(
+                (w for i in (p.keep, *group) if (w := refuses(found[i], found[p.merge]))), None)  # fmt: skip
+            if why is None:
                 go.append(p)
             else:
                 stop.append((p, why))
@@ -260,7 +306,7 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
             "merges": [asdict(p) for p in go], "records": records, "editable": editable if go else {},
             "corrections": [{**{k: r[k] for k in ("object", "record_id", "field", "before")},
                              "name": names[r["object"], r["record_id"]]} for r in made.rows],
-            "links_read": more, "links_not_read": unread,
+            "links_read": more, "links_not_read": unread, "rules": rules,
             "decides": dict(merger.decides) if merger else {}}  # fmt: skip
     with (folder / BEFORE).open("w", encoding="utf-8") as f:
         f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
@@ -345,7 +391,7 @@ def check_files(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path
 def _lines(records: Iterable[tuple[str, str, Snapshot]]) -> list[tuple[object, ...]]:
     out: list[tuple[object, ...]] = []
     for obj, rid, s in records:
-        head = (RECORD[obj], rid, s.values.get("name", ""))
+        head = (RECORD[obj], rid, title(s))
         out += [(*head, "field", n, v) for n, v in sorted(s.values.items())]
         out += [(*head, "linked", kind, i) for kind, ids in sorted(s.links.items()) for i in ids]
     return out
@@ -364,7 +410,8 @@ def names_in(data: Mapping[str, Any]) -> dict[tuple[str, str], str]:
 def _after(pairs: Sequence[Pair], found: Mapping[str, Snapshot], data: Mapping[str, Any],
            fixes: Sequence[Mapping[str, Any]]) -> tuple[list[tuple[object, ...]], int]:  # fmt: skip
     """The after file's rows: every value the change leaves, beside the value it replaces."""
-    fixed = {(r["record_id"], r["field"]): r for r in fixes if r["object"] == "accounts"}
+    fixed = {(r["record_id"], _spelled(r["field"], data["editable"])): r for r in fixes if r["object"] == "accounts"}
+    rules = data.get("rules", {})  # none in a file from before they were saved
     out: list[tuple[object, ...]] = []
     replaced = 0
     for keep in dict.fromkeys(p.keep for p in pairs):
@@ -372,21 +419,23 @@ def _after(pairs: Sequence[Pair], found: Mapping[str, Snapshot], data: Mapping[s
         for (rid, name), r in fixed.items():
             if rid == keep:
                 result = Snapshot({**result.values, name: r["after"]}, result.links)
+        lost: list[tuple[str, str, str]] = []
         for p in (p for p in pairs if p.keep == keep):
-            result, gone = expected(result, found[p.merge], data["editable"])
-            replaced += len(gone)
-            for n, v in sorted(gone.items()):
-                kept = result.values[n]
-                if rule := data["decides"].get(n):
-                    kept = _ruled(rule, f"{kept} or {v}")
-                out.append(("company", keep, result.values.get("name", ""), "field", n, kept, v, p.merge))
+            result, gone = expected(result, found[p.merge], data["editable"], rules)
+            lost += [(n, v, p.merge) for n, v in sorted(gone.items())]
+        for n, v, merge in lost:  # once all are merged: a later one can fill what an earlier one could not
+            kept = result.values.get(n, "")
+            if rule := data["decides"].get(n):
+                kept = _ruled(rule, f"{kept} or {v}")
+            out.append(("company", keep, title(result), "field", n, kept, v, merge))
+        replaced += len(lost)
         told = {line[4] for line in out if line[1] == keep}
         ids = [keep, *(p.merge for p in pairs if p.keep == keep)]
         for *who, what, col, value in _lines([("accounts", keep, result)]):
             if col in told:
                 continue
             cell = value  # a rule can change even a value the two records agree on
-            if what == "field" and not data["editable"].get(str(col)):
+            if what == "field" and not data["editable"].get(str(col)) and col not in rules.get("numbered", ()):
                 both = dict.fromkeys(found[i].values.get(str(col), "") for i in ids)
                 cell = _ruled(WORKED_OUT, " or ".join(v for v in both if v))
             elif what == "field" and (rule := data["decides"].get(str(col))):
@@ -397,7 +446,12 @@ def _after(pairs: Sequence[Pair], found: Mapping[str, Snapshot], data: Mapping[s
     return out, replaced
 
 
-WORKED_OUT = "worked out again once they are one record"  # a field no person can edit, such as a count
+def _spelled(name: str, editable: Mapping[str, bool]) -> str:
+    """A field the way the CRM spells it: Salesforce takes any mix of capitals in a business's list."""
+    return next((n for n in editable if n.casefold() == name.casefold()), name)
+
+
+WORKED_OUT = "it sets this field itself, not a person"  # a count or a date: it keeps one or works out a new one
 
 
 def _ruled(rule: str, values: str) -> str:
@@ -499,7 +553,8 @@ def changed(was: Snapshot, now: Snapshot, editable: Mapping[str, bool], ours: It
 
 
 def missing(sources: Sequence[Snapshot], result: Snapshot | None, editable: Mapping[str, bool],
-            decides: Mapping[str, str], own: Iterable[str], *, strict: bool = True) -> str | None:  # fmt: skip
+            decides: Mapping[str, str], own: Iterable[str], *, rules: Mapping[str, Any] | None = None,
+            strict: bool = True) -> str | None:  # fmt: skip
     """What the merged record should hold and doesn't, as counts, or None. `sources` are the kept record, then each one
     merged into it. `strict` also counts a value that isn't the one the after file promised, unless the CRM has its own
     rule for the field; it is off for a later check, when a person may have edited it since."""
@@ -507,7 +562,7 @@ def missing(sources: Sequence[Snapshot], result: Snapshot | None, editable: Mapp
         return "the merged record was not found"
     want = sources[0]
     for s in sources[1:]:
-        want, _ = expected(want, s, editable)
+        want, _ = expected(want, s, editable, rules or {})
     links = sum(len(set(ids) - set(result.links.get(k, ())) - set(own))
                 for k, ids in want.links.items() if LABELLED not in k)  # fmt: skip
     lost = sum(1 for n, v in want.values.items() if editable.get(n) and (
@@ -524,6 +579,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     with conn:
         conn.execute("UPDATE crm_cleanups SET status = 'applying' WHERE tenant = ? AND run_id = ?", (tenant, run_id))
     try:
+        refuses = _same_sight(MERGERS[adapter.crm], client, data) if todo else None
         fixed = wb.apply(conn, tenant, adapter, run_id, client=client, who=who, cleanup=True)
     except (CallFailed, wb.WritebackError) as err:  # refused by its first reads, before any correction was sent
         _finish(conn, tenant, run_id, "stopped")
@@ -532,8 +588,8 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     done = Outcome(run_id, "applied", fixed.counts)
     if fixed.status != "applied" or fixed.counts.get("failed") or fixed.counts.get("sending"):
         done.reason = fixed.reason or "a correction was not written"
-    elif todo:
-        done.reason = _merge_all(conn, tenant, adapter, todo, before, data, client, once, folder, sleep)
+    elif refuses:
+        done.reason = _merge_all(conn, tenant, adapter, todo, before, data, client, once, folder, refuses, sleep)
     if done.reason:
         done.status = "stopped"
     done.merges = Counter(m["status"] for m in merges(conn, tenant, run_id))
@@ -545,14 +601,24 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     return done
 
 
+def _same_sight(merger: Merger, client: Client, data: Mapping[str, Any]) -> Callable[[Snapshot, Snapshot], str | None]:
+    """The CRM's reasons to refuse a pair, once we know that we still see what the files were made with: a field or a
+    kind of link that came into sight since is in no file, and a merge could drop it."""
+    seen = merger.fields(client), merger.rules(client), _kinds(merger, client, [Pair(**p) for p in data["merges"]])
+    if seen != (data["editable"], data.get("rules", {}), (data["links_read"], data["links_not_read"])):
+        raise wb.WritebackError("what this connection may see or edit in the CRM changed after the before file was "
+                                "saved, so nothing was sent: plan the cleanup again")  # fmt: skip
+    return merger.refuses(client)
+
+
 def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo: Sequence[dict[str, Any]],
                state: dict[str, Snapshot], data: Mapping[str, Any], client: Client, once: Client, folder: Path,
-               sleep: Callable[[float], None]) -> str:  # fmt: skip
+               refuses: Callable[[Snapshot, Snapshot], str | None], sleep: Callable[[float], None]) -> str:  # fmt: skip
     """Merge each pair in turn. Returns why it stopped, or "" when it reached the end."""
-    merger, editable, at = _merger(adapter.crm), data["editable"], dict[str, str]()
+    merger, editable, at = MERGERS[adapter.crm], data["editable"], dict[str, str]()
     ours: dict[str, set[str]] = {}
     for x in wb.rows(conn, tenant, todo[0]["run_id"], "written"):
-        ours.setdefault(x["record_id"], set()).add(x["field"])
+        ours.setdefault(x["record_id"], set()).add(_spelled(x["field"], editable))
     for m in todo:
         if not ig.get(conn, tenant, wb.provider_name(adapter.crm)).enabled:  # the kill switch
             return "write-back was turned off during the run"
@@ -566,13 +632,16 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
                                          ours.get(i, ())) for i in (keep, gone)):  # fmt: skip
             _set(conn, m, "skipped_changed", "a record changed after the before file was saved")
             continue
+        if why := refuses(found[keep], found[gone]):  # a value no person can edit can still have come since
+            _set(conn, m, "skipped_changed", why)
+            continue
         with (folder / LAST_LOOK).open("a", encoding="utf-8") as f:
             f.write(json.dumps({"keep": keep, "merge": gone, "records": {i: asdict(found[i]) for i in (keep, gone)}})
                     + "\n")  # fmt: skip
             _to_disk(f)
         _set(conn, m, "sending")
         try:
-            result = merger.merge(once, keep, gone)
+            result = merger.merge(once, keep, gone, _only_in(found[gone], found[keep], editable, data))
         except guard.GuardRefused as err:
             _set(conn, m, "failed", err.result.rule_id)
             return "not approved by a person"
@@ -597,6 +666,11 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
     return ""
 
 
+def _only_in(s: Snapshot, other: Snapshot, editable: Mapping[str, bool], data: Mapping[str, Any]) -> dict[str, str]:
+    apart = _apart(other, s, data.get("rules", {}))
+    return {n: v for n, v in s.values.items() if editable.get(n) and n not in other.values and n not in apart}
+
+
 def _why(err: CallFailed | wb.WritebackError) -> str:
     return wb.error_code(err) if isinstance(err, CallFailed) else str(err)
 
@@ -616,7 +690,7 @@ def _verify(merger: Merger, client: Client, sources: Sequence[Snapshot], result:
             why = f"the result could not be read ({_why(err)})"
             continue
         why = missing([followed(s, now_id) for s in sources], now and followed(now, now_id), data["editable"],
-                      data["decides"], [now_id(result)], strict=strict)  # fmt: skip
+                      data["decides"], [now_id(result)], rules=data.get("rules"), strict=strict)  # fmt: skip
         if why is None:
             break
     return why, now
@@ -640,16 +714,19 @@ def check(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     looks, all_of = _last_looks(folder), merges(conn, tenant, run_id)
     for m in all_of:
         if m["status"] == "sending":
-            result = _merger(adapter.crm).now_at(client, m["merge_id"])
-            if result == m["merge_id"]:
+            result, kept = (MERGERS[adapter.crm].now_at(client, m[k]) for k in ("merge_id", "keep_id"))
+            if result is None:
+                continue  # gone altogether: nobody can say, so it stays unknown
+            if result == m["merge_id"] or result != kept:  # still apart, whatever anyone else merged since
                 if wb.settled(m["at"], now):  # before that it may still be on its way
-                    _set(conn, m, "failed", "never landed")
-            elif result is not None:
+                    _set(conn, m, "failed", "never landed" if result == m["merge_id"] else
+                         f"never landed: someone else merged the company into {result}")  # fmt: skip
+            else:
                 _set(conn, m, "merged_check", NOT_READ, result)
         if m["status"] == "merged_check":
             why: str | None = f"{LAST_LOOK} can't be read, so compare the two by hand"
             if m["merge_id"] in looks:
-                why, _ = _verify(_merger(adapter.crm), client, looks[m["merge_id"]], m["result_id"], data,
+                why, _ = _verify(MERGERS[adapter.crm], client, looks[m["merge_id"]], m["result_id"], data,
                                  now_ids(conn, tenant, adapter.crm), sleep, strict=False)  # fmt: skip
             _set(conn, m, "merged" if why is None else "merged_check", why)
     wb.settle(conn, tenant, adapter, run_id, client=client, now=now)
@@ -689,7 +766,7 @@ def save_result(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_
            OUTCOMES[m["status"]], m["detail"] or "") for m in pairs)])  # fmt: skip
     rows: list[tuple[object, ...]] = []
     if results := list(dict.fromkeys(m["result_id"] for m in pairs if m["result_id"])):
-        found = _merger(adapter.crm).snapshot(client, results, sorted(data["editable"]), data["links_read"])
+        found = MERGERS[adapter.crm].snapshot(client, results, sorted(data["editable"]), data["links_read"])
         rows += _lines(("accounts", i, found[i]) for i in results if i in found)
     for obj in wb.OBJECTS:
         mine = [r for r in fixes if r["object"] == obj and r["status"] in ("written", "sending")]
@@ -702,7 +779,7 @@ def save_result(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_
 
 
 def _both(before: Mapping[str, Snapshot], m: Mapping[str, Any]) -> str:
-    sides = [before[i].values.get("name", "") for i in (m["merge_id"], m["keep_id"]) if i in before]
+    sides = [title(before[i]) for i in (m["merge_id"], m["keep_id"]) if i in before]
     return " into ".join(sides)
 
 

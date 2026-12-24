@@ -188,3 +188,7 @@ def _apply(conn: Any, args: Any, adapter: wb.Adapter, c: ig.Connection, transpor
     if n.get("sending"):
         say(f"  whether {n['sending']} field(s) landed is unknown: undo settles it (ARGS='--undo {args.apply}')")
     return done.status == "applied" and not n.get("failed")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

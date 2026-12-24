@@ -43,7 +43,7 @@ UNSETTLED = ("sending", "merged_check")
 PLAIN = (("; add --dates mdy or --dates dmy", ". Choose what such a date means, then read the files again"),
          (" or add IMPORT_ARGS=--end-follow-ups to contact them no further",
           " or tick the box that stops contacting them"), (" (runbook section 2c)", ""),
-         (" (setting max_merges)", ""), ("leave their decision empty", "answer no here"),
+         (" (setting max_merges)", ""),
          (": plan again", ": get it ready again"),
          (": plan the cleanup again", ": get it ready again"))  # fmt: skip
 

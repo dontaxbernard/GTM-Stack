@@ -332,8 +332,8 @@ The record to keep is the one with the most linked contacts and deals, then the 
 domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
 counts (the scorecard shows how many were skipped). Swap the two if the other record is the better one.
 
-The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in HubSpot, and GTM
-Stack never makes one. Duplicate contacts and deals are not looked for.
+The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in either.
+This list only suggests; section 3e merges, after a named person confirms. Duplicate contacts and deals are not looked for.
 
 ## 3b. Map your own fields (custom properties, Clay, stages, segments)
 
@@ -534,7 +534,7 @@ are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, s
 
 Fixes empty and misspelled fields and merges duplicate companies, with a person's yes on every change. **A merge can't be
 undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
-not run on a live CRM yet: run it on a HubSpot test account first. How it works: [design](designs/16-crm-cleanup.md).
+not run on a live CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
 
 **Set up once** (HubSpot), on the write-back connection of section 3d:
 
@@ -549,6 +549,11 @@ not run on a live CRM yet: run it on a HubSpot test account first. How it works:
 make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:GTM_ACME_HUBSPOT_WRITE \
   --setting fields=accounts:city,country,industry --setting approver='Ana Ruiz' --setting max_merges=25"
 ```
+
+For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
+(`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, and must be able to **see every
+account field and every record linked to an account** (the permissions **View All Fields** on Account and **View All
+Data**): a merge drops what the user can't see, and we can't warn about it. In the steps below, use `CRM=salesforce`.
 
 **Each month:**
 
@@ -565,14 +570,16 @@ make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:G
 | It says | Do this |
 |---|---|
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
-| `need a look` | Open `result.csv` in the run's folder and compare the company in HubSpot with `before.csv` |
+| `need a look` | Open `result.csv` in the run's folder and compare the company in the CRM with `before.csv` |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
-| `not merging ...` | It says why. Merge by hand in HubSpot only if you are sure |
+| `what this connection may see or edit ... changed` | Nothing was sent. Plan again, so the files hold the new fields too |
+| `not merging ...` | It says why. Merge by hand in the CRM only if you are sure |
 | `is missing` or `changed after it was saved` | Nothing was sent. Plan again, and don't open the files in a spreadsheet that saves them |
 
 **Undo.** Corrections: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`, except on a company merged since.
-A merge can't be undone. To get a company back, make a new one in HubSpot with the values `before.csv` lists for its id,
-and link the records listed beside it. Its history stays with the merged company.
+A merge can't be undone. To get a company back, make a new one in the CRM with the values `before.csv` lists for its id,
+and link the records listed beside it. In HubSpot its history stays with the merged company. In Salesforce an admin can
+also take the deleted account out of the recycle bin while it is there, but its links have to be moved back by hand.
 
 **The files are the only record of what was there.** Keep `out/cleanup/`; they hold the business's own CRM data, so keep
 them private. Erasing one person (section 9) says how many cleanups may name them and leaves them to you. Offboarding
