@@ -1,7 +1,7 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
 Status: built for companies, contacts, leads and deals in HubSpot, Salesforce and CSV files, run only on made-up records
-so far. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
+so far: 22 merges and one correction on a live HubSpot test account, the rest in a simulator. Salesforce has not run live. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
 

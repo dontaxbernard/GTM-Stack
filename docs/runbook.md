@@ -534,7 +534,7 @@ are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, s
 
 Fixes empty and misspelled fields and merges duplicate companies, contacts, leads and deals, with a person's yes on every change. **A merge can't be
 undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
-not run on a live CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
+run on a live HubSpot test account with made-up records, not on a live Salesforce or a customer's CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
 
 **Set up once** (HubSpot), on the write-back connection of section 3d:
 
@@ -570,7 +570,7 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
 4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
    A mistyped name is asked for again, three times in all. Any other refusal ends the command and says how to start it again.
-   Each merge took about 25 seconds on a live HubSpot test account, so 100 take about 40 minutes. Leave the terminal open.
+   Each merge took about 23 seconds on a live HubSpot test account (16 to 54), so 100 take about 40 minutes. Leave the terminal open.
 5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones.
 
 | It says | Do this |
