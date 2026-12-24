@@ -586,7 +586,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
             break
         except CallFailed as err:
             code = error_code(err)
-            if err.status in (0, 408) or err.status >= 429:
+            if err.status in (0, 408) or err.status >= 429 or err.tries > 1:
                 counts["sending"] += len(send)
                 status, reason = "stopped", f"the CRM did not answer ({code}): whether the batch landed is unknown"
                 break

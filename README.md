@@ -144,7 +144,11 @@ What catching bad rows in files costs in rows that are right:
 - Outbound and inbound run on the synced CRM (`make outbound-run` and `make inbound-run`, runbook sections 3b
   and 3c). The copilot's own commands still run on the sample warehouse.
 - CRM write-back (scores, owners and enrichment, into HubSpot or Salesforce) is built and off by default. It has not
-  written to a live CRM yet. Merges are only proposed: a person makes them in the CRM.
+  written to a live CRM yet.
+- The monthly CRM cleanup (`make crm-cleanup`, runbook section 3e) corrects fields and merges duplicate HubSpot companies
+  after a named person confirms. A merge can't be undone, so everything is saved first. It has run only on made-up
+  records, never on a live CRM. Salesforce merges are made by hand for now, and duplicate contacts and deals aren't
+  covered yet.
 - Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
   with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
 - `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
