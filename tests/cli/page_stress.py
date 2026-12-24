@@ -142,6 +142,10 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
     need(len(got.texts) == len(calm.texts), "every text is shown", which, raw)
     if which != "found":  # its cells drop the list's own quote mark
         known = {x[:view.LONGEST] for x in raw} | {("z" + x)[:view.LONGEST] for x in raw} | set(calm.texts)
+        ours = {"confirm": (raw[4], raw[10]), "sure": (raw[5],)}.get(which, ())  # our own lines, never cut at a name's length
+        known |= {x[:view.WARNING] for x in ours}
+        need(all(len(t) > view.LONGEST for t in got.texts for x in ours if len(x) > view.LONGEST and t == x[:view.LONGEST]),
+             "a warning is not cut", which)  # fmt: skip
         for t in got.texts:
             need(t in known or t.capitalize() in known, "every text is shown as it is", which, t)
     last = ""
