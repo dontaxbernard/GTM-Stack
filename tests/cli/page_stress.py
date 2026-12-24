@@ -105,6 +105,7 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
     raw = [hostile(r) for _ in range(12)]
     plain = [f"w{i}" if x else "" for i, x in enumerate(raw)]
     which = r.choice(("pair", "detail", "confirm", "sure", "message", "found", "files"))
+    what = r.choice(("field", "cell"))
     # One value said on both sides is not "not kept": keep the two versions of the page alike.
     if raw[4] == raw[5]:
         plain[5] = plain[4]
@@ -129,8 +130,8 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
                 {"record": "company", "name": t[0], "record_id": t[1], "problem": t[2]}])  # fmt: skip
         c = desk.Confirmation("r", t[0], NAME, "MERGE 1", [{"record_id": "1", "name": t[11], "field": t[1], "before": t[2],
                                                             "after": t[3]}], [t[4]], home, home, [t[5]], "0" * 64)  # fmt: skip
-        after = [{"record_id": "1", "from_record_id": "2", "name": t[6], "field": "f", "value_after": t[7],
-                  "value_replaced": "z" + t[8]}]  # fmt: skip
+        after = [{"record_id": "1", "from_record_id": "2", "name": t[6], "what": what, "field": "f",
+                  "value_after": t[7], "value_replaced": "z" + t[8]}]  # fmt: skip
         ready = page_work.Ready("hubspot", "r", "", [(t[9], t[10])])
         return view.confirm(ready, c, after, {"to-approve": [t[0]]} if t[1] else {}) if which == "confirm" else view.sure(ready, c)
 

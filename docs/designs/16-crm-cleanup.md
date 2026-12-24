@@ -85,22 +85,32 @@ A business that brings files gets a clean copy of each. Its own files are only r
 a clean file in the place of its own; the last question says so, and that `before/` then holds the only old copy.
 
 - **Same steps, same lists.** The questions come from the last `csv-import`, and an answer counts only for the exact files
-  that were imported (SHA-256) and the names the list showed.
+  that were imported (SHA-256) and the names the list showed. A plan is refused once the files, the import or an answer
+  changed after it was made.
 - **A clean copy is the file, but for the listed changes.** Same rows, order, columns and separator; title rows, blank rows
-  and footers stay. It is written as UTF-8, which HubSpot, Salesforce and Excel read.
-- **A merge** keeps one row where a companies file lists both. The other is taken out whole, into `taken-out/`. Every row
-  that named it, by record id or by name, as a person's company, one of several, or a parent, now names the one that
-  stays. A person's or a deal's row is never taken out.
-- **Filling empty cells** goes by column header. Cells that belong together (an address, an amount and its currency, a
-  signal and its source) are filled only when the rows agree on the rest. A "do not contact" on either row wins.
+  and footers stay. It is written in the encoding it was read in, so letters read wrong are written back right. A file that
+  is not UTF-8 is read as Windows text, a guess, so no value with such letters goes into it or out of it.
+- **A merge** gives every row about the company merged away the kept company's name and website, and rows that named it by
+  record id, in a list of several, or as a parent, now name the one that stays.
+- **A row is taken out** only into another row of the same file, and only when nothing it says would be lost sight of. In a
+  file with a record id on every row, another person or order keeps both rows. In any other list, anything but the
+  company's own details (name, website, address, industry, size, owner) does. So does a "do not contact" that has no
+  column of its own. The row is kept whole in `taken-out/`. A person's or a deal's row never leaves.
+- **Filling empty cells** goes by column header, within one file. Cells that belong together (an address, a person and their
+  phone, a status and its date, an amount and its currency, a signal and its source) are filled only when the rows agree
+  on the rest. A "do not contact" goes to every row of the company that has the column; rows that can't say it are named
+  in the last question.
+- **A correction** changes the cells that say what the list showed. A company's country or owner is never written over a
+  person's own, and a "do not contact" is never corrected away.
 - **Checked before anyone is asked.** The copies are read back from the disk. Every cell of the original must be in the
   copy, on the list of changes with exactly that value, or in a row taken out, or no plan is stored. They are also
   imported again, in memory: a merge that would not hold, and a company that would now be mixed up with another, are named
-  in the last question.
-- **Never merged:** a parent and its child, a company the files no longer show as the list did, and one marked "do not
-  contact" when the file of the row that stays has no column to say so.
-- A row's number is its id where the file gives none, and next month that number is someone else. So a `no` is remembered by
-  both companies' names and websites, not by id.
+  in the last question. The page shows every cell that changes.
+- **Never merged:** a parent and its child, a company the files no longer show as the list did, a company whose record id is
+  on rows with different names, and one that a row nobody could read may name.
+- A row's number is its id where the file gives none, and next month that number is someone else. So a `no` is kept in
+  `said-no.json` by both companies' ids (where the file gives them), names and websites, and filled in only when exactly
+  one pair fits.
 
 ## Where it lives
 

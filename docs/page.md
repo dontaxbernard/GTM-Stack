@@ -30,7 +30,7 @@ the page reads, shows and saves answers, and changes nothing.
 5. **Clean.** *Get it ready* saves a copy of every record that would change. Then the approver reads every change and types
    their full name, reads what is permanent, and types the words on the screen. Only then does the CRM change.
    For files, *Make clean copies* makes a clean copy of each one. After the same two screens you download them, with a
-   list of every value that changed and every row left out. Your own files are never changed.
+   list of every cell that changed and every row left out. Your own files are never changed.
 
 If a cleanup is cut off, the page says so and offers *Check what happened* before anything else. If the CRM never
 answered, wait ten minutes first. The next month, read your customers in again: answers to pairs that haven't changed

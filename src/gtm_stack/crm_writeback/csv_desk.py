@@ -12,6 +12,8 @@ The business's own files are only read. A plan's folder, `out/cleanup/<tenant>/c
     after.csv    every cell that changed, with the old and the new value, and each value a merge did not keep
     result.csv   once approved: what happened to each answer
 
+`said-no.json`, beside the two lists, keeps every "no" for the next month.
+
 Every refusal is a `crm_writeback.WritebackError`, safe to show.
 """
 

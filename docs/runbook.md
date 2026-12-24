@@ -602,14 +602,22 @@ In the run's folder, `before/` has the files as they were, and `taken-out/` has 
 row holds the same company. Give the business the whole folder: if a clean file replaces its own, `before/` is the only
 copy of what that said.
 
-What a merge does in files: the rows of the company merged away take the kept company's name, website and record id. If a
-companies file lists both, one row stays, and its empty cells are filled from the other. Its own values win, but a "do not
-contact" on either row is kept. A row about a person or a deal is never left out.
+What a merge does in files: the rows of the company merged away take the kept company's name and website, and in the same
+file its record id. A second row about it in the same file is taken out only when nothing it says would be lost sight of:
+a row with another person, another order or another status stays, with the kept name. The row that stays gets its empty
+cells filled from the other. A "do not contact" on one row goes to every row of that company that has the column. A row
+never leaves a file because of a row in another file, and a person's or a deal's row never leaves.
+
+A `no` is kept in `out/cleanup/acme/csv/said-no.json` and filled in for you next time. Change it on the list to take it back.
 
 | It says | Do this |
 |---|---|
 | `changed or moved since the CSV import`, `the files were imported again` | Import again, then make the list again. Answers about the same records carry over on the page, and a `no` to a pair does here too |
-| `not merging ...: one says not to contact them` | The file of the row that would stay has no column for that. Add the column to it, or keep the other company |
+| `an answer changed after run ... was planned` | `ARGS=--plan` again: an old run is never carried out |
+| `not merging ...: its record id is on rows with different company names` | Give each company its own id in the file, and import again |
+| `row N of ... may name it, and can't be read` | That row has more cells than the header. Fix it and import again |
+| `is not saved as UTF-8` | Open the file, save it as **CSV UTF-8**, and import again. Only letters like é are at stake; other merges go on |
+| `don't say "do not contact"` (last question) | That file has no column for it. Add one if someone works from that file alone |
 | `would not all read as one` (last question) | The file has no website or company id column. The rows have one name now, but the next import may still ask about them |
 | `would be read differently from now on` (last question) | Two companies look alike now. Check the ones it names in the clean files before you say yes |
 

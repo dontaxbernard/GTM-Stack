@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
+from gtm_stack.cli import page_view
 from gtm_stack.crm_writeback import csv_clean, csv_desk
 from tests.cli.page_browser import Person, Seen
 from tests.cli.test_page import person
@@ -50,6 +51,7 @@ def test_from_the_upload_to_the_clean_files(tmp_path: Path) -> None:
     assert "Ready to look over" in seen.text and "the files are not changed" in seen.text
     look = p.see("/confirm")
     assert "Your own files are not changed." in look.text and "Only the person your business named" not in look.text
+    assert "Every cell that changes" in look.text and "people.csv, row 2Job TitleCOO" in look.text.replace("\n", "")
     draft = got(p, look, "to-approve")
     assert [r[0] for r in draft[NAME]] == ["Record ID", "1", "3"]
     assert draft["people.csv"][1] == ["ana@birch.test", "Ana", "COO", "1"]
@@ -73,7 +75,15 @@ def test_the_next_month_starts_from_the_clean_files(tmp_path: Path) -> None:
     clean = {n: csv_clean.write(t, ",") for n, t in got(p, p.wait(), "clean").items()}
     p.choose(clean)
     seen = p.wait()
-    assert "No duplicate companies were found." in seen.text and "Your clean files" in seen.text
+    assert "No duplicate companies were found." in seen.text and "From your last cleanup, " in seen.text
+    assert "These don't have what you brought in after that." in seen.text and "Your clean files" not in seen.text
+
+
+def test_a_very_long_list_of_cells_is_cut_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(page_view, "CELLS", 1)
+    p = brought(tmp_path)
+    ready(p)
+    assert "more, all in the list below." in p.see("/confirm").text
 
 
 def test_a_file_name_with_any_letters_is_downloaded_under_it(tmp_path: Path) -> None:
