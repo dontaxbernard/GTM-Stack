@@ -273,8 +273,10 @@ class Account:
             full = [n for n in self.co[new] if (a.get(n) or b.get(n)) and self.names[n]]
             some = [k for k in self.saved_links(new) if cleanup.LABELLED not in k]
             if some and self.r.random() < 0.5:
-                self.links[new][self.r.choice(sorted(some))].pop()
-                lost = True
+                k = self.r.choice(sorted(some))
+                was = {self.now(x) for x in self.links[new][k]}
+                self.links[new][k].pop()  # two links to one company, by its old id and its new one, are one link
+                lost = was != {self.now(x) for x in self.links[new][k]}
             elif full:
                 self.co[new][self.r.choice(sorted(full))] = ""
                 lost = True

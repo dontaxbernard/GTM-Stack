@@ -146,6 +146,18 @@ def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(t
     conn.close()
 
 
+def test_offboard_says_a_cleanup_is_the_only_record_before_deleting_it(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    (out / "cleanup" / "acme" / "hubspot").mkdir(parents=True)
+    code, said = _run(out, "offboard", "--tenant", "acme", answers=("",))
+    assert code == 1 and (out / "cleanup" / "acme").is_dir()
+    assert [s for s in said if "give the business its copy first" in s] == [
+        f"  deletes {out / 'cleanup' / 'acme'}; it is the only record of companies we merged, so give the business its "
+        "copy first"]  # fmt: skip
+    assert _run(out, "offboard", "--tenant", "acme", answers=("acme",))[0] == 0
+    assert not (out / "cleanup" / "acme").exists()
+
+
 def test_offboard_a_business_with_no_keys(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "offboard", "--tenant", "other", "--db", str(out / "warehouse.db"), answers=("other",))

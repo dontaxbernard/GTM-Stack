@@ -32,7 +32,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `quality` | `checks` (data-quality checks and the scorecard), `dedupe` (duplicate detection and guarded merges), `review_lists` (the proposed merges and records to fix, as CSV), `new_problems` (what is new since the last check) | [README](quality/README.md) |
 | `evals` | Golden sets, rubric scoring, the regression gate, drift | |
 | `crm` | HubSpot, Salesforce and CSV files, read-only, into the warehouse; scheduled sync and field mapping | [runbook](../../docs/runbook.md) |
-| `crm_writeback` | Scores, owners and enrichment back into HubSpot or Salesforce: off until turned on, previewed, allow-listed, journaled and undoable | [design](../../docs/designs/09-crm-writeback.md) |
+| `crm_writeback` | Scores, owners and enrichment back into HubSpot or Salesforce: off until turned on, previewed, allow-listed, journaled and undoable. Also the monthly cleanup: corrections and company merges, saved before and after | [design](../../docs/designs/09-crm-writeback.md), [cleanup](../../docs/designs/16-crm-cleanup.md) |
 | `connections` | Connect, test, turn on or off and disconnect the business's own accounts | |
 | `enrichment` | Clay, Apollo, People Data Labs, ZoomInfo as a waterfall, plus the mock used on sample data | |
 | `calendar_booking` | Holds on the reps' own Google or Outlook calendars | |
@@ -43,7 +43,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; `by_hand` (LinkedIn and calls a person does) and `metrics` (counts per test version); `buy_gate` (which leads are real enough to pay to look up); the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `crm_cleanup`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 

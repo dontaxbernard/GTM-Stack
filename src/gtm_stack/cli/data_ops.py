@@ -192,7 +192,8 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} folder(s) of CRM "
         "data and runs")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes
-        say(f"  deletes {d}")
+        only = "; it is the only record of companies we merged, so give the business its copy first"
+        say(f"  deletes {d}{only if d.parent.name == 'cleanup' else ''}")
     if ask(f"Type the business name ({args.tenant}) to delete its data for good: ").strip() != args.tenant:
         say("data: offboarding cancelled; nothing changed")
         return 1
