@@ -11,7 +11,8 @@ A meeting is recorded as interested too, and both as a reply; it belongs to the 
 LinkedIn is recorded as accepted too, and a stop on the phone as a call they answered. The last of interested and
 not-interested stands. Any answer on any channel ends the person's emails (`email_sending` checks it before every
 message), and a stop puts them on the do-not-email list for good and takes them off every list here. It also holds for
-their phone number and LinkedIn page, under any address (`know`).
+their phone number and LinkedIn page, under any address (`know`). Each day an answer was given is kept for the
+monthly results (`outreach_answers`).
 """
 
 from __future__ import annotations
@@ -160,6 +161,13 @@ def _insert(conn: sqlite3.Connection, tenant: str, person: str, channel: str, ev
                          sup.stamp(datetime.now(UTC)), arm.test, arm.version)).rowcount > 0  # fmt: skip
 
 
+def _keep_answer(conn: sqlite3.Connection, tenant: str, person: str, channel: str, event: str, at: datetime) -> bool:
+    """Keep the day of every answer, for the monthly results: the log holds only the first of each."""
+    return event != "replied" and conn.execute(
+        "INSERT INTO outreach_answers (tenant, to_sha256, channel, event, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO "
+        "NOTHING", (tenant, person, channel, event, sup.stamp(at))).rowcount > 0  # fmt: skip
+
+
 def _first_email(conn: sqlite3.Connection, tenant: str, person: str) -> dict[str, Any] | None:
     row = conn.execute("SELECT at, provider FROM email_sends WHERE tenant = ? AND to_sha256 = ? AND status IN "
                        "(?, ?, ?, ?) AND message_id NOT LIKE 'email-test.%' ORDER BY at",
@@ -207,13 +215,14 @@ def record(conn: sqlite3.Connection, tenant: str, channel: str, event: str, addr
         for implied in (*also, *IMPLIES.get(event, ())):
             _insert(conn, tenant, person, channel, implied, at, arm)
         new = _insert(conn, tenant, person, channel, event, at, arm)
+        again = event in ANSWERS and _keep_answer(conn, tenant, person, channel, event, at)
     if channel == "email" and email:  # where follow-ups and the sending health look for it
         health.record(conn, tenant, email["provider"], "reply", address=address, at=at)
-    return _said(new) + (f", but not counted for a version: {uncounted}" if uncounted else "")
+    return _said(new, again) + (f", but not counted for a version: {uncounted}" if uncounted else "")
 
 
-def _said(new: bool) -> str:
-    return "recorded" if new else "was already recorded"
+def _said(new: bool, again: bool = False) -> str:
+    return "recorded" if new else "was already recorded" + (", and this day is kept too" if again else "")
 
 
 def _arm(conn: sqlite3.Connection, tenant: str, person: str, channel: str, event: str, have: dict[str, dict[str, Any]],
@@ -243,11 +252,13 @@ def _stop(conn: sqlite3.Connection, tenant: str, channel: str, address: str, at:
     with conn:
         if channel == "phone" and start:  # they talked: leaving it out would flatter the calls that worked
             _insert(conn, tenant, person, channel, "replied", at, arm)
+        _keep_answer(conn, tenant, person, channel, "stop", at)
         return _insert(conn, tenant, person, channel, "stop", at, arm)
 
 
 def undo(conn: sqlite3.Connection, tenant: str, channel: str, event: str, address: str) -> None:
-    """Take back one event recorded by mistake. A stop is never taken back, and a kept version stays kept."""
+    """Take back one event recorded by mistake, on every day it was recorded for. A stop is never taken back, and a
+    kept version stays kept."""
     if event == "stop":
         raise NotLogged("a stop is never undone")
     person = mail.email_hash(address)
@@ -259,6 +270,8 @@ def undo(conn: sqlite3.Connection, tenant: str, channel: str, event: str, addres
     with conn:
         conn.execute("DELETE FROM outreach_log WHERE tenant = ? AND to_sha256 = ? AND channel = ? AND event = ? AND "
                      "day = ?", (tenant, person, channel, event, have[event]["day"]))  # fmt: skip
+        conn.execute("DELETE FROM outreach_answers WHERE tenant = ? AND to_sha256 = ? AND channel = ? AND event = ?",
+                     (tenant, person, channel, event))  # fmt: skip
         if (channel, event) == ("email", "replied"):
             conn.execute("DELETE FROM email_events WHERE tenant = ? AND to_sha256 = ? AND kind = 'reply'",
                          (tenant, person))  # fmt: skip

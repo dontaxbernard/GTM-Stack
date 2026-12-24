@@ -10,8 +10,8 @@
                                                   stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
                                                   folders and their inbound and outbound runs, the lead-check lists,
-                                                  saved write-back and cleanup files, files given to the page,
-                                                  and write a receipt
+                                                  monthly results, saved write-back and cleanup files,
+                                                  files given to the page, and write a receipt
 
 Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
 (`out/crm/*/warehouse.db`).
@@ -197,7 +197,7 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant, uploads) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
-        crm_dirs += [leads] * leads.is_dir()
+        crm_dirs += [p for p in (leads, out / "results") if p.is_dir()]
     say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} folder(s) of CRM "
         "data and runs")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes

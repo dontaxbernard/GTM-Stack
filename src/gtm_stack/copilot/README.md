@@ -117,7 +117,7 @@ in the five-field shape>}`. A missing answer is a failed case; an unreadable fil
   not that it is honest: one that goes wrong once in a thousand answers would pass. The lesson rules are the brief's wording, not
   read from the engine (named in code as a shortcut). The lesson labels and checks share one author, and the
   buyer-side check is a word list. Objection wording in the golden set shares vocabulary with the corpus.
-- Engine pin: built on `70bbce4`, now `24a7846`. The committed results depend on the
+- Engine pin: built on `70bbce4`, now `ebd4373`. The committed results depend on the
   engine's lesson parser; CI's eval gate re-checks them against the new pin.
 
 ## What I learned

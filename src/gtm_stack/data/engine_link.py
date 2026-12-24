@@ -11,8 +11,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from gtm.brain import index
 from gtm.core import schema, util
-from gtm.experiments import prereg
+from gtm.experiments import prereg, stats
+from gtm.safety import validation
 
 
 class EngineLinkError(ValueError):
@@ -98,3 +100,30 @@ def read_engine(
     if problems:
         raise EngineLinkError("engine files refused: " + "; ".join(problems))
     return out
+
+
+def read_tests(workspace: Path, business: str) -> list[dict[str, Any]]:
+    """Every test in one company's Engine folder, checked by the Engine itself: each plan matches its seal, and each
+    result is worked out again from the counts saved with it. One bad file refuses them all."""
+    try:
+        if index.repo_kind(workspace) != "client":
+            raise EngineLinkError(f"{workspace} is not a company's Engine folder (it has no client.json)")
+        found = util.read_json(workspace / "client.json").get("id")
+        if found != business:
+            raise EngineLinkError(f"{workspace} belongs to {found!r}, not {business!r}")
+        problems = [str(i) for i in validation.validate_repo(workspace)
+                    if i.path.split("/")[0] in ("client.json", "config", "decisions", "snapshots")]  # fmt: skip
+        if problems:
+            raise EngineLinkError("engine files refused: " + "; ".join(problems[:5]))
+        read = [util.read_frontmatter(p)[0] for p in sorted((workspace / "decisions").glob("*.md"))]
+    except EngineLinkError:
+        raise
+    except (OSError, ValueError, AttributeError, TypeError, LookupError, ArithmeticError) as err:  # a damaged file
+        raise EngineLinkError(f"{workspace} can't be read ({type(err).__name__})") from None
+    return [d for d in read if prereg.is_experiment(d)]
+
+
+def counted(metric: str) -> tuple[str, str]:
+    """What a test's main measure counts, and out of what: positive replies out of emails delivered."""
+    m = stats.METRICS[metric]
+    return m.numerator, m.denominator

@@ -26,6 +26,7 @@ PERSON_COLUMNS = {
     "email_sequences": "to_sha256",
     "email_test_versions": "to_sha256",
     "outreach_log": "to_sha256",
+    "outreach_answers": "to_sha256",
     "person_ids": "to_sha256",
     "leads": "email_hash",
     "revenue_listed": "person_sha256",

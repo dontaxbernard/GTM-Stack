@@ -19,6 +19,7 @@ from gtm_stack.core.client import Request, Response, TransientError
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
 from gtm_stack.email_sending import health
+from gtm_stack.outbound import by_hand
 from tests.email_sending import test_mail as tm
 
 NOW = datetime.now(UTC).replace(microsecond=0)  # the limits count from the real clock
@@ -582,6 +583,25 @@ def test_replies_checked_is_marked_from_the_command_line(tmp_path: Path) -> None
     args = ["--db", str(tmp_path / "warehouse.db"), "--tenant", "acme", "replies-checked"]
     assert connect.run(args, transport=Fake(), env=ENV, say=said.append) == 0
     assert said == ["gmail: replies marked recorded; follow-ups may go out for the next 24 hours"]
+
+
+def test_replies_can_be_marked_checked_for_a_provider_used_before(tmp_path: Path) -> None:
+    world(tmp_path)
+    said: list[str] = []
+    args = ["--db", str(tmp_path / "warehouse.db"), "--tenant", "acme", "replies-checked", "--provider", "sendgrid"]
+    assert connect.run(args, transport=Fake(), env=ENV, say=said.append) != 0
+    assert "nothing was sent through sendgrid" in said[-1]
+    conn = db(tmp_path)
+    with conn:
+        conn.execute("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status) VALUES "
+                     "('acme', 'm1', 'sendgrid', '2026-12-01T12:00:00Z', 'live', 'x', 'sent')")  # fmt: skip
+    conn.close()
+    assert connect.run(args, transport=Fake(), env=ENV, say=said.append) == 0
+    assert said[-1] == "sendgrid: replies marked recorded"
+    conn = db(tmp_path)
+    assert by_hand.last_mark(conn, "acme", "sendgrid", mail.REPLIES_CHECKED)
+    assert not by_hand.last_mark(conn, "acme", "gmail", mail.REPLIES_CHECKED)
+    conn.close()
 
 
 def test_an_answer_recorded_while_the_question_is_open_stops_that_one(tmp_path: Path) -> None:

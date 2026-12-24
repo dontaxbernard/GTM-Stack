@@ -3,12 +3,12 @@ PY ?= .venv/bin/python
 # The Python that makes .venv; it must be 3.11 or newer.
 PYTHON ?= python3
 # The engine is installed as a pinned dependency at one exact commit, the way a real customer would use it.
-ENGINE_COMMIT := 24a7846e8ded52fd899b21538a342d63f212af11
+ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 # To try a local checkout without verifying the Git pin: make setup ENGINE_SRC=../gtm-platform
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -139,6 +139,11 @@ by-hand:
 # Example: make metrics-launcher TENANT=acme TO=~/gtm-stack-metrics
 metrics-launcher:
 	$(PY) -m gtm_stack.cli.campaign_metrics --tenant $(TENANT) --launcher $(TO)
+
+# One page for the owner on what a month brought in: out/results/<month>.html. Reads only. See docs/results.md and
+# src/gtm_stack/cli/results.py. Example: make results TENANT=acme CRM=hubspot MONTH=2026-12 ARGS="--engine ../acme"
+results:
+	$(PY) -m gtm_stack.cli.results --tenant $(TENANT) --crm $(CRM) $(if $(MONTH),--month $(MONTH)) $(ARGS)
 
 # GTM Stack as a page with buttons, in the browser of this computer: bring customers in, answer, approve, clean. Or write a
 # file to double-click that opens it. See docs/page.md. Example: make page-launcher TENANT=acme TO=~/Desktop/GTM-Stack.command

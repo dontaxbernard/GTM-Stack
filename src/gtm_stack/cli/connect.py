@@ -20,7 +20,8 @@
     opt-outs-checked                                 Gmail, Outlook: the opt-out mailbox was read and each opt-out
                                                      recorded (live sending needs this within 24 hours)
     replies-checked                                  the sending mailbox was read and each reply recorded with
-                                                     email-event reply (follow-ups need this within 24 hours)
+                                                     email-event reply (follow-ups need this within 24 hours);
+                                                     --provider NAME for one you sent through before a change
     bounces-checked                                  Gmail, Outlook: each bounce in the mailbox was recorded (only the
                                                      results per test version need this)
     email-event KIND EMAIL                           record a bounce_hard, bounce_soft, complaint, unsubscribe or reply
@@ -107,8 +108,8 @@ def run(argv: Sequence[str], *, transport: Transport | None = None, env: Mapping
     ev = sub.add_parser("email-event")
     ev.add_argument("kind", choices=health.KINDS)
     ev.add_argument("address")
-    for name in ("email-sync", "email-health", "resume", "opt-outs-checked", "replies-checked",
-                 "bounces-checked"):  # fmt: skip
+    sub.add_parser("replies-checked").add_argument("--provider")
+    for name in ("email-sync", "email-health", "resume", "opt-outs-checked", "bounces-checked"):
         sub.add_parser(name)
     sub.add_parser("sends")
     sub.add_parser("email-test")
@@ -227,6 +228,13 @@ def _protect(args: Any, conn: Any, transport: Transport, audit: guard.AuditSink,
             h = health.health(conn, t, days=days)
             rates = ", ".join(f"{k} {h[k]}" + (f" ({h[k + '_rate']:.2%})" if h["sent"] else "") for k in health.KINDS)
             say(f"last {days} days: {h['sent']} sent; {rates}")
+    elif args.cmd == "replies-checked" and args.provider:
+        if not conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND provider = ? AND status = 'sent'",
+                            (t, args.provider)).fetchone():  # fmt: skip
+            raise ig.IntegrationError(f"nothing was sent through {args.provider}")
+        with conn:
+            ig.log_event(conn, t, args.provider, mail.REPLIES_CHECKED)
+        say(f"{args.provider}: replies marked recorded")
     else:
         on = ig.connections(conn, t, "email", enabled_only=True)
         if not on:

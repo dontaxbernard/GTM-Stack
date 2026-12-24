@@ -24,7 +24,7 @@ reads only, so it cannot change the CRM.
 
 [gtm-platform](https://github.com/dontaxbernard/gtm-platform) decides what to
 test in outbound email and whether it won, then turns results into lessons that carry across companies.
-This repo installs it at one pinned commit, `24a7846`.
+This repo installs it at one pinned commit, `ebd4373`.
 
 - Sealed, pre-registered tests: a plan edited after it was sealed is refused. Minimums of 300/500/1,000
   emails delivered per variant for low/medium/high confidence (80/90/95% chance to beat the control).
