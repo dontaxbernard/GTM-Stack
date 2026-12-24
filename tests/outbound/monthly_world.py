@@ -9,7 +9,8 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack import email_sending as mail
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
-from gtm_stack.outbound import monthly
+from gtm_stack.email_sending import health
+from gtm_stack.outbound import by_hand, monthly
 
 MONTH = monthly.Month(date(2026, 12, 1))
 NOW = datetime(2027, 1, 2, 18, tzinfo=UTC)
@@ -45,9 +46,9 @@ class World:
         self.tables["contacts"] += [{"account_id": key, "email_hash": email_hash(p)} for p in people]
 
     def deal(self, key: str, account: str, made: str, *, won: str = "", lost: str = "", amount: int | None = 1000,
-             stage: str = "demo") -> None:  # fmt: skip
+             stage: str = "demo", currency: str | None = None) -> None:  # fmt: skip
         self.tables["opportunities"].append({
-            "opp_id": key, "account_id": account, "stage": stage, "amount": amount, "created_at": made,
+            "opp_id": key, "account_id": account, "stage": stage, "amount": amount, "currency": currency, "created_at": made,
             "closed_at": won or lost or None, "outcome": "won" if won else "lost" if lost else None})  # fmt: skip
 
     # --- what we did
@@ -63,6 +64,14 @@ class World:
                           "(?, ?, ?, ?, ?, ?, ?)", (tenant or self.tenant, email_hash(who), channel, event,
                                                     when if event == "no_answer" else "", when, when))  # fmt: skip
 
+    def says(self, who: str, event: str, when: str, *, channel: str = "email") -> str:
+        """An answer, through the command a person records it with."""
+        return by_hand.record(self.conn, self.tenant, channel, event, who, datetime.fromisoformat(when))
+
+    def opted_out(self, who: str, when: str, *, kind: str = "unsubscribe") -> None:
+        """What a mail provider reported by itself."""
+        health.record(self.conn, self.tenant, "gmail", kind, address=who, at=datetime.fromisoformat(when))
+
     def checked(self, when: str = "2027-01-01T18:00:00.000Z", provider: str = "gmail") -> None:
         self.n += 1
         self.conn.execute("INSERT INTO integration_events (event_id, at, tenant, provider, event, detail) VALUES "
@@ -73,11 +82,11 @@ class World:
                           "(?, ?, 'crm_write', '{}', ?)",
                           (self.tenant, wb.provider_name(self.crm), '{"score_field": "gtm_score"}'))  # fmt: skip
 
-    def run(self, run: str = "r1", *, kind: str = "write", status: str = "applied", tenant: str = "",
+    def run(self, run: str = "r1", *, undo_of: str | None = None, status: str = "applied", tenant: str = "",
             crm: str = "") -> None:  # fmt: skip
-        self.conn.execute("INSERT INTO crm_write_runs (tenant, run_id, crm, account, kind, made_at, settings_sha256, "
-                          "status) VALUES (?, ?, ?, 'x', ?, 'x', 'x', ?)",
-                          (tenant or self.tenant, run, crm or self.crm, kind, status))  # fmt: skip
+        self.conn.execute("INSERT INTO crm_write_runs (tenant, run_id, crm, account, kind, undo_of, made_at, "
+                          "settings_sha256, status) VALUES (?, ?, ?, 'x', ?, ?, 'x', 'x', ?)",
+                          (tenant or self.tenant, run, crm or self.crm, "undo" if undo_of else "write", undo_of, status))  # fmt: skip
 
     def wrote(self, record: str, when: str, *, run: str = "r1", field: str = "phone", before: str | None = None,
               status: str = "written", object: str = "accounts", tenant: str = "", crm: str = "") -> None:  # fmt: skip
@@ -92,8 +101,8 @@ class World:
     def listed(self, deal: str, when: str, *, kind: str = "quiet", stage: str = "demo", outcome: str | None = None,
                tenant: str = "", crm: str = "") -> None:  # fmt: skip
         self.conn.execute(LISTED)
-        self.conn.execute("INSERT INTO revenue_listed (tenant, crm, record_id, kind, listed_at, stage, outcome) VALUES "
-                          "(?, ?, ?, ?, ?, ?, ?)", (tenant or self.tenant, crm or self.crm, deal, kind, when, stage,
+        self.conn.execute("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, "
+                          "outcome) VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", (tenant or self.tenant, crm or self.crm, deal, kind, when, stage,
                                                     outcome))  # fmt: skip
 
     # --- the page
@@ -109,7 +118,7 @@ def credited() -> World:
     w = World()
     w.company("birch", "ana@birch.example")
     w.emailed("ana@birch.example", at("12-01"))
-    w.log("ana@birch.example", "interested", at("12-05"))
+    w.says("ana@birch.example", "interested", at("12-05"))
     w.deal("d1", "birch", at("12-08"), won=at("12-20"))
     w.checked()
     return w

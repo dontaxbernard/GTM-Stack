@@ -15,6 +15,7 @@ import json
 import multiprocessing
 import os
 import random
+import re
 import sys
 import time
 from collections import Counter
@@ -33,12 +34,13 @@ from tests.outbound.monthly_world import LISTED, MERGES, World
 
 ZONES = ("UTC", "America/Los_Angeles", "Asia/Kolkata", "Pacific/Auckland", "America/St_Johns", "Pacific/Kiritimati")
 MONTHS = (date(2026, 12, 1), date(2026, 3, 1), date(2024, 2, 1), date(2026, 11, 1), date(2026, 9, 1))
+ANSWERS = ("interested", "interested", "interested", "meeting", "not_interested", "stop")
 PEOPLE = [f"p{n}@firm.example" for n in range(5)]
 HASHES = [email_hash(p) for p in PEOPLE]
 NAMES = ("Birch", "", "<script>alert(1)</script>", "A&B \"Tile\"", "x" * 300, "  two\n lines ", "Ünïcode 株式会社", "</li></ul>")
 BROKEN = ("", "soon", "0001-01-01T00:00:01Z", "9999-12-31T23:59:59Z", "2026-02-30", "1900-01-01T00:00:00Z",
           "2026-13-01T00:00:00Z", "0000-00-00T00:00:00Z", "12/05/2026", " ")  # fmt: skip
-TABLES = ("email_sends", "outreach_log", "integration_events", "integrations", "crm_writes", "crm_write_runs",
+TABLES = ("email_sends", "outreach_log", "outreach_answers", "email_events", "integration_events", "integrations", "crm_writes", "crm_write_runs",
           "crm_merges", "revenue_listed")  # fmt: skip
 Case = dict[str, Any]
 
@@ -86,7 +88,8 @@ def make(seed: int) -> Case:
         outcome = r.choice((None, None, "won", "won", "lost"))
         deals.append({"opp_id": f"d{n}", "account_id": r.choice(firms) if r.random() < 0.97 else "gone",
                       "stage": r.choice(("demo", "proposal")), "outcome": outcome,
-                      "amount": r.choice((None, 0, -5, 100, 100, 2500, 10**12)), "created_at": crm_stamp(),
+                      "amount": r.choice((None, 0, -5, 100, 100, 2500, 10**12)),
+                      "currency": r.choice((None, None, None, "USD", "CAD")), "created_at": crm_stamp(),
                       "closed_at": crm_stamp() if outcome or r.random() < 0.1 else None})  # fmt: skip
 
     def ours() -> str:
@@ -102,6 +105,10 @@ def make(seed: int) -> Case:
                           "accepted", "shown", "stop", "not_interested"))  # fmt: skip
         did = (ours(), r.choice(HASHES), channel, event, stamp())
         log[(*did[:4], did[4] if event == "no_answer" else "")] = did
+    again = {(ours(), r.choice(HASHES), r.choice(("email", "email", "linkedin", "phone")), r.choice(ANSWERS), stamp())
+             for _ in range(r.choice((0, 0, 1, 2, 4)))}  # fmt: skip
+    reported = [(ours(), r.choice(HASHES), r.choice(("unsubscribe", "complaint", "reply", "bounce_hard")), stamp())
+                for _ in range(r.choice((0, 0, 0, 1, 2)))]  # fmt: skip
     now = _at(r.choice((after, after, after, first + timedelta(days=r.randint(0, 27)),
                         after + timedelta(days=r.randint(0, 40)))), zone, r.choice((0, 12)), 30).astimezone(UTC)
     marks = [("acme" if r.random() < 0.95 else "other", w, stamp()[:19] + "Z") for w in ("gmail", "outlook", "linkedin")
@@ -109,14 +116,15 @@ def make(seed: int) -> Case:
     if r.random() < 0.6:
         marks += [("acme", w, f"{now:%Y-%m-%dT%H:%M:%S}Z") for w in ("gmail", "outlook", "linkedin")]
     crm = r.choice(("hubspot", "hubspot", "hubspot", "salesforce", "csv"))
-    runs = [("acme" if n < 3 else "other", f"r{n}", crm if r.random() < 0.9 else "salesforce",
-             r.choice(("write", "write", "write", "undo")), r.choice(("applied", "applied", "stopped", "previewed")))
-            for n in range(r.choice((0, 1, 2, 4)))]  # fmt: skip
+    runs = [("acme" if n < 5 else "other", f"r{n}", crm if r.random() < 0.9 else "salesforce",
+             f"r{n - r.choice((1, 1, 2))}" if n > 1 and r.random() < 0.6 else None,
+             r.choice(("applied", "applied", "applied", "stopped", "previewed")))
+            for n in range(r.choice((0, 1, 2, 4, 6)))]  # fmt: skip
     writes, merges = {}, {}
     for t, run, c, _, _ in runs:
         for _ in range(r.choice((0, 1, 3, 6))):
-            w = (t, run, c, r.choice(("accounts", "accounts", "contacts")), f"c{r.randrange(4)}",
-                 r.choice(("gtm_score", "phone", "city")), r.choice((None, "old")),
+            w = (t, run, c, r.choice(("accounts", "accounts", "contacts")), f"c{r.randrange(2)}",
+                 r.choice(("gtm_score", "phone", "phone", "city", "hubspot_owner_id", "OwnerId")), r.choice((None, "old")),
                  r.choice(("written", "written", "written", "sending", "failed", "undone", "planned")), stamp())  # fmt: skip
             writes[w[:6]] = w
         for n in range(r.choice((0, 0, 1, 3))):
@@ -155,22 +163,47 @@ def make(seed: int) -> Case:
         elif twist < 0.3:
             deals.append({"opp_id": "before", "account_id": firm, "stage": "demo", "outcome": "lost", "amount": 50,
                           "created_at": noon(yes - timedelta(days=60)), "closed_at": near(yes)})  # fmt: skip
-        elif twist < 0.35:
+        elif twist < 0.4:
+            bought = near(yes + timedelta(days=1))
+            deals.append({"opp_id": "between", "account_id": firm, "stage": "demo", "outcome": r.choice(("won", "lost")),
+                          "amount": 50, "created_at": bought, "closed_at": near(made)})  # fmt: skip
+        elif twist < 0.45:
             contacts.append({"account_id": r.choice(firms), "email_hash": who})
-        elif twist < 0.6:
+        elif twist < 0.65:
             log["acme", who, "phone", "meeting", ""] = ("acme", who, "phone", "meeting", near(r.choice((yes, first, after))))
+        elif twist < 0.7:
+            sends = [(*s[:5], "drafted") if s[4] == who else s for s in sends]
+        elif twist < 0.8:
+            reported.append(("acme", who, r.choice(("unsubscribe", "complaint")), near(made)))
+        elif twist < 0.9:  # taken back long ago, then the same answer again, as the log and the history keep it
+            log["acme", who, "email", "interested", ""] = ("acme", who, "email", "interested",
+                                                           noon(yes - timedelta(days=r.choice((2, 100)))))  # fmt: skip
+            again |= {("acme", who, "email", "interested", noon(yes)),
+                      ("acme", who, "email", "not_interested", noon(yes - timedelta(days=r.choice((0, 1)))))}
+        elif twist < 0.95:  # opened, listed as quiet, a second yes, and moving again, all in one month
+            again.add(("acme", who, "email", "interested", noon(made + timedelta(days=2))))
+            listed["acme", crm, "story", "quiet"] = ("acme", crm, "story", "quiet", noon(made), "demo", None)
         old = r.random() < 0.5
         won = r.random() < 0.5
         deals.append({"opp_id": "story", "account_id": firm, "stage": "proposal", "outcome": "won" if won else None,
                       "amount": r.choice((None, 700)), "created_at": in_crm(made - timedelta(days=300 * old)),
-                      "closed_at": in_crm(made + timedelta(days=r.choice(step))) if won else None})  # fmt: skip
+                      "closed_at": (r.choice(BROKEN) if r.random() < 0.1 else in_crm(made + timedelta(
+                          days=r.choice(step)))) if won else None})  # fmt: skip
+        if r.random() < 0.2:  # another person's yes, and a deal in another currency
+            deals.append({**deals[-1], "opp_id": "abroad", "account_id": "c9", "outcome": None, "currency": "CAD"})
+            accounts.append({"account_id": "c9", "name": "Abroad", "merged_into": None})
+            other = r.choice([h for h in HASHES if h != who])
+            contacts = [x for x in contacts if x["email_hash"] != other] + [{"account_id": "c9", "email_hash": other}]
+            sends.append(("acme", "story-2", "gmail", noon(yes), other, "sent"))
+            log["acme", other, "email", "interested", ""] = ("acme", other, "email", "interested", noon(yes))
         if old:
             seen = noon(yes - timedelta(days=r.choice(step)))
             listed["acme", crm, "story", "quiet"] = ("acme", crm, "story", "quiet", seen, r.choice(("demo", "demo",
                                                      "proposal")), None)  # fmt: skip
     tests = [_test(r, n, day()) for n in range(r.choice((0, 0, 1, 2, 7)))]
     return {"zone": zone.key, "first": first.isoformat(), "now": now.isoformat(), "crm": crm, "accounts": accounts,
-            "contacts": contacts, "deals": deals, "sends": sends, "log": list(log.values()), "marks": marks,
+            "contacts": contacts, "deals": deals, "sends": sends, "log": list(log.values()),
+            "again": sorted(again), "reported": reported, "marks": marks,
             "runs": runs, "writes": list(writes.values()), "merges": list(merges.values()) if r.random() < 0.7 else None,
             "listed": list(listed.values()) if r.random() < 0.8 else None, "connected": r.random() < 0.85,
             "read": (now - timedelta(days=r.choice((0, 0, 0, 1, 6, 7, 8, 40)))).isoformat(),
@@ -183,7 +216,8 @@ def _test(r: random.Random, n: int, ended: date) -> Case:
     arms = [{"id": "A", "role": "control", "description": r.choice((None, "Short <b>note</b>", "y" * 200))},
             {"id": "B", "role": "treatment", "description": "Question"}]  # fmt: skip
     r.shuffle(arms)
-    counts = {k: {"delivered": r.randint(500, 5000), "positive_replies": r.randint(0, 90)} for k in "AB"}
+    counts = {k: {"delivered": r.randint(500, 5000), "positive_replies": r.randint(0, 90),
+                  "guardrails_ok": r.random() < 0.85} for k in "AB"}
     results = {"outcome": outcome, "confidence": r.choice(("high", "medium", "low", "insufficient")), "per_arm": counts,
                "guardrails_ok": r.random() < 0.85, "lift": {"arm": "B"}}  # fmt: skip
     return {"id": f"dec-{n}", "status": status, "ended": ended.isoformat() if status == "concluded" else None,
@@ -228,6 +262,9 @@ def expected(c: Case) -> dict[str, Any]:
         answers.append((who, event, day(at)))
         if (channel, event) in (("linkedin", "sent"), ("phone", "no_answer"), ("phone", "replied")):
             reach[who].append((day(at), channel))
+    answers += [(who, event, day(at)) for t, who, _, event, at in c["again"] if t == "acme"]
+    answers += [(who, "stop", day(at)) for t, who, kind, at in c["reported"]
+                if t == "acme" and kind in ("unsubscribe", "complaint")]  # fmt: skip
     anyone = any(reach.values())
     over = now.astimezone(zone).date() > last
     midnight = _at(last + timedelta(days=1), zone, 0)
@@ -235,6 +272,11 @@ def expected(c: Case) -> dict[str, Any]:
     used = {w for rows in reach.values() for d, w in rows if first - timedelta(days=90) <= d <= last and w != "phone"}
     heard = all(any(t == "acme" and w == where and datetime.fromisoformat(at) >= need for t, w, at in c["marks"])
                 for where in used)  # fmt: skip
+
+    for t, message, _, _, who, status in c["sends"]:  # a yes to an email that may never have been sent
+        if (t, status) == ("acme", "drafted") and not message.startswith("email-test.") and not reach[who]:
+            heard &= not any(w == who and e in ("interested", "meeting") and first - timedelta(days=90) <= d <= last
+                             for w, e, d in answers)  # fmt: skip
 
     def after_us(who: str, d: date) -> bool:
         return any(seen <= d for seen, _ in reach[who])
@@ -254,8 +296,8 @@ def expected(c: Case) -> dict[str, Any]:
     homes = {h: {home(x["account_id"]) for x in c["contacts"] if x["email_hash"] == h and x["account_id"] in into}
              for h in HASHES}  # fmt: skip
     yes = [(next(iter(homes[w])), d, [n for x, e, n in answers if x == w and e in ("stop", "not_interested") and n >= d])
-           for w, e, d in answers if e == "interested" and len(homes[w]) == 1 and after_us(w, d)]  # fmt: skip
-    new, won, back, hidden = set(), set(), set(), False
+           for w, e, d in answers if e in ("interested", "meeting") and len(homes[w]) == 1 and after_us(w, d)]  # fmt: skip
+    new, won, back, loose = set(), set(), set(), False
     for x in c["deals"]:
         made, closed = crm_day(x["created_at"]), crm_day(x["closed_at"])
         for firm, d, noes in yes:
@@ -267,17 +309,20 @@ def expected(c: Case) -> dict[str, Any]:
                 y_made, y_closed = crm_day(y["created_at"]), crm_day(y["closed_at"])
                 gone = y["outcome"] == "lost" and y_closed is not None and y_closed < d
                 busy |= y is not x and home(y["account_id"]) == firm and (y_made is None or y_made <= d) and not gone
+                before = made - timedelta(days=1)  # whatever stood the day before this one was opened
+                gone = y["outcome"] == "lost" and y_closed is not None and y_closed < before
+                busy |= y is not x and home(y["account_id"]) == firm and (y_made is None or y_made <= before) and not gone
             if not busy:
                 new |= {x["opp_id"]} if inside(made) else set()
                 won |= {x["opp_id"]} if x["outcome"] == "won" and inside(closed) else set()
+                loose |= x["outcome"] == "won" and closed is None
     for x in c["deals"]:
         closed = crm_day(x["closed_at"])
         rows = [(day(at), stage, outcome) for t, crm, key, kind, at, stage, outcome in c["listed"] or ()
                 if (t, crm, key) == ("acme", c["crm"], x["opp_id"]) and kind != "new_lead"]  # fmt: skip
-        tied, moved, early = False, False, False
+        tied, moved = False, False
         for firm, d, noes in yes:
             for seen, stage, outcome in rows if firm == home(x["account_id"]) else ():
-                early |= d <= seen
                 if not inside(d) or not 1 <= (d - seen).days <= 90:
                     continue
                 until = closed if x["outcome"] == "won" and closed else date.max
@@ -289,30 +334,43 @@ def expected(c: Case) -> dict[str, Any]:
             continue
         if tied and moved and x["outcome"] != "lost":
             back.add(x["opp_id"])
-        hidden |= early and not tied
     read = datetime.fromisoformat(c["read"])
     fresh = heard and read >= min(midnight, now - timedelta(days=7))
     counted = anyone and c["copy"]
-    out |= {"new": show(len(new), fresh) if counted else "?", "won": show(len(won), fresh) if counted else "?"}
+    out |= {"new": show(len(new), fresh) if counted else "?", "won": show(len(won), fresh and not loose) if counted else "?"}
     can = counted and c["crm"] != "csv" and any(
         row[:2] == ("acme", c["crm"]) and row[3] != "new_lead" for row in c["listed"] or ())  # fmt: skip
-    out["revived"] = show(len(back), fresh and not hidden) if can else "?"
-    amounts = [x["amount"] or 0 for x in c["deals"] if x["opp_id"] in new]
-    out["new_money"] = sum(a for a in amounts if a > 0) if counted else 0
+    out["revived"] = show(len(back), fresh) if can else "?"
+    amounts = [(x.get("currency") or "USD", x["amount"] or 0) for x in c["deals"] if x["opp_id"] in new and counted]
+    out["new_money"] = [sum(a for code, a in amounts if code == each and a > 0) for each in ("USD", "CAD")]
 
-    mine = {run for t, run, crm, kind, status in c["runs"] if (t, crm, kind) == ("acme", c["crm"], "write")}
-    applied = any((t, crm, kind) == ("acme", c["crm"], "write") and status != "previewed"
-                  for t, _, crm, kind, status in c["runs"])  # fmt: skip
-    changed = [w for w in c["writes"] if w[0] == "acme" and w[1] in mine and inside(day(w[8])) and c["connected"]
-               and not (w[3] == "accounts" and w[5] == "gtm_score")]  # fmt: skip
+    mine = {run: before for t, run, crm, before, status in c["runs"]
+            if (t, crm) == ("acme", c["crm"]) and status != "previewed"}  # fmt: skip
+    cells: dict[tuple[str, ...], list[tuple[datetime, int, Any]]] = {}
+    for w in c["writes"] if c["connected"] else ():
+        if w[0] == "acme" and w[1] in mine and w[7] in ("written", "sending") and w[5] in ("phone", "city", *(
+                {"hubspot": ["OwnerId"], "salesforce": ["hubspot_owner_id"]}.get(c["crm"], []))):  # fmt: skip
+            chain = [w[1]]
+            while mine[chain[-1]] in mine:
+                chain.append(mine[chain[-1]])
+            cells.setdefault((chain[-1], *w[3:6]), []).append((datetime.fromisoformat(w[8]), len(chain) - 1, w))
+    records, unsure = set(), False
+    for cell in cells.values():
+        end = max(cell, key=lambda x: x[:2])
+        done = [x for x in cell if x[1] in (0, 2, 4, 6)]
+        if done and inside(day((best := max(done, key=lambda x: x[:2]))[2][8])):
+            unsure |= end[2][7] == "sending"
+            records |= {best[2][3:5]} if end is best and end[2][7] == "written" else set()
     joined = [m for m in c["merges"] or () if (m[0], m[2]) == ("acme", c["crm"]) and inside(day(m[7]))]
-    records = {(w[3], w[4]) for w in changed if w[7] == "written"} | {m[5] for m in joined if m[6] == "merged"}
-    unsure = any(w[7] == "sending" for w in changed) or any(m[6] in ("sending", "merged_check") for m in joined)
-    out["fixed"] = show(len(records), c["connected"] and not unsure) if applied and c["crm"] != "csv" else "?"
+    records |= {("accounts", m[5]) for m in joined if m[6] == "merged"}
+    unsure |= any(m[6] in ("sending", "merged_check") for m in joined)
+    out["fixed"] = show(len(records), c["connected"] and not unsure) if mine and c["crm"] != "csv" else "?"
     ended = [t for t in c["tests"] or () if t["status"] == "concluded" and inside(date.fromisoformat(t["ended"]))]
     out["winners"] = "?" if c["tests"] is None else str(sum(
-        t["results"]["outcome"] != "inconclusive" and t["results"]["guardrails_ok"]
-        and t["results"]["confidence"] in ("high", "medium") for t in ended))  # fmt: skip
+        t["results"]["guardrails_ok"] and t["results"]["confidence"] in ("high", "medium")
+        and t["results"]["outcome"] in ("win", "loss")
+        and t["results"]["per_arm"][{"win": "B", "loss": "A"}[t["results"]["outcome"]]]["guardrails_ok"]
+        for t in ended))  # fmt: skip
     return out
 
 
@@ -324,6 +382,12 @@ def _shown(f: monthly.Figure) -> str:
         str(f).removeprefix("At least ") + "+")  # fmt: skip
 
 
+def _total(said: str, sign: str) -> int:
+    """An amount read back off the page's own words."""
+    found = re.search(sign + r"([\d,]+)", said)
+    return int(found[1].replace(",", "")) if found else 0
+
+
 def load(w: World, c: Case) -> None:
     db = w.conn
     for t in TABLES:
@@ -332,10 +396,15 @@ def load(w: World, c: Case) -> None:
                    "(?, ?, ?, ?, 'live', ?, ?)", c["sends"])  # fmt: skip
     db.executemany("INSERT INTO outreach_log (tenant, to_sha256, channel, event, day, at, logged_at) VALUES "
                    "(?, ?, ?, ?, ?, ?, 'x')", [(*r[:4], r[4] if r[3] == "no_answer" else "", r[4]) for r in c["log"]])
+    db.executemany("INSERT INTO outreach_answers (tenant, to_sha256, channel, event, at) VALUES (?, ?, ?, ?, ?)",
+                   c["again"])  # fmt: skip
+    db.executemany("INSERT INTO email_events (event_id, tenant, to_sha256, kind, at, provider) VALUES (?, ?, ?, ?, ?, "
+                   "'gmail')", [(str(n), *e) for n, e in enumerate(c["reported"])])  # fmt: skip
     db.executemany("INSERT INTO integration_events (event_id, tenant, provider, at, event) VALUES (?, ?, ?, ?, 'replies "
                    "checked')", [(str(n), *m) for n, m in enumerate(c["marks"])])  # fmt: skip
-    db.executemany("INSERT INTO crm_write_runs (tenant, run_id, crm, kind, status, account, made_at, settings_sha256) "
-                   "VALUES (?, ?, ?, ?, ?, 'x', 'x', 'x')", c["runs"])  # fmt: skip
+    db.executemany("INSERT INTO crm_write_runs (tenant, run_id, crm, undo_of, kind, status, account, made_at, "
+                   "settings_sha256) VALUES (?, ?, ?, ?, ?, ?, 'x', 'x', 'x')",
+                   [(*r[:4], "undo" if r[3] else "write", r[4]) for r in c["runs"]])  # fmt: skip
     db.executemany("INSERT INTO crm_writes (tenant, run_id, crm, object, record_id, field, before, status, at) VALUES "
                    "(?, ?, ?, ?, ?, ?, ?, ?, ?)", c["writes"])  # fmt: skip
     if c["merges"] is not None:
@@ -344,8 +413,8 @@ def load(w: World, c: Case) -> None:
                        "(?, ?, ?, ?, ?, ?, ?, ?)", c["merges"])  # fmt: skip
     if c["listed"] is not None:
         db.execute(LISTED)
-        db.executemany("INSERT INTO revenue_listed (tenant, crm, record_id, kind, listed_at, stage, outcome) VALUES "
-                       "(?, ?, ?, ?, ?, ?, ?)", c["listed"])  # fmt: skip
+        db.executemany("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, "
+                       "outcome) VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", c["listed"])  # fmt: skip
     w.crm = c["crm"]
     if c["connected"]:
         w.writeback()
@@ -360,7 +429,7 @@ def problems(w: World, c: Case) -> list[str]:
                       copy=(tables, datetime.fromisoformat(c["read"])) if c["copy"] else "none")  # fmt: skip
     got = {"meetings": _shown(r.meetings), "new": _shown(r.new_deals), "won": _shown(r.won), "fixed": _shown(r.fixed),
            "revived": _shown(r.revived), "winners": _shown(r.winners),
-           "new_money": sum(max(d.amount or 0, 0) for d in r.deals)}  # fmt: skip
+           "new_money": [_total(monthly.money(r.deals), sign) for sign in (r"\$", "CAD ")]}  # fmt: skip
     want = expected(c)
     out = [f"{k}: page says {got[k]}, should be {want[k]}" for k in want if got[k] != want[k]]
     page = monthly.to_html(r, "Acme <b>")
@@ -392,7 +461,7 @@ def part(work: tuple[int, int]) -> tuple[int, set[bytes], Counter[str], list[tup
                 found = [f"crashed: {type(err).__name__}: {err}"]
             if found:
                 bad.append((seed, found))
-            met.update(f"{k} {'not measured' if v == '?' else 'zero' if v in (0, '0') else 'counted'}"
+            met.update(f"{k} {'not measured' if v == '?' else 'zero' if v in ([0, 0], '0') else 'counted'}"
                        for k, v in expected(c).items())  # fmt: skip
     finally:
         os.environ.pop("TZ") if was is None else os.environ.update(TZ=was)

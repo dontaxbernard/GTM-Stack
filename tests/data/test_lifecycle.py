@@ -27,6 +27,7 @@ def _db(path: Path) -> sqlite3.Connection:
         conn.execute("INSERT INTO email_sequences VALUES ('acme', 'hubspot', 'a1', 'c-ann', ?, '2026-12-01', '{}')",
                      (ANN,))  # fmt: skip
         conn.execute("INSERT INTO email_test_versions VALUES ('acme', ?, 'opener', 'A', '2026-12-01')", (ANN,))
+        conn.execute("INSERT INTO outreach_answers VALUES ('acme', ?, 'email', 'interested', '2026-12-01')", (ANN,))
         conn.execute("INSERT INTO inbound_leads (submission_id, channel, received_at, email_hash, outcome) "
                      "VALUES ('s1', 'form', '2026-12-01', ?, 'routed')", (ANN,))  # fmt: skip
         conn.execute("INSERT INTO inbound_leads (submission_id, channel, received_at, email_hash, outcome, "
@@ -50,7 +51,7 @@ def test_erase_removes_the_person_everywhere_and_keeps_the_opt_out(tmp_path: Pat
     rec = lifecycle.erase_person(conn, "acme", ANN.upper())
     assert rec["deleted"] == {"touches": 2, "contacts": 1, "inbound_leads": 1, "email_sends": 2, "email_events": 2,
                               "email_sequences": 1, "email_test_versions": 1, "outreach_log": 0,
-                              "person_ids": 0}  # fmt: skip
+                              "outreach_answers": 1, "person_ids": 0}  # fmt: skip
     assert set(rec["remaining"].values()) == {0} and rec["suppression_added"] and rec["person_sha256"] == ANN
     assert _count(conn, "SELECT COUNT(*) FROM email_suppressions WHERE email_sha256 = ? AND source = 'erasure'",
                   ANN) == 1  # fmt: skip

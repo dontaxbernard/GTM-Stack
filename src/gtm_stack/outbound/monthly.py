@@ -3,34 +3,37 @@ won their test and the meetings booked. Counts only what the records tie to our 
 
 A number nobody measured is None ("Not measured"), never 0. One that may still be too low is "At least".
 
-    records fixed     records write-back changed and that were not put back, and duplicates it merged; lead scores are
-                      left out, since writing a score fixes nothing
+    records fixed     records write-back changed and that were not put back, and duplicates it merged; lead scores and
+                      owners are left out, since those are routine and fix nothing
     meetings          people we had already contacted, who booked one this month
     new deals         a deal opened this month, 1 to 90 days after someone at that company, already contacted by us,
-                      said they were interested. Not when the company was already a customer or had a deal open, and not
-                      on the same day, since nothing says which came first
+                      said yes (interested, or a meeting). Not on the same day, since nothing says which came first, and
+                      not when the company was a customer or had a deal open, then or just before this one
     won               those same deals, once the CRM says they are won, in the month they closed
     deals revived     deals on the missed-revenue list as quiet or lost, where someone at that company, contacted by us,
-                      said they were interested this month, 1 to 90 days after the deal was listed, and the deal has
-                      moved since it was listed. The CRM copy has no date for a move, so it may have come first
-    tests             the GTM Engine's own verdicts. A lead it isn't at least fairly sure of is no winner
+                      said yes this month, 1 to 90 days after the deal was listed, and the deal has moved since it was
+                      listed. The CRM copy has no date for a move, so it may have come first
+    tests             the GTM Engine's own verdicts. A lead it isn't at least fairly sure of is no winner, nor is a
+                      version that broke a safety limit
 
 Money is the CRM's own deal amount. Days are those of the computer GTM Stack runs on.
 """
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from gtm_stack import crm_writeback as wb
 from gtm_stack import email_sending as mail
+from gtm_stack.crm_writeback import hubspot, salesforce
 from gtm_stack.data import engine_link
 from gtm_stack.email_sending.suppression import stamp
 from gtm_stack.outbound import by_hand, metrics
@@ -38,6 +41,8 @@ from gtm_stack.outbound import by_hand, metrics
 TIE = timedelta(days=90)  # a deal opened longer than this after the interest isn't put down to it
 SHOWN = 5  # deals listed by name, so the page stays one page
 TESTS = 3  # and tests, which take three lines each
+MEANS = {"interested": ("yes",), "meeting": ("yes", "meeting"), "not_interested": ("no",), "stop": ("no",)}
+OWNERS = {"hubspot": hubspot.ADAPTER.owner_fields, "salesforce": salesforce.ADAPTER.owner_fields}
 PROVEN = ("medium", "high")  # the Engine's confidence at which it lets a result become a lesson
 Rows = Sequence[Mapping[str, Any]]
 
@@ -86,6 +91,7 @@ class Deal:
     company: str
     amount: int | None
     state: str  # open, won or lost
+    currency: str | None = None  # None is read as dollars
 
 
 @dataclass(frozen=True)
@@ -132,8 +138,8 @@ def crm_day(at: str | None) -> date | None:
     return when.date() if when.strftime("%H%M%S") == "000000" else date.fromisoformat(by_hand.local_day(when))
 
 
-def _count(n: int, what: str) -> str:
-    return f"{n:,} {what}{'' if n == 1 else 's'}"
+def _count(n: int, what: str, many: str = "") -> str:
+    return f"{n:,} {what if n == 1 else many or what + 's'}"
 
 
 def _short(text: str) -> str:
@@ -144,12 +150,17 @@ def _short(text: str) -> str:
 
 def money(deals: Iterable[Deal]) -> str:
     """The deals' own amounts added up, naming how many have none."""
-    amounts = [d.amount for d in deals]
-    known = [a for a in amounts if a is not None and a > 0]
+    totals: Counter[str] = Counter()
+    none = 0
+    for d in deals:
+        if d.amount is None or d.amount <= 0:
+            none += 1
+        else:
+            totals[d.currency or "USD"] += d.amount
+    known = " + ".join(f"${n:,}" if c == "USD" else f"{c} {n:,}" for c, n in sorted(totals.items()))
     if not known:
-        return "no amount in the CRM" if amounts else "$0"
-    none = len(amounts) - len(known)
-    return f"${sum(known):,}" + (f", and {none} with no amount in the CRM" if none else "")
+        return "no amount in the CRM"
+    return known + (f", and {none} with no amount in the CRM" if none else "")
 
 
 # --- CRM records ---------------------------------------------------------------------------------------------------
@@ -163,28 +174,46 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
     """How many records were fixed, and what was done to them."""
     if crm == "csv":
         return Figure(None, "CSV files are read, never changed"), ""
-    if not conn.execute("SELECT 1 FROM crm_write_runs WHERE tenant = ? AND crm = ? AND kind = 'write' AND status != "
-                        "'previewed'", (tenant, crm)).fetchone():  # fmt: skip
+    runs = {r["run_id"]: r for r in conn.execute("SELECT * FROM crm_write_runs WHERE tenant = ? AND crm = ? AND status "
+                                                 "!= 'previewed'", (tenant, crm))}  # fmt: skip
+    if not runs:
         return Figure(None, "no cleanup has been applied to the CRM yet"), ""
     why = []
     saved = conn.execute("SELECT settings FROM integrations WHERE tenant = ? AND provider = ?",
                          (tenant, wb.provider_name(crm))).fetchone()  # fmt: skip
-    score = json.loads(saved["settings"]).get("score_field") if saved else None
+    settings = json.loads(saved["settings"]) if saved else {}
     if not saved:
-        why.append("write-back was disconnected, so changed values can't be told from lead scores")
+        why.append("write-back was disconnected, so fixes can't be told from lead scores and owners")
+    # shortcut: a score or owner field renamed since then counts as a fix; keep its role in the journal when one is.
+    routine = {settings.get("score_field"), settings.get("owner_field"), *OWNERS[crm]}
+
+    def undos(run: str) -> tuple[str, int]:
+        """The first write this run goes back to, and how many undos later it is."""
+        n = 0
+        while (before := runs[run]["undo_of"]) in runs:
+            run, n = before, n + 1
+        return run, n
+
+    # What was sent for each field, oldest first. An undo that worked marks the row it put back `undone`: that is out.
+    sent: dict[tuple[str, ...], list[tuple[str, int, sqlite3.Row]]] = defaultdict(list)
+    for r in conn.execute("SELECT * FROM crm_writes WHERE tenant = ? AND crm = ? AND status IN ('written', 'sending')",
+                          (tenant, crm)):  # fmt: skip
+        if saved and r["run_id"] in runs and r["field"] not in routine:
+            first, n = undos(r["run_id"])
+            sent[first, r["object"], r["record_id"], r["field"]].append((r["at"], n, r))
     fixed: set[tuple[str, str]] = set()
     did: Counter[str] = Counter()
-    # shortcut: a score field renamed since then counts as a fix; keep the field's role in the journal when one does.
-    for r in conn.execute("SELECT w.* FROM crm_writes w JOIN crm_write_runs r ON r.tenant = w.tenant AND r.run_id = "
-                          "w.run_id WHERE w.tenant = ? AND w.crm = ? AND r.kind = 'write' AND w.status IN ('written', "
-                          "'sending')", (tenant, crm)):  # fmt: skip
-        if why or not month.has(local_day(r["at"])) or (r["object"], r["field"]) == ("accounts", score):
+    for rows in sent.values():
+        rows.sort(key=lambda x: x[:2])
+        *_, (_, undone, last) = rows
+        fix = next((r for _, n, r in reversed(rows) if n % 2 == 0), None)  # a write, or an undo that was itself undone
+        if fix is None or not month.has(local_day(fix["at"])):
             continue
-        if r["status"] == "sending":
+        if last["status"] == "sending":
             did["unsure"] += 1
-            continue
-        fixed.add((r["object"], r["record_id"]))
-        did["blank" if r["before"] is None else "corrected"] += 1
+        elif undone % 2 == 0:
+            fixed.add((fix["object"], fix["record_id"]))
+            did["blank" if fix["before"] is None else "corrected"] += 1
     if _has(conn, "crm_merges"):
         for r in conn.execute("SELECT * FROM crm_merges WHERE tenant = ? AND crm = ? AND status IN ('merged', "
                               "'merged_check', 'sending')", (tenant, crm)):  # fmt: skip
@@ -205,14 +234,15 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
 @dataclass
 class _Outreach:
     contacted: dict[str, date]  # person -> the first day we reached out
-    said: dict[str, dict[str, set[date]]]  # event -> person -> each day it was logged
-    unread: str  # why answers may be missing, or empty
+    said: dict[str, dict[str, set[date]]]  # yes, no or meeting -> person -> each day it was said
+    gaps: list[str]  # why answers may be missing
 
 
 def _outreach(conn: sqlite3.Connection, tenant: str, month: Month, now: datetime) -> _Outreach:
     contacted: dict[str, date] = {}
     said: dict[str, dict[str, set[date]]] = defaultdict(lambda: defaultdict(set))
     recent: set[str] = set()  # who could have answered this month, by where the answer would arrive
+    drafted: set[str] = set()
     opens = month.first - TIE
 
     def reached(person: str, day: date, where: str = "") -> None:
@@ -220,21 +250,34 @@ def _outreach(conn: sqlite3.Connection, tenant: str, month: Month, now: datetime
         if where and opens <= day < month.after:
             recent.add(where)
 
-    for r in conn.execute("SELECT to_sha256, provider, at FROM email_sends WHERE tenant = ? AND status = 'sent' AND "
-                          "message_id NOT LIKE 'email-test.%'", (tenant,)):  # fmt: skip
-        reached(r["to_sha256"], local_day(r["at"]), r["provider"])
-    for r in conn.execute("SELECT * FROM outreach_log WHERE tenant = ?", (tenant,)):
-        person, day, event = r["to_sha256"], local_day(r["at"]), r["event"]
-        if (r["channel"], event) == ("linkedin", "sent"):
-            reached(person, day, "linkedin")
-        elif r["channel"] == "phone" and event in ("no_answer", "replied"):  # each call is logged as it is made
-            reached(person, day)
-        said[event][person].add(day)
+    for r in conn.execute("SELECT to_sha256, provider, at, status FROM email_sends WHERE tenant = ? AND status IN "
+                          "('sent', 'drafted') AND message_id NOT LIKE 'email-test.%'", (tenant,)):  # fmt: skip
+        if r["status"] == "sent":
+            reached(r["to_sha256"], local_day(r["at"]), r["provider"])
+        else:
+            drafted.add(r["to_sha256"])
+    for r in conn.execute("SELECT to_sha256, channel, event, at FROM outreach_log WHERE tenant = ?", (tenant,)):
+        if (r["channel"], r["event"]) == ("linkedin", "sent"):
+            reached(r["to_sha256"], local_day(r["at"]), "linkedin")
+        elif r["channel"] == "phone" and r["event"] in ("no_answer", "replied"):  # each call is logged as it is made
+            reached(r["to_sha256"], local_day(r["at"]))
+    # The log holds the first of each answer, `outreach_answers` every one since it was added, and email_events the
+    # opt-outs a mail provider reported.
+    for r in conn.execute("SELECT to_sha256, event, at FROM outreach_log WHERE tenant = ? UNION SELECT to_sha256, "
+                          "event, at FROM outreach_answers WHERE tenant = ? UNION SELECT to_sha256, 'stop', at FROM "
+                          "email_events WHERE tenant = ? AND kind IN ('unsubscribe', 'complaint')",
+                          (tenant,) * 3):  # fmt: skip
+        for meaning in MEANS.get(r["event"], ()):
+            said[meaning][r["to_sha256"]].add(local_day(r["at"]))
     needed = stamp(month.end if month.over(now) else now - metrics.FRESH)
     unread = sorted(w for w in recent if by_hand.last_mark(conn, tenant, w, mail.REPLIES_CHECKED) < needed)
     since = "the month ended" if month.over(now) else "last week"
-    return _Outreach(contacted, said, f"nobody has marked {' and '.join(unread)} replies checked since {since}"
-                     if unread else "")  # fmt: skip
+    gaps = [f"nobody has marked {' and '.join(unread)} replies checked since {since}"] if unread else []
+    unsent = {p for p in drafted - contacted.keys() if any(opens <= d < month.after for d in said["yes"][p])}
+    if unsent:
+        gaps.append(f"{_count(len(unsent), 'more yes', 'more yeses')} came after an email left as a draft, and nobody "
+                    "knows if it was sent")  # fmt: skip
+    return _Outreach(contacted, said, gaps)
 
 
 def _meetings(o: _Outreach, month: Month, left_out: list[str]) -> Figure:
@@ -244,9 +287,11 @@ def _meetings(o: _Outreach, month: Month, left_out: list[str]) -> Figure:
     if len(booked) > len(ours):
         left_out.append(f"{_count(len(booked) - len(ours), 'meeting')} with people we have no record of contacting "
                         "first")  # fmt: skip
-    if not o.contacted:
-        return Figure(None, "no outreach is recorded yet")
-    return partial(len(ours), o.unread)
+    return partial(len(ours), "; ".join(o.gaps)) if o.contacted else _no_outreach(o)
+
+
+def _no_outreach(o: _Outreach) -> Figure:
+    return Figure(None, "; ".join(o.gaps) or "no outreach is recorded yet")
 
 
 # --- deals ---------------------------------------------------------------------------------------------------------
@@ -261,14 +306,23 @@ def _owner(accounts: Mapping[str, Mapping[str, Any]], key: str) -> str:
     return key
 
 
+@dataclass(frozen=True)
+class _Yes:
+    day: date
+    back: date  # the first day from then on they took it back, or date.max
+    contacted: bool  # by us, by that day
+    one_company: bool
+
+
 @dataclass
 class _Crm:
     accounts: Mapping[str, Mapping[str, Any]]
     deals: Mapping[str, Sequence[Mapping[str, Any]]]  # by the account they belong to now
-    keen: Mapping[str, set[tuple[date, date]]]  # account -> the days someone said yes, and took it back
+    yeses: Mapping[str, Sequence[_Yes]]  # by account
+    unknown: int  # people who said yes lately and aren't in the CRM
 
 
-def _joined(o: _Outreach, tables: Mapping[str, Rows]) -> _Crm:
+def _joined(o: _Outreach, tables: Mapping[str, Rows], month: Month) -> _Crm:
     accounts = {a["account_id"]: a for a in tables["accounts"]}
     works_at: dict[str, set[str]] = defaultdict(set)
     for c in tables["contacts"]:
@@ -277,54 +331,85 @@ def _joined(o: _Outreach, tables: Mapping[str, Rows]) -> _Crm:
     deals: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for d in tables["opportunities"]:
         deals[_owner(accounts, d["account_id"])].append(d)
-    keen: dict[str, set[tuple[date, date]]] = defaultdict(set)
-    for person, days in o.said["interested"].items():
-        if len(works_at[person]) != 1:  # someone at two companies ties neither one's deals to us
-            continue
-        no = {d for e in ("stop", "not_interested") for d in o.said[e].get(person, ())}
-        keen[next(iter(works_at[person]))] |= {(day, min((d for d in no if d >= day), default=date.max)) for day in days
-                                               if o.contacted.get(person, date.max) <= day}  # fmt: skip
-    return _Crm(accounts, deals, keen)
+    yeses: dict[str, list[_Yes]] = defaultdict(list)
+    for person, days in o.said["yes"].items():
+        for day in days:
+            back = min((d for d in o.said["no"].get(person, ()) if d >= day), default=date.max)
+            yes = _Yes(day, back, o.contacted.get(person, date.max) <= day, len(works_at[person]) == 1)
+            for account in works_at[person]:
+                yeses[account].append(yes)
+    unknown = sum(any(month.first - TIE <= d < month.after for d in days) and not works_at[p]
+                  for p, days in o.said["yes"].items())  # fmt: skip
+    return _Crm(accounts, deals, yeses, unknown)
 
 
 def _deal(crm: _Crm, account: str, d: Mapping[str, Any]) -> Deal:
     return Deal(d["opp_id"], _short(crm.accounts[account]["name"] or "Unnamed company"), d["amount"],
-                d["outcome"] or "open")  # fmt: skip
+                d["outcome"] or "open", d.get("currency"))  # fmt: skip
 
 
 def _biggest(deals: list[Deal]) -> list[Deal]:
     return sorted(deals, key=lambda d: (-(d.amount or 0), d.company, d.key))
 
 
-def _deals(crm: _Crm, month: Month, left_out: list[str]) -> tuple[list[Deal], list[Deal]]:
+@dataclass
+class _Found:
+    opened: list[Deal] = field(default_factory=list)
+    won: list[Deal] = field(default_factory=list)
+    undated: int = 0  # ours and won, with no day to put the win on
+    why_not: dict[str, str] = field(default_factory=dict)  # deal id -> why it isn't ours
+
+
+def _not_ours(yeses: Sequence[_Yes], made: date, taken: Callable[[date], bool]) -> str:
+    """Why a deal opened that day can't be put down to any of these yeses, or empty when it can."""
+    yeses = [y for y in yeses if timedelta(0) < made - y.day <= TIE]
+    if not yeses:
+        return "not opened in the 90 days after a yes"
+    yeses = [y for y in yeses if y.contacted]
+    if not yeses:
+        return "after a yes from someone we have no record of contacting first"
+    yeses = [y for y in yeses if made < y.back]
+    if not yeses:
+        return "opened after they said no or asked us to stop"
+    yeses = [y for y in yeses if y.one_company]
+    if not yeses:
+        return "after a yes from someone the CRM lists at two companies"
+    if taken(made - timedelta(1)) or all(taken(y.day) for y in yeses):
+        return "at a company that already had a deal"
+    return ""
+
+
+def _deals(crm: _Crm, month: Month) -> _Found:
     """The deals opened, and those won, this month at companies that told us they were interested."""
-    opened, won = [], []
-    why: Counter[str] = Counter()
-    for account, days in crm.keen.items():
-        taken = {day for day, _ in days if any(_already(d, day) for d in crm.deals.get(account, ()))}
-        for d in crm.deals.get(account, ()):
-            made = crm_day(d["created_at"])
-            is_new, is_won = month.has(made), d["outcome"] == "won" and month.has(crm_day(d["closed_at"]))
+    out = _Found()
+    for account, yeses in crm.yeses.items():
+        deals = crm.deals.get(account, ())
+        # Kept by day: thousands of deals can sit on one catch-all company.
+        taken = functools.cache(functools.partial(_any_already, deals))
+        for d in deals:
+            made, closed = crm_day(d["created_at"]), crm_day(d["closed_at"])
+            is_new, is_won = month.has(made), d["outcome"] == "won" and month.has(closed)
+            undated = d["outcome"] == "won" and closed is None
             if made is None:
-                why["with no created date in the CRM"] += 1
-            if made is None or not (is_new or is_won):
-                continue
-            before = [day for day, back in days if timedelta(0) < made - day <= TIE and made < back]
-            if not before:
-                why["not opened in the 90 days after they said they were interested"] += 1
-                continue
-            if taken.issuperset(before):  # never because of this deal: it was made after each of those days
-                why["at companies that already had a deal"] += 1
-                continue
-            deal = _deal(crm, account, d)
-            opened += [deal] * is_new
-            won += [deal] * is_won
-    left_out += [f"{_count(n, 'deal')} {reason}" for reason, n in why.items()]
-    return _biggest(opened), _biggest(won)
+                out.why_not[d["opp_id"]] = "with no created date in the CRM"
+            elif is_new or is_won or undated:
+                why = _not_ours(yeses, made, taken)
+                if not why:
+                    deal = _deal(crm, account, d)
+                    out.opened += [deal] * is_new
+                    out.won += [deal] * is_won
+                    out.undated += undated
+                elif is_new or is_won:
+                    out.why_not[d["opp_id"]] = why
+    return out
+
+
+def _any_already(deals: Rows, day: date) -> bool:
+    return any(_already(d, day) for d in deals)
 
 
 def _already(d: Mapping[str, Any], day: date) -> bool:
-    """Whether this deal made the company a customer, or was still open, on the day they said yes."""
+    """Whether this deal made the company a customer, or was still open, on that day."""
     made, closed = crm_day(d["created_at"]), crm_day(d["closed_at"])
     if made is not None and made > day:
         return False
@@ -342,36 +427,32 @@ def _listed(conn: sqlite3.Connection, tenant: str, crm: str) -> Rows | str:
     return rows or "no list of quiet and lost deals has been made yet"
 
 
-def _revived(crm: _Crm, listed: Rows, month: Month, counted: set[str],
-             left_out: list[str]) -> tuple[list[Deal], str]:  # fmt: skip
-    """Listed deals that are moving again after a yes this month, and why some may be missing. `counted` are deals the
-    page already credits."""
+def _revived(crm: _Crm, listed: Rows, month: Month, found: _Found) -> list[Deal]:
+    """Listed deals that are moving again after a yes this month, and not already counted as new or won."""
     was: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in listed:
         was[row["record_id"]].append(row)
-    out, still, unheard = [], 0, 0
-    for account, days in crm.keen.items():
+    out, counted = [], {d.key for d in found.opened + found.won}
+    for account, yeses in crm.yeses.items():
         for d in crm.deals.get(account, ()):
             closed = crm_day(d["closed_at"]) if d["outcome"] == "won" else None
-            ways = [row for row in was[d["opp_id"]] for day, back in days
-                    if month.has(day) and timedelta(0) < day - local_day(row["listed_at"]) <= TIE
-                    and (back == date.max if closed is None else day < closed < back)]  # fmt: skip
+            ways = [(y.day, r) for r in was[d["opp_id"]] for y in yeses
+                    if y.contacted and y.one_company and timedelta(0) < y.day - local_day(r["listed_at"]) <= TIE
+                    and (y.back == date.max if closed is None else y.day < closed < y.back)]  # fmt: skip
+            # shortcut: the CRM copy has no date for a change of stage, so the move may have come before the yes; use
+            # the date once the sync reads stage history.
+            now = [r for day, r in ways if month.has(day)]
             if d["opp_id"] in counted:
                 continue
-            if not ways:
-                # shortcut: a person's second yes on one channel isn't logged, so theirs after the listing can't be
-                # seen; log each one by day when deals often come back through the same person.
-                unheard += any(day <= local_day(r["listed_at"]) for r in was[d["opp_id"]] for day, _ in days)
-                continue
-            if d["outcome"] == "lost" or all((r["stage"], r["outcome"]) == (d["stage"], d["outcome"]) for r in ways):
-                still += 1
-                continue
-            out.append(_deal(crm, account, d))
-    if still:
-        left_out.append(f"{_count(still, 'quiet or lost deal')} where someone is interested again, but the deal hasn't "
-                        "moved")  # fmt: skip
-    return _biggest(out), (f"{_count(unheard, 'listed deal')} had a yes before being listed, and a second yes isn't "
-                           "logged") if unheard else ""  # fmt: skip
+            if now and d["outcome"] != "lost" and any((r["stage"], r["outcome"]) != (d["stage"], d["outcome"])
+                                                      for r in now):  # fmt: skip
+                found.why_not.pop(d["opp_id"], None)
+                out.append(_deal(crm, account, d))
+            elif now:
+                found.why_not[d["opp_id"]] = "quiet or lost, with a new yes, but not moving yet"
+            elif month.has(closed) and any(day < month.first for day, _ in ways):
+                found.why_not[d["opp_id"]] = "won after a yes in an earlier month: make that month's page again"
+    return _biggest(out)
 
 
 # --- tests ---------------------------------------------------------------------------------------------------------
@@ -391,21 +472,24 @@ def _tests(decisions: Rows, month: Month) -> list[Test]:
         unsafe = res["guardrails_ok"] is False
         # The version the verdict is about, then the one it is measured against.
         a, b = (tried, control) if unsafe or outcome == "win" else (control, tried)
+        won = False
         if unsafe:
             verdict = f"Dropped: too many bounces, complaints or opt-outs for “{names[a]}”"
         elif outcome == "inconclusive":
-            verdict = f"No clear winner: “{names[a]}”"
-        elif sure:
-            verdict = f"Winner: “{names[a]}”"
-        else:
+            verdict = f"No clear winner between “{names[a]}” and “{names[b]}”"
+        elif res["per_arm"][a].get("guardrails_ok") is False:  # the Engine's own check covers only the versions tried
+            verdict = f"No winner: “{names[a]}” did better, with too many bounces, complaints or opt-outs"
+        elif not sure:
             verdict = f"Early lead, not proven: “{names[a]}”"
+        else:
+            verdict, won = f"Winner: “{names[a]}”", True
         hit, base = engine_link.counted(d["prereg"]["primary_metric"])
         (a_hit, a_base), (b_hit, b_base) = ((res["per_arm"][k][hit], res["per_arm"][k][base]) for k in (a, b))
         detail = (f"{a_hit:,} {hit.replace('_', ' ')} from {a_base:,} {base.replace('_', ' ')}, against {b_hit:,} from "
                   f"{b_base:,} for “{names[b]}”")  # fmt: skip
         if d.get("provenance") == "manual" and not d.get("verified_by"):
             detail += ". These counts were typed in and nobody has checked them"
-        out.append(Test(d["channel"], verdict, detail, sure and not unsafe and outcome != "inconclusive"))
+        out.append(Test(d["channel"], verdict, f"finished {_day(date.fromisoformat(d['ended']))}. {detail}", won))
     return sorted(out, key=lambda t: not t.winner)
 
 
@@ -420,34 +504,38 @@ def build(conn: sqlite3.Connection, tenant: str, crm: str, month: Month, now: da
     fixed, changes = _fixed(conn, tenant, crm, month)
     o = _outreach(conn, tenant, month, now)
     meetings = _meetings(o, month, left_out)
-    opened: list[Deal] = []
-    won: list[Deal] = []
-    back: list[Deal] = []
+    found, back = _Found(), list[Deal]()
     crm_read = None if isinstance(copy, str) else copy[1]
     if isinstance(copy, str) or not o.contacted:
-        new_deals = won_deals = revived = Figure(None, copy if isinstance(copy, str) else "no outreach is recorded yet")
+        new_deals = won_deals = revived = Figure(None, copy) if isinstance(copy, str) else _no_outreach(o)
     else:
         tables, read = copy
-        joined = _joined(o, tables)
-        opened, won = _deals(joined, month, left_out)
-        why = [o.unread] if o.unread else []
+        joined = _joined(o, tables, month)
+        found = _deals(joined, month)
+        why = list(o.gaps)
         if read < min(month.end, now - metrics.FRESH):
             why.append(f"the CRM was last read on {_day(read)}")
-        new_deals, won_deals = (partial(len(x), "; ".join(why)) for x in (opened, won))
         listed = _listed(conn, tenant, crm)
         if isinstance(listed, str):
             revived = Figure(None, listed)
         else:
-            back, unheard = _revived(joined, listed, month, {d.key for d in opened + won}, left_out)
-            revived = partial(len(back), "; ".join([*why, unheard] if unheard else why))
+            back = _revived(joined, listed, month, found)
+            revived = partial(len(back), "; ".join(why))
+        new_deals = partial(len(found.opened), "; ".join(why))
+        if found.undated:
+            why.append(f"{found.undated:,} more won with no close date in the CRM")
+        won_deals = partial(len(found.won), "; ".join(why))
+        left_out += [f"{_count(n, 'deal')} {reason}" for reason, n in Counter(found.why_not.values()).items()]
+        if joined.unknown:
+            left_out.append(f"{_count(joined.unknown, 'yes', 'yeses')} from people who aren't in the CRM")
     if isinstance(decisions, str):
         winners, tests, running = Figure(None, decisions), [], 0
     else:
         tests = _tests(decisions, month)
         winners = Figure(sum(t.winner for t in tests))
         running = sum(d["status"] == "running" for d in decisions)
-    return Report(month, now, fixed, changes, meetings, revived, back, new_deals, opened, won_deals, won,
-                  winners, tests, running, left_out, crm_read)  # fmt: skip
+    return Report(month, now, fixed, changes, meetings, revived, back, new_deals, _biggest(found.opened),
+                  won_deals, _biggest(found.won), winners, tests, running, left_out, crm_read)  # fmt: skip
 
 
 def _day(at: datetime | date) -> str:
@@ -474,11 +562,11 @@ h2{font-size:13.5px;margin:12px 0 2px}.tiles{grid-template-columns:repeat(3,1fr)
 
 
 HOW = """A new deal counts only when it was opened 1 to 90 days after someone at that company, whom we had contacted,
-said they were interested, and the company had no other deal then. A revived deal was on the missed-revenue list, then
-someone there said they were interested, and it has moved since it was listed. That shows the order things happened in,
-not that our message was the only reason."""
-NOT = """Amounts are the ones typed into the CRM, shown as dollars. “Not measured” means nobody has checked, not zero.
-Meetings count each person once, the first time they booked. Lead scores don't count as fixes."""
+said yes to hearing more or booked a meeting, and the company had no other deal. A revived deal was on the
+missed-revenue list, then someone there said yes, and it has moved since it was listed, maybe before their yes. This
+can't prove our message was a reason."""
+NOT = """Amounts are the ones typed into the CRM. “Not measured” means nobody has checked, not zero. Lead scores and
+owner changes don't count as fixes."""
 
 
 def _tile(label: str, f: Figure, more: str = "") -> str:
@@ -494,7 +582,7 @@ def _list(items: Sequence[str], what: str, shown: int = SHOWN) -> str:
 
 
 def to_html(r: Report, name: str, *, made_up: bool = False) -> str:
-    """The page: self-contained, loads nothing, and prints on one sheet."""
+    """The page: self-contained, loads nothing, and made to print on one sheet."""
     title = f"{name}: results for {r.month.first:%B %Y}"
     so_far = "" if r.month.over(r.now) else "The month isn't over, so these numbers can still grow. "
     read = f" The CRM was last read on {_day(r.crm_read)}." if r.crm_read else ""
@@ -507,8 +595,8 @@ def to_html(r: Report, name: str, *, made_up: bool = False) -> str:
         f"<h1>{html.escape(title)}</h1>",
         f'<p class="when">{so_far}Made on {_day(r.now)}.{read}</p><div class="tiles">',
         _tile("CRM records fixed", r.fixed, r.changes),
-        _tile("Meetings with people we contacted", r.meetings),
-        _tile("New deals from our outreach", r.new_deals, money(r.deals)),
+        _tile("Meetings with people we contacted", r.meetings, "each person counted once"),
+        _tile("New deals after our outreach", r.new_deals, money(r.deals)),
         _tile("Of our deals, won this month", r.won, money(r.won_deals)),
         _tile("Quiet or lost deals revived", r.revived, money(r.revived_deals)),
         _tile("Winning messages found", r.winners),

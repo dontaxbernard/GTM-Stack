@@ -32,7 +32,8 @@ def make(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def run_test(root: Path, slug: str, a: tuple[int, int], b: tuple[int, int], *, start: datetime = START,
-             source: str = "sending", conclude: bool = True, stops: int = 0) -> str:  # fmt: skip
+             source: str = "sending", conclude: bool = True, stops: int = 0,
+             control_stops: int = 0) -> str:  # fmt: skip
     """One A/B test: planned, sealed, its counts saved and, unless told not to, concluded 14 days later."""
     repo = entries.ClientRepo(root)
     path = entries.plan(
@@ -45,7 +46,7 @@ def run_test(root: Path, slug: str, a: tuple[int, int], b: tuple[int, int], *, s
     end = start + timedelta(days=14)
     arms = [{"arm_ref": f"arm-{ref}", "contacted": sent, "delivered": sent, "positive_replies": yes, "replies": yes,
              "meetings": 0, "bounces": 0, "spam_complaints": 0, "unsubscribes": n}
-            for ref, (sent, yes), n in (("a", a, 0), ("b", b, stops))]  # fmt: skip
+            for ref, (sent, yes), n in (("a", a, control_stops), ("b", b, stops))]  # fmt: skip
     snap = snapshots.normalize({"campaign_ref": f"camp-{slug}", "arms": arms}, source=source,
                                pulled_by="@alex-operator", connector_version="1.0.0", channel="email",
                                pulled_at=end)  # fmt: skip
