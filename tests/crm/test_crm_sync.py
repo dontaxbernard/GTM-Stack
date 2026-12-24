@@ -1,6 +1,7 @@
 """Scheduled sync, incremental reads, Salesforce sign-in and the field mapping, against fake CRMs that answer in each
 API's real shape. No network, no keys. Every company, person and address here is made up."""
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -1009,3 +1010,51 @@ def test_a_field_hidden_part_way_through_stops_the_import_instead_of_reading_twi
     with pytest.raises(crm.ImportFailed, match="contacts page 2"):
         pull_sf(fake)
     assert len([r for r in fake.sent if "+FROM+Contact" in r.url or "%20FROM%20Contact" in r.url]) == 1
+
+
+def merged_by_us(out: Path, *pairs: tuple[str, str, str | None], name: str = "hubspot", obj: str = "accounts") -> None:
+    """The cleanup's own record of what it merged: (merged away, kept, the record it is now)."""
+    with contextlib.closing(sqlite3.connect(out / "warehouse.db")) as conn, conn:
+        warehouse.migrate(conn)
+        conn.executemany("INSERT INTO crm_merges (tenant, run_id, crm, object, position, keep_id, merge_id, result_id, "
+                         "status, at) VALUES ('acme', '20261224T000000Z-aaaaaa', ?, ?, ?, ?, ?, ?, ?, 'x')",
+                         [(name, obj, n, keep, gone, now, "merged" if now else "planned")
+                          for n, (gone, keep, now) in enumerate(pairs)])  # fmt: skip
+
+
+def test_a_full_sync_after_our_own_cleanup_needs_no_override(tmp_path: Path) -> None:
+    """Seen live: 6 of 25 leads were our own approved merges, and the sync the cleanup asks for refused to run."""
+    assert run_cli(tmp_path, hubspot_full([co(str(i)) for i in range(1, 21)]))[0] == 0
+    left = hubspot_full([co(str(i)) for i in range(1, 14)] + [co("900")])
+    code, lines = run_cli(tmp_path, left, "--mode", "full")
+    assert code == 1 and "would mark 7 of the 20 rows" in lines[0]  # nothing says why they are gone
+    # 14 to 19 became the new record 900, as did 20, which they were merged into.
+    merged_by_us(tmp_path, *((str(i), "20", "900") for i in range(14, 20)))
+    code, lines = run_cli(tmp_path, left, "--mode", "full")
+    assert code == 0 and "  accounts: 14 loaded of 14 returned, 7 marked deleted" in lines
+
+
+@pytest.mark.parametrize("now", [None, "900"])
+def test_a_merge_that_was_not_made_or_whose_record_is_gone_too_still_counts(tmp_path: Path, now: str | None) -> None:
+    assert run_cli(tmp_path, hubspot_full([co(str(i)) for i in range(1, 21)]))[0] == 0
+    merged_by_us(tmp_path, *((str(i), "20", now) for i in range(14, 20)))
+    code, lines = run_cli(tmp_path, hubspot_full([co(str(i)) for i in range(1, 14)]), "--mode", "full")
+    assert code == 1 and "would mark 7 of the 20 rows" in lines[0]
+
+
+def test_a_contact_we_merged_is_known_among_the_leads_too(tmp_path: Path) -> None:
+    def people(*ids: int) -> Fake:
+        return hubspot_full([co("1")], [rec(str(i), email=f"p{i}@birch.test", associatedcompanyid="1") for i in ids])
+
+    assert run_cli(tmp_path, people(*range(1, 21)))[0] == 0
+    merged_by_us(tmp_path, *((str(i), "1", "1") for i in range(12, 21)), obj="contacts")
+    code, lines = run_cli(tmp_path, people(*range(1, 12)), "--mode", "full")
+    assert code == 0, lines
+    assert "  contacts: 11 loaded of 11 returned, 9 marked deleted" in lines
+
+
+def test_merges_that_cant_be_read_leave_the_sync_as_strict_as_before(tmp_path: Path) -> None:
+    assert run_cli(tmp_path, hubspot_full([co(str(i)) for i in range(1, 21)]))[0] == 0
+    (tmp_path / "warehouse.db").write_bytes(b"not a database at all" * 100)
+    code, lines = run_cli(tmp_path, hubspot_full([co(str(i)) for i in range(1, 14)]), "--mode", "full")
+    assert code == 1 and "would mark 7 of the 20 rows" in lines[0]

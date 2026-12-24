@@ -48,6 +48,8 @@ MAX_DELETE_SHARE = 0.1
 MAX_DELETE_ROWS = 500
 SMALL_DELETE = 5
 
+# (kind of record, id) -> the record it is now, since our own cleanups merged it into another (`cleanup.now_ids`)
+NowId = Callable[[str, str], str]
 # (since per table, or None for a full pull; the sink that writes rows as they arrive) -> the finished import
 Puller = Callable[[Mapping[str, str] | None, Callable[[crm.Import], None]], crm.Import]
 
@@ -138,16 +140,19 @@ def counts(conn: sqlite3.Connection, name: str) -> dict[str, int]:
 
 
 def sweep(conn: sqlite3.Connection, imp: crm.Import, before: Mapping[str, int], at: datetime, *,
-          allow_large_delete: bool = False) -> dict[str, int]:  # fmt: skip
+          allow_large_delete: bool = False, now_id: NowId = lambda kind, i: i) -> dict[str, int]:  # fmt: skip
     """After a complete full pull: mark this CRM's rows the pull did not return (deleted or merged in the CRM, or
     now skipped) with `deleted_in_crm_at`. Nothing is removed, so nothing is lost if the CRM shows a record again.
-    Returns the rows marked per table."""
+    Returns the rows marked per table. A record our own cleanup merged into one that this pull returned is marked too,
+    but doesn't count against the limit: a person approved that merge."""
     prefix = f"{imp.crm}:"
     gone: dict[str, list[str]] = {}
     for table in reversed(OBJECTS):
         seen = {prefix + k for t, k in imp.ids if t == table}
         gone[table] = [i for i in _mine(conn, table, prefix) if i not in seen]
-        n = len(gone[table])
+        kind = "contacts" if table == "leads" else table  # leads hold the contacts too, under the same id
+        into = {i: prefix + now_id(kind, i.removeprefix(prefix)) for i in gone[table]}
+        n = sum(into[i] not in seen for i in gone[table])
         big = n > MAX_DELETE_SHARE * before.get(table, 0) or n > MAX_DELETE_ROWS
         # Leads the token may no longer read are all marked, so nobody works from an old copy of them.
         if n > SMALL_DELETE and big and not allow_large_delete and table not in imp.unread:
@@ -172,7 +177,7 @@ def backup(conn: sqlite3.Connection, path: Path) -> None:
 
 def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto",
         full_every: timedelta = timedelta(hours=24), allow_large_delete: bool = False, mapping_id: str = "",
-        excluded: frozenset[str] = frozenset(),
+        excluded: frozenset[str] = frozenset(), now_id: NowId = lambda kind, i: i,
         backup_to: Path | None = None, server_time: Callable[[], datetime | None] = lambda: None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Result:  # fmt: skip
     """One sync run. Raises `crm.ImportFailed`, `SyncRefused` or anything else after recording the run as failed.
@@ -200,7 +205,8 @@ def run(conn: sqlite3.Connection, name: str, pull: Puller, *, mode: str = "auto"
             off = int(abs(crm_now - started).total_seconds() // 60)
             raise SyncRefused(f"this computer's clock is {off} minutes off the CRM's; set it to update "
                               "automatically, then run again")  # fmt: skip
-        deleted = sweep(conn, imp, before, started, allow_large_delete=allow_large_delete) if mode == "full" else {}
+        deleted = sweep(conn, imp, before, started, allow_large_delete=allow_large_delete,
+                        now_id=now_id) if mode == "full" else {}  # fmt: skip
     except (crm.ImportFailed, SyncRefused) as err:
         _finish(conn, run_id, "failed", clock(), detail=str(err))
         raise

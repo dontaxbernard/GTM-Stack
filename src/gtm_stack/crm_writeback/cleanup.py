@@ -14,6 +14,7 @@ either record changed after `before.json` was saved. Nothing here deletes a reco
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -655,11 +656,25 @@ def now_ids(conn: sqlite3.Connection, tenant: str, crm: str) -> NowId:
         at[group] = r["result_id"]
 
     def now_id(obj: str, i: str) -> str:
-        for _ in range(len(moved)):
-            i = moved.get(key(obj, i), i)
+        for _ in moved:
+            was, i = i, moved.get(key(obj, i), i)
+            if was == i:
+                break
         return i
 
     return now_id
+
+
+def now_ids_in(db: Path, crm: str) -> NowId:
+    """The same, for the sync: over every business in the cleanup's own database, or nothing moved when there is none
+    to read. The sync then counts our merges as deletions, and stops sooner rather than later."""
+    each: list[NowId] = []
+    if db.is_file():
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.row_factory = sqlite3.Row
+            tenants = conn.execute("SELECT DISTINCT tenant FROM crm_merges WHERE crm = ?", (crm,)).fetchall()
+            each = [now_ids(conn, r["tenant"], crm) for r in tenants]
+    return lambda obj, i: next((now for f in each if (now := f(obj, i)) != i), i)
 
 
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: str, folder: Path, *,

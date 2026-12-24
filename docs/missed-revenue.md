@@ -92,7 +92,8 @@ Being on the list doesn't mean the list won the deal.
 - For CSV files, 7 days is counted from the import, not from the day the file was exported. Export just before you import.
 - In Salesforce, logging a call may not mark the deal as changed, so an hourly sync can miss it until the daily full one.
   Run a full sync (`make crm-sync CRM=salesforce SYNC_ARGS="--mode full"`) before a day of calls.
-- A sync refuses to drop over 10% of the leads at once. After a big cleanup, run it once with `--allow-large-delete`.
+- A sync refuses to drop over 10% of the leads at once. The merges
+  of our own cleanup don't count. After a big clean-up by hand, run it once with `--allow-large-delete`.
 - HubSpot marketing emails don't count as activity, so a deal or lead that got only those is listed.
 - Deal names aren't read, because they often hold a person's name. Use the link to see which deal it is, or for a CSV file its id or
   row.
