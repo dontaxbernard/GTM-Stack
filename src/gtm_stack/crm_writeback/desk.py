@@ -85,8 +85,8 @@ class Desk:
         return wb.ADAPTERS[self.crm]
 
     @property
-    def merge_seconds(self) -> float | None:
-        return cleanup.MERGERS[self.crm].merge_seconds if self.crm in cleanup.MERGERS else None
+    def merge_seconds(self) -> float:
+        return cleanup.MERGERS[self.crm].merge_seconds
 
     def run_folder(self, run_id: str) -> Path:
         if not wb.RUN_ID.fullmatch(run_id):  # it names a folder
@@ -180,8 +180,8 @@ class Desk:
                 "separate them again, and neither can we.",
                 "Where the two records disagree, your CRM keeps the value in the after file and drops the other for "
                 "good. For some fields the CRM has its own rule or works the value out, and the after file says so.",
-                "Everything linked to either company moves to the one that stays. A contact whose main company was the "
-                "other one loses that mark."]  # fmt: skip
+                "Everything linked to either company moves to the one that stays. "
+                + cleanup.MERGERS[self.crm].also_lost]  # fmt: skip
         if fixes:
             warning.append(f"{len(fixes)} field(s) are written over with the new value. These can be undone, except on "
                            "a company that is then merged.")  # fmt: skip
@@ -246,7 +246,8 @@ def _label(before: Mapping[str, cleanup.Snapshot], rid: str) -> str:
     s = before[rid]
     linked = ", ".join(f"{len(ids)} {kind}" for kind, ids in sorted(s.links.items())
                        if cleanup.LABELLED not in kind) or "nothing linked"
-    return f"{s.values.get('name', '(no name)')!r} ({s.values.get('domain', 'no domain')}, id {rid}, {linked})"
+    site = s.values.get("domain") or s.values.get("Website", "no domain")
+    return f"{cleanup.title(s) or '(no name)'!r} ({site}, id {rid}, {linked})"
 
 
 def progress(db: Path, tenant: str, run_id: str) -> tuple[str, Mapping[str, int], Mapping[str, int]]:

@@ -16,23 +16,25 @@ import argparse
 import csv
 import json
 import random
+import re
 import shutil
 import sqlite3
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
-from gtm_stack.core.client import CallFailed, Client, Monitor, Request, Response, TransientError
-from gtm_stack.crm_writeback import cleanup, desk, hubspot, worklist
+from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Request, Response, TransientError
+from gtm_stack.crm_writeback import cleanup, desk, hubspot, salesforce, worklist
 from gtm_stack.data import warehouse
 
 ENV = {"GTM_ACME_HS": "made-up"}
@@ -61,16 +63,30 @@ class Died(BaseException):
 class Account:
     """A HubSpot account that keeps its own history of what really happened."""
 
+    crm, title, site, calc, score, job = "hubspot", "name", "domain", "hs_calc", "score", "jobtitle"
+    listed: Sequence[str] = ("city", "country", "tier")
+    editable: Sequence[str] = ("name", *FIELDS)
+    settings = SETTINGS
+    kinds: Sequence[str] = KINDS
+    never: Set[str] = NEVER
+    own_rule: Sequence[str] = OWN_RULE
+    tied, locked = hubspot.SYNCED, ""
+    numbers: Sequence[str] = ("", "9")
+    refused = 0  # merges this CRM turned down by a rule no plan can see
+
+    def spelled(self, name: str) -> str:
+        return name
+
     def __init__(self, r: random.Random, attack: str) -> None:
         self.r, self.attack, self.armed = r, attack, False
-        self.names = {"name": True, "domain": True, **dict.fromkeys((*FIELDS, *OWN_RULE), True), cleanup.SYNCED: True,
+        self.names = {"name": True, "domain": True, **dict.fromkeys((*FIELDS, *OWN_RULE), True), hubspot.SYNCED: True,
                       "hs_calc": False, SECRET: True}  # fmt: skip
         ids = [str(i) for i in r.sample(range(1, 400), r.randint(2, 9))]
         self.co = {i: self._company() for i in ids}
         self.people = {str(i): {"jobtitle": r.choice(("", *WORDS))} for i in range(1000, 1000 + r.randint(0, 3))}
         linked = iter(r.sample(range(5000, 9000), 400))
         self.links: dict[str, dict[str, set[str]]] = {i: {k: {str(next(linked)) for _ in range(r.choice((0, 1, 1, 4)))}
-                                                          for k in r.sample(KINDS, r.randint(0, 4))} for i in ids}  # fmt: skip
+                                                          for k in r.sample(self.kinds, r.randint(0, 4))} for i in ids}  # fmt: skip
         for i in ids:  # the companies kind holds other companies
             self.links[i].pop("companies", None)
         self.family: set[tuple[str, str]] = set()
@@ -103,7 +119,7 @@ class Account:
         rec |= {"score": r.choice(("", "5", "5.0", "7")), "lifecyclestage": r.choice(STAGES)}
         rec[SECRET] = r.choice(("", "", "12-3", "45-6"))
         rec["hs_additional_domains"] = r.choice(("", "", "old.example"))
-        return rec | {cleanup.SYNCED: "001X" if r.random() < 0.08 else ""}
+        return rec | {hubspot.SYNCED: "001X" if r.random() < 0.08 else ""}
 
     def saved_links(self, i: str) -> dict[str, set[str]]:
         """What a before file can hold of a company's links: every kind the key can read, and the labels."""
@@ -130,11 +146,11 @@ class Account:
         if not i:
             return
         if what < 0.6:
-            f = r.choice(("name", *FIELDS))
-            self.co[i][f] = r.choice(("", "edited", "edited 2")) if f != "score" else r.choice(("", "9"))
+            f = r.choice(self.editable)
+            self.co[i][f] = r.choice(("", "edited", "edited 2")) if f != self.score else r.choice(self.numbers)
             self.edits.append((i, f, self.calls))
         elif what < 0.9:
-            k = r.choice([k for k in KINDS if k != "companies"])
+            k = r.choice([k for k in self.kinds if k != "companies"])
             ids = self.links[i].setdefault(k, set())
             if ids and r.random() < 0.5:
                 ids.remove(sorted(ids)[0])
@@ -148,10 +164,10 @@ class Account:
     def send(self, request: Request, timeout: float) -> Response:
         r, a = self.r, self.attack
         self.calls += 1
-        path, body = urlsplit(request.url).path, json.loads(request.body or b"{}")
-        write = path.endswith(("/update", "/merge"))
+        path, body = urlsplit(request.url).path, self.body(request)
+        write = self.is_merge(path) or path.endswith("/update")
         self.writes_seen += write
-        if path.endswith("/merge"):
+        if self.is_merge(path):
             self.asked.append((body["primaryObjectId"], body["objectIdToMerge"]))
         if self.armed:
             if a in ("edits", "everything") and r.random() < 0.06:
@@ -164,14 +180,20 @@ class Account:
                 return self._fault(path, body, write)
         return self._answer(path, body, urlsplit(request.url).query)
 
+    def is_merge(self, path: str) -> bool:
+        return path.endswith("/merge")
+
+    def body(self, request: Request) -> Any:
+        return json.loads(request.body or b"{}")
+
     def _fault(self, path: str, body: Any, write: bool) -> Response:
         r = self.r
         kind = r.choice(("503", "503-landed", "429", "400", "text", "list", "empty", "403", "silent", "late"))
-        if kind == "late" and path.endswith("/merge"):
+        if kind == "late" and self.is_merge(path):
             self.late = self.asked[-1]
         if write and kind in ("503-landed", "text", "list", "empty", "silent"):
             self._answer(path, body)
-        if path.endswith("/merge"):
+        if self.is_merge(path):
             self.trouble_at = len(self.merged)
         if kind in ("silent", "late"):
             raise TransientError("network: reset")
@@ -248,6 +270,27 @@ class Account:
             rows.append(row)
         return _json({"results": rows, "errors": errors})
 
+    def _trouble(self, keep: str, gone: str, new: str, a: Mapping[str, str], b: Mapping[str, str]) -> None:
+        lost = False
+        if self.attack in ("loses", "everything") and self.r.random() < (0.3 if self.attack == "loses" else 0.03):
+            # Only what one of the two stuck and the key can read: a loss anywhere else can't be seen, and the approver
+            # is told by name which links those are.
+            full = [n for n in self.co[new] if (a.get(n) or b.get(n)) and self.names[n] and n != "Flag__c"]
+            some = [k for k in self.saved_links(new) if cleanup.LABELLED not in k and k in self.links[new]]
+            if some and self.r.random() < 0.5:
+                k = self.r.choice(sorted(some))
+                was = {self.now(x) for x in self.links[new][k]}
+                self.links[new][k].pop()  # two links to one company, by its old id and its new one, are one link
+                lost = was != {self.now(x) for x in self.links[new][k]} and not self.unseen() & {(keep, k), (gone, k)}
+            elif full:
+                self.co[new][self.r.choice(sorted(full))] = ""
+                lost = True
+        if lost:
+            self.lossy.add(new)
+            self.trouble_at = len(self.merged) + 1
+        if self.attack in ("slow", "everything"):
+            self.hidden[new] = self.r.choice((0, 0, 3, 9, 40, 200))
+
     def _merge(self, keep: str, gone: str) -> Response:
         if keep == gone or keep not in self.co or gone not in self.co:
             return Response(400, {}, b'{"category": "VALIDATION_ERROR"}')
@@ -266,29 +309,260 @@ class Account:
         for links in self.links.values() if self.follows else ():
             if links.get("companies", set()) & {keep, gone}:
                 links["companies"] = {new if i in (keep, gone) else i for i in links["companies"]}
-        lost = False
-        if self.attack in ("loses", "everything") and self.r.random() < (0.3 if self.attack == "loses" else 0.03):
-            # Only what one of the two stuck and the key can read: a loss anywhere else can't be seen, and the approver
-            # is told by name which links those are.
-            full = [n for n in self.co[new] if (a.get(n) or b.get(n)) and self.names[n]]
-            some = [k for k in self.saved_links(new) if cleanup.LABELLED not in k]
-            if some and self.r.random() < 0.5:
-                k = self.r.choice(sorted(some))
-                was = {self.now(x) for x in self.links[new][k]}
-                self.links[new][k].pop()  # two links to one company, by its old id and its new one, are one link
-                lost = was != {self.now(x) for x in self.links[new][k]} and not self.unseen() & {(keep, k), (gone, k)}
-            elif full:
-                self.co[new][self.r.choice(sorted(full))] = ""
-                lost = True
-        if lost:
-            self.lossy.add(new)
-            self.trouble_at = len(self.merged) + 1
-        if self.attack in ("slow", "everything"):
-            self.hidden[new] = self.r.choice((0, 0, 3, 9, 40, 200))
+        self._trouble(keep, gone, new, a, b)
         self.merged.append({"keep": keep, "gone": gone, "result": new, "values": {keep: a, gone: b},
                             "links": {keep: saved[0], gone: saved[1]}, "unseen": self.unseen(), "at": self.calls,
                             "related": related})  # fmt: skip
         return _json({"id": new})
+
+
+SF_SETTINGS = {"fields": "accounts:BillingCity,billingcountry,Tier__c,Score__c;contacts:Title", "max_merges": "100",
+               "approver": "Ana Ruiz", "instance_url": "https://acme.my.salesforce.com"}  # fmt: skip
+
+
+class Org(Account):
+    """A Salesforce org. It merges only over SOAP, fills no empty field by itself, keeps the kept account's id, moves
+    children by their one parent field, and refuses a merge that breaks one of its rules."""
+
+    crm, title, site, calc, score, job = "salesforce", "Name", "Website", "Rollup__c", "Score__c", "Title"
+    listed = ("BillingCity", "billingcountry", "Tier__c")  # one typed without its capitals: Salesforce takes any
+    editable = ("Name", "BillingCity", "BillingCountry", "Tier__c", "Score__c", "Description", "Since__c")
+    settings = SF_SETTINGS
+    kinds = ("companies", "Contacts", "Opportunities", "Cases", "Tasks", "Notes", "Quotes__r", "Orders",
+             salesforce.SHARED)  # fmt: skip
+    never = frozenset[str]()
+    own_rule = ()
+    tied, locked = "Outside_Id__c", "Locked__c"  # the second is one this user may see and not edit
+    numbers = ("", "9.0")
+
+    def __init__(self, r: random.Random, attack: str) -> None:
+        super().__init__(r, attack)
+
+        def sfid(i: str, kind: str = "001") -> str:
+            return kind + i.rjust(15, "0")
+
+        self.co = {sfid(i): c for i, c in self.co.items()}
+        self.people = {sfid(i, "003"): {"Title": p["jobtitle"]} for i, p in self.people.items()}
+        self.links = {sfid(i): {k: {sfid(x, "0AA") for x in ids} for k, ids in by.items() if k != "companies"}
+                      for i, by in self.links.items()}  # fmt: skip
+        self.who = {x: sfid(str(r.randint(1, 40)), "003") for by in self.links.values()
+                    for x in by.get(salesforce.SHARED, ())}  # fmt: skip
+        for a, b in sorted(self.family):
+            if not self._above(sfid(a), sfid(b)):
+                self.co[sfid(b)]["ParentId"] = sfid(a)
+        self.family = {(c["ParentId"], i) for i, c in self.co.items() if c["ParentId"]}
+        self.labels, self.new_ids = {}, False
+        self.closed = {k: 400 for k in ("Quotes__r", "Orders") if r.random() < 0.2}
+        self.names = {self.locked: False, **dict.fromkeys((*self.editable, "Website", "Flag__c", "ParentId", self.tied), True),
+                      self.calc: False}  # fmt: skip
+        self.cursors: dict[str, tuple[str, str, int]] = {}
+        self.late_fill: Mapping[str, str] = {}
+
+    def _company(self) -> dict[str, str]:
+        r = self.r
+        words = ("", "", *WORDS, "cr\r\nlf", TOKEN_HERE, "</o:Tier__c>", "a&amp;b<c>")
+        rec = {f: r.choice(words) for f in ("BillingCity", "BillingCountry", "Tier__c", "Description")}
+        return rec | {
+            "Name": r.choice([n for n in NAMES if n]), "Website": r.choice(("", "a.example", "b.example")),
+            "Rollup__c": "1.0", "Score__c": r.choice(("", "5.0", "7.0", "1e+16")), "ParentId": "",
+            "Since__c": r.choice(("", "2026-01-02T03:04:05.000+0000", "2025-01-02T03:04:05.000+0000")),
+            "Locked__c": r.choice(("", "", "", "", "", "kept safe")),
+            "Flag__c": r.choice(("true", "false")), "Outside_Id__c": "X1" if r.random() < 0.08 else ""}  # fmt: skip
+
+    def spelled(self, name: str) -> str:
+        return next((n for n in self.names if n.casefold() == name.casefold()), name)
+
+    def _above(self, i: str, top: str) -> bool:
+        """Whether `i` is `top` or somewhere under it."""
+        while i and i != top:
+            i = self.co[i]["ParentId"] if i in self.co else ""
+        return i == top
+
+    def edit(self) -> None:
+        was = {j: c["ParentId"] for j, c in self.co.items()}
+        super().edit()
+        i, what, _ = self.edits[-1] if self.edits else ("", "", 0)
+        if what == "Name" and i in self.co and not self.co[i]["Name"]:
+            self.co[i]["Name"] = "Renamed"  # Salesforce lets no account go without a name
+        if what == "Since__c" and i in self.co and self.co[i][what]:
+            self.co[i][what] = "2024-01-02T03:04:05.000+0000"
+        for x in self.links.get(i, {}).get(what, set()).copy() if what in self.kinds else ():
+            if not x.startswith("0AA"):
+                self.links[i][what].remove(x)
+                self.links[i][what].add(new := "0AA" + x.rjust(15, "0"))
+                self.who[new] = "003" + "Z" * 15
+        for gone in set(was) - set(self.co):  # its children are left with no parent, and its parent with one less
+            self.edits.append((was[gone], "companies", self.calls))
+            for j, c in self.co.items():
+                if c["ParentId"] == gone:
+                    c["ParentId"] = ""
+                    self.edits += [(j, "ParentId", self.calls), (j, "companies", self.calls)]
+
+    def saved_links(self, i: str) -> dict[str, set[str]]:
+        out = {k: set(v) for k, v in self.links[i].items() if v and k not in self.closed}
+        if up := self.co[i]["ParentId"]:
+            out[salesforce.PARENT] = {up}
+        if near := {j for j, c in self.co.items() if c["ParentId"] == i} | ({up} if up else set()):
+            out["companies"] = near
+        if people := {self.who[x] for x in out.get(salesforce.SHARED, ())}:
+            out[salesforce.AT] = people
+        return out
+
+    def is_merge(self, path: str) -> bool:
+        return "/Soap/" in path
+
+    def body(self, request: Request) -> Any:
+        if not self.is_merge(urlsplit(request.url).path):
+            return super().body(request)
+        o, p = "{urn:sobject.partner.soap.sforce.com}", "{urn:partner.soap.sforce.com}"
+        top = ElementTree.fromstring((request.body or b"").decode())
+        need(top.findtext(f".//{p}sessionId") == ENV["GTM_ACME_HS"], "the call is signed")
+        need((request.body or b"").count(ENV["GTM_ACME_HS"].encode()) == 1, "the token goes nowhere else")
+        master = top.find(f".//{p}masterRecord")
+        assert master is not None
+        cells = {x.tag.removeprefix(o): x.text or "" for x in master}
+        need(cells.pop("type") == "Account", "only accounts are merged")
+        for f in ("Since__c",):
+            if f in cells:
+                need(cells[f].endswith("+00:00"), "a time is sent the way XML writes one", cells[f])
+                cells[f] = cells[f][:-3] + "00"
+        gone = [x.text for x in top.iter(f"{p}recordToMergeIds")]
+        need(len(gone) == 1, "one merge a call")
+        return {"primaryObjectId": cells.pop("Id"), "objectIdToMerge": gone[0], "fill": cells}
+
+    def send(self, request: Request, timeout: float) -> Response:
+        if request.method == "PATCH":  # the shape the base class looks for
+            request = Request("POST", request.url + "/update", request.headers, request.body)
+        return super().send(request, timeout)
+
+    def _answer(self, path: str, body: Any, query: str = "") -> Response:
+        if self.is_merge(path):
+            return self._soap(body["primaryObjectId"], body["objectIdToMerge"], body["fill"])
+        if path.endswith("/describe"):
+            kinds = [("Account", "ChildAccounts"), ("AccountHistory", "Histories"), ("Odd", None),
+                     *(("Any", k) for k in self.kinds if k != "companies")]  # fmt: skip
+            types = {"Score__c": "double", "Rollup__c": "double", "Flag__c": "boolean", "Since__c": "datetime"}
+            both = {"Title": True, **self.names}
+            return _json({"fields": [{"name": "Id", "type": "id"}, {"name": "BillingAddress", "type": "address"}] + [
+                {"name": n, "type": types.get(n, "string"), "updateable": ok, "externalId": n == self.tied,
+                 "calculated": n == self.calc}
+                for n, ok in both.items() if (n == "Title") == ("/Contact/" in path)],
+                "childRelationships": [{"childSObject": o, "relationshipName": k} for o, k in kinds]})  # fmt: skip
+        if path.endswith("/update"):
+            return self._update(body["records"])
+        if "/query/" in path:
+            return _json(self._page(*self.cursors[path.rsplit("/", 1)[-1]]))
+        q = parse_qs(query)["q"][0]
+        if "LIMIT 1" in q:
+            return _json({"done": True, "records": [{"Id": min(self.co)}]})
+        ids = re.findall(r"'(\w{18})'", q)
+        if path.endswith("/queryAll"):
+            now = self.now(ids[0])
+            if now in self.co:
+                into = self.moved.get(ids[0])
+                return _json({"done": True, "records": [
+                    {"Id": ids[0], "IsDeleted": into is not None, "MasterRecordId": into}]})  # fmt: skip
+            return _json({"done": True, "records": []})
+        if "(SELECT" in q:
+            kinds_asked = re.findall(r" FROM (\w+)\)", q)
+            if set(kinds_asked) & set(self.closed):
+                return Response(400, {}, b'[{"errorCode": "INVALID_FIELD"}]')
+            rows = []
+            for i in (i for i in ids if i in self.co):
+                short = self.hidden.get(i, 0) > 0
+                self.hidden[i] = self.hidden.get(i, 0) - 1
+                rows.append({"Id": i} | {k: self._first(i, k, short) for k in kinds_asked})
+            return _json({"done": True, "records": rows})
+        self.last_read = self.calls
+        table = self.people if " FROM Contact " in q else self.co
+        names = q.split("SELECT Id, ")[1].split(" FROM ")[0].split(", ")
+        return _json({"done": True, "records": [
+            {"Id": i, **{self.spelled(n): self._typed(n, table[i][self.spelled(n)]) for n in names}}
+            for i in ids if i in table]})  # fmt: skip
+
+    def _typed(self, name: str, v: str) -> Any:
+        if name in ("Score__c", "Rollup__c"):
+            return float(v) if v else None
+        return v == "true" if name == "Flag__c" else v or None
+
+    def _first(self, i: str, kind: str, short: bool) -> Any:
+        ids = {j for j, c in self.co.items() if c["ParentId"] == i} if kind == "ChildAccounts" else self.links[i].get(kind)
+        if not ids:
+            return None
+        cursor = f"01g{len(self.cursors)}"
+        self.cursors[cursor] = (" ".join(sorted(ids)[:-1] if short else sorted(ids)), cursor, 0)
+        return self._page(*self.cursors[cursor])
+
+    def _page(self, ids: str, cursor: str, start: int) -> dict[str, Any]:
+        some, end = ids.split(), start + self.page
+        out = {"done": end >= len(some), "records": [{"Id": x, "ContactId": self.who.get(x)} for x in some[start:end]]}
+        if end < len(some):
+            self.cursors[f"{cursor}-{end}"] = (ids, cursor, end)
+            out["nextRecordsUrl"] = f"{salesforce.DATA}/query/{cursor}-{end}"
+        return out
+
+    def _update(self, records: Sequence[dict[str, Any]]) -> Response:
+        out = []
+        for rec in records:
+            i, obj = rec.pop("id"), rec.pop("attributes")["type"]
+            table = self.co if obj == "Account" else self.people
+            if i in table:
+                for name, v in rec.items():
+                    f = self.spelled(name)
+                    self.updated.append(("companies" if obj == "Account" else "contacts", i, f, table[i].get(f), v,
+                                         (i, f) in self.unseen()))  # fmt: skip
+                    table[i][f] = v
+            out.append({"success": i in table, "errors": [] if i in table else [{"statusCode": "ENTITY_IS_DELETED"}]})
+        return _json(out)
+
+    def _merge(self, keep: str, gone: str) -> Response:  # one still on its way: it was asked for with its values
+        return self._soap(keep, gone, self.late_fill)
+
+    def _fault(self, path: str, body: Any, write: bool) -> Response:
+        out = super()._fault(path, body, write) if not self.is_merge(path) else None
+        if out is None:
+            self.late_fill = body["fill"]
+            out = super()._fault(path, body, write)
+        return out
+
+    def _soap(self, keep: str, gone: str, fill: Mapping[str, str]) -> Response:
+        why = ""
+        if keep == gone or keep not in self.co or gone not in self.co:
+            why = "ENTITY_IS_DELETED"
+        elif self.saved_links(keep).get(salesforce.AT, set()) & self.saved_links(gone).get(salesforce.AT, set()):
+            why = "DUPLICATE_VALUE"
+        else:
+            up = {i: c["ParentId"] for i, c in self.co.items()} | ({keep: fill["ParentId"]} if "ParentId" in fill else {})
+            up = {i: keep if p == gone else p for i, p in up.items() if i != gone}
+            at = keep
+            for _ in up:
+                at = up.get(at, "")
+            why = "CIRCULAR_DEPENDENCY" if at else ""
+        if why:
+            self.refused += 1
+            return _xml(f"<success>false</success><errors><message>no &lt;success></message><statusCode>{why}</statusCode>"
+                        "</errors><id xsi:nil=\"true\"/>")  # fmt: skip
+        saved = self.saved_links(keep), self.saved_links(gone)
+        a, b, lb = dict(self.co[keep]), self.co.pop(gone), self.links.pop(gone)
+        related = {self.now(x) for pair in self.family for x in pair if {self.now(y) for y in pair} == {keep, gone}}
+        self.co[keep] |= {**fill, self.calc: str(float(a[self.calc]) + float(b[self.calc]))}
+        for i, p in up.items():
+            self.co[i]["ParentId"] = p
+        self.links[keep] = {k: self.links[keep].get(k, set()) | lb.get(k, set()) for k in {*self.links[keep], *lb}}
+        self.moved[gone] = keep
+        self._trouble(keep, gone, keep, a, b)
+        self.merged.append({"keep": keep, "gone": gone, "result": keep, "values": {keep: a, gone: b},
+                            "links": {keep: saved[0], gone: saved[1]}, "unseen": self.unseen(), "at": self.calls,
+                            "related": bool(related)})  # fmt: skip
+        return _xml(f"<id>{keep}</id><mergedRecordIds>{gone}</mergedRecordIds><success>true</success>")
+
+
+def _xml(result: str) -> Response:
+    return Response(200, {}, ('<?xml version="1.0"?><soapenv:Envelope><soapenv:Body><mergeResponse><result>' + result
+                              + "</result></mergeResponse></soapenv:Body></soapenv:Envelope>").encode())  # fmt: skip
+
+
+CRMS: dict[str, type[Account]] = {"hubspot": Account, "salesforce": Org}
 
 
 def _json(body: Any) -> Response:
@@ -313,12 +587,12 @@ def database() -> sqlite3.Connection:
     if _CONN is None:
         conn = warehouse.connect(":memory:")
         warehouse.migrate(conn)
-        ig.connect(conn, "acme", "hubspot-write", {"token": "env:GTM_ACME_HS"}, settings=SETTINGS)
-        calm = Account(random.Random(0), "calm")
-        ok, why = ig.test(conn, "acme", "hubspot-write", transport=calm, audit=guard.ListAudit(), monitor=Monitor(),
-                          env=ENV)  # fmt: skip
-        assert ok, why
-        ig.enable(conn, "acme", "hubspot-write")
+        for kind in CRMS.values():
+            ig.connect(conn, "acme", f"{kind.crm}-write", {"token": "env:GTM_ACME_HS"}, settings=dict(kind.settings))
+            ok, why = ig.test(conn, "acme", f"{kind.crm}-write", transport=kind(random.Random(0), "calm"),
+                              audit=guard.ListAudit(), monitor=Monitor(), env=ENV)  # fmt: skip
+            assert ok, why
+            ig.enable(conn, "acme", f"{kind.crm}-write")
         conn.commit()
         _CONN = conn
     _CONN.rollback()
@@ -350,14 +624,15 @@ def lists(r: random.Random, a: Account, folder: Path) -> set[tuple[str, str]] | 
     weight = {i: n for n, i in enumerate(sorted(a.co, key=lambda i: (sum(i in p for p in pairs), i)))}
     for p in sorted(pairs, key=sorted):
         gone, keep = sorted(p, key=lambda i: weight[i])
-        side = [(f"hubspot:{i}", a.co[i]["name"], a.co[i]["domain"], 0, 0) for i in (keep, gone)]
+        side = [(f"{a.crm}:{i}", a.co[i][a.title], a.co[i][a.site], 0, 0) for i in (keep, gone)]
         rows.append((r.choice(("yes", "YES", " y ", "yes", "no", "", "not sure")), "merge", *side[0], *side[1], "why"))
-    listed = {f: wb.Field(f, "text", True) for f in ("city", "country", "tier")}
+    listed = {f: wb.Field(f, "text", True) for f in a.listed}
     going = {str(row[7]).split(":")[1] for row in rows}
-    names = {i: c["name"] for i, c in a.co.items()}
-    fixes = worklist.fix_rows("accounts", listed, {i: c for i, c in a.co.items() if messy or i not in going}, names,
-                              "hubspot")  # fmt: skip
-    fixes += worklist.fix_rows("contacts", {"jobtitle": wb.Field("jobtitle", "text", True)}, a.people, {}, "hubspot")
+    names = {i: c[a.title] for i, c in a.co.items()}
+    fixes = worklist.fix_rows("accounts", listed,
+                              {i: {f: c[a.spelled(f)] for f in a.listed} for i, c in a.co.items()
+                               if messy or i not in going}, names, a.crm)  # fmt: skip
+    fixes += worklist.fix_rows("contacts", {a.job: wb.Field(a.job, "text", True)}, a.people, {}, a.crm)
     answered: list[tuple[object, ...]] = []
     for f in fixes:
         if r.random() < 0.3:
@@ -385,22 +660,23 @@ def spoil(r: random.Random, path: Path) -> None:
         csv.writer(f).writerows([head, *rows])
 
 
-def run(seed: int, attack: str, home: Path) -> str:
+def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     """One whole cleanup. Returns how it ended; raises Broken when a promise did not hold."""
     r = random.Random(f"{attack}:{seed}")
-    a, conn, audit = Account(r, attack), database(), guard.ListAudit()
+    a, conn, audit = CRMS[crm](r, attack), database(), guard.ListAudit()
     folder = home / "work"
     shutil.rmtree(folder, ignore_errors=True)
     limit = r.choice((1, 2, 100))
-    conn.execute("UPDATE integrations SET settings = ?", (json.dumps({**SETTINGS, "max_merges": str(limit)}),))
+    conn.execute("UPDATE integrations SET settings = ? WHERE provider = ?",
+                 (json.dumps({**a.settings, "max_merges": str(limit)}), f"{crm}-write"))  # fmt: skip
     conn.commit()
-    c = ig.get(conn, "acme", "hubspot-write")
+    c = ig.get(conn, "acme", f"{crm}-write")
 
     def approved(ops: set[str], calls: int, **kw: Any) -> Client:
         return ig.client(c, transport=a, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
                          approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
-    d = desk.Desk("acme", "hubspot", home, folder, conn, c, approved(set(), 0), approved,
+    d = desk.Desk("acme", crm, home, folder, conn, c, approved(set(), 0), approved,
                   {"sleep": lambda s: None}, audit)  # fmt: skip
     listed = {i: dict(v) for i, v in a.co.items()}
     truly = lists(r, a, folder)
@@ -411,7 +687,7 @@ def run(seed: int, attack: str, home: Path) -> str:
     a.armed = attack in ("faults", "crash", "everything") and r.random() < 0.3
     # --- plan
     try:
-        yes, _, changes = worklist.read(folder, "hubspot")
+        yes, _, changes = worklist.read(folder, crm)
         need(truly is None or {(p.keep, p.merge) for p in yes} == truly, "only a typed yes is a yes", yes, truly)
         need(all(frozenset((p.keep, p.merge)) in names_ok for p in yes), "only pairs from the list", yes)
         for ch in changes:
@@ -429,7 +705,7 @@ def run(seed: int, attack: str, home: Path) -> str:
     before, saved = cleanup.load(where)
     named = told_unread(saved)
     need(not plan.waiting or len(plan.pairs) == limit, "a pair waits only when the limit is full", plan.waiting)
-    need(attack in ("faults", "everything") or named <= {"2-7" if k == "schemas" else k for k in a.closed} | NEVER,
+    need(attack in ("faults", "everything") or named <= {"2-7" if k == "schemas" else k for k in a.closed} | a.never,
          "no kind of link is called unreadable when it isn't", named)  # fmt: skip
     need(not plan.pairs or {"2-7" if k == "schemas" else k for k in a.closed} <= named,
          "every kind of link the key can't read is named", a.closed, named)  # fmt: skip
@@ -437,17 +713,18 @@ def run(seed: int, attack: str, home: Path) -> str:
     calm = attack != "everything"  # there, people may edit while the plan is being made
     for i, s in before.items() if calm else ():
         need(dict(s.values) == {n: v for n, v in a.co[i].items() if v} and
-             {k: set(v) for k, v in s.links.items()} == {k: v for k, v in a.saved_links(i).items() if k not in named},
+             {k: set(v) for k, v in s.links.items()} == {k: v for k, v in a.saved_links(i).items()
+                                                                if k.split(cleanup.LABELLED)[0] not in named},
              "the before file holds the whole record", i, s)  # fmt: skip
     for keep, gone in planned:
         both = {keep, *(g for k, g in planned if k == keep)}
         need(not any(both & set(before[i].links.get("companies", ())) for i in both), "no family in one merged record")
         ca, cb = before[keep], before[gone]
-        need(not cb.values.get(cleanup.SYNCED), "a record synced with Salesforce is never merged away", gone)
+        need(not cb.values.get(a.tied), "a record another system finds by its id is never merged away", gone)
         need(gone not in ca.links.get("companies", ()) and keep not in cb.links.get("companies", ()),
              "a parent and child are never merged", keep, gone)  # fmt: skip
         for i in (keep, gone):
-            need(cleanup._same(listed[i]["name"], before[i].values.get("name", "")), "a renamed company is not merged", i)
+            need(cleanup._same(listed[i][a.title], before[i].values.get(a.title, "")), "a renamed company is not merged", i)
     # --- between the plan and the yes
     a.armed = attack in ("edits", "everything")
     for _ in range(r.choice((0, 0, 1, 2)) if a.armed else 0):
@@ -526,13 +803,13 @@ def run(seed: int, attack: str, home: Path) -> str:
                 break
             shown = d.confirmation(plan.run_id)
             end = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
-            need(end.status == "applied" and end.merges["merged"] == len(plan.pairs), "a calm run merges all it planned",
-                 end)  # fmt: skip
+            need(a.refused or (end.status == "applied" and end.merges["merged"] == len(plan.pairs)),
+                 "a calm run merges all it planned", end)  # fmt: skip
         need(not plan.waiting, "every yes gets its turn", plan.waiting)
         need(not any(m["related"] for m in a.merged), "a parent and child are never merged, whatever their ids became")
         joined = {m["gone"] for m in a.merged}
         for keep, merge in truly or ():
-            need(merge in joined or merge in stuck, "a yes is merged or named as blocked", keep, merge)
+            need(a.refused or merge in joined or merge in stuck, "a yes is merged or named as blocked", keep, merge)
     return ended
 
 
@@ -543,6 +820,12 @@ def told_unread(saved: Mapping[str, Any]) -> set[str]:
 
 def told_true(a: Account, rows: Sequence[dict[str, Any]], conn: sqlite3.Connection, run_id: str) -> None:
     """The after file the approver read is what the CRM holds, for every company whose merges all happened."""
+    told = {(x["from_record_id"], a.spelled(str(x["field"]))) for x in rows if x["value_replaced"]}
+    for m in a.merged:
+        for f, v in m["values"][m["gone"]].items():
+            kept = a.co[a.now(m["result"])][f]
+            need(not v or a.now(v) == a.now(kept) or f in (a.calc, *a.own_rule) or (m["gone"], f) in told,
+                 "every value a merge drops is named in the after file", m["gone"], f, v, kept)  # fmt: skip
     state: dict[str, set[str]] = {}
     for m in cleanup.merges(conn, "acme", run_id):
         if m["status"] not in ("declined", "blocked"):
@@ -551,17 +834,17 @@ def told_true(a: Account, rows: Sequence[dict[str, Any]], conn: sqlite3.Connecti
         i = str(x["record_id"])
         if x["record"] != "company" or state.get(i) != {"merged"}:
             continue
-        rec, name = a.co[a.now(i)], str(x["field"])
+        rec, name = a.co[a.now(i)], a.spelled(str(x["field"]))
         if x["what"] == "linked":
             left = a.saved_links(a.now(i)).get(name, set())
             need(str(x["value_after"]) in left or a.now(str(x["value_after"])) in {a.now(j) for j in left},
                  "each link the after file shows is there", x)  # fmt: skip
-        elif name == "hs_calc" and str(x["value_after"]).startswith("decided by the CRM (worked out"):
+        elif name in (a.calc, a.locked) and str(x["value_after"]).startswith("decided by the CRM (worked out"):
             need(rec[name], "a worked-out field still has a value", x)
-        elif name in OWN_RULE and str(x["value_after"]).startswith("decided by the CRM"):
+        elif name in a.own_rule and str(x["value_after"]).startswith("decided by the CRM"):
             need(rec[name], "a field with HubSpot's own rule still has a value", x)
         else:
-            need(rec[name] == x["value_after"], "the CRM holds what the after file promised", x, rec[name])
+            need(rec[name] in (x["value_after"], a.now(str(x["value_after"]))), "the CRM holds what the after file promised", x, rec[name])
 
 
 def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot], where: Path,
@@ -577,8 +860,8 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
         need((root.get(keep, keep), gone) in yes, "only approved pairs are merged", keep, gone, yes)
     if a.trouble_at is not None:
         need(len(a.merged) <= a.trouble_at and len(a.asked) <= len(a.merged) + 1, "nothing merges after trouble")
-    fixed = {("companies" if x["object"] == "accounts" else x["object"], x["record_id"], x["field"]): x
-             for x in plan.fixes}  # fmt: skip
+    fixed = {("companies" if x["object"] == "accounts" else x["object"], x["record_id"],
+              a.spelled(x["field"])): x for x in plan.fixes}  # fmt: skip
     for obj, rid, f, was, now, unseen in a.updated:
         x = fixed.get((obj, rid, f))
         if x is None:
@@ -597,9 +880,9 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
             ours = {f for obj, rid, f, *_ in a.updated if rid == i}
             late = {f for rid, f in m["unseen"] if rid == i}
             for f, v in m["values"][i].items():
-                if a.names[f] and f not in ours and v != (before[i].values.get(f) or ""):
+                if a.names[f] and f not in ours and a.now(v) != a.now(before[i].values.get(f) or ""):
                     need(f in late, "every value a merge replaces is in the before file", first, i, f, v)
-            for k in set(KINDS) - named:
+            for k in set(a.kinds) - named:
                 seen = {*before[i].links.get(k, ()), *look[m["keep"], m["gone"]][i]["links"].get(k, ())}
                 was, then = set(before[i].links.get(k, ())), m["links"][i].get(k, set())
                 if k == "companies":  # one of our merges can give a linked company a new id: that is no one's change
@@ -635,22 +918,23 @@ def truth(a: Account, plan: cleanup.Plan, conn: sqlite3.Connection, after: clean
     need(sum(told.values()) == len(rows) + len(plan.fixes), "every approved change is in the result file", told)
     wrote = {(obj, rid, f) for obj, rid, f, *_ in a.updated}
     for x in wb.rows(conn, "acme", plan.run_id, *wb.STATUSES):
-        key = ("companies" if x["object"] == "accounts" else x["object"], x["record_id"], x["field"])
+        key = ("companies" if x["object"] == "accounts" else x["object"], x["record_id"],
+               a.spelled(x["field"]))  # fmt: skip
         if x["status"] == "written":
             need(key in wrote, "a correction is only called done when it happened", x)
         if x["status"] in ("failed", "skipped_changed", "planned"):
             need(key not in wrote, "a correction that happened is never called undone", x)
 
 
-def batch(job: tuple[int, int, str | None]) -> tuple[Counter[str], list[str]]:
-    start, count, only = job
+def batch(job: tuple[int, int, str | None, str]) -> tuple[Counter[str], list[str]]:
+    start, count, only, crm = job
     ends: Counter[str] = Counter()
     broken: list[str] = []
     with tempfile.TemporaryDirectory(dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as tmp:
         for seed in range(start, start + count):
             attack = only or ATTACKS[seed % len(ATTACKS)]
             try:
-                ends[f"{attack}: {run(seed, attack, Path(tmp))}"] += 1
+                ends[f"{attack}: {run(seed, attack, Path(tmp), crm)}"] += 1
             except Exception as err:
                 ends[f"{attack}: BROKEN"] += 1
                 broken.append(f"seed {seed} {attack}: {type(err).__name__}: {err}")
@@ -663,10 +947,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--only", choices=ATTACKS)
+    ap.add_argument("--crm", choices=CRMS, default="hubspot")
     ap.add_argument("--show", type=int, default=20)
     args = ap.parse_args(argv)
     size, began = 500, time.monotonic()
-    jobs = [(s, min(size, args.start + args.runs - s), args.only)
+    jobs = [(s, min(size, args.start + args.runs - s), args.only, args.crm)
             for s in range(args.start, args.start + args.runs, size)]  # fmt: skip
     ends: Counter[str] = Counter()
     broken: list[str] = []

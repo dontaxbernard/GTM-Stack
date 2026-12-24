@@ -1,0 +1,361 @@
+"""Merging two Salesforce accounts, against a made-up org that keeps Salesforce's rules (`stress.Org`): what is saved,
+what the one SOAP call holds, each pair that is refused, and each answer that isn't believed. Every record is made up."""
+
+from __future__ import annotations
+
+import csv
+import json
+import random
+import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gtm_stack import connections as ig
+from gtm_stack import core as guard
+from gtm_stack import crm_writeback as wb
+from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Request, Response
+from gtm_stack.crm_writeback import cleanup, desk, salesforce, worklist
+from gtm_stack.data import warehouse
+from tests.crm_writeback.stress import ENV, SF_SETTINGS, Org, _json, _xml
+from tests.crm_writeback.test_cleanup import seed
+
+SFA = salesforce.ADAPTER
+A, B, C, D = (f"001{'0' * 14}{x}" for x in "ABCD")
+SINCE = "2026-01-02T03:04:05.000+0000"
+
+
+def link(x: str) -> str:
+    return x.rjust(18, "0")
+
+
+class Shop(Org):
+    """An org with two companies that are one, A and B, and two more. `answer` replaces the reply to a matching call."""
+
+    def __init__(self) -> None:
+        super().__init__(random.Random(1), "calm")
+        empty = {n: "" for n in self.names} | {"Flag__c": "false", "Rollup__c": "1.0"}
+        self.co = {
+            A: empty | {"Name": "Alder Labs", "BillingCity": "Reno", "Website": "alder.example"},
+            B: empty | {"Name": "ALDER  LABS", "BillingCity": "Sparks", "BillingCountry": "US & <Co>\r\n", "Since__c": SINCE,
+                        "Score__c": "5.0"},
+            C: empty | {"Name": "Cobalt"}, D: empty | {"Name": "Dune"}}  # fmt: skip
+        self.links = {A: {"Contacts": {link("c1")}}, B: {"Contacts": {link("c2")}, "Tasks": {link("t1"), link("t2"),
+                                                                                          link("t3")}}, C: {}, D: {}}  # fmt: skip
+        self.people, self.closed, self.page, self.family = {}, {}, 2, set()
+        self.answers: dict[str, Response] = {}
+        self.sent: list[Request] = []
+
+    def send(self, request: Request, timeout: float) -> Response:
+        self.sent.append(request)
+        for part, reply in self.answers.items():
+            if part in request.url:
+                return reply
+        return super().send(request, timeout)
+
+
+@pytest.fixture
+def shop() -> Shop:
+    return Shop()
+
+
+@pytest.fixture
+def work(shop: Shop, tmp_path: Path) -> Callable[[], AbstractContextManager[desk.Desk]]:
+    """The cleanup of this org, connected with merging on, and one pair on its list with a yes."""
+    db = tmp_path / "warehouse.db"
+    conn = warehouse.connect(db)
+    warehouse.migrate(conn)
+    ig.connect(conn, "acme", "salesforce-write", {"token": "env:GTM_ACME_HS"}, settings=SF_SETTINGS)
+    ok, why = ig.test(conn, "acme", "salesforce-write", transport=shop, audit=guard.ListAudit(), monitor=Monitor(),
+                      env=ENV)  # fmt: skip
+    assert ok, why
+    ig.enable(conn, "acme", "salesforce-write")
+    conn.close()
+    seed(tmp_path / "out", "salesforce", {A: {"name": "Alder Labs", "domain": "alder.example"},
+                                          B: {"name": "ALDER  LABS", "domain": "alder.example"}})  # fmt: skip
+
+    def opened() -> AbstractContextManager[desk.Desk]:
+        return desk.opened("acme", "salesforce", db=db, out=tmp_path / "out", env=ENV, transport=shop,
+                           sleep=lambda s: None)  # fmt: skip
+
+    with opened() as d:
+        assert d.make_lists()[0] == 1
+        d.answer({p.id: worklist.Answer("yes") for p in d.proposals() if p.kind == "merge"})
+    return opened
+
+
+def client(shop: Shop, *, approve: bool = False) -> Client:
+    provider = ig.provider("salesforce-write")
+    base = "https://acme.my.salesforce.com"
+    return Client("salesforce-write", base, provider.policy(base, {}), transport=shop, audit=guard.ListAudit(),
+                  monitor=Monitor(), approve=lambda a: approve, attempts=1, sleep=lambda s: None,
+                  headers={"Authorization": f"Bearer {ENV['GTM_ACME_HS']}"})  # fmt: skip
+
+
+def merged(d: desk.Desk) -> cleanup.Outcome:
+    plan = d.plan()
+    shown = d.confirmation(plan.run_id)
+    return d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+
+
+def rows(path: Path) -> list[dict[str, str]]:
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+# --- the whole path --------------------------------------------------------------------------------------------------
+
+
+def test_a_merge_saves_both_fills_the_gaps_and_moves_everything(shop: Shop, work: Any) -> None:
+    keep, gone = A, B
+    with work() as d:
+        plan = d.plan()
+        assert not any(r.method == "POST" for r in shop.sent)  # planning only reads
+        assert [(p.keep, p.merge) for p in plan.pairs] == [(keep, gone)], plan
+        shown = d.confirmation(plan.run_id)
+        said = " ".join(shown.warning)
+        assert shown.phrase == "MERGE 1" and "Chatter" in said and "not allowed to see" in said
+        assert "alder.example" in shown.merges[0]
+        folder = d.run_folder(plan.run_id)
+        saved = json.loads((folder / cleanup.BEFORE).read_text())["records"][gone]
+        assert saved["values"]["BillingCity"] == "Sparks"
+        assert saved["links"] == {"Contacts": [link("c2")], "Tasks": [link("t1"), link("t2"), link("t3")]}
+        after = {r["field"]: r for r in rows(folder / cleanup.AFTER_CSV) if r["what"] == "field"}
+        assert (after["BillingCity"]["value_after"], after["BillingCity"]["value_replaced"]) == ("Reno", "Sparks")
+        done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+        assert (done.status, dict(done.merges)) == ("applied", {"merged": 1}), done
+        audit = [r for r in d.audit.records if r["operation"] == "merge_companies"]
+    assert [(r["rule_id"], r["outcome"]) for r in audit] == [("GG6", "allowed")]
+    now = shop.co[keep]
+    assert gone not in shop.co and now["BillingCity"] == "Reno"  # the kept value wins
+    assert (now["BillingCountry"], now["Since__c"], now["Score__c"]) == ("US & <Co>\r\n", SINCE, "5.0")
+    assert shop.links[keep]["Contacts"] == {link("c1"), link("c2")} and len(shop.links[keep]["Tasks"]) == 3
+    soap = [r for r in shop.sent if "/Soap/" in r.url]
+    assert len(soap) == 1 and soap[0].headers["SOAPAction"] == '""'
+    assert soap[0].headers["Content-Type"] == "text/xml; charset=utf-8"
+
+
+def test_a_correction_typed_in_other_capitals_does_not_stop_the_merge(shop: Shop, work: Any) -> None:
+    shop.co[A]["BillingCountry"] = ""
+    with work() as d:
+        d.make_lists()
+        fix = next(p for p in d.proposals() if p.kind != "merge" and A in str(p) and "billingcountry" in str(p))
+        d.answer({fix.id: worklist.Answer("yes", "Mexico")}
+                 | {p.id: worklist.Answer("yes") for p in d.proposals() if p.kind == "merge"})  # fmt: skip
+        done = merged(d)
+    assert (done.status, dict(done.merges), done.fixes["written"]) == ("applied", {"merged": 1}, 1), done
+    assert shop.co[A]["BillingCountry"] == "Mexico"
+
+
+def test_the_token_is_put_in_once_and_never_in_a_value(shop: Shop) -> None:
+    shop.co[B]["Tier__c"] = TOKEN_HERE
+    cl = client(shop, approve=True)
+    assert SFA.merge(cl, A, B, {"Tier__c": TOKEN_HERE}) == A
+    assert shop.co[A]["Tier__c"] == TOKEN_HERE
+    assert (shop.sent[-1].body or b"").count(ENV["GTM_ACME_HS"].encode()) == 1
+
+
+def test_a_merge_needs_a_persons_yes(shop: Shop) -> None:
+    cl = client(shop)
+    with pytest.raises(guard.GuardRefused) as err:
+        SFA.merge(cl, A, B, {})
+    assert err.value.result.rule_id == "GG6" and not shop.sent
+    records = cl.audit.records  # type: ignore[attr-defined]
+    assert [r["rule_id"] for r in records] == ["GG6"] and TOKEN_HERE not in json.dumps(records)
+
+
+# --- pairs that are never merged -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    (lambda s: s.co[B].update(Outside_Id__c="X9"), "finds the record merged away by its Outside_Id__c"),
+    (lambda s: s.co[B].update(Locked__c="held"), "may not edit Locked__c"),
+    (lambda s: (s.co[A].update(ParentId=C), s.co[C].update(ParentId=B)), "make a loop"),
+    (lambda s: (s.co[B].update(ParentId=C), s.co[C].update(ParentId=A)), "make a loop"),
+    (lambda s: s.co[B].update(ParentId=A), "parent and child"),
+    (lambda s: (s.co[A].update(ParentId=C), s.co[B].update(ParentId=D)), "different parent companies"),
+    (lambda s: (s.links[A].update(AccountContactRelations={link("r1")}), s.links[B].update(
+        AccountContactRelations={link("r2")}), s.who.update({link("r1"): link("p"), link("r2"): link("p")})),
+     "a contact is related to both"),
+])  # fmt: skip
+def test_a_pair_salesforce_would_break_is_blocked(shop: Shop, work: Any, change: Callable[[Shop], Any], why: str) -> None:
+    change(shop)
+    with work() as d:
+        plan = d.plan()
+    assert not plan.pairs and why in plan.blocked[0][1], plan.blocked
+    assert not any("/Soap/" in r.url for r in shop.sent)
+
+
+def refusal(shop: Shop, keep: dict[str, str], merge: dict[str, str]) -> str | None:
+    return SFA.refuses(client(shop))(cleanup.Snapshot(keep, {}), cleanup.Snapshot(merge, {}))
+
+
+def test_people_and_portals_are_never_merged_as_companies(shop: Shop) -> None:
+    assert "person account" in str(refusal(shop, {"IsPersonAccount": "true"}, {}))
+    assert "person account" in str(refusal(shop, {}, {"IsPersonAccount": "true"}))
+    assert "portal" in str(refusal(shop, {}, {"IsPartner": "true"}))
+    assert "portal" in str(refusal(shop, {}, {"IsCustomerPortal": "true"}))
+    assert refusal(shop, {"IsPartner": "true"}, {"IsPersonAccount": "false"}) is None
+
+
+def test_an_encrypted_value_is_never_carried_over_as_asterisks(shop: Shop) -> None:
+    shop.answers["/describe"] = _json({"fields": [{"name": "Name", "updateable": True}, {
+        "name": "Tax__c", "type": "encryptedstring", "updateable": True}]})  # fmt: skip
+    assert SFA.fields(client(shop)) == {"Name": True, "Tax__c": False}
+    same = {"Tax__c": "****1234"}  # two values can end in the same four digits
+    assert "may not edit Tax__c" in str(refusal(shop, same, same)) and refusal(shop, same, {}) is None
+
+
+def test_two_under_the_same_parent_merge(shop: Shop, work: Any) -> None:
+    shop.co[A]["ParentId"] = shop.co[B]["ParentId"] = C
+    with work() as d:
+        assert merged(d).status == "applied"
+    assert shop.co[A]["ParentId"] == C
+
+
+# --- answers to a merge ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("reply", "status", "why"), [
+    (_xml("<success>false</success><errors><statusCode>INSUFFICIENT_ACCESS</statusCode></errors>"), "failed",
+     "INSUFFICIENT_ACCESS"),
+    (_xml("<success>false</success>"), "failed", "HTTP 400"),
+    (Response(500, {}, b"<soapenv:Fault/>"), "sending", "unknown"),
+    (_xml(f"<id>{C}</id><success>true</success>"), "sending", "unreadable"),
+    (_xml("<success>true</success>"), "sending", "unreadable"),
+    (_xml("<success>true</success><success>false</success>"), "sending", "unreadable"),
+    (Response(200, {}, b"<html>\xff"), "sending", "unreadable"),
+])  # fmt: skip
+def test_only_a_clear_answer_is_believed(shop: Shop, work: Any, reply: Response, status: str, why: str) -> None:
+    with work() as d:
+        plan = d.plan()
+        shown = d.confirmation(plan.run_id)
+        shop.answers["/Soap/"] = reply
+        done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+        assert (done.status, dict(done.merges)) == ("stopped", {status: 1}) and why in done.reason, done
+        assert sum("/Soap/" in r.url for r in shop.sent) == 1  # never sent twice
+        assert d.check(plan.run_id).merges[status] == 1  # not called failed while it may still land
+
+
+def test_text_xml_cannot_hold_is_not_sent(shop: Shop) -> None:
+    with pytest.raises(CallFailed, match="UNSENDABLE_TEXT_IN_Tier__c") as err:
+        SFA.merge(client(shop, approve=True), A, B, {"Tier__c": "a\x0bb"})
+    assert err.value.status == 400 and not shop.sent
+
+
+# --- answers to a read -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fields", [None, [], ["junk"], [{"name": "Phone"}], [{"name": "Name"}, {"name": "a b"}]])
+def test_a_description_that_is_not_whole_stops_the_plan(shop: Shop, fields: Any) -> None:
+    shop.answers["/describe"] = _json({"fields": fields})
+    with pytest.raises(wb.WritebackError, match="could not be read"):
+        SFA.fields(client(shop))
+
+
+def test_a_kind_with_an_odd_name_stops_the_plan(shop: Shop) -> None:
+    shop.answers["/describe"] = _json({"childRelationships": [{"childSObject": "X", "relationshipName": "a) b"}]})
+    with pytest.raises(wb.WritebackError, match="kinds of link"):
+        SFA.kinds(client(shop), A)
+
+
+def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop) -> None:
+    shop.closed = {"Orders": 400}
+    readable, unread = SFA.kinds(client(shop), A)
+    assert unread == ["Orders"] and "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
+
+
+def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop) -> None:
+    shop.answers["/query?"] = Response(403, {}, b'[{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]')
+    with pytest.raises(CallFailed, match="403"):
+        SFA.kinds(client(shop), A)
+
+
+def query(rows: Any, done: bool = True) -> Response:
+    return _json({"done": done, "records": rows})
+
+
+@pytest.mark.parametrize(("reply", "why"), [
+    (query([]), "came or went"),
+    (query([{"Id": A}]), "in full"),
+    (query([{"Id": A, "Contacts": {"records": "x", "done": True}}]), "in full"),
+    (query([{"Id": A, "Contacts": {"records": ["x"], "done": True}}]), "in full"),
+    (query([{"Id": A, "Contacts": {"records": [{"Id": "short"}], "done": True}}]), "in full"),
+    (query([{"Id": A, "Contacts": {"records": [], "done": False, "nextRecordsUrl": "/elsewhere"}}]), "in full"),
+])  # fmt: skip
+def test_a_short_or_garbled_list_of_links_is_refused(shop: Shop, reply: Response, why: str) -> None:
+    shop.answers["/query?"] = reply
+    with pytest.raises(wb.WritebackError, match=why):
+        SFA._linked(client(shop), [A], ["Contacts"])
+
+
+def test_a_list_that_never_ends_is_refused(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(salesforce, "MAX_LINK_PAGES", 3)
+    page = {"records": [], "done": False, "nextRecordsUrl": f"{salesforce.DATA}/query/01g-1"}
+    shop.answers["/query"] = _json(page)
+    with pytest.raises(wb.WritebackError, match="in full"):
+        SFA._all(client(shop), "Contacts", page)
+
+
+def test_an_empty_list_is_no_link(shop: Shop) -> None:
+    shop.answers["/query?"] = query([{"Id": A, "Contacts": {"records": [], "done": True}}])
+    assert SFA._linked(client(shop), [A], ["Contacts"]) == {A: {}}
+
+
+def test_an_account_that_goes_between_two_reads_is_refused(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(salesforce, "NAMES_PER_QUERY", 1)
+    names = ["BillingCity", "Name"]
+    assert SFA.snapshot(client(shop), [A], names)[A].values == {"BillingCity": "Reno", "Name": "Alder Labs"}
+    reads = iter([{A: {"Name": "x"}}, {}])
+    monkeypatch.setattr(SFA, "read", lambda *a: next(reads))
+    with pytest.raises(wb.WritebackError, match="came or went"):
+        SFA.snapshot(client(shop), [A], names)
+
+
+def deleted(rid: str, gone: Any, into: str | None) -> dict[str, Any]:
+    return {"Id": rid, "IsDeleted": gone, "MasterRecordId": into}
+
+
+def test_where_an_account_is_now(shop: Shop) -> None:
+    cl = client(shop)
+    shop.moved = {B: A}
+    assert (SFA.now_at(cl, A), SFA.now_at(cl, B), SFA.now_at(cl, link("zz"))) == (A, A, None)
+    shop.answers["/queryAll"] = query([deleted(A, True, None)])
+    assert SFA.now_at(cl, A) is None
+
+
+@pytest.mark.parametrize("reply", [
+    query([], done=False), query(None), query([deleted(B, False, None)]), query([deleted(A, "no", None)]),
+    query([deleted(A, True, "short")]), query([deleted(A, True, A)]),
+    query([deleted(A, False, None), deleted(A, False, None)]),
+])  # fmt: skip
+def test_an_unclear_answer_is_not_a_gone(shop: Shop, reply: Response) -> None:
+    shop.answers["/queryAll"] = reply
+    with pytest.raises(wb.WritebackError, match="still there could not be read"):
+        SFA.now_at(client(shop), A)
+
+
+def test_the_connection_test_reads_what_a_merge_needs(shop: Shop, tmp_path: Path) -> None:
+    conn: sqlite3.Connection = warehouse.connect(tmp_path / "w.db")
+    warehouse.migrate(conn)
+    ig.connect(conn, "acme", "salesforce-write", {"token": "env:GTM_ACME_HS"}, settings=SF_SETTINGS)
+
+    def tried() -> tuple[bool, str]:
+        return ig.test(conn, "acme", "salesforce-write", transport=shop, audit=guard.ListAudit(), monitor=Monitor(),
+                       env=ENV)  # fmt: skip
+
+    assert tried()[0]
+    shop.answers["ChildAccounts"] = query([])
+    ok, why = tried()
+    assert not ok and "came or went" in why
+    conn.close()
+
+
+@pytest.mark.parametrize("two", [{"body": {}, "form": {}}, {"form": {}, "xml": ""}, {"body": {}, "xml": ""}])
+def test_a_call_has_one_kind_of_body(shop: Shop, two: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="not two of them"):
+        client(shop).call("merge_companies", "POST", salesforce.SOAP, **two)
+    assert not shop.sent

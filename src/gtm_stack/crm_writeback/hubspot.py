@@ -13,7 +13,7 @@ from the answer.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from gtm_stack import connections as ig
@@ -39,6 +39,8 @@ MAX_LINK_PAGES = 200
 MERGE = "/crm/objects/2026-09/companies/merge"
 REFUSED = {400, 401, 403, 404, 405, 410, 422}  # a clear no; anything else may be a passing error, and stops the plan
 SNAPSHOT_BATCH = 50
+# The field that ties a company to its Salesforce account: HubSpot stops syncing the record merged away.
+SYNCED = "salesforceaccountid"
 KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option",
         "date": "date", "datetime": "date"}
 
@@ -48,6 +50,7 @@ class HubSpot:
     batch = 100
     owner_fields = frozenset({"hubspot_owner_id"})
     merge_seconds: float = MERGE_SECONDS
+    also_lost: str = "A contact whose main company was the other one loses that mark."
     # Where the kept record's value doesn't simply win: https://knowledge.hubspot.com/records/merge-records
     decides: Mapping[str, str] = {
         "lifecyclestage": "the stage furthest along", "hs_additional_domains": "the domains of both",
@@ -227,8 +230,12 @@ class HubSpot:
                 return found
         raise wb.WritebackError(f"hubspot: the {kind} linked to a company could not be read in full")
 
-    def merge(self, client: Client, keep: str, merge: str) -> str:
-        try:
+    def refuses(self, client: Client) -> Callable[[cleanup.Snapshot, cleanup.Snapshot], str | None]:
+        return lambda keep, merge: ("the record merged away syncs with Salesforce, and a merge would stop that"
+                                    if merge.values.get(SYNCED) else None)  # fmt: skip
+
+    def merge(self, client: Client, keep: str, merge: str, fill: Mapping[str, str]) -> str:
+        try:  # HubSpot fills the kept company's empty fields itself
             reply = client.call("merge_companies", "POST", MERGE,
                                 body={"primaryObjectId": keep, "objectIdToMerge": merge}).json()  # fmt: skip
         except ValueError:
@@ -266,16 +273,6 @@ def _add(found: dict[str, set[str]] | None, kind: str, to: Any) -> None:
             found.setdefault(k, set()).add(i)
 
 
-def _test(client: Client, secrets: Mapping[str, str], settings: Mapping[str, str]) -> str:
-    said = wb.test(ADAPTER)(client, secrets, settings)
-    if wb.max_merges(settings):
-        try:
-            ADAPTER.check_links(client)
-        except wb.WritebackError as err:
-            raise ig.IntegrationError(str(err)) from None
-    return said
-
-
 ADAPTER = HubSpot()
 wb.ADAPTERS[NAME] = ADAPTER
 cleanup.MERGERS[NAME] = ADAPTER
@@ -302,7 +299,7 @@ ig.register(ig.Provider(
     post_reads=frozenset({"read_companies", "read_contacts", "read_deals", "links_contacts", "links_deals",
                           "links_tickets", "links_companies", "links_notes", "links_calls", "links_emails",
                           "links_meetings", "links_tasks"}),
-    test=_test, headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
+    test=cleanup.tested(ADAPTER, ADAPTER.check_links), headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
     settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "approver"),
     check_settings=wb.check_settings(NAME),
 ))  # fmt: skip
