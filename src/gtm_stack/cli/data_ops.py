@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from gtm_stack.cli import crm_watch
 from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
@@ -156,6 +157,8 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
             if stale.is_file():
                 stale.unlink()
                 say(f"data: removed {stale}; delete the person in the CRM too, or the next import brings them back")
+        for folder in sorted({db.parent for db in dbs}):
+            crm_watch.forget(folder, folder.name, say)
         if leads.is_dir():  # names with no address to match, so all of it goes; the next check writes it again
             lifecycle.delete_folder(leads)
             say(f"data: removed {leads}; delete the person from your lead and proof files too")
