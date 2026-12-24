@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import itertools
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -33,6 +34,8 @@ from gtm_stack.cli.crm_cleanup import ROOT, SHOWN, Say, ask_twice
 from gtm_stack.core.client import Monitor, Transport
 from gtm_stack.crm import csv_files
 from gtm_stack.crm_writeback import cleanup, desk, load, load_run
+
+TELL = 20  # batches between two lines on the screen
 
 
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
@@ -122,8 +125,9 @@ def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], inter
     say(f"  the files: {d.run_folder(run_id)}")
     name, phrase = ask_twice(c, d.tenant, say, ask, command(f"--apply {run_id}"))
     say("Working on it. Leave this window open until it says what happened.")
+    batches = itertools.count(1)
     done = load_run.apply(d, run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser(),
-                          tell=lambda n, of: say(f"  {n} of {of} added ...") if n and n % 2_000 == 0 else None)  # fmt: skip
+                          tell=lambda n, of: say(f"  {n} of {of} ...") if next(batches) % TELL == 0 else None)
     return _report(d, done, say, command)
 
 

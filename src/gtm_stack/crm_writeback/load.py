@@ -337,6 +337,8 @@ def told(values: Mapping[str, str]) -> set[str]:
 
 def refusals(r: Row) -> set[str]:
     """What a row says no to. A no in any other words means both."""
+    # shortcut: a "do not contact" on a deal's own row, with no person in it, is not acted on; it stays in the file's
+    # list of rows. Revisit if a business keeps its opt-outs on deals.
     out = {kind for kind in NOES if r.said_no(kind)}
     known = {i for kind in NOES for i in r.file.columns.get(kind, ())}
     if any(csv_clean.is_no(r, i, v) for i, v in enumerate(r.cells) if i not in known and v.strip()):
@@ -632,6 +634,8 @@ class Sorter:
                                             "these files: look at check.csv again")  # fmt: skip
                 if x.id in self.w.found.get("leads", ()):
                     x.answer, x.why = "same", "already in Salesforce as a lead"
+                    if x.noes:  # a load changes no lead, so a person has to
+                        x.answer, x.why = "skip", "asks to be left alone, and is in Salesforce as a lead: mark it there"
         if x.answer == "skip":
             needs = [n for n in NEEDS[self.w.crm, x.object]
                      if next(c for c in COLUMNS[x.object] if c.name == n).fields[self.w.crm] not in x.values]
@@ -671,7 +675,10 @@ class Sorter:
             if missing := [NO_IN_WORDS[kind] for kind in left if kind not in can]:
                 x.answer, x.why = ("skip" if x.answer == "add" else "check"), (
                     f"asks for no {' and no '.join(missing)}, and your CRM has no field we can mark for that")
-                self.adding.pop(x.id, None)
+                if self.adding.pop(x.id, None):
+                    for other in self.items:  # a later row of the same person goes where the first one does
+                        if other.id == x.id and other.answer == "same":
+                            other.answer, other.why = "skip", x.why
             else:
                 x.values |= dict(can[kind] for kind in left)
 

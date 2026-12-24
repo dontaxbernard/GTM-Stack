@@ -33,6 +33,7 @@ from gtm_stack.crm import csv_files, csv_send
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm_writeback import cleanup, csv_clean, desk, load
 from gtm_stack.crm_writeback.load import NEW, Item
+from gtm_stack.data import warehouse
 from gtm_stack.data.lifecycle import sha256_file
 from gtm_stack.quality import review_lists
 
@@ -157,13 +158,14 @@ def plan(d: desk.Desk, paths: Sequence[Path], options: Options = Options(), *,
         raise wb.WritebackError(f"{len(adds)} record(s) to add and {len(touched)} to change are over this business's "
                                 f"limit of {limit} (setting max_adds): nothing was stored")  # fmt: skip
     _save_checks(d.folder / CHECK_CSV, items, lines, sorter.used)
+    said = _said(d.folder)
     p = wb.Preview(wb.new_run_id(now), d.crm, "write", [])
     p.rows = [{"object": x.item.object, "record_id": x.item.id, "field": x.field, "after": x.after,
                "before": wb.canonical(x.before, world.schema[x.item.object][x.field])} for x in changes]  # fmt: skip
     p.counts["planned"] = len(p.rows)
     folder = d.run_folder(p.run_id)
     folder.mkdir(parents=True)
-    data = {"run_id": p.run_id, "crm": d.crm, "account": account, "made_at": wb.stamp(now),
+    data = {"run_id": p.run_id, "crm": d.crm, "said": said, "account": account, "made_at": wb.stamp(now),
             "adds": [asdict(x) | {"noes": sorted(x.noes)} for x in adds],
             "names": [[obj, rid, name] for (obj, rid), name in touched.items()],
             "rows": [*([row, x.object, x.name, x.answer, x.why, x.id, "; ".join(x.notes), x.key]
@@ -298,10 +300,67 @@ def _save_checks(path: Path, items: Iterable[Item], old: Iterable[Mapping[str, s
     rows = [("", cleanup.RECORD[x.object], x.key, x.name, x.about, rid, name, about, x.why)
             for x in items if x.answer == "check" for rid, name, about in x.near[:NEAR]]  # fmt: skip
     kept = [tuple(line.get(h, "") for h in CHECK_HEADER) for line in old if _key(line) in used]
+    _write_checks(path, [*rows, *kept])
+
+
+def _write_checks(path: Path, rows: Sequence[tuple[str, ...]]) -> None:
     # Written beside the old one and swapped in whole: it may hold an hour of answers.
     draft = path.with_name(f"{path.name}.new")
-    review_lists.save(draft, CHECK_HEADER, [*rows, *kept])
+    review_lists.save(draft, CHECK_HEADER, rows)
     draft.replace(path)
+
+
+def _said(folder: Path) -> list[list[str]]:
+    """Every answer in the list as it is now."""
+    return sorted([*key, x.decision, x.id] for key, x in _picks(_answers(folder / CHECK_CSV)).items())
+
+
+@dataclass
+class Question:
+    """A row of the file that may be a record the CRM has."""
+
+    record: str
+    row: str
+    name: str
+    says: str
+    why: str
+    near: list[tuple[str, str, str]]  # id, name, what the CRM says
+    said: str = ""
+    crm_id: str = ""  # the record it was said to be
+
+    @property
+    def id(self) -> str:
+        return _id(self.record, self.row, self.name)
+
+
+def _id(*which: str) -> str:
+    return hashlib.sha256("\0".join(which).encode()).hexdigest()[:16]
+
+
+def questions(folder: Path) -> list[Question]:
+    """The list as questions, one for each row of the file."""
+    out: dict[tuple[str, str, str], Question] = {}
+    lines = _answers(folder / CHECK_CSV)
+    picks = _picks(lines)
+    for x in lines:
+        q = out.setdefault(_key(x), Question(x["record"], x["row"], x["name"], x["file_says"], x["why"], []))
+        q.near.append((x["crm_id"], x["crm_name"], x["crm_says"]))
+        if pick := picks.get(_key(x)):
+            q.said, q.crm_id = pick.decision, pick.id
+    return list(out.values())
+
+
+def answer(folder: Path, which: str, said: str, crm_id: str = "") -> None:
+    """Save one answer to the list: `same` as the record `crm_id`, `new`, or nothing. `which`: the question's id."""
+    lines = _answers(folder / CHECK_CSV)
+    mine = [x for x in lines if _id(x["record"], x["row"], x["name"]) == which]
+    if said not in ("same", "new", "") or not mine or (said == "same" and crm_id not in [x["crm_id"] for x in mine]):
+        raise wb.WritebackError("this question changed since you opened the page")
+    for x in mine:
+        x["decision"] = ""
+    if said:
+        next(x for x in mine if said == "new" or x["crm_id"] == crm_id)["decision"] = said
+    _write_checks(folder / CHECK_CSV, [tuple(x.get(h, "") for h in CHECK_HEADER) for x in lines])
 
 
 # --- the journal ---------------------------------------------------------------------------------------------------
@@ -346,9 +405,19 @@ def _finish(d: desk.Desk, run_id: str, status: str) -> None:
                        (status, wb.stamp(datetime.now(UTC)), d.tenant, run_id))  # fmt: skip
 
 
-def progress(conn: sqlite3.Connection, tenant: str, run_id: str) -> tuple[str, Counter[str]]:
-    """A load's status and how many new records are in each state, from the journal alone."""
-    return str(_run(conn, tenant, run_id)["status"]), Counter(a["status"] for a in adds_of(conn, tenant, run_id))
+def progress(conn: sqlite3.Connection, tenant: str, run_id: str) -> tuple[str, Counter[str], Counter[str]]:
+    """A load's status, and how many new records and changed fields are in each state, from the journal alone."""
+    return (str(_run(conn, tenant, run_id)["status"]), Counter(a["status"] for a in adds_of(conn, tenant, run_id)),
+            Counter(x["status"] for x in wb.rows(conn, tenant, run_id, *wb.STATUSES)))  # fmt: skip
+
+
+def settled_of(db: Path, tenant: str, run_id: str) -> tuple[str, Mapping[str, int], Mapping[str, int]]:
+    """`progress` while the run is going, as `desk.progress` tells a cleanup's."""
+    conn = warehouse.connect(db)
+    try:
+        return progress(conn, tenant, run_id)
+    finally:
+        conn.close()
 
 
 # --- the last question ---------------------------------------------------------------------------------------------
@@ -368,6 +437,8 @@ def confirmation(d: desk.Desk, run_id: str) -> Confirmation:
         raise wb.WritebackError(f"load {run_id} is {r['status']}: a plan is applied once; make a new one")
     _settled(d.conn, d.tenant, d.crm)
     data = _load(folder)
+    if _said(d.folder) != data["said"]:
+        raise wb.WritebackError(f"an answer in {CHECK_CSV} changed after this plan was made: plan the load again")
     if not changes and not data["adds"]:
         raise wb.WritebackError(f"run {run_id} has nothing to add or change")
     who = cleanup.approver(d.connection.settings)
