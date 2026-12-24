@@ -335,6 +335,17 @@ def test_interest_in_a_deal_that_has_not_moved_is_said() -> None:
     assert w.report().left_out == ["1 deal quiet or lost, with a new yes, but not moving yet"]
 
 
+def test_a_stage_the_list_hid_is_never_taken_for_a_move() -> None:
+    """HubSpot's custom stages are long numbers, which the list hides like phone numbers."""
+    w = quiet()
+    w.conn.execute("UPDATE revenue_listed SET stage = 'see the record'")
+    r = w.report()
+    assert (str(r.revived), r.revived_deals) == ("Not measured", [])
+    assert r.revived.why == "1 more may have moved: the list didn't keep the stage"
+    _only(w, outcome="won", closed_at=at("12-20"))
+    assert str(w.report().revived) == "1"
+
+
 def test_revived_deals_need_a_list_with_lasting_ids() -> None:
     assert credited().report().revived.why == "no list of quiet and lost deals has been made yet"
     w = quiet()

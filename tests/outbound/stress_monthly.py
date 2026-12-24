@@ -135,7 +135,7 @@ def make(seed: int) -> Case:
         for _ in range(r.choice((0, 1, 1, 2))):
             key = (ours(), crm if r.random() < 0.95 else "salesforce", str(d["opp_id"]),
                    r.choice(("quiet", "quiet", "lost", "new_lead")))  # fmt: skip
-            listed[key] = (*key, stamp(), r.choice(("demo", "proposal")), r.choice((None, None, "lost")))
+            listed[key] = (*key, stamp(), r.choice(("demo", "proposal", "see the record")), r.choice((None, None, "lost")))
 
     def noon(d: date) -> str:
         return _text(_at(d, zone))
@@ -199,7 +199,7 @@ def make(seed: int) -> Case:
         if old:
             seen = noon(yes - timedelta(days=r.choice(step)))
             listed["acme", crm, "story", "quiet"] = ("acme", crm, "story", "quiet", seen, r.choice(("demo", "demo",
-                                                     "proposal")), None)  # fmt: skip
+                                                     "proposal", "see the record")), None)  # fmt: skip
     tests = [_test(r, n, day()) for n in range(r.choice((0, 0, 1, 2, 7)))]
     return {"zone": zone.key, "first": first.isoformat(), "now": now.isoformat(), "crm": crm, "accounts": accounts,
             "contacts": contacts, "deals": deals, "sends": sends, "log": list(log.values()),
@@ -297,7 +297,7 @@ def expected(c: Case) -> dict[str, Any]:
              for h in HASHES}  # fmt: skip
     yes = [(next(iter(homes[w])), d, [n for x, e, n in answers if x == w and e in ("stop", "not_interested") and n >= d])
            for w, e, d in answers if e in ("interested", "meeting") and len(homes[w]) == 1 and after_us(w, d)]  # fmt: skip
-    new, won, back, loose = set(), set(), set(), False
+    new, won, back, loose, blind = set(), set(), set(), False, False
     for x in c["deals"]:
         made, closed = crm_day(x["created_at"]), crm_day(x["closed_at"])
         for firm, d, noes in yes:
@@ -320,7 +320,7 @@ def expected(c: Case) -> dict[str, Any]:
         closed = crm_day(x["closed_at"])
         rows = [(day(at), stage, outcome) for t, crm, key, kind, at, stage, outcome in c["listed"] or ()
                 if (t, crm, key) == ("acme", c["crm"], x["opp_id"]) and kind != "new_lead"]  # fmt: skip
-        tied, moved = False, False
+        tied, moved, masked = False, False, False
         for firm, d, noes in yes:
             for seen, stage, outcome in rows if firm == home(x["account_id"]) else ():
                 if not inside(d) or not 1 <= (d - seen).days <= 90:
@@ -329,18 +329,20 @@ def expected(c: Case) -> dict[str, Any]:
                 if until <= d or any(n <= until for n in noes):
                     continue
                 tied = True
-                moved |= (stage, outcome) != (x["stage"], x["outcome"])
+                moved |= outcome != x["outcome"] or stage not in (x["stage"], "see the record")
+                masked |= stage == "see the record"
         if x["opp_id"] in new | won:
             continue
         if tied and moved and x["outcome"] != "lost":
             back.add(x["opp_id"])
+        blind |= tied and masked and not moved and x["outcome"] != "lost"
     read = datetime.fromisoformat(c["read"])
     fresh = heard and read >= min(midnight, now - timedelta(days=7))
     counted = anyone and c["copy"]
     out |= {"new": show(len(new), fresh) if counted else "?", "won": show(len(won), fresh and not loose) if counted else "?"}
     can = counted and c["crm"] != "csv" and any(
         row[:2] == ("acme", c["crm"]) and row[3] != "new_lead" for row in c["listed"] or ())  # fmt: skip
-    out["revived"] = show(len(back), fresh) if can else "?"
+    out["revived"] = show(len(back), fresh and not blind) if can else "?"
     amounts = [(x.get("currency") or "USD", x["amount"] or 0) for x in c["deals"] if x["opp_id"] in new and counted]
     out["new_money"] = [sum(a for code, a in amounts if code == each and a > 0) for each in ("USD", "CAD")]
 

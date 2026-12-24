@@ -66,6 +66,8 @@ The page names these under "Seen, but not counted as ours", with the reason.
 - Merged duplicates are counted once the monthly cleanup is installed, and revived deals once the missed-revenue list is
   and has run. Until then neither is claimed.
 - It is made to print on one sheet. A very full month, with long names in every list, can run a few lines onto a second.
+- The missed-revenue list hides a stage that looks like a phone number or address. Whether such a deal moved can't be told, so
+  it isn't counted unless it was won, and the number says so.
 - Days are those of the computer GTM Stack runs on.
 
 The page names companies, so it stays in `out/`, which is never committed. Offboarding deletes it.

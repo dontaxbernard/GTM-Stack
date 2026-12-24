@@ -43,6 +43,7 @@ SHOWN = 5  # deals listed by name, so the page stays one page
 TESTS = 3  # and tests, which take three lines each
 MEANS = {"interested": ("yes",), "meeting": ("yes", "meeting"), "not_interested": ("no",), "stop": ("no",)}
 OWNERS = {"hubspot": hubspot.ADAPTER.owner_fields, "salesforce": salesforce.ADAPTER.owner_fields}
+HIDDEN = "see the record"  # what the missed-revenue list writes for a stage that may hold a phone number or address
 PROVEN = ("medium", "high")  # the Engine's confidence at which it lets a result become a lesson
 Rows = Sequence[Mapping[str, Any]]
 
@@ -357,6 +358,7 @@ class _Found:
     opened: list[Deal] = field(default_factory=list)
     won: list[Deal] = field(default_factory=list)
     undated: int = 0  # ours and won, with no day to put the win on
+    hidden: int = 0  # listed with no stage to compare, so nobody can tell whether it moved
     why_not: dict[str, str] = field(default_factory=dict)  # deal id -> why it isn't ours
 
 
@@ -444,10 +446,12 @@ def _revived(crm: _Crm, listed: Rows, month: Month, found: _Found) -> list[Deal]
             now = [r for day, r in ways if month.has(day)]
             if d["opp_id"] in counted:
                 continue
-            if now and d["outcome"] != "lost" and any((r["stage"], r["outcome"]) != (d["stage"], d["outcome"])
-                                                      for r in now):  # fmt: skip
+            if now and d["outcome"] != "lost" and any(
+                    r["outcome"] != d["outcome"] or r["stage"] not in (d["stage"], HIDDEN) for r in now):  # fmt: skip
                 found.why_not.pop(d["opp_id"], None)
                 out.append(_deal(crm, account, d))
+            elif now and d["outcome"] != "lost" and any(r["stage"] == HIDDEN for r in now):
+                found.hidden += 1
             elif now:
                 found.why_not[d["opp_id"]] = "quiet or lost, with a new yes, but not moving yet"
             elif month.has(closed) and any(day < month.first for day, _ in ways):
@@ -520,7 +524,8 @@ def build(conn: sqlite3.Connection, tenant: str, crm: str, month: Month, now: da
             revived = Figure(None, listed)
         else:
             back = _revived(joined, listed, month, found)
-            revived = partial(len(back), "; ".join(why))
+            hid = [f"{found.hidden:,} more may have moved: the list didn't keep the stage"] if found.hidden else []
+            revived = partial(len(back), "; ".join(why + hid))
         new_deals = partial(len(found.opened), "; ".join(why))
         if found.undated:
             why.append(f"{found.undated:,} more won with no close date in the CRM")
