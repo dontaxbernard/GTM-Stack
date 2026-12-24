@@ -30,6 +30,7 @@ from gtm_stack.quality import new_problems as watch
 from gtm_stack.quality import review_lists
 
 STATE, NEW = "last_check.json", "new_problems.csv"
+DEFAULT_OUT = crm_import.ROOT / "out"
 READ_AGAIN = {"csv": "run make csv-import again"}
 
 
@@ -60,34 +61,58 @@ def load(folder: Path) -> watch.State | None:
         state = None
     if not isinstance(state, dict) or lifecycle.seal(state) != state or state.get("version") != watch.VERSION:
         raise watch.Refused("bad_last_check", f"{path} is damaged or from another version, so there is nothing to "
-                            "compare with; add ARGS=--start-over to make today the starting point")  # fmt: skip
+                            "compare with")  # fmt: skip
     return state
 
 
-def forget(folder: Path) -> None:
-    """After a person is erased: drop what is kept about any contact the warehouse no longer has, and the list."""
-    (folder / NEW).unlink(missing_ok=True)
-    try:
-        state = load(folder)
-    except watch.Refused:
-        (folder / STATE).unlink()
-        return
-    if state is None:
+def forget(folder: Path, name: str, say: Callable[[str], None]) -> None:
+    """After a person is erased: drop what is kept about any contact the warehouse no longer has, and the lists. With
+    a file or a copy of the CRM that can't be read whole, nobody can say whose entries those are, so all of it goes."""
+    for file in (folder / NEW, folder / (NEW + ".partial"), (folder / STATE).with_suffix(".partial")):
+        file.unlink(missing_ok=True)
+    if not (folder / STATE).exists():
         return
     conn = warehouse.connect(folder / "warehouse.db")
     try:
+        state = load(folder) or {}
+        last_read(conn, folder, name)
         left = set(watch.contact_keys(warehouse.rows(conn, "contacts")).values())
+    except watch.Refused:
+        (folder / STATE).unlink()
+        say(f"data: removed {folder / STATE}, which can't be told apart from this person; the next crm-watch is a "
+            "first check again")  # fmt: skip
+        return
     finally:
         conn.close()
     kept = [f for f in state["open"] if f[0] != "contact" or f[1] in left]
     briefs.write(folder / STATE, lifecycle.seal(state | {"open": kept}))
 
 
+def _with(args: argparse.Namespace, flag: str) -> str:
+    """How to run this same check with one more flag."""
+    folder = "" if args.out == DEFAULT_OUT else f"--out {args.out} "
+    return f'make crm-watch CRM={args.crm} ARGS="{folder}{flag}"'
+
+
+def _source(folder: Path, name: str) -> str:
+    """Says whether two CSV imports read the same files; a CRM read again is never the same."""
+    return csv_send.fingerprint(folder) if name == "csv" else ""
+
+
 def _check(args: argparse.Namespace, folder: Path, now: datetime, say: Callable[[str], None]) -> None:
     db = folder / "warehouse.db"
     if not db.is_file():
         raise watch.Refused("no_copy", f"there is no copy of the CRM in {folder} yet; import or sync it first")
-    last = None if args.start_over else load(folder)
+    try:
+        last = load(folder)
+    except watch.Refused as err:
+        if not args.start_over:
+            raise watch.Refused(err.kind, f"{err}; to make today the starting point: {_with(args, '--start-over')}"
+                                ) from None  # fmt: skip
+        last = None
+    history = last["history"] if last else {}  # what was fixed stays counted when the comparison starts over
+    if args.start_over:
+        last = None
     conn = warehouse.connect(db)
     try:
         read_at, mapping_id = last_read(conn, folder, args.crm)
@@ -108,40 +133,44 @@ def _check(args: argparse.Namespace, folder: Path, now: datetime, say: Callable[
     found = watch.duplicates(accounts)
     today = watch.scan(accounts, contacts, deals, found, now)
     rules_id = watch.rules(mapping_id)
+    last = watch.carry(last, today) if last else None
     if last and not args.accept_change:
         try:
             watch.check_sudden(last, today)
         except watch.Refused as err:
-            raise watch.Refused(err.kind, f"{err} Nothing was recorded; if the change is real, add "
-                                "ARGS=--accept-change") from None  # fmt: skip
+            raise watch.Refused(err.kind, f"{err} Nothing was recorded. If the change is real: "
+                                f"{_with(args, '--accept-change')}") from None  # fmt: skip
     state = watch.compare(last, today, now=now, data_at=read_at, rules_id=rules_id)
+    state |= {"source": _source(folder, args.crm), "history": state["history"] or history}
     start = watch.since(now, args.days)
     people, money, _ = review_lists.links(accounts, contacts, deals)
+    lines = watch.rows(state, today, start, accounts=accounts, found=found, people=people, money=money)
     partial = folder / (NEW + ".partial")
-    review_lists.save(partial, watch.HEADER, watch.rows(state, today, start, accounts=accounts, found=found,
-                                                        people=people, money=money))  # fmt: skip
+    review_lists.save(partial, watch.HEADER, lines)
     partial.replace(folder / NEW)
     briefs.write(folder / STATE, lifecycle.seal(state))  # last: a run cut short before it is simply done again
-    _say(args, folder, state, start, first=last is None, changed=bool(last and last["rules"] != rules_id), say=say)
+    _say(args, folder, state, last, len({(x[1], x[2]) for x in lines}), start, say)
 
 
-def _say(args: argparse.Namespace, folder: Path, state: watch.State, start: str, *, first: bool, changed: bool,
+def _say(args: argparse.Namespace, folder: Path, state: watch.State, last: watch.State | None, records: int, start: str,
          say: Callable[[str], None]) -> None:  # fmt: skip
     total = watch.count(state)
     everything = f"{review_lists.MERGES} and {review_lists.FIXES}"
-    if first:
+    if last is None:
         say(f"crm-watch: {args.crm}: first check. {total} problems are already here ({everything}); from now on, only "
             "what is new is listed")  # fmt: skip
         return
     dupes, fixes = watch.fresh(state, start)
-    kinds = Counter("missing" if f[2].startswith("missing ") else "wrong" for f in fixes)
+    kinds = Counter(watch.kind(f[2]) for f in fixes)
     done = watch.closed(state, start)
-    say(f"crm-watch: {args.crm}: {len(dupes) + len(fixes)} new problems in the last {args.days} days, {total} open in "
-        f"all (CRM read {state['data_at']})")  # fmt: skip
+    say(f"crm-watch: {args.crm}: {len(dupes) + len(fixes)} new problems on {records} records in the last {args.days} "
+        f"days, {total} problems open in all (copy read {state['data_at']})")  # fmt: skip
     say(f"  new: {len(dupes)} possible duplicate companies, {kinds['missing']} missing details "
         f"({sum(f[4] for f in fixes)} of them filled in before), {kinds['wrong']} other values to check")  # fmt: skip
-    say(f"  no longer a problem: {done['fixed']} fixed, {done['gone']} on records no longer in the CRM")
-    if changed:
+    say(f"  no longer a problem: {done['fixed']} fixed, {done['gone']} on records no longer in the copy")
+    if state["source"] and state["source"] == last["source"]:
+        say("  these are the same files as at the last check; for what is new in the CRM, export them again")
+    if last["rules"] != state["rules"]:
         say("  the checks or the field mapping changed since the last check, so some of the new ones may be older")
     say(f"  the new ones: {folder / NEW}; everything open: {everything}. Nothing was changed in the CRM")
 
@@ -156,7 +185,7 @@ def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = prin
          clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--crm", required=True, choices=("hubspot", "salesforce", "csv"))
-    ap.add_argument("--out", type=Path, default=crm_import.ROOT / "out")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--days", type=_positive, default=7, help="list problems first seen in the last N days")
     ap.add_argument("--max-age-hours", type=float, default=48.0, help="refuse a copy of the CRM older than this")
     ap.add_argument("--accept-change", action="store_true",

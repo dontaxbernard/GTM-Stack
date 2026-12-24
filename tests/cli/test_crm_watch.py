@@ -64,7 +64,7 @@ def test_a_csv_import_is_checked_and_only_what_is_new_is_listed(tmp_path: Path) 
     imported(tmp_path, ["=Firm9,firm9.example,x,US,5,", "Firm2,firm2.example,x,US,5,", "Firm1,firm1.example,x,US,5,",
                         *FIRMS[2:], FIRMS[0], "Firm3,firm3.example,x,US,5,Bo"])
     code, said = check(out, "csv")
-    assert code == 0 and "3 new problems in the last 7 days, 5 open in all" in said
+    assert code == 0 and "3 new problems on 3 records in the last 7 days, 5 problems open in all" in said
     assert "1 possible duplicate companies, 2 missing details (1 of them filled in before), 0 other values" in said
     assert "0 fixed, 0 on records no longer" in said and "Nothing was changed in the CRM" in said
     assert not any(word in said for word in SECRETS)
@@ -72,7 +72,7 @@ def test_a_csv_import_is_checked_and_only_what_is_new_is_listed(tmp_path: Path) 
         ("'=Firm9", "missing owner"), ("Firm2", "missing owner (it was filled in before)"),
         ("Firm3", "may be the same company as csv:companies-row-5 Firm3 (same name and same domain)")}
     again = listed(out, "csv")
-    assert check(out, "csv")[1] == said and listed(out, "csv") == again, "running it twice hides nothing"
+    assert check(out, "csv")[1].splitlines()[:3] == said.splitlines()[:3] and listed(out, "csv") == again, "running it twice hides nothing"
     assert health(out, "csv")["ok"] is True
 
 
@@ -82,13 +82,13 @@ def test_a_synced_crm_is_checked_after_each_sync_and_old_news_drops_off(tmp_path
     assert check(out, "hubspot", now=T0)[0] == 0
     synced(tmp_path, [*firms, company(7, "Firm1"), company(8, owner=None)], T0 + timedelta(days=1))
     code, said = check(out, "hubspot", now=T0 + timedelta(days=1))
-    assert code == 0 and "2 new problems" in said and "(CRM read 2027-01-05T09:00:00Z)" in said
+    assert code == 0 and "2 new problems on 2 records" in said and "(copy read 2027-01-05T09:00:00Z)" in said
     assert [r["record_id"] for r in listed(out, "hubspot")] == ["hubspot:7", "hubspot:8"]
     synced(tmp_path, [*firms, company(8, owner=None)], T0 + timedelta(days=20))  # the copy was deleted in the CRM
     code, said = check(out, "hubspot", now=T0 + timedelta(days=20))
-    assert "0 new problems in the last 7 days, 1 open" in said and "0 fixed, 1 on records no longer in the CRM" in said
+    assert "0 new problems on 0 records in the last 7 days, 1 problems open" in said and "1 fixed, 0 on records no longer" in said
     assert listed(out, "hubspot") == []
-    assert "1 new problems in the last 30 days" in check(out, "hubspot", "--days", "30", now=T0 + timedelta(days=20))[1]
+    assert "1 new problems on 1 records in the last 30 days" in check(out, "hubspot", "--days", "30", now=T0 + timedelta(days=20))[1]
 
 
 def refused(out: Path, crm: str, *argv: str, now: datetime | None = None) -> tuple[str, str]:
@@ -154,6 +154,7 @@ def test_a_big_sudden_change_is_refused_until_a_person_says_it_is_real(tmp_path:
     imported(tmp_path, [f"Firm{n},firm{n}.example,x,US,5," for n in range(1, 7)])
     said, detail = refused(out, "csv")
     assert "6 of 6 companies lost their owner" in said and "Nothing was recorded" in said
+    assert f'make crm-watch CRM=csv ARGS="--out {out} --accept-change"' in said, "the command to type names the folder"
     assert detail == "check refused: sudden_change"
     assert "6 new problems" in check(out, "csv", "--accept-change")[1]
 
@@ -168,7 +169,7 @@ def test_a_damaged_last_check_is_refused_and_can_be_started_over(tmp_path: Path,
     path = out / "crm" / "csv" / crm_watch.STATE
     path.write_text(damage(path.read_text()))
     said, detail = refused(out, "csv")
-    assert "is damaged or from another version" in said and detail == "check refused: bad_last_check"
+    assert "is damaged or from another version" in said and f'ARGS="--out {out} --start-over"' in said and detail == "check refused: bad_last_check"
     assert "first check. 1 problems" in check(out, "csv", "--start-over")[1] and check(out, "csv")[0] == 0
 
 
@@ -221,6 +222,113 @@ def test_it_never_writes_to_the_copy_of_the_crm(tmp_path: Path) -> None:
     assert check(out, "csv")[0] == 0 and held() == before
 
 
+COMPANIES = "Company ID,Company Name,Website,Industry,Country,Employees,Owner"
+CONTACTS = "Contact ID,Email,Company ID"
+DEALS = "Deal ID,Deal Name,Company ID,Amount,Deal Stage,Create Date"
+
+
+def export(tmp_path: Path, companies: list[str], contacts: list[str], deals: list[str]) -> int:
+    """The three files a CRM exports, imported by the real command. An empty list is a file left out."""
+    files, args = tmp_path / "files", []
+    files.mkdir(exist_ok=True)
+    for name, head, rows in (("companies", COMPANIES, companies), ("contacts", CONTACTS, contacts), ("deals", DEALS, deals)):
+        if rows:
+            (files / f"{name}.csv").write_text("\n".join([head, *rows]) + "\n")
+            args.append(str(files / f"{name}.csv"))
+    said: list[str] = []
+    code = crm_import.main(["--crm", "csv", "--files", *args, "--out", str(tmp_path / "out")], say=said.append)
+    assert code == 0, said
+    return code
+
+
+def firm(n: int, like: int | None = None) -> str:
+    return f"{n},Firm{like or n},firm{like or n}.example,x,US,5,Bo"
+
+
+def contact(n: int, at: object) -> str:
+    return f"{n},p{n}@firm.example,{at}"
+
+
+def deal(n: int, at: object, amount: object = 500, made: str = "2026-12-01") -> str:
+    return f"{n},Deal {n},{at},{amount},Open,{made}"
+
+
+WHOLE = ([firm(n) for n in range(1, 41)], [contact(n, n % 20 + 1) for n in range(1, 61)],
+         [deal(n, n % 20 + 1, 500 + n) for n in range(1, 41)])  # fmt: skip
+
+
+@pytest.mark.parametrize(("contacts", "deals", "words"), [
+    ([], WHOLE[2], "60 of 60 contacts are not in the copy any more"),
+    (WHOLE[1][:50], WHOLE[2], "10 of 60 contacts are not in the copy any more"),
+    (WHOLE[1], [], "40 of 40 deals are not in the copy any more"),
+    ([contact(n, "") for n in range(1, 61)], WHOLE[2], "60 of 60 contacts lost their company"),
+    ([contact(n, "").replace("firm.example", "gmail.com") for n in range(1, 61)], WHOLE[2], "60 of 60 contacts lost their company"),
+    (WHOLE[1], [deal(n, "", 500 + n) for n in range(1, 41)], "40 of 40 deals lost their company"),
+    (WHOLE[1], [deal(n, n % 20 + 1, "") for n in range(1, 41)], "40 of 40 deals lost their amount"),
+], ids=["no contacts file", "half a contacts file", "no deals file", "blank contact links", "and no work address either", "blank deal links", "blank amounts"])
+def test_a_lost_file_or_column_is_refused_not_reported_as_good_news(
+        tmp_path: Path, contacts: list[str], deals: list[str], words: str) -> None:
+    out = tmp_path / "out"
+    export(tmp_path, *WHOLE)
+    assert check(out, "csv")[0] == 0
+    export(tmp_path, WHOLE[0], contacts, deals)
+    said, detail = refused(out, "csv")
+    assert words in said and detail == "check refused: sudden_change"
+    export(tmp_path, *WHOLE)
+    assert "0 new problems" in check(out, "csv")[1], "and nothing of it was remembered"
+
+
+def test_ordinary_changes_however_many_are_not_refused(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    export(tmp_path, *WHOLE)
+    check(out, "csv")
+    # A company is deleted with its 3 contacts and 2 deals, and 20 contacts move to another company.
+    export(tmp_path, WHOLE[0][1:], [contact(n, 7 if n < 21 else n % 20 + 1) for n in range(1, 61) if n % 20],
+           [d for d in WHOLE[2] if ",1,5" not in d])
+    code, said = check(out, "csv")
+    assert code == 0 and "0 new problems" in said
+    # Every deal gets old at once: a lot of news, and all of it true.
+    old = [deal(n, n % 20 + 1, 500 + n, "2020-01-01") for n in range(1, 41)]
+    export(tmp_path, *WHOLE[:2], old)
+    assert check(out, "csv")[0] == 0
+
+
+def test_a_big_cleanup_is_reported_as_fixed(tmp_path: Path) -> None:
+    out, firms = tmp_path / "out", [firm(n) for n in range(1, 201)]
+    export(tmp_path, [*firms, *(firm(200 + n, n) for n in range(1, 31))], WHOLE[1], WHOLE[2])
+    assert "first check. 30 problems" in check(out, "csv")[1]
+    export(tmp_path, firms, WHOLE[1], WHOLE[2])
+    code, said = check(out, "csv")
+    assert code == 0 and "0 new problems" in said and "30 fixed, 0 on records no longer" in said
+
+
+def test_a_hubspot_merge_that_makes_a_new_record_is_not_a_new_company(tmp_path: Path) -> None:
+    firms = [company(n) for n in range(1, 7)]
+    synced(tmp_path, [*firms, company(7, "Firm1"), company(8, "Firm2", owner=None), company(9, "Firm2", owner=None)], T0)
+    assert "first check. 5 problems" in check(tmp_path, "hubspot", now=T0)[1]
+    later = T0 + timedelta(days=1)
+    synced(tmp_path, [*firms[1:], company(8, "Firm2", owner=None), company(90, "Firm2", owner=None), company(91, "Firm1")], later)
+    code, said = check(tmp_path, "hubspot", now=later)
+    assert code == 0 and "0 new problems on 0 records" in said and "1 fixed" in said and listed(tmp_path, "hubspot") == []
+
+
+def test_the_same_files_again_are_said_to_be_the_same(tmp_path: Path) -> None:
+    out = imported(tmp_path, FIRMS)
+    check(out, "csv")
+    imported(tmp_path, FIRMS)
+    assert "the same files as at the last check" in check(out, "csv")[1]
+    imported(tmp_path, FIRMS[1:])
+    assert "same files" not in check(out, "csv")[1]
+
+
+def test_starting_over_keeps_the_totals_of_what_was_fixed(tmp_path: Path) -> None:
+    out = imported(tmp_path, [*FIRMS, FIRMS[0]])
+    check(out, "csv")
+    imported(tmp_path, FIRMS)
+    assert "1 fixed" in check(out, "csv")[1]
+    assert "first check" in check(out, "csv", "--start-over")[1] and "1 fixed" in check(out, "csv")[1]
+
+
 def people(tmp_path: Path) -> Path:
     leads, out = tmp_path / "people.csv", tmp_path / "out"
     leads.write_text("Contact ID,Email,Company Name,Company ID\n1,ana@firm1.example,Firm1,1\n2,ana@firm1.example,Firm1,1\n"
@@ -252,3 +360,15 @@ def test_erasing_a_person_drops_a_damaged_last_check_whole(tmp_path: Path) -> No
     path.write_text("{")
     assert erase(out) == 0 and not path.exists()
     assert erase(out) == 0
+
+
+def test_erasing_a_person_when_the_copy_is_not_whole_drops_the_last_check_and_says_so(tmp_path: Path) -> None:
+    """An import that stopped part-way left some contacts out, so who is still there can't be told."""
+    out = people(tmp_path)
+    check(out, "csv")
+    folder, said = out / "crm" / "csv", list[str]()
+    (folder / "import.json").unlink()
+    (folder / (crm_watch.NEW + ".partial")).write_text("left by a run that was cut short")
+    crm_watch.forget(folder, "csv", said.append)
+    assert not (folder / crm_watch.STATE).exists() and not (folder / (crm_watch.NEW + ".partial")).exists()
+    assert "the next crm-watch is a first check again" in said[0]

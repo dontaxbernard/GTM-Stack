@@ -13,8 +13,8 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from gtm_stack.quality import dedupe, review_lists
 from gtm_stack.quality import new_problems as watch
-from gtm_stack.quality import review_lists
 
 CASES = int(os.environ.get("GTM_STRESS", "1500"))
 FIRST = int(os.environ.get("GTM_STRESS_SEED", "0")) * 10_000_000
@@ -114,8 +114,28 @@ class World:
         k = self.r.choice(list(self.accounts))
         if len(self.accounts) > 1 and not any(v["account_id"] == k for t in (self.contacts, self.deals)
                                               for v in t.values()):  # fmt: skip
-            self.gone += self.missing(k) + (self.size(k) > 1)
+            self.gone += self.missing(k)
+            self.fixed += self.size(k) > 1  # a duplicate removed is a duplicate fixed
             del self.accounts[k]
+
+    def merge(self) -> None:
+        """HubSpot's own merge: both records go, and a new one holds the first one's values, else the second's."""
+        pairs = [(a, b) for a in self.accounts for b in self.accounts if a != b and self.company[a] == self.company[b]]
+        if self.csv or not pairs:
+            return
+        a, b = self.r.choice(pairs)
+        both = self.missing(a) + self.missing(b)
+        site = {k: self.accounts[k]["domain"] for k in (a, b)}
+        new = self.id()
+        self.accounts[new] = {f: v if v not in (None, "") else self.accounts[b][f] for f, v in self.accounts[a].items()}
+        self.company[new] = self.company[a]
+        # The new record is the older of the two under another id, or the one whose website it has.
+        was = min(k for k in (a, b) if dedupe.base_domain(site[k]) == dedupe.base_domain(site[a]))
+        self.fixed += 1 + self.missing(was) - self.missing(new)
+        self.gone += both - self.missing(was)
+        for v in (*self.contacts.values(), *self.deals.values()):
+            v["account_id"] = new if v["account_id"] in (a, b) else v["account_id"]
+        del self.accounts[a], self.accounts[b]
 
     def person(self) -> None:
         """Someone new, or an address again. It also moves which record of a pair is the one to keep."""
@@ -172,7 +192,7 @@ class World:
                 + sum(n - 1 for n in addresses.values()))  # fmt: skip
 
 
-EVENTS = (World.fresh, World.twin, World.blank, World.fill, World.delete, World.person, World.person, World.leave,
+EVENTS = (World.fresh, World.twin, World.blank, World.fill, World.delete, World.merge, World.merge, World.person, World.person, World.leave,
           World.move, World.rename, World.address, World.deal, World.nothing)  # fmt: skip
 
 
@@ -182,6 +202,9 @@ def look(w: World, last: watch.State | None, now: datetime) -> watch.State:
     people, money, _ = review_lists.links(accounts, contacts, deals)
     found = watch.duplicates(accounts)
     today = watch.scan(accounts, contacts, deals, found, now)
+    if last:
+        last = watch.carry(last, today)
+        watch.check_sudden(last, today)  # one ordinary change is never too much
     state = watch.compare(last, today, now=now, data_at=now.strftime(watch.STAMP), rules_id="r")
     lines = watch.rows(state, today, watch.since(now, 7), accounts=accounts, found=found, people=people, money=money)
     dupes, fixes = watch.fresh(state, watch.since(now, 7))
@@ -204,7 +227,7 @@ def case(number: int) -> int:
         r.choice(EVENTS)(w)
         now += timedelta(days=1, minutes=r.randint(0, 600))
         state = look(w, state, now)
-        got = state["history"][now.strftime("%Y-%m-%d")]
+        got = {k: sum(v.values()) for k, v in state["history"][now.strftime("%Y-%m-%d")].items()}
         assert (got["new"], got["fixed"] + got["gone"]) == (w.new, w.fixed + w.gone), number
         # Rows with no id that hold the same can't be told apart, so there "fixed" and "gone" can trade places.
         assert w.csv or got["gone"] == w.gone, number
@@ -249,10 +272,15 @@ def hostile(number: int) -> int:
         now = T0 + timedelta(days=n)
         found = watch.duplicates(accounts)
         today = watch.scan(accounts, contacts, deals, found, now)
+        if last:
+            last = watch.carry(last, today)
+            if n % 3 < 2:  # only the order changed, or which company a contact is at
+                watch.check_sudden(last, today)
         state = watch.compare(last, today, now=now, data_at="", rules_id="")
         people, money, _ = review_lists.links(accounts, contacts, deals)
         watch.rows(state, today, watch.since(now, 0), accounts=accounts, found=found, people=people, money=money)
-        t = state["history"].get(now.strftime("%Y-%m-%d"), {"new": 0, "fixed": 0, "gone": 0})
+        t = dict.fromkeys(("new", "fixed", "gone"), 0)
+        t |= {k: sum(v.values()) for k, v in state["history"].get(now.strftime("%Y-%m-%d"), {}).items()}
         assert last is None or watch.count(last) + t["new"] - t["fixed"] - t["gone"] == watch.count(state), number
         members = [k for g in state["groups"] for k in g]
         assert len(members) == len(set(members)) and all(list(g.values()).count(None) == 1 for g in state["groups"]), number
@@ -291,6 +319,99 @@ def hostile(number: int) -> int:
             contacts, deals = extras()
         state, _ = look(state, 3 * n + 2)
     return 9
+
+
+def loss(number: int) -> int:
+    """A CRM that changes in ordinary ways, and then the tool also loses sight of part of it: a file or a column is
+    missing, whole or in part. The loss must be refused exactly when it is past the limits, and the rest never."""
+    r = random.Random(number)
+    size = r.randint(3, r.choice((8, 40, 90)))
+
+    def company(n: int, like: int) -> dict[str, Any]:
+        return {"account_id": f"hubspot:{n}", "name": f"Firm{like}", "domain": f"firm{like}.example", "segment_id": "s",
+                "region": "US", "employees": 5, "owner_id": "o", "source_ids": '{"crm": "x"}', "merged_into": None}  # fmt: skip
+
+    accounts = {n: company(n, n) for n in range(1, size + 1)}
+    copies = {n: r.randint(1, size) for n in range(size + 1, size + 1 + r.randint(0, size))}
+    accounts |= {n: company(n, like) for n, like in copies.items()}
+    contacts = [{"contact_id": f"hubspot:{n}", "account_id": f"hubspot:{r.choice([*accounts, 999])}",
+                 "email_hash": f"{n:064x}"} for n in range(r.randint(0, 2 * size))]  # fmt: skip
+    deals = [{"opp_id": f"hubspot:{n}", "account_id": f"hubspot:{r.choice([*accounts, 999])}", "stage": "s", "amount": 5 + n,
+              "created_at": "2026-12-01T00:00:00Z", "closed_at": None, "outcome": None} for n in range(r.randint(0, 2 * size))]
+
+    def scan(now: datetime) -> watch.Scan:
+        rows = list(accounts.values())
+        return watch.scan(rows, contacts, deals, watch.duplicates(rows), now)
+
+    last = watch.compare(None, scan(T0), now=T0, data_at="", rules_id="")
+    # Ordinary, however many at once: a cleanup merges duplicates (into the old id or a new one), a company or two is
+    # deleted with all its records, people move, and every open deal gets old.
+    for n, like in copies.items():
+        if r.random() < 0.5:
+            to = like
+            if r.random() < 0.5 and like in accounts:
+                to = 1000 + n
+                accounts[to] = accounts.pop(like) | {"account_id": f"hubspot:{to}"}
+            for v in contacts + deals:
+                if v["account_id"] in (f"hubspot:{n}", f"hubspot:{like}") and to in accounts:
+                    v["account_id"] = f"hubspot:{to}"
+            if to in accounts:
+                del accounts[n]
+    alone = [k for k in accounts if k <= size and k not in copies.values()]
+    for k in r.sample(alone, min(len(alone), r.randint(0, 2), len(accounts) - 1)):
+        del accounts[k]
+        contacts = [c for c in contacts if c["account_id"] != f"hubspot:{k}"]
+        deals = [d for d in deals if d["account_id"] != f"hubspot:{k}"]
+    for c in contacts:
+        if c["account_id"] != "hubspot:999" and r.random() < 0.3:
+            c["account_id"] = f"hubspot:{r.choice(list(accounts))}"
+    later = T0 + timedelta(days=r.randint(1, 900))
+    watch.check_sudden(watch.carry(last, scan(later)), scan(later))
+
+    field = r.choice(FIELDS)
+    what = r.choice(("contacts", "deals", "contact links", "deal links", "amounts", "a field", "companies"))
+    linked = [v for v in (contacts if what == "contact links" else deals) if v["account_id"] != "hubspot:999"]
+    choices: dict[str, list[Any]] = {"contacts": contacts, "deals": deals, "amounts": deals, "a field": list(accounts.values()),
+                       "companies": [accounts[k] for k in alone if k in accounts]}  # fmt: skip
+    rows = choices.get(what, linked)
+    hit = r.sample(rows, r.choice((len(rows), r.randint(0, len(rows)), min(len(rows), r.randint(0, 12)))))
+    was, others = len(rows), 0
+    # Those that are at a company are counted on their own too: losing all of them is a lost link or a lost file.
+    at_company = ((sum(v["account_id"] != "hubspot:999" for v in hit), sum(v["account_id"] != "hubspot:999" for v in rows))
+                  if what in ("contacts", "deals") else (0, 0))
+    if what == "contacts":
+        contacts = [c for c in contacts if c not in hit]
+    elif what == "deals":
+        deals = [d for d in deals if d not in hit]
+    elif what == "companies":  # and every record at one of them stays, at no company
+        others = len(last["accounts"]) - len(rows)
+    for v in hit:
+        if what in ("contact links", "deal links"):
+            v["account_id"] = ""
+        elif what == "amounts":
+            v["amount"] = None
+        elif what == "a field":
+            v[field] = None
+        elif what == "companies":
+            del accounts[int(v["account_id"].split(":")[1])]
+    today = scan(later)
+    try:
+        watch.check_sudden(watch.carry(last, today), today)
+        stopped = False
+    except watch.Refused:
+        stopped = True
+    n = len(hit)
+    if what == "companies":  # up to two were deleted above, and those count too
+        assert stopped or n <= 5 or n * 10 <= was + others, number
+        assert not stopped or (n + 2 > 5 and (n + 2) * 10 > was + others) or not accounts, number
+    else:
+        assert stopped == any((n > 5 and n * 10 > of) or n == of > 2 for n, of in ((n, was), at_company)), (
+            f"{number}: {n} of {was} {what}")  # fmt: skip
+    return 2
+
+
+def test_a_loss_is_refused_past_the_limits_and_ordinary_changes_never_are() -> None:
+    assert sum(loss(FIRST + n) for n in range(CASES // 3)) == 2 * (CASES // 3)
 
 
 def test_odd_and_nearly_matching_records_never_raise_a_false_alarm() -> None:

@@ -32,6 +32,10 @@ HISTORY_DAYS = 400  # days of totals kept: over a year, so a month can be set be
 SUDDEN, SUDDEN_SHARE = 5, 0.1
 ROW_ID = re.compile(r"csv:.+-row-\d+", re.DOTALL)  # `crm.csv_files` names a record with no id by its file and row
 HELD = "csv:="  # starts the key of such a record: what it holds
+KINDS = ("duplicates", "missing", "wrong")
+# True of every won deal in a CRM until one of them gets a close date, so one edit would list them all. It stays in
+# `records_to_fix.csv`.
+LEFT_OUT = "won, but it has no close date"
 OTHER_RECORD = re.compile(r" as (?:contact|deal) .+", re.DOTALL)  # the id `plausible` ends a repeat with
 
 
@@ -50,6 +54,13 @@ class Scan:
     ids: Mapping[str, Mapping[str, str]]  # record -> key -> id
     groups: tuple[frozenset[str], ...]  # companies that look like one
     fixes: Mapping[Finding, str]  # and the id of the record each is on
+    # Per company: a hash of its website (or name), and its contacts, deals and deals with an amount.
+    companies: Mapping[str, list[Any]]
+    loose: list[int]  # the same three numbers for records linked to no company here
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _natural(text: str) -> tuple[int, str]:
@@ -65,9 +76,9 @@ def keys(rows: Rows, id_column: str, says: Sequence[str]) -> dict[str, str]:
     for r in sorted(rows, key=lambda r: _natural(str(r[id_column]))):
         key = str(r[id_column])
         if ROW_ID.fullmatch(key):
-            held = hashlib.sha256("\0".join(str(r.get(c) or "").strip().lower() for c in says).encode()).hexdigest()
+            held = _hash("\0".join(str(r.get(c) or "").strip().lower() for c in says))
             seen[held] += 1
-            key = f"{HELD}{held[:16]}#{seen[held]}"
+            key = f"{HELD}{held}#{seen[held]}"
         out[str(r[id_column])] = key
     return out
 
@@ -118,10 +129,20 @@ def scan(accounts: Rows, contacts: Rows, deals: Rows, found: dedupe.Result, now:
     fixes = _on("company", company, empty)
     for record, key, wrong in (("contact", person, plausible.contacts(people, accounts, {})),
                                ("deal", deal, plausible.deals(money, accounts, now))):  # fmt: skip
-        fixes |= _on(record, key, {i: [OTHER_RECORD.sub(f" as another {record}", w) for w in why]
+        fixes |= _on(record, key, {i: [OTHER_RECORD.sub(f" as another {record}", w) for w in why if w != LEFT_OUT]
                                    for i, why in wrong.items()})  # fmt: skip
     ids = {r: {key: i for i, key in k.items()} for r, k in (("company", company), ("contact", person), ("deal", deal))}
-    return Scan(ids, tuple(frozenset(g) for g in {id(g): g for g in groups.values()}.values()), fixes)
+    companies: dict[str, list[Any]] = {
+        company[str(a["account_id"])]: [_hash(site) if site else "", 0, 0, 0] for a in accounts
+        for site in [dedupe.base_domain(a.get("domain")) or dedupe.split_name(a.get("name") or "")[0]]}  # fmt: skip
+    loose = [0, 0, 0]
+    for at, counted in ((0, contacts), (1, deals), (2, [d for d in deals if d.get("amount")])):
+        for row in counted:
+            if (k := company.get(str(row["account_id"]))) is None:
+                loose[at] += 1
+            else:
+                companies[k][at + 1] += 1
+    return Scan(ids, tuple(frozenset(g) for g in {id(g): g for g in groups.values()}.values()), fixes, companies, loose)
 
 
 def rules(mapping_id: str) -> str:
@@ -130,25 +151,51 @@ def rules(mapping_id: str) -> str:
     return hashlib.sha256(source + mapping_id.encode()).hexdigest()
 
 
+def carry(last: State, today: Scan) -> State:
+    """The last check, with a company that came back under another id under that id. HubSpot gives a merged company a
+    new one (until March 1, 2027), and neither old id is there any more. The website says which it was."""
+    old, here = last["accounts"], today.companies
+    lost = {old[k][0]: k for k in sorted(old, key=_natural, reverse=True) if k not in here and old[k][0]}
+    to = {lost.pop(held): k for k in sorted(here, key=_natural) if k not in old and (held := here[k][0]) in lost}
+    return last | {"accounts": {to.get(k, k): v for k, v in old.items()},
+                   "groups": [{to.get(k, k): d for k, d in g.items()} for g in last["groups"]],
+                   "open": [[f[0], to.get(f[1], f[1]) if f[0] == "company" else f[1], *f[2:]]
+                            for f in last["open"]]}  # fmt: skip
+
+
 def _sudden(what: str, n: int, of: int, hint: str) -> None:
-    if n > SUDDEN and n > SUDDEN_SHARE * of:
-        raise Refused("sudden_change", f"{n} of {of} companies {what} since the last check. {hint}")
+    if (n > SUDDEN and n > SUDDEN_SHARE * of) or n == of > 2:
+        raise Refused("sudden_change", f"{n} of {of} {what} since the last check. {hint}")
 
 
 def check_sudden(last: State, today: Scan) -> None:
-    """Refuse a change too big to be ordinary mess, before it is reported or remembered as one."""
-    known, here = set(last["accounts"]), today.ids["company"]
-    _sudden("are not in the CRM copy any more", len(known - set(here)), len(known), "Another file or account?")
+    """Refuse a loss too big to be ordinary mess, before it is reported or remembered as one. `last` is `carry`'s.
+    It looks at what was there and is not, never at how many problems there are: a bad week is news, not a mistake."""
+    old, here = last["accounts"], today.companies
+    # Merged into another of its group: that is a cleanup, and its contacts and deals went along.
+    merged = {k for g in last["groups"] if any(k in here for k in g) for k in g if k not in here}
+    known = old.keys() & here.keys()
+    left_out = "Is a file, or a permission of the token, missing? Or another list or account?"
+    hidden = "Is a column missing from the file, hidden from the token, or named differently in the mapping?"
+    _sudden("companies are not in the copy any more", len(old) - len(known) - len(merged), len(old), left_out)
     before = {(f[1], f[2]) for f in last["open"] if f[0] == "company"}
-    now = {(k, p) for r, k, p in today.fixes if r == "company" and k in known}
+    now = {(k, p) for r, k, p in today.fixes if r == "company"}
     for label in LABELS.values():
-        p = f"missing {label}"
-        had = {k for k in known & set(here) if (k, p) not in before}
-        _sudden(f"lost their {label}", sum((k, p) in now for k in had), len(had),
-                "Check the field mapping and what the token can read.")  # fmt: skip
+        had = {k for k in known if (k, f"missing {label}") not in before}
+        _sudden(f"companies lost their {label}", sum((k, f"missing {label}") in now for k in had), len(had), hidden)
+    kept = [old[k] for k in known | merged]
+    for at, what, lost, hint in ((0, "contacts", "are not in the copy any more", left_out),
+                                 (1, "deals", "are not in the copy any more", left_out),
+                                 (2, "deals", "lost their amount", hidden)):  # fmt: skip
+        was, linked = sum(c[at + 1] for c in kept), sum(here[k][at + 1] for k in known)
+        total = sum(c[at + 1] for c in here.values()) + today.loose[at]
+        _sudden(f"{what} {lost}", was + last["loose"][at] - total, was + last["loose"][at], hint)
+        if at < 2:  # the deals with an amount are deals, so their links are counted already. An import makes up
+            # a company for a contact with no link, so only companies that were there before count.
+            _sudden(f"{what} lost their company", was - linked, was, hidden)
     part = _parts(last["groups"])
     joined = sum(len({part.get(k, k) for k in g & known}) - 1 for g in today.groups if g & known)
-    _sudden("became duplicates", joined, len(known), "Check the field mapping.")
+    _sudden("companies became duplicates", joined, len(old), hidden)
 
 
 def _parts(groups: Iterable[Mapping[str, Any]]) -> dict[str, str]:
@@ -157,10 +204,10 @@ def _parts(groups: Iterable[Mapping[str, Any]]) -> dict[str, str]:
 
 
 def compare(last: State | None, today: Scan, *, now: datetime, data_at: str, rules_id: str) -> State:
-    """The file to keep: every open problem with the day it was first seen, and the day's totals of new and closed.
-    Open before + new - fixed - gone = open now."""
+    """The file to keep: every open problem with the day it was first seen, and the day's totals of new and closed, by
+    kind. Open before + new - fixed - gone = open now. `last` is `carry`'s."""
     at = now.strftime(STAMP)
-    old: State = last or {"accounts": [], "groups": [], "open": [], "history": {}}
+    old: State = last or {"accounts": {}, "groups": [], "open": [], "history": {}}
     first = START if last is None else at
     # A date in the future (the clock was wrong) would stay new for as long; it was seen by now at the latest.
     seen = {(r, k, p): (min(d, at), blanked) for r, k, p, d, blanked in old["open"]}
@@ -170,28 +217,27 @@ def compare(last: State | None, today: Scan, *, now: datetime, data_at: str, rul
         """The finding, its day, and whether the field was filled in at the last check."""
         return [*f, *seen.get(f, (first, f[0] == "company" and f[1] in known and f[2].startswith("missing ")))]
 
-    tally: Counter[str] = Counter()
-    tally["new"] = len(today.fixes.keys() - seen.keys())
-    for record, key, _ in seen.keys() - today.fixes.keys():
-        tally["fixed" if key in today.ids[record] else "gone"] += 1
+    tally = Counter(("new", kind(p)) for _, _, p in today.fixes.keys() - seen.keys())
+    for record, key, p in seen.keys() - today.fixes.keys():
+        tally["fixed" if key in today.ids[record] else "gone", kind(p)] += 1
     groups, joined = _regroup(old, today, first, at)
-    tally["new"] += joined
-    here = today.ids["company"]
+    tally["new", "duplicates"] += joined
+    here = today.companies
     where = _parts(groups)
     for g in old["groups"]:
-        left = [k for k in g if k in here]
-        parts = len({where.get(k, k) for k in left})
-        tally["gone"] += len(g) - max(len(left), 1)
-        tally["fixed"] += max(parts - 1, 0)
-    history = {d: dict(t) for d, t in old["history"].items()}
+        parts = {where.get(k, k) for k in g if k in here}
+        # One merged or deleted while another of its group stays is what fixing a duplicate looks like.
+        stayed = sum(k in here for k in g)
+        tally["fixed" if parts else "gone", "duplicates"] += len(g) - max(stayed, 1) + max(len(parts), 1) - 1
+    history = dict(old["history"])
     if last is not None:
-        day = Counter(history.get(at[:10], {}))
-        day.update(tally)
-        history[at[:10]] = {k: day[k] for k in ("new", "fixed", "gone")}
+        day = history.get(at[:10], {})
+        history[at[:10]] = {what: {k: day.get(what, {}).get(k, 0) + tally[what, k] for k in KINDS}
+                            for what in ("new", "fixed", "gone")}  # fmt: skip
     kept = sorted(history)[-HISTORY_DAYS:]
-    return {"version": VERSION, "checked_at": at, "data_at": data_at, "rules": rules_id, "accounts": sorted(here),
-            "groups": groups, "open": sorted(map(entry, today.fixes)),
-            "history": {d: history[d] for d in kept}}  # fmt: skip
+    return {"version": VERSION, "checked_at": at, "data_at": data_at, "rules": rules_id,
+            "accounts": dict(today.companies), "loose": today.loose, "groups": groups,
+            "open": sorted(map(entry, today.fixes)), "history": {d: history[d] for d in kept}}  # fmt: skip
 
 
 def _regroup(old: State, today: Scan, first: str, at: str) -> tuple[list[dict[str, str | None]], int]:
@@ -233,13 +279,14 @@ def fresh(state: State, start: str) -> tuple[list[tuple[str, str]], list[list[An
             [f for f in state["open"] if f[3] >= start])  # fmt: skip
 
 
+def kind(problem: str) -> str:
+    return "missing" if problem.startswith("missing ") else "wrong"
+
+
 def closed(state: State, start: str) -> Counter[str]:
     """How many problems went away from `start` on: `fixed`, or `gone` with their record."""
-    total: Counter[str] = Counter(fixed=0, gone=0)
-    for day, t in state["history"].items():
-        if day >= start:
-            total.update({k: t.get(k, 0) for k in total})
-    return total
+    days = [t for day, t in state["history"].items() if day >= start]
+    return Counter({what: sum(sum(t[what].values()) for t in days) for what in ("fixed", "gone")})
 
 
 HEADER = ("found_on", "record", "record_id", "name", "contacts", "deals", "problem")

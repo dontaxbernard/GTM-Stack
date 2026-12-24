@@ -42,7 +42,8 @@ class Checks:
         self.now += timedelta(days=1)
         found = watch.duplicates(accounts)
         today = watch.scan(accounts, contacts, deals, found, self.now)
-        self.state = watch.compare(self.state, today, now=self.now, data_at="", rules_id="")
+        last = watch.carry(self.state, today) if self.state else None
+        self.state = watch.compare(last, today, now=self.now, data_at="", rules_id="")
         people, money, _ = review_lists.links(accounts, contacts, deals)
         return watch.rows(self.state, today, watch.since(self.now, 0), accounts=accounts, found=found, people=people,
                           money=money)
@@ -50,7 +51,8 @@ class Checks:
     def tally(self) -> tuple[int, int, int]:
         assert self.state is not None
         t = self.state["history"][self.now.strftime("%Y-%m-%d")]
-        return t["new"], t["fixed"], t["gone"]
+        new, fixed, gone = (sum(t[k].values()) for k in ("new", "fixed", "gone"))
+        return new, fixed, gone
 
 
 CLEAN = [acc(n) for n in range(1, 11)]
@@ -122,7 +124,7 @@ def test_groups_join_split_and_lose_the_record_the_others_joined() -> None:
     joined = [*a, acc(3, "Alder", "alder.test"), acc(4, "Alder", "alder.test")]
     [line] = c.look(joined)  # two groups became one: one new link, not two new duplicates
     assert line[2] == "hubspot:3" and c.tally() == (1, 0, 0)
-    assert c.look(joined[1:]) == [] and c.tally() == (0, 0, 1)  # the oldest was merged away: nothing else is new
+    assert c.look(joined[1:]) == [] and c.tally() == (0, 1, 0)  # the oldest was merged away: nothing else is new
     assert c.state is not None and [list(g.values()).count(None) for g in c.state["groups"]] == [1]
     assert c.look([joined[1], *b]) == [] and c.tally() == (0, 1, 0)  # and the two groups are apart again
 
@@ -221,7 +223,7 @@ MANY = [acc(n) for n in range(1, 101)]
 
 @pytest.mark.parametrize(("after", "words"), [
     ([acc(n, owner_id=None if n < 12 else "o") for n in range(1, 101)], "11 of 100 companies lost their owner"),
-    (MANY[11:], "11 of 100 companies are not in the CRM copy any more"),
+    (MANY[11:], "11 of 100 companies are not in the copy any more"),
     ([acc(n, "Same", "same.test") if n < 13 else acc(n) for n in range(1, 101)], "11 of 100 companies became duplicates"),
 ], ids=["a field went blank", "records vanished", "a wrong field for the website"])
 def test_a_change_too_big_to_be_ordinary_is_refused_and_one_at_the_limit_is_not(after: list[Row], words: str) -> None:
@@ -233,6 +235,16 @@ def test_a_change_too_big_to_be_ordinary_is_refused_and_one_at_the_limit_is_not(
     assert err.value.kind == "sudden_change" and words in str(err.value)
     fewer = [*after[1:], acc(1)] if len(after) == 100 else MANY[10:]
     watch.check_sudden(c.state, watch.scan(fewer, [], [], watch.duplicates(fewer), NOW))
+
+
+@pytest.mark.parametrize("field", review_lists.LABELS)
+def test_losing_any_field_is_refused(field: str) -> None:
+    c = Checks()
+    c.look(CLEAN)
+    after = [a | {field: None} for a in CLEAN]
+    assert c.state is not None
+    with pytest.raises(watch.Refused, match=f"10 of 10 companies lost their {review_lists.LABELS[field]}"):
+        watch.check_sudden(c.state, watch.scan(after, [], [], watch.duplicates(after), NOW))
 
 
 def test_a_small_crm_or_a_long_new_list_is_not_a_sudden_change() -> None:
