@@ -47,6 +47,8 @@ SYSTEM_FIELDS = frozenset({"hs_object_id", "createdate", "lastmodifieddate", "hs
 CODE = re.compile(r"[A-Z][A-Z0-9_]{0,59}")  # an error code worth keeping; anything else is reduced to its status
 RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 FORMULA_START = ("=", "+", "-", "@")
+DATE = re.compile(r"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T[0-9:.]{5,12}(Z|[+-]\d{2}:?\d{2}))?|\d{10,13}")
+SETTLE_MINUTES = 10  # how long after a lost answer a call may still land: before that, nobody calls it failed
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Status of each journaled field; see the module docstring and the spec for the allowed moves.
 STATUSES = ("planned", "sending", "written", "failed", "skipped_changed", "undone")
@@ -60,7 +62,7 @@ class WritebackError(RuntimeError):
 
 @dataclass(frozen=True)
 class Field:
-    """A CRM field as its schema describes it. `kind`: text, number, bool, option or other (dates and the like)."""
+    """A CRM field as its schema describes it. `kind`: text, number, bool, date, option or other."""
 
     name: str
     kind: str
@@ -75,6 +77,8 @@ class Change:
     record_id: str  # the warehouse id, such as hubspot:123
     field: str
     value: Any
+    was: str | None = None  # what the person saw there ("" for empty): the change is dropped if it is no longer so
+    name: str = ""  # whose record it is, for the files a person reads
 
 
 class Unknown(Exception):
@@ -264,8 +268,11 @@ def check_value(value: Any, f: Field) -> str | None:
         raise ValueError("too long or has control characters")
     if text.startswith(FORMULA_START) and _number(text) is None:
         raise ValueError("starts like a spreadsheet formula")
+    if f.kind == "date" and not DATE.fullmatch(text):  # a spreadsheet rewrites dates its own way
+        raise ValueError("not a date written like 2026-12-31")
     if f.kind == "option" and text not in f.options:
-        raise ValueError("not one of the field's options")
+        some = ", ".join(sorted(f.options)[:12])
+        raise ValueError(f"not one of the field's values, such as {some}")
     return text
 
 
@@ -300,6 +307,7 @@ class Preview:
     kind: str
     rows: list[dict[str, Any]]
     counts: Counter[str] = field(default_factory=Counter)
+    named: list[tuple[str, str, str, str]] = field(default_factory=list)  # object, record id, field, why it is left out
 
     @property
     def dropped(self) -> int:
@@ -318,7 +326,7 @@ def run(conn: sqlite3.Connection, tenant: str, run_id: str) -> dict[str, Any]:
 def rows(conn: sqlite3.Connection, tenant: str, run_id: str, *statuses: str) -> list[dict[str, Any]]:
     marks = ", ".join("?" * len(statuses))
     # Only "?" marks are joined into the text; the statuses are bound as parameters.
-    sql = ("SELECT object, record_id, field, before, after, status, detail FROM crm_writes WHERE tenant = ? AND "
+    sql = ("SELECT object, record_id, field, before, after, status, detail, at FROM crm_writes WHERE tenant = ? AND "
            f"run_id = ? AND status IN ({marks}) ORDER BY object, record_id, field")  # nosec B608
     return [dict(r) for r in conn.execute(sql, (tenant, run_id, *statuses))]
 
@@ -373,6 +381,7 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
     listed = allowed(c.settings, adapter.crm)
     p = Preview(new_run_id(now), adapter.crm, "write", [])
     wanted: dict[tuple[str, str, str], Any] = {}
+    seen: dict[tuple[str, str, str], str | None] = {}
     prefix = f"{adapter.crm}:"
     for ch in changes:
         if ch.object not in listed or ch.field not in listed[ch.object]:
@@ -385,15 +394,16 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
         key = (ch.object, rid, ch.field)
         if key in wanted and wanted[key] != ch.value:
             raise WritebackError(f"two different values given for one {ch.object} record's {ch.field}")
-        wanted[key] = ch.value
+        wanted[key], seen[key] = ch.value, ch.was
     account = adapter.account(client, c.settings)
     schemas = _schemas(adapter, client, {o: [k[2] for k in wanted if k[0] == o] for o in {k[0] for k in wanted}})
     values: dict[tuple[str, str, str], str | None] = {}
     for key, value in wanted.items():
         try:
             values[key] = check_value(value, schemas[key[0]][key[2]])
-        except ValueError:
+        except ValueError as err:
             p.counts["bad_value"] += 1
+            p.named.append((*key, str(err)))
     owners_of = _owner_fields(adapter, c)
     owners = {v for (_, _, f), v in values.items() if v and f in owners_of}
     active = adapter.active_owners(client, sorted(owners)) if owners else set()
@@ -411,6 +421,11 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
                 p.counts["not_found"] += 1
                 continue
             before = canonical(current[rid].get(name), schemas[obj][name])
+            was = seen[obj, rid, name]
+            if was is not None and canonical(was, schemas[obj][name]) != before and before != after:
+                p.counts["changed_since_list"] += 1
+                p.named.append((obj, rid, name, "someone changed it after the list was made"))
+                continue
             if before == after:
                 p.counts["unchanged"] += 1
                 continue
@@ -445,6 +460,12 @@ def undo(conn: sqlite3.Connection, tenant: str, adapter: Adapter, of: str, *, cl
     p = Preview(new_run_id(now), adapter.crm, "undo", [])
     # Every field the run wrote, even one since taken off the allow-list: undo only puts back what was written.
     keep = rows(conn, tenant, of, "written", "sending")
+    # A company merged since is another record now, holding values from both: putting one back could empty a field.
+    merged = {i for r in conn.execute("SELECT keep_id, merge_id FROM crm_merges WHERE tenant = ? AND crm = ? AND "
+                                      "run_id >= ? AND status IN ('merged', 'merged_check', 'sending')",
+                                      (tenant, adapter.crm, of)) for i in r}  # fmt: skip
+    p.counts["merged_since"] = sum(r["object"] == "accounts" and r["record_id"] in merged for r in keep)
+    keep = [r for r in keep if r["object"] != "accounts" or r["record_id"] not in merged]
     schemas = _schemas(adapter, client, {o: [r["field"] for r in keep if r["object"] == o]
                                          for o in {r["object"] for r in keep}})  # fmt: skip
     for obj in OBJECTS:
@@ -585,6 +606,30 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
         ig.log_event(conn, tenant, c.provider.name, f"write-back {status}",
                      f"{r['kind']} {run_id}: {counts['written']} written, {counts['failed']} failed")  # fmt: skip
     return Applied(run_id, status, dict(counts), reason)
+
+
+def settled(at: str, now: datetime) -> bool:
+    """Whether a call sent at `at` with its answer lost is old enough to say it never landed."""
+    return datetime.fromisoformat(at.replace("Z", "+00:00")) <= now - timedelta(minutes=SETTLE_MINUTES)
+
+
+def settle(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, client: Client,
+           now: datetime) -> None:  # fmt: skip
+    """Read the fields a run left `sending` and record which of them landed. One someone has changed since stays
+    unknown. Sends nothing."""
+    mine = rows(conn, tenant, run_id, "sending")
+    schemas = _schemas(adapter, client, {o: [r["field"] for r in mine if r["object"] == o]
+                                         for o in {r["object"] for r in mine}})  # fmt: skip
+    for obj, fields in schemas.items():
+        rids = sorted({r["record_id"] for r in mine if r["object"] == obj})
+        current = _current(adapter, client, obj, rids, sorted(fields))
+        with conn:
+            for r in (r for r in mine if r["object"] == obj and r["record_id"] in current):
+                value = canonical(current[r["record_id"]].get(r["field"]), fields[r["field"]])
+                if value == r["after"]:
+                    _mark(conn, tenant, run_id, obj, r["record_id"], r["field"], "written", None, now)
+                elif value == r["before"] and settled(r["at"], now):
+                    _mark(conn, tenant, run_id, obj, r["record_id"], r["field"], "failed", "never landed", now)
 
 
 def error_code(err: CallFailed) -> str:

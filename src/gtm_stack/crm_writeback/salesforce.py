@@ -22,7 +22,8 @@ NAME = "salesforce"
 DATA = "/services/data/v61.0"
 SOBJECT = reader.SOBJECT
 ID = re.compile(r"[A-Za-z0-9]{18}")
-KIND = {"string": "text", "textarea": "text", "url": "text", "reference": "text", "picklist": "option",
+KIND = {"date": "date", "datetime": "date",
+        "string": "text", "textarea": "text", "url": "text", "reference": "text", "picklist": "option",
         "boolean": "bool", "double": "number", "int": "number", "currency": "number", "percent": "number"}  # fmt: skip
 CONTACT_TYPES = frozenset({"email", "phone", "address"})
 

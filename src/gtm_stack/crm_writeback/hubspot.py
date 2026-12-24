@@ -25,19 +25,31 @@ from gtm_stack.crm_writeback import cleanup
 NAME = "hubspot"
 OBJECT = {"accounts": "companies", "contacts": "contacts", "opportunities": "deals"}
 DIGITS = re.compile(r"\d{1,20}")
-# What a company can be linked to. Each kind is its own declared read, so no other association call is allowed.
+# What most companies are linked to, read for many companies in one call. Each kind is its own declared read.
 LINKS = ("contacts", "deals", "tickets", "companies", "notes", "calls", "emails", "meetings", "tasks")
+# What some accounts link to a company too, read one company at a time, as are the account's own custom objects. A kind
+# the account or the key doesn't have is left out, and the last question names it.
+MORE_LINKS = ("quotes", "invoices", "orders", "carts", "subscriptions", "commerce_payments", "leads",
+              "communications", "postal_mail", "appointments", "courses", "listings", "services", "projects")
+OBJECT_TYPE = re.compile(r"\d{1,4}-\d{1,20}")
+MERGE_SECONDS = 60.0  # a big company takes HubSpot a while, and a merge is never sent twice
 NO_LINKS = "NO_ASSOCIATIONS_FOUND"  # how HubSpot says a record has none of a kind: an error, beside the others' results
 MAX_LINK_PAGES = 200
 MERGE = "/crm/objects/2026-09/companies/merge"
 SNAPSHOT_BATCH = 50
-KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option"}
+KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option",
+        "date": "date", "datetime": "date"}
 
 
 class HubSpot:
     crm = NAME
     batch = 100
     owner_fields = frozenset({"hubspot_owner_id"})
+    merge_seconds: float = MERGE_SECONDS
+    # Where the kept record's value doesn't simply win: https://knowledge.hubspot.com/records/merge-records
+    decides: Mapping[str, str] = {
+        "lifecyclestage": "the stage furthest along", "hs_additional_domains": "the domains of both",
+        "hs_analytics_source": "the older source, unless one was set by hand"}  # fmt: skip
 
     def valid_id(self, rid: str) -> bool:
         return bool(DIGITS.fullmatch(rid))
@@ -122,30 +134,74 @@ class HubSpot:
     # --- cleanup: whole companies, and merging two (`cleanup.Merger`) ---
 
     def fields(self, client: Client) -> dict[str, bool]:
-        reply = wb.reply(client.call("properties", "GET", "/crm/v3/properties/companies"))
-        found = crm.dig(reply, "results")
-        out = {str(p["name"]): not (p.get("calculated") is True
-                                    or crm.dig(p, "modificationMetadata", "readOnlyValue") is True)
-               for p in found or [] if isinstance(p, dict) and crm.text(p.get("name"))}  # fmt: skip
+        out: dict[str, bool] = {}
+        for kind in (None, "sensitive", "highly_sensitive"):  # HubSpot leaves sensitive fields out unless asked
+            reply = wb.reply(client.call("properties", "GET", "/crm/v3/properties/companies",
+                                         params={"dataSensitivity": kind} if kind else None))  # fmt: skip
+            if not isinstance(found := crm.dig(reply, "results"), list):
+                raise wb.WritebackError("hubspot: the list of company fields could not be read")
+            out |= {str(p["name"]): not (p.get("calculated") is True
+                                         or crm.dig(p, "modificationMetadata", "readOnlyValue") is True)
+                    for p in found if isinstance(p, dict) and crm.text(p.get("name"))}  # fmt: skip
         if "name" not in out:
             raise wb.WritebackError("hubspot: the list of company fields could not be read")
         return out
 
-    def snapshot(self, client: Client, rids: Sequence[str], names: Sequence[str]) -> dict[str, cleanup.Snapshot]:
+    def kinds(self, client: Client, rid: str) -> tuple[list[str], list[str]]:
+        """What else a company can be linked to in this account, and what this key can't read, tried on one company."""
+        more, unread = list(MORE_LINKS), []
+        try:
+            found = crm.dig(wb.reply(client.call("schemas", "GET", "/crm/v3/schemas")), "results")
+            if not isinstance(found, list):
+                raise wb.WritebackError("hubspot: the list of custom objects could not be read")
+            more += [i for s in found if OBJECT_TYPE.fullmatch(i := str(crm.dig(s, "objectTypeId")))]
+        except CallFailed as err:
+            if not 400 <= err.status < 429:
+                raise
+            unread.append("custom objects")
+        readable = []
+        for kind in more:
+            try:
+                self._linked(client, kind, rid)
+                readable.append(kind)
+            except CallFailed as err:
+                if not 400 <= err.status < 429:
+                    raise
+                unread.append(kind)  # whatever the reason, the approver is told
+        return readable, unread
+
+    def snapshot(self, client: Client, rids: Sequence[str], names: Sequence[str],
+                 more: Sequence[str] = ()) -> dict[str, cleanup.Snapshot]:  # fmt: skip
         out: dict[str, cleanup.Snapshot] = {}
         for i in range(0, len(rids), SNAPSHOT_BATCH):
             some = rids[i:i + SNAPSHOT_BATCH]
             values = self.read(client, "accounts", some, names)
-            links = {kind: self._links(client, kind, sorted(values)) for kind in LINKS} if values else {}
+            links = [self._links(client, kind, sorted(values)) for kind in LINKS] if values else []
             for rid, found in values.items():
                 kept = {n: str(v) for n, v in found.items() if v is not None and v != ""}
-                out[rid] = cleanup.Snapshot(kept, {k: tuple(ids[rid]) for k, ids in links.items() if ids[rid]})
+                ids = {k: v for by_id in links for k, v in by_id[rid].items()}
+                for kind in more:
+                    ids |= self._linked(client, kind, rid)
+                out[rid] = cleanup.Snapshot(kept, {k: cleanup.in_order(v) for k, v in ids.items()})
         return out
 
-    def _links(self, client: Client, kind: str, rids: Sequence[str]) -> dict[str, list[str]]:
-        """The ids of every `kind` linked to each company, all pages. Anything but a clear answer is an error: a list
-        that came back short would be saved as if it were whole."""
-        found: dict[str, set[str]] = {r: set() for r in rids}
+    def _linked(self, client: Client, kind: str, rid: str) -> dict[str, set[str]]:
+        """What one company is linked to, of one kind, all pages: like `_links`, for the kinds without a batch read."""
+        out: dict[str, set[str]] = {}
+        params = {"limit": "500"}
+        for _ in range(MAX_LINK_PAGES):
+            reply = wb.reply(client.call("linked", "GET", f"/crm/v4/objects/companies/{rid}/associations/{kind}",
+                                         params=params))  # fmt: skip
+            _add(out, kind, crm.dig(reply, "results"))
+            if not (after := crm.text(crm.dig(reply, "paging", "next", "after"))):
+                return out
+            params = {**params, "after": after}
+        raise wb.WritebackError(f"hubspot: the {kind} linked to a company could not be read in full")
+
+    def _links(self, client: Client, kind: str, rids: Sequence[str]) -> dict[str, dict[str, set[str]]]:
+        """The ids of every `kind` linked to each company, all pages, and again under each label they carry. Anything
+        but a clear answer is an error: a list that came back short would be saved as if it were whole."""
+        found: dict[str, dict[str, set[str]]] = {r: {} for r in rids}
         ask: list[dict[str, str]] = [{"id": r} for r in rids]
         path = f"/crm/v4/associations/companies/{kind}/batch/read"
         for _ in range(MAX_LINK_PAGES):
@@ -156,15 +212,12 @@ class HubSpot:
                 break
             ask = []
             for r in results:
-                rid, to = str(crm.dig(r, "from", "id")), crm.dig(r, "to")
-                ids = [str(crm.dig(t, "toObjectId")) for t in to] if isinstance(to, list) else [""]
-                if rid not in found or not all(DIGITS.fullmatch(i) for i in ids):
-                    raise wb.WritebackError(f"hubspot: the {kind} linked to a company could not be read")
-                found[rid].update(ids)
+                rid = str(crm.dig(r, "from", "id"))
+                _add(found.get(rid), kind, crm.dig(r, "to"))
                 if after := crm.text(crm.dig(r, "paging", "next", "after")):
                     ask.append({"id": rid, "after": after})
             if not ask:
-                return {r: sorted(ids, key=lambda i: (len(i), i)) for r, ids in found.items()}
+                return found
         raise wb.WritebackError(f"hubspot: the {kind} linked to a company could not be read in full")
 
     def merge(self, client: Client, keep: str, merge: str) -> str:
@@ -178,6 +231,12 @@ class HubSpot:
             raise wb.Unknown()
         return result
 
+    def check_links(self, client: Client) -> None:
+        """For the connection test: the key can read everything a merge needs, on the first company there is."""
+        first = crm.dig(wb.reply(client.call("company", "GET", "/crm/v3/objects/companies", params={"limit": "1"})),
+                        "results")  # fmt: skip
+        self.snapshot(client, [str(crm.dig(c, "id")) for c in first or []], sorted(self.fields(client)))
+
     def now_at(self, client: Client, rid: str) -> str | None:
         try:
             result = str(crm.dig(wb.reply(client.call("company", "GET", f"/crm/v3/objects/companies/{rid}")), "id"))
@@ -188,6 +247,26 @@ class HubSpot:
         return result if DIGITS.fullmatch(result) else None
 
 
+def _add(found: dict[str, set[str]] | None, kind: str, to: Any) -> None:
+    ids = [str(crm.dig(t, "toObjectId")) for t in to] if isinstance(to, list) else [""]
+    if found is None or not all(DIGITS.fullmatch(i) for i in ids):
+        raise wb.WritebackError(f"hubspot: the {kind} linked to a company could not be read")
+    for t, i in zip(to, ids, strict=True):
+        labels = [str(x) for a in crm.dig(t, "associationTypes") or [] if (x := crm.dig(a, "label"))]
+        for k in (kind, *(f"{kind}{cleanup.LABELLED}{x}" for x in labels)):
+            found.setdefault(k, set()).add(i)
+
+
+def _test(client: Client, secrets: Mapping[str, str], settings: Mapping[str, str]) -> str:
+    said = wb.test(ADAPTER)(client, secrets, settings)
+    if wb.max_merges(settings):
+        try:
+            ADAPTER.check_links(client)
+        except wb.WritebackError as err:
+            raise ig.IntegrationError(str(err)) from None
+    return said
+
+
 ADAPTER = HubSpot()
 wb.ADAPTERS[NAME] = ADAPTER
 cleanup.MERGERS[NAME] = ADAPTER
@@ -196,7 +275,8 @@ ig.register(ig.Provider(
     reads={"account": "/account-info/v3/details", "properties": "/crm/v3/properties/", "owners": "/crm/v3/owners/",
            "read_companies": "/crm/v3/objects/companies/batch/read",
            "read_contacts": "/crm/v3/objects/contacts/batch/read", "read_deals": "/crm/v3/objects/deals/batch/read",
-           "company": "/crm/v3/objects/companies",
+           "company": "/crm/v3/objects/companies", "schemas": "/crm/v3/schemas",
+           "linked": "/crm/v4/objects/companies",
            "links_contacts": "/crm/v4/associations/companies/contacts/batch/read",
            "links_deals": "/crm/v4/associations/companies/deals/batch/read",
            "links_tickets": "/crm/v4/associations/companies/tickets/batch/read",
@@ -213,7 +293,7 @@ ig.register(ig.Provider(
     post_reads=frozenset({"read_companies", "read_contacts", "read_deals", "links_contacts", "links_deals",
                           "links_tickets", "links_companies", "links_notes", "links_calls", "links_emails",
                           "links_meetings", "links_tasks"}),
-    test=wb.test(ADAPTER), headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
+    test=_test, headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
     settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "approver"),
     check_settings=wb.check_settings(NAME),
 ))  # fmt: skip

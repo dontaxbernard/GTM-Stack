@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -32,6 +32,8 @@ HSA = hubspot.ADAPTER
 SETTINGS = {"fields": "accounts:city,country,gtm_score;contacts:jobtitle", "score_field": "gtm_score",
             "max_merges": "10", "approver": "Ana Ruiz"}  # fmt: skip
 CONFIRM = ("Ana Ruiz", "MERGE 2")
+BOTH = ("Ana Ruiz", "MERGE 2 AND CHANGE 1")
+LATER = datetime.now(UTC) + timedelta(hours=1)
 
 
 class Portal(FakeHubSpot):
@@ -53,12 +55,16 @@ class Portal(FakeHubSpot):
             "1": {"contacts": ["51", "52"], "deals": ["71"]}, "2": {"contacts": ["53"], "notes": ["91", "92"]},
             "3": {}, "4": {"tickets": ["81"]}, "5": {}}  # fmt: skip
         text = {"type": "string", "fieldType": "text"}
-        self.props = {**dict.fromkeys(("name", "domain", "city", "country", "phone", "tier", "jobtitle", SYNC), text),
+        self.props = {**dict.fromkeys(("name", "domain", "city", "country", "phone", "tier", "jobtitle", "lifecyclestage", SYNC), text),
                       "gtm_score": {"type": "number", "fieldType": "number"},
                       "hs_score": {"type": "number", "calculated": True},
                       "createdate": {"type": "datetime", "modificationMetadata": {"readOnlyValue": True}}}  # fmt: skip
         self.gone: dict[str, str] = {}  # a merged id -> the record it is now
         self.new_ids = True
+        self.labels: dict[tuple[str, str], str] = {}  # (company, linked id) -> label
+        self.custom: Any = [{"objectTypeId": "2-77"}]
+        self.closed = {"quotes": 403, "carts": 400}  # kinds this key or this account doesn't have
+        self.sensitive: list[str] = []
         self.trouble: str | None = None
         self.page = 100
         self.merges = 0
@@ -68,6 +74,19 @@ class Portal(FakeHubSpot):
         path = urlsplit(request.url).path
         body = json.loads(request.body or b"{}")
         parts = path.strip("/").split("/")
+        if path == "/crm/v3/schemas":
+            return _json(200, {"results": self.custom}) if self.custom is not None else _json(403, {})
+        if parts[:3] == ["crm", "v4", "objects"]:
+            if parts[6] in self.closed:
+                return _json(self.closed[parts[6]], {})
+            one = self._links(parts[6], {"inputs": [{"id": parts[4], **dict(parse_qsl(urlsplit(request.url).query))}]})
+            row = (json.loads(one.body)["results"] or [{"to": []}])[0]
+            return _json(200, {"results": row["to"], **({"paging": row["paging"]} if "paging" in row else {})})
+        if parts == ["crm", "v3", "objects", "companies"]:
+            return _json(200, {"results": [{"id": i} for i in self.records["companies"]][:1]})
+        if path == "/crm/v3/properties/companies" and "dataSensitivity=" in request.url:
+            more = self.sensitive if request.url.endswith("=sensitive") else []
+            return _json(200, {"results": [{"name": n, "type": "string"} for n in more]})
         if path == "/crm/v3/properties/companies":
             self.sent.append(request)
             return _json(200, {"results": [{"name": n, **p} for n, p in self.props.items()] + ["junk"]})
@@ -92,8 +111,9 @@ class Portal(FakeHubSpot):
             if not ids:
                 errors.append({"subCategory": "crm.associations.NO_ASSOCIATIONS_FOUND", "context": {}})
                 continue
-            row: dict[str, Any] = {"from": {"id": i["id"]}, "to": [{"toObjectId": int(x)} for x in
-                                                                    ids[start:start + self.page]]}  # fmt: skip
+            row: dict[str, Any] = {"from": {"id": i["id"]}, "to": [
+                {"toObjectId": int(x), "associationTypes": [{"label": self.labels.get((i["id"], x))}]}
+                for x in ids[start:start + self.page]]}  # fmt: skip
             if start + self.page < len(ids):
                 row["paging"] = {"next": {"after": str(start + self.page)}}
             results.append(row)
@@ -102,13 +122,14 @@ class Portal(FakeHubSpot):
     def _merge(self, keep: str, gone: str) -> Response:
         if self.trouble == "400":
             return _json(400, {"category": "VALIDATION_ERROR"})
-        if self.trouble == "503":
-            return _json(503, {})
+        if self.trouble in ("503", "429"):
+            return _json(int(self.trouble), {})
         a, b = self.records["companies"].pop(keep), self.records["companies"].pop(gone)
         la, lb = self.links.pop(keep), self.links.pop(gone)
         self.merges += 1
         new = str(1000 + self.merges) if self.new_ids else keep
         merged = {n: a.get(n) or b.get(n) for n in {*a, *b}}
+        merged["lifecyclestage"] = max(a.get("lifecyclestage") or "", b.get("lifecyclestage") or "")  # "1lead" < "2customer"
         links = {k: [*la.get(k, []), *lb.get(k, [])] for k in {*la, *lb}}
         if self.trouble == "loses":
             merged["phone"], links["notes"] = "", []
@@ -242,10 +263,10 @@ def test_a_cleanup_saves_before_and_after_confirms_twice_and_loses_nothing(desk:
     city = next(r for r in after if r["record_id"] == "1" and r["field"] == "city")
     assert (city["value_after"], city["value_replaced"], city["from_record_id"]) == ("Reno", "Sparks", "2")
     assert next(r["value_after"] for r in after if r["record_id"] == "3" and r["field"] == "city") == "Fresno"
-    assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
+    assert desk.go("--apply", run, answers=BOTH) == 0, desk.lines
     # The last question says what is permanent and where the old data is, before the phrase is asked for.
     text = "\n".join(desk.lines)
-    assert text.index("ARE YOU SURE?") < text.index("MERGES ARE PERMANENT") < text.index("type MERGE 2")
+    assert text.index("ARE YOU SURE?") < text.index("MERGES ARE PERMANENT") < text.index("type MERGE 2 AND CHANGE 1")
     assert "before.csv" in text[text.index("ARE YOU SURE?"):] and "Nothing has changed yet" in text
     merged = fake.records["companies"]["1001"]
     assert (merged["city"], merged["phone"]) == ("Reno", "555-0100")  # the kept value wins, a gap is filled
@@ -326,12 +347,16 @@ def test_an_empty_decision_is_a_no_and_a_typed_no_is_remembered(desk: Desk) -> N
 
 
 def test_merging_is_off_until_a_limit_is_set_and_never_passes_it(desk: Desk) -> None:
-    for limit in (None, "1"):
-        settings = {k: v for k, v in SETTINGS.items() if k != "max_merges"} | ({"max_merges": limit} if limit else {})
-        desk.on(settings)
-        assert desk.go("--list") == 0
-        desk.edit(worklist.MERGES, lambda r: r.update(decision="y"))
-        assert desk.go("--plan") == 1 and desk.said(f"over this business's limit of {limit or 0}")
+    desk.on({k: v for k, v in SETTINGS.items() if k != "max_merges"})
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="y"))
+    assert desk.go("--plan") == 1 and desk.said("merging is off for this business")
+    desk.on({**SETTINGS, "max_merges": "1"})
+    for more in (True, False):  # the same list again takes the next ones, and never one already merged
+        assert desk.go("--plan") == 0 and desk.said("1 more merge(s)") is more
+        run = desk.lines[0].split("plan ")[1].split(":")[0]
+        assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
+    assert desk.fake.merges == 2 and desk.go("--plan") == 1 and desk.said("no row says yes")
     for bad in ("101", "-1", "x"):
         with desk.conn() as conn, pytest.raises(ig.IntegrationError, match="max_merges"):
             ig.connect(conn, "acme", "hubspot-write", HS, settings={**SETTINGS, "max_merges": bad})
@@ -438,6 +463,9 @@ def test_an_answer_that_is_not_the_crm_s_is_refused_without_a_traceback(desk: De
             HSA.read(c, "accounts", ["1"], ["city"])
         with pytest.raises(wb.WritebackError):
             HSA.fields(c)
+        desk.fake.send = lambda request, timeout: _json(200, {"results": []})  # type: ignore[method-assign]
+        with pytest.raises(wb.WritebackError, match="could not be read"):
+            HSA.fields(c)
 
 
 @pytest.mark.parametrize(("pairs", "changes", "why"), [
@@ -496,7 +524,7 @@ def test_turning_write_back_off_stops_before_the_next_merge(desk: Desk) -> None:
 @pytest.mark.parametrize(("trouble", "why", "merges"), [
     ("400", "refused a merge (VALIDATION_ERROR)", 0), ("503", "whether it landed is unknown", 0),
     ("503-landed", "whether it landed is unknown", 1), ("text", "unreadable", 1), ("no-id", "unreadable", 1),
-    ("loses", "1 field(s) and 2 link(s) not found", 1),
+    ("loses", "1 field(s) and 2 link(s) are not as expected", 1), ("429", "taking no more calls", 0),
 ])  # fmt: skip
 def test_the_first_merge_that_goes_wrong_stops_the_run_and_is_sent_once(desk: Desk, trouble: str, why: str,
                                                                         merges: int) -> None:  # fmt: skip
@@ -509,8 +537,11 @@ def test_the_first_merge_that_goes_wrong_stops_the_run_and_is_sent_once(desk: De
     code = desk.go("--check", run)
     result = {r["record_id"]: r for r in desk.rows(desk.run_dir(run) / "result.csv")}
     assert result["3"]["outcome"] == "not reached"
-    want = {"400": "failed", "503": "failed", "loses": "merged, needs a look"}.get(trouble, "merged")
+    want = {"400": "failed", "503": "unknown", "429": "not reached", "loses": "merged, needs a look"}.get(trouble, "merged")
     assert result["1"]["outcome"] == want and code == 1  # a run that stopped never reads as finished
+    if trouble == "503":  # it may still be on its way: only after a while is it called failed
+        with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
+            assert d.check(run, now=LATER).merges["failed"] == 1
     assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.fake.merges == merges
 
 
@@ -560,7 +591,7 @@ def test_corrections_that_fail_stop_the_run_before_any_merge(desk: Desk) -> None
             real = desk.fake._update
             desk.fake._update = lambda obj, body, real=real: _json(207, {"errors": [  # type: ignore[method-assign,misc]
                 {"category": "VALIDATION_ERROR", "context": {"ids": ["5"]}}]})  # fmt: skip
-        assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said(why), desk.lines
+        assert desk.go("--apply", run, answers=BOTH) == 1 and desk.said(why), desk.lines
         assert desk.fake.merges == 0
 
 
@@ -590,7 +621,7 @@ def test_check_settles_a_run_whose_process_died(desk: Desk) -> None:
 
     desk.fake.on_merge = die
     with pytest.raises(KeyboardInterrupt):
-        desk.go("--apply", run, answers=CONFIRM)
+        desk.go("--apply", run, answers=BOTH)
     desk.fake.on_merge = None
     assert desk.go("--check", run) == 1 and desk.said("stopped") and desk.said("1 corrected, 1 merged")
     with desk.conn() as conn:
@@ -630,6 +661,209 @@ def test_a_write_back_that_loses_its_reads_part_way_stops_and_can_be_undone(desk
         assert (done.status, done.counts) == ("stopped", {"written": 1}) and "HTTP 403" in done.reason
         desk.fake.send = real  # type: ignore[method-assign]
         assert len(wb.undo(conn, "acme", HSA, p.run_id, client=yes).rows) == 1
+
+
+# --- what the first review of this build found -------------------------------------------------------------------------
+
+
+def test_hubspot_s_own_rules_are_told_before_the_yes_and_are_no_surprise_after(desk: Desk) -> None:
+    desk.fake.records["companies"]["1"]["lifecyclestage"] = "1lead"
+    desk.fake.records["companies"]["2"]["lifecyclestage"] = "2customer"
+    run = desk.planned()
+    row = next(r for r in desk.rows(desk.run_dir(run) / "after.csv") if r["field"] == "lifecyclestage")
+    assert row["value_after"] == "decided by the CRM (the stage furthest along): 1lead or 2customer"
+    assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
+    assert desk.fake.records["companies"]["1001"]["lifecyclestage"] == "2customer"
+
+
+def test_every_kind_of_link_and_its_label_is_saved_or_named(desk: Desk) -> None:
+    desk.fake.links["2"] |= {"2-77": ["900", "901", "902"], "invoices": ["31"]}
+    desk.fake.labels[("2", "53")], desk.fake.page = "Primary", 2
+    run = desk.planned()
+    links = json.loads((desk.run_dir(run) / "before.json").read_text())["records"]["2"]["links"]
+    assert links["2-77"] == ["900", "901", "902"] and links["invoices"] == ["31"]
+    assert links["contacts"] == links["contacts labelled Primary"] == ["53"]
+    assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
+    assert desk.said("can't read links to quotes, carts,") and desk.said("loses that mark")
+    assert desk.fake.links["1001"]["2-77"] == ["900", "901", "902"]
+
+
+def test_custom_objects_the_key_cannot_list_are_named_and_an_outage_is_not_taken_for_a_no(desk: Desk) -> None:
+    desk.fake.custom = None
+    with desk.conn() as conn:
+        c = client_for(conn, "hubspot", desk.fake)
+        assert HSA.kinds(c, "1")[1] == ["custom objects", "quotes", "carts"]
+        real = desk.fake.send
+        desk.fake.send = lambda request, timeout: (  # type: ignore[method-assign]
+            _json(200, {}) if request.url.endswith("schemas") else real(request, timeout))
+        with pytest.raises(wb.WritebackError, match="custom objects could not be read"):
+            HSA.kinds(c, "1")
+        desk.fake.send = real  # type: ignore[method-assign]
+        desk.fake.closed["orders"] = 503
+        with pytest.raises(CallFailed) as err:
+            HSA.kinds(c, "1")
+        assert err.value.status == 503
+        desk.fake.send = lambda request, timeout: (  # type: ignore[method-assign]
+            _json(503, {}) if request.url.endswith("schemas") else real(request, timeout))
+        with pytest.raises(CallFailed) as err:
+            HSA.kinds(c, "1")
+        assert err.value.status == 503
+        desk.fake.send = lambda request, timeout: _json(  # type: ignore[method-assign]
+            200, {"results": [], "paging": {"next": {"after": "1"}}})
+        with pytest.raises(wb.WritebackError, match="could not be read in full"):
+            HSA._linked(c, "quotes", "1")
+
+
+def test_a_sensitive_field_is_saved_and_told_like_any_other(desk: Desk) -> None:
+    desk.fake.sensitive = ["tax_id"]
+    desk.fake.records["companies"]["1"]["tax_id"], desk.fake.records["companies"]["2"]["tax_id"] = "A", "B"
+    run = desk.planned()
+    assert [r["value_replaced"] for r in desk.rows(desk.run_dir(run) / "after.csv") if r["field"] == "tax_id"] == ["B"]
+
+
+def test_two_companies_with_different_parents_are_not_merged(desk: Desk) -> None:
+    desk.fake.closed = {}
+    for i, parent in (("1", "8"), ("2", "9")):
+        desk.fake.links[i]["companies"], desk.fake.labels[(i, parent)] = [parent], "Parent Company"
+    run = desk.planned()
+    assert desk.said("different parent companies")
+    desk.go("--apply", run, answers=("Ana Ruiz", ""))
+    assert desk.said("ARE YOU SURE?") and not desk.said("can't read links")
+
+
+def test_the_last_question_shows_the_doubt_and_what_is_dropped(desk: Desk) -> None:
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes", suggestion="check first", why="may be two"))
+    desk.edit(worklist.FIXES, lambda r: r.update(decision="yes", change_to="Fresno") if r["field"] == "city" else None)
+    assert desk.go("--plan") == 0
+    desk.go("--apply", desk.lines[0].split("plan ")[1].split(":")[0], answers=("",))
+    assert desk.said("CHECK FIRST: may be two.") and desk.said("value(s) differ") and desk.said("correct company Birch Works (id 3), city")
+
+
+def test_an_edit_made_after_the_list_is_never_written_over(desk: Desk) -> None:
+    assert desk.go("--list") == 0
+    desk.edit(worklist.FIXES, lambda r: r.update(decision="yes", change_to="Ely") if r["field"] == "city" else None)
+    desk.fake.records["companies"]["5"]["city"] = "Elko"
+    assert desk.go("--plan") == 0, desk.lines
+    assert desk.said("not correcting company Cobalt Foods (id 5), city: someone changed it") and desk.said("1 correction")
+
+
+def test_a_value_that_cannot_be_written_is_named_with_the_ones_that_can(desk: Desk) -> None:
+    desk.fake.props["country"] = {"type": "enumeration", "fieldType": "select", "options": [{"value": "US"}]}
+    desk.fake.props["city"] = {"type": "date", "fieldType": "date"}
+    assert desk.go("--list") == 0
+    desk.edit(worklist.FIXES, lambda r: r.update(decision="yes", change_to="12/31/2026") if r["name"] else None)
+    assert desk.go("--plan") == 1
+    assert desk.said("company Birch Works (id 3), city: not a date written like 2026-12-31")
+    desk.edit(worklist.FIXES, lambda r: r.update(decision="yes" if r["field"] == "country" else "", change_to="Peru"))
+    desk.fake.records["companies"]["3"]["country"] = ""
+    assert desk.go("--list") == 0
+    desk.edit(worklist.FIXES, lambda r: r.update(decision="yes" if r["field"] == "country" else "", change_to="Peru"))
+    assert desk.go("--plan") == 1 and desk.said("country: not one of the field's values, such as US")
+
+
+def test_a_new_note_does_not_hold_a_merge_back_and_is_saved_before_it(desk: Desk) -> None:
+    run = desk.planned()
+    desk.fake.links["2"]["notes"].append("93")
+    assert desk.go("--apply", run, answers=CONFIRM) == 0 and desk.said("2 merged")
+    looks = [json.loads(x) for x in (desk.run_dir(run) / cleanup.LAST_LOOK).read_text().splitlines()]
+    assert looks[0]["records"]["2"]["links"]["notes"] == ["91", "92", "93"]
+
+
+def test_both_records_are_on_the_disk_before_each_merge(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = desk.planned()
+    synced: list[int] = []
+    monkeypatch.setattr(cleanup, "_to_disk", lambda f: synced.append(desk.fake.merges))
+    assert desk.go("--apply", run, answers=CONFIRM) == 0
+    assert synced[:2] == [0, 1]
+
+
+def test_a_merge_nobody_read_back_is_never_called_checked(desk: Desk) -> None:
+    run = desk.planned()
+    real = desk.fake.send
+
+    def die(request: Request, timeout: float) -> Response:
+        if desk.fake.merges:
+            raise KeyboardInterrupt
+        return real(request, timeout)
+
+    desk.fake.send = die  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        desk.go("--apply", run, answers=CONFIRM)
+    assert api.progress(desk.db, "acme", run)[2] == {"merged_check": 1, "planned": 1}
+    desk.fake.send, desk.fake.links["1001"]["notes"] = real, []  # type: ignore[method-assign]
+    assert desk.go("--check", run) == 1 and desk.said("need a look")
+
+
+def test_a_loss_found_in_the_run_is_not_forgotten_by_a_later_check(desk: Desk) -> None:
+    desk.fake.trouble = "loses"
+    run = desk.planned()
+    assert desk.go("--apply", run, answers=CONFIRM) == 1
+    assert desk.go("--check", run) == 1 and desk.said("need a look")
+    look = desk.run_dir(run) / cleanup.LAST_LOOK
+    whole = look.read_text()
+    look.write_text(whole + whole[:50])  # a line a crash cut off is passed over
+    assert desk.go("--check", run) == 1 and not desk.said("by hand")
+    look.unlink()
+    assert desk.go("--check", run) == 1
+    result = desk.rows(desk.run_dir(run) / cleanup.RESULT_CSV)
+    assert any("before-merge.jsonl can't be read" in r["detail"] for r in result)
+
+
+def test_check_settles_corrections_too(desk: Desk) -> None:
+    for landed, now, want in ((True, None, "written"), (False, None, "sending"), (False, LATER, "failed"),
+                              ("edited", LATER, "sending")):  # fmt: skip
+        desk.fake.records["companies"]["5"]["city"] = " Reno"
+        desk.fake.fail = None
+        run = desk.planned(merges="", c5="Ely")
+        desk.fake.fail = "503"
+        assert desk.go("--apply", run, answers=("Ana Ruiz", "CHANGE 1")) == 1
+        if landed:
+            desk.fake.records["companies"]["5"]["city"] = "Ely" if landed is True else "Elko"
+        with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
+            assert d.check(run, now=now).fixes == {want: 1}
+
+
+def test_undo_leaves_a_company_that_was_merged_since_alone(desk: Desk) -> None:
+    desk.fake.new_ids = False
+    run = desk.planned(c3="Fresno")
+    assert desk.go("--apply", run, answers=BOTH) == 0
+    with desk.conn() as conn:
+        u = wb.undo(conn, "acme", HSA, run, client=client_for(conn, "hubspot", desk.fake))
+    assert u.rows == [] and u.counts["merged_since"] == 1
+
+
+def test_a_no_outlives_a_refused_plan_and_a_new_record_id(desk: Desk) -> None:
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="no"))
+    assert desk.go("--plan") == 1 and desk.go("--list") == 0  # every answer was no, so nothing was planned
+    assert {r["decision"] for r in desk.rows(desk.work / worklist.MERGES)} == {"no"}
+    (desk.work / worklist.MERGES).write_text("broken")
+    assert desk.go("--list") == 0
+    with desk.conn() as conn:
+        cleanup.plan(conn, "acme", HSA, [P("1", "2", "Alder Labs", "Alder Labs")], [P("1", "3")], [],
+                     client=client_for(conn, "hubspot", desk.fake), runs=desk.work / "runs")  # fmt: skip
+        conn.execute("UPDATE crm_merges SET status = 'merged', result_id = '1001' WHERE merge_id = '2'")
+        assert cleanup.last_declined(conn, "acme", "hubspot") == {frozenset(("1001", "3"))}
+
+
+def test_a_company_called_no_duplicate_gets_its_corrections_back(desk: Desk) -> None:
+    desk.planned(merges="no", c5="Ely")
+    assert desk.go("--list") == 0
+    assert {"hubspot:2", "hubspot:4"} <= {r["record_id"] for r in desk.rows(desk.work / worklist.FIXES)}
+
+
+def test_the_connection_test_reads_what_a_merge_needs(desk: Desk) -> None:
+    real = desk.fake._links
+    desk.fake._links = lambda kind, body: _json(403, {}) if kind == "tickets" else real(kind, body)  # type: ignore[method-assign]
+    with desk.conn() as conn:
+        def test() -> tuple[bool, str]:
+            return ig.test(conn, "acme", "hubspot-write", transport=desk.fake, audit=guard.ListAudit(),
+                           monitor=Monitor(), env=ENV)  # fmt: skip
+
+        assert not test()[0]
+        desk.fake._links = lambda kind, body: _json(200, {})  # type: ignore[method-assign]
+        assert "could not be read" in test()[1]
 
 
 # --- the lists --------------------------------------------------------------------------------------------------------
@@ -714,13 +948,14 @@ def test_a_name_that_looks_like_a_formula_survives_the_spreadsheet(tmp_path: Pat
     row = ("yes", "merge", "hubspot:1", "+Plus", "", 0, 0, "hubspot:2", "@Plus", "", 0, 0, "w")
     worklist.save(tmp_path, [row], [])
     yes, no, _ = worklist.read(tmp_path, "hubspot")
-    assert yes == [P("1", "2", "+Plus", "@Plus")] and no == []
+    assert yes == [P("1", "2", "+Plus", "@Plus", "merge", "w")] and no == []
 
 
 def test_a_value_quoted_for_the_spreadsheet_is_read_back_without_the_quote(tmp_path: Path) -> None:
     row = ("yes", "company", "hubspot:1", "Alder", "city", "", "+Plus", "w")
     worklist.save(tmp_path, [], [row])
-    assert worklist.read(tmp_path, "hubspot")[2] == [wb.Change("accounts", "hubspot:1", "city", "+Plus")]
+    assert worklist.read(tmp_path, "hubspot")[2] == [
+        wb.Change("accounts", "hubspot:1", "city", "+Plus", "", "Alder")]
 
 
 def test_an_earlier_list_with_a_file_missing_is_still_put_aside(tmp_path: Path) -> None:
@@ -793,7 +1028,7 @@ def test_a_page_can_do_every_step_without_a_file_or_a_terminal(desk: Desk) -> No
         assert {p.id: p.decision for p in d.proposals()}["correct contact hubspot:51 jobtitle"] == "not sure"
         run = d.plan().run_id
         c = d.confirmation(run)
-        assert c.phrase == "MERGE 1" and c.before.is_file() and c.after.is_file() and len(c.corrections) == 2
+        assert c.phrase == "MERGE 1 AND CHANGE 2" and c.before.is_file() and c.after.is_file() and len(c.corrections) == 2
         gone = [(r["field"], r["value_after"], r["value_replaced"]) for r in d.after(run) if r["value_replaced"]]
         assert ("city", "Sparks", "Reno") in gone and d.folder.stat().st_mode & 0o077 == 0
         assert "PERMANENT" in " ".join(c.warning) and api.progress(desk.db, "acme", run)[0] == "planned"
@@ -910,11 +1145,13 @@ def test_what_is_missing_from_a_merged_record_is_counted() -> None:
     b = cleanup.Snapshot({"phone": "555-0100"}, {"deals": ("2",)})
     edit = {"city": True, "phone": True}
     whole = cleanup.Snapshot({"city": "Reno", "phone": "555-0100"}, {"deals": ("1", "2")})
-    assert cleanup.missing([a, b], whole, edit, ()) is None
+    assert cleanup.missing([a, b], whole, edit, {}, ()) is None
     odd = cleanup.Snapshot({"city": "Elko", "phone": "555-0100"}, {"deals": ("1", "2")})
-    assert cleanup.missing([a, b], odd, edit, ()) == "1 field(s) and 0 link(s) not found on the merged record"
-    assert cleanup.missing([a, b], odd, edit, (), strict=False) is None  # edited since: not a loss
-    assert cleanup.missing([a, b], None, edit, ()) == "the merged record was not found"
+    said = "1 field(s) and 0 link(s) are not as expected on the merged record"
+    assert cleanup.missing([a, b], odd, edit, {}, ()) == said
+    assert cleanup.missing([a, b], odd, edit, {"city": "the CRM's own rule"}, ()) is None
+    assert cleanup.missing([a, b], odd, edit, {}, (), strict=False) is None  # edited since: not a loss
+    assert cleanup.missing([a, b], None, edit, {}, ()) == "the merged record was not found"
 
 
 def test_offboarding_deletes_the_cleanup_files_and_the_journal(desk: Desk) -> None:

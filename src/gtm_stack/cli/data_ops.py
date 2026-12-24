@@ -159,6 +159,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if leads.is_dir():  # names with no address to match, so all of it goes; the next check writes it again
             lifecycle.delete_folder(leads)
             say(f"data: removed {leads}; delete the person from your lead and proof files too")
+        if held := len(list((out / "cleanup").glob("*/*/runs/*"))):
+            say(f"data: {held} CRM cleanup(s) in {out / 'cleanup'} are the only record of what was changed, so they "
+                "are kept; their files may still name this person until you delete them")
         if held := len(list((out / "backups").rglob("*.db"))):
             say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
                 "person until they are pruned (see --keep) or deleted")

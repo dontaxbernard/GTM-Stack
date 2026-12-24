@@ -21,8 +21,9 @@ import sqlite3
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -37,13 +38,19 @@ from gtm_stack.data import warehouse
 ENV = {"GTM_ACME_HS": "made-up"}
 FIELDS = ("city", "country", "tier", "score", "note")
 SETTINGS = {"fields": "accounts:city,country,tier,score;contacts:jobtitle", "max_merges": "100", "approver": "Ana Ruiz"}
-KINDS = hubspot.LINKS
+KINDS = (*hubspot.LINKS, "quotes", "invoices", "2-7")  # the last is a custom object
+STAGES = ("", "lead", "customer", "evangelist")  # HubSpot keeps the furthest of two, whichever record it is on
+SECRET = "tax_id"  # a sensitive field: HubSpot lists it only when asked for those
+OWN_RULE = ("lifecyclestage", "hs_additional_domains")
 WORDS = ("Reno", "reno", " Reno ", "St. Louis", "St Louis", "=1+1", "-", "@x", "+Plus", "'quoted", "a,b", 'say "hi"',
          "two\nlines", "tab\there", "Zoë", "東京", "ß", "0", "00", "1.0", "1e3", "false", "null", "None", " ", "x" * 300,
          "\u202eevil", "a\u00a0b", "'=1", ";", "'")  # fmt: skip
 NAMES = ("Alder Labs", "ALDER  LABS", "alder labs", "Birch", "=Cobalt", "-Dune", "Elm, Inc", 'Fir "B"', "Zoë", "O'Hara",
          "東京", "'Quote", "+1 Co", "two\nlines")  # fmt: skip
 ATTACKS = ("calm", "faults", "crash", "edits", "loses", "slow", "tamper", "answers", "everything")
+
+
+LATER = datetime.now(UTC) + timedelta(days=1)
 
 
 class Died(BaseException):
@@ -55,8 +62,8 @@ class Account:
 
     def __init__(self, r: random.Random, attack: str) -> None:
         self.r, self.attack, self.armed = r, attack, False
-        self.names = {"name": True, "domain": True, **dict.fromkeys(FIELDS, True), cleanup.SYNCED: True,
-                      "hs_calc": False}  # fmt: skip
+        self.names = {"name": True, "domain": True, **dict.fromkeys((*FIELDS, *OWN_RULE), True), cleanup.SYNCED: True,
+                      "hs_calc": False, SECRET: True}  # fmt: skip
         ids = [str(i) for i in r.sample(range(1, 400), r.randint(2, 9))]
         self.co = {i: self._company() for i in ids}
         self.people = {str(i): {"jobtitle": r.choice(("", *WORDS))} for i in range(1000, 1000 + r.randint(0, 3))}
@@ -68,6 +75,9 @@ class Account:
         if r.random() < 0.15:
             a, b = r.sample(ids, 2)
             self.links[a]["companies"] = {b}
+        self.labels = {(i, x): "Primary" for i in ids for x in self.links[i].get("contacts", ()) if r.random() < 0.5}
+        self.closed = {k: r.choice((403, 404)) for k in ("quotes", "invoices", "schemas") if r.random() < 0.2}
+        self.late: tuple[str, str] | None = None  # a merge HubSpot is still working on
         self.moved: dict[str, str] = {}
         self.new_ids, self.page = r.random() < 0.6, r.choice((1, 2, 100))
         self.merged: list[dict[str, Any]] = []  # each merge that landed, with both records just before it
@@ -85,8 +95,18 @@ class Account:
         r = self.r
         rec = {f: r.choice(("", "", *WORDS)) for f in FIELDS}
         rec |= {"name": r.choice(("", *NAMES)), "domain": r.choice(("", "a.example", "b.example")), "hs_calc": "1"}
-        rec["score"] = r.choice(("", "5", "5.0", "7"))
+        rec |= {"score": r.choice(("", "5", "5.0", "7")), "lifecyclestage": r.choice(STAGES)}
+        rec[SECRET] = r.choice(("", "", "12-3", "45-6"))
+        rec["hs_additional_domains"] = r.choice(("", "", "old.example"))
         return rec | {cleanup.SYNCED: "001X" if r.random() < 0.08 else ""}
+
+    def saved_links(self, i: str) -> dict[str, set[str]]:
+        """What a before file can hold of a company's links: every kind the key can read, and the labels."""
+        out = {k: set(v) for k, v in self.links[i].items()
+               if v and k not in self.closed and not (k == "2-7" and "schemas" in self.closed)}  # fmt: skip
+        if primary := {x for x in out.get("contacts", ()) if (i, x) in self.labels}:
+            out["contacts labelled Primary"] = primary
+        return out
 
     def now(self, i: str) -> str:
         while i in self.moved:
@@ -126,43 +146,61 @@ class Account:
         path, body = urlsplit(request.url).path, json.loads(request.body or b"{}")
         write = path.endswith(("/update", "/merge"))
         self.writes_seen += write
+        if path.endswith("/merge"):
+            self.asked.append((body["primaryObjectId"], body["objectIdToMerge"]))
         if self.armed:
             if a in ("edits", "everything") and r.random() < 0.06:
                 self.edit()
             if a in ("crash", "everything") and r.random() < (0.03 if a == "crash" else 0.004):
                 if r.random() < 0.5:
-                    self._answer(path, body)  # it landed, and nobody heard
+                    self._answer(path, body, urlsplit(request.url).query)  # it landed, and nobody heard
                 raise Died
             if a in ("faults", "everything") and r.random() < (0.05 if a == "faults" else 0.01):
                 return self._fault(path, body, write)
-        return self._answer(path, body)
+        return self._answer(path, body, urlsplit(request.url).query)
 
     def _fault(self, path: str, body: Any, write: bool) -> Response:
         r = self.r
-        kind = r.choice(("503", "503-landed", "429", "400", "text", "list", "empty", "403", "silent"))
+        kind = r.choice(("503", "503-landed", "429", "400", "text", "list", "empty", "403", "silent", "late"))
+        if kind == "late" and path.endswith("/merge"):
+            self.late = self.asked[-1]
         if write and kind in ("503-landed", "text", "list", "empty", "silent"):
             self._answer(path, body)
         if path.endswith("/merge"):
             self.trouble_at = len(self.merged)
-        if kind == "silent":
+        if kind in ("silent", "late"):
             raise TransientError("network: reset")
         code = {"503": 503, "503-landed": 503, "429": 429, "400": 400, "403": 403}.get(kind, 200)
         text = {"text": b"<html>", "list": b"[]", "empty": b"{}"}.get(kind, b'{"category": "SOME_ERROR"}')
         return Response(code, {}, text)
 
-    def _answer(self, path: str, body: Any) -> Response:
+    def _to(self, i: str, ids: Sequence[str]) -> list[dict[str, Any]]:
+        return [{"toObjectId": x, "associationTypes": [{"label": self.labels.get((i, x))}]} for x in ids]
+
+    def _answer(self, path: str, body: Any, query: str = "") -> Response:
         parts = path.strip("/").split("/")
+        if path == "/crm/v3/schemas":
+            return _json({"results": [{"objectTypeId": "2-7"}]}) if "schemas" not in self.closed else Response(
+                403, {}, b"{}")  # fmt: skip
         if path == "/account-info/v3/details":
             return _json({"portalId": 1})
         if parts[:3] == ["crm", "v3", "properties"]:
             text, number = {"type": "string", "fieldType": "text"}, {"type": "number", "fieldType": "number"}
             one = {n: {"name": n, **(number if n == "score" else text), "calculated": not ok}
                    for n, ok in {**self.names, "jobtitle": True}.items()}  # fmt: skip
-            return _json(one[parts[4]] if len(parts) > 4 else {"results": [one[n] for n in self.names]})
+            return _json(one[parts[4]] if len(parts) > 4 else {"results": [
+                one[n] for n in self.names if (n == SECRET) == (query == "dataSensitivity=sensitive")
+                and "highly" not in query]})  # fmt: skip
+        if parts[:3] == ["crm", "v4", "objects"]:
+            if parts[6] in self.closed or parts[6] not in KINDS:
+                return Response(self.closed.get(parts[6], 400), {}, b"{}")
+            return _json({"results": self._to(parts[4], sorted(self.links.get(parts[4], {}).get(parts[6], ())))})
         if parts[1] == "v4":
             return self._links(parts[4], body)
         if parts[-1] == "merge":
             return self._merge(body["primaryObjectId"], body["objectIdToMerge"])
+        if len(parts) == 4:  # the connection test's one company
+            return _json({"results": [{"id": min(self.co)}]})
         table = self.co if parts[3] == "companies" else self.people
         if len(parts) == 5:
             rid = self.now(parts[4])
@@ -197,25 +235,31 @@ class Account:
                 errors.append({"subCategory": "crm.associations.NO_ASSOCIATIONS_FOUND"})
                 continue
             row: dict[str, Any] = {"from": {"id": i["id"]},
-                                   "to": [{"toObjectId": x} for x in ids[start:start + self.page]]}  # fmt: skip
+                                   "to": self._to(i["id"], ids[start:start + self.page])}  # fmt: skip
             if start + self.page < len(ids):
                 row["paging"] = {"next": {"after": str(start + self.page)}}
             rows.append(row)
         return _json({"results": rows, "errors": errors})
 
     def _merge(self, keep: str, gone: str) -> Response:
-        self.asked.append((keep, gone))
         if keep == gone or keep not in self.co or gone not in self.co:
             return Response(400, {}, b'{"category": "VALIDATION_ERROR"}')
+        saved = self.saved_links(keep), self.saved_links(gone)
         a, b, la, lb = self.co.pop(keep), self.co.pop(gone), self.links.pop(keep), self.links.pop(gone)
         new = str(100_000 + len(self.merged)) if self.new_ids else keep
         self.co[new] = {n: a.get(n) or b.get(n) or "" for n in {*a, *b}}
+        self.co[new]["lifecyclestage"] = max(a["lifecyclestage"], b["lifecyclestage"], key=STAGES.index)
+        more = {*a["hs_additional_domains"].split(";"), *b["hs_additional_domains"].split(";"), b["domain"]}
+        self.co[new]["hs_additional_domains"] = ";".join(sorted(more - {"", self.co[new]["domain"]}))
+        self.labels |= {(new, x): v for (i, x), v in self.labels.items() if i == keep}  # the other's marks are dropped
         self.links[new] = {k: la.get(k, set()) | lb.get(k, set()) for k in {*la, *lb}}
         self.moved |= {i: new for i in (keep, gone) if i != new}
         lost = False
         if self.attack in ("loses", "everything") and self.r.random() < (0.3 if self.attack == "loses" else 0.03):
-            full = [n for n, v in self.co[new].items() if v and self.names[n]]
-            some = [k for k, v in self.links[new].items() if v]
+            # Only what one of the two held and the key can read: a loss anywhere else can't be seen, and the approver
+            # is told by name which links those are.
+            full = [n for n in self.co[new] if (a.get(n) or b.get(n)) and self.names[n]]
+            some = [k for k in self.saved_links(new) if cleanup.LABELLED not in k]
             if some and self.r.random() < 0.5:
                 self.links[new][self.r.choice(sorted(some))].pop()
                 lost = True
@@ -228,7 +272,7 @@ class Account:
         if self.attack in ("slow", "everything"):
             self.hidden[new] = self.r.choice((0, 0, 3, 9, 40, 200))
         self.merged.append({"keep": keep, "gone": gone, "result": new, "values": {keep: a, gone: b},
-                            "links": {keep: la, gone: lb}, "unseen": self.unseen()})  # fmt: skip
+                            "links": {keep: saved[0], gone: saved[1]}, "unseen": self.unseen(), "at": self.calls})  # fmt: skip
         return _json({"id": new})
 
 
@@ -252,15 +296,16 @@ def database() -> sqlite3.Connection:
     """One in-memory database per worker, emptied between runs (making its tables is the slow part)."""
     global _CONN
     if _CONN is None:
-        _CONN = warehouse.connect(":memory:")
-        warehouse.migrate(_CONN)
-        ig.connect(_CONN, "acme", "hubspot-write", {"token": "env:GTM_ACME_HS"}, settings=SETTINGS)
+        conn = warehouse.connect(":memory:")
+        warehouse.migrate(conn)
+        ig.connect(conn, "acme", "hubspot-write", {"token": "env:GTM_ACME_HS"}, settings=SETTINGS)
         calm = Account(random.Random(0), "calm")
-        ok, why = ig.test(_CONN, "acme", "hubspot-write", transport=calm, audit=guard.ListAudit(), monitor=Monitor(),
+        ok, why = ig.test(conn, "acme", "hubspot-write", transport=calm, audit=guard.ListAudit(), monitor=Monitor(),
                           env=ENV)  # fmt: skip
         assert ok, why
-        ig.enable(_CONN, "acme", "hubspot-write")
-        _CONN.commit()
+        ig.enable(conn, "acme", "hubspot-write")
+        conn.commit()
+        _CONN = conn
     _CONN.rollback()
     _CONN.execute("DELETE FROM crm_merges")
     _CONN.execute("DELETE FROM crm_cleanups")
@@ -362,12 +407,15 @@ def run(seed: int, attack: str, home: Path) -> str:
         return "died planning"
     need(a.writes_seen == 0, "planning sends nothing")
     where = folder / "runs" / plan.run_id
-    before, _ = cleanup.load(where)
+    before, saved = cleanup.load(where)
+    named = told_unread(saved)
+    need(not plan.pairs or {"2-7" if k == "schemas" else k for k in a.closed} <= named,
+         "every kind of link the key can't read is named", a.closed, named)  # fmt: skip
     planned = {(p.keep, p.merge) for p in plan.pairs}
     calm = attack != "everything"  # there, people may edit while the plan is being made
     for i, s in before.items() if calm else ():
         need(dict(s.values) == {n: v for n, v in a.co[i].items() if v} and
-             {k: set(v) for k, v in s.links.items()} == {k: v for k, v in a.links[i].items() if v},
+             {k: set(v) for k, v in s.links.items()} == {k: v for k, v in a.saved_links(i).items() if k not in named},
              "the before file holds the whole record", i, s)  # fmt: skip
     for keep, gone in planned:
         both = {keep, *(g for k, g in planned if k == keep)}
@@ -421,13 +469,21 @@ def run(seed: int, attack: str, home: Path) -> str:
     except Died:
         ended = "died"
     need(not refused, "a wrong yes or a changed file sends nothing", ended)
-    promises(a, plan, before, done)
+    promises(a, plan, before, where, done)
+    for m in cleanup.merges(conn, "acme", plan.run_id):
+        landed = [x["at"] for x in a.merged if x["gone"] == m["merge_id"]]
+        need(m["status"] != "merged" or a.last_read > landed[0], "a merge is only called done once it was read back", m)
     # --- afterwards, with the CRM well again
     a.armed, sent = False, a.writes_seen
     if ended == "died":
         conn.rollback()
     try:
         after = d.check(plan.run_id)
+        if a.late is not None:  # HubSpot finishes it after all, once we have looked too early
+            sure = [m["status"] for m in cleanup.merges(conn, "acme", plan.run_id) if m["merge_id"] == a.late[1]]
+            need("failed" not in sure, "a merge still on its way is never called failed", sure)
+            a._merge(*a.late)
+        after = d.check(plan.run_id, now=LATER)
     except wb.WritebackError as err:
         need(ended == "died" and cleanup.run_status(conn, "acme", plan.run_id) == "planned" and not a.merged
              and not a.updated, "every applied run can be checked", err)  # fmt: skip
@@ -435,10 +491,36 @@ def run(seed: int, attack: str, home: Path) -> str:
     d.save_result(plan.run_id)
     need(a.writes_seen == sent, "a check sends nothing")
     truth(a, plan, conn, after, where)
+    if not a.edits and not a.lossy:
+        told_true(a, d.after(plan.run_id), conn, plan.run_id)
     return ended
 
 
-def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot],
+def told_unread(saved: Mapping[str, Any]) -> set[str]:
+    """The kinds of link the approver is told by name that the before file leaves out."""
+    return {"2-7" if k == "custom objects" else k for k in saved["links_not_read"]}
+
+
+def told_true(a: Account, rows: Sequence[dict[str, Any]], conn: sqlite3.Connection, run_id: str) -> None:
+    """The after file the approver read is what the CRM holds, for every company whose merges all happened."""
+    state: dict[str, set[str]] = {}
+    for m in cleanup.merges(conn, "acme", run_id):
+        if m["status"] not in ("declined", "blocked"):
+            state.setdefault(m["keep_id"], set()).add(m["status"])
+    for x in rows:
+        i = str(x["record_id"])
+        if x["record"] != "company" or state.get(i) != {"merged"}:
+            continue
+        rec, name = a.co[a.now(i)], str(x["field"])
+        if x["what"] == "linked":
+            need(str(x["value_after"]) in a.saved_links(a.now(i)).get(name, ()), "each link the after file shows is there", x)
+        elif name in OWN_RULE and str(x["value_after"]).startswith("decided by the CRM"):
+            need(rec[name], "a field with HubSpot's own rule still has a value", x)
+        else:
+            need(rec[name] == x["value_after"], "the CRM holds what the after file promised", x, rec[name])
+
+
+def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot], where: Path,
              done: cleanup.Outcome | None) -> None:  # fmt: skip
     """What must hold the moment the run ends, whatever went wrong in it."""
     yes = {(p.keep, p.merge) for p in plan.pairs}
@@ -450,7 +532,7 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
     for keep, gone in a.asked:
         need((root.get(keep, keep), gone) in yes, "only approved pairs are merged", keep, gone, yes)
     if a.trouble_at is not None:
-        need(len(a.merged) <= a.trouble_at + 1 and len(a.asked) <= len(a.merged) + 1, "nothing merges after trouble")
+        need(len(a.merged) <= a.trouble_at and len(a.asked) <= len(a.merged) + 1, "nothing merges after trouble")
     fixed = {("companies" if x["object"] == "accounts" else x["object"], x["record_id"], x["field"]): x
              for x in plan.fixes}  # fmt: skip
     for obj, rid, f, was, now, unseen in a.updated:
@@ -459,6 +541,9 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
             raise Broken(f"only approved fields are written: {obj} {rid} {f}")
         need(now == x["after"] and now, "only approved values are written", obj, rid, f, now)
         need(unseen or was == now or (was or None) == x["before"], "a person's edit is never written over", rid, f, was, x)
+    named = told_unread(cleanup.load(where)[1]) if a.asked else set()
+    looks = [json.loads(x) for x in (where / cleanup.LAST_LOOK).read_text().splitlines()] if a.asked else []
+    look = {(x["keep"], x["merge"]): x["records"] for x in looks}
     made: set[str] = set()
     for m in a.merged:
         first = root.get(m["keep"], m["keep"])
@@ -470,9 +555,11 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
             for f, v in m["values"][i].items():
                 if a.names[f] and f not in ours and v != (before[i].values.get(f) or ""):
                     need(f in late, "every value a merge replaces is in the before file", first, i, f, v)
-            for k in KINDS:
-                if m["links"][i].get(k, set()) != set(before[i].links.get(k, ())):
-                    need(k in late, "every link a merge moves is in the before file", i, k)
+            for k in set(KINDS) - named:
+                seen = {*before[i].links.get(k, ()), *look[m["keep"], m["gone"]][i]["links"].get(k, ())}
+                need(k in late or m["links"][i].get(k, set()) <= seen, "every link a merge moves was saved", i, k)
+                need(k in late or k in cleanup.ACTIVITY or m["links"][i].get(k, set()) == set(before[i].links.get(k, ())),
+                     "a company whose links changed since the plan is left alone", i, k)  # fmt: skip
         made.add(m["result"])
     if done is not None and done.status == "applied":
         need(a.trouble_at is None or not a.merged, "a run with trouble never reads as finished", done)

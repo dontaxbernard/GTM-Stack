@@ -75,9 +75,13 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
 def _list(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
     merges, fixes = d.make_lists()
     say(f"crm-cleanup: {merges} possible merge(s) and {fixes} field(s) to look at; the CRM was only read")
-    say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column; keep_ is the record that stays")
+    say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column. The keep_ company stays and its "
+        "values win; the merge_ company stops being a record of its own, for good. To keep the other one, swap every "
+        "keep_ cell with its merge_ cell")  # fmt: skip
     say(f"  {d.folder / worklist.FIXES}: type yes, and the right value in change_to")
-    say(f"  an empty decision is a no. Then: {command('--plan')}")
+    say("  type no when two companies are really separate: we remember it. An empty decision changes nothing, and we "
+        "ask again next time")  # fmt: skip
+    say(f"  then: {command('--plan')}")
     return True
 
 
@@ -87,6 +91,10 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
         "changed")  # fmt: skip
     if other := ", ".join(f"{k} {v}" for k, v in sorted(p.counts.items()) if v and k != "planned"):
         say(f"  corrections not needed or not possible: {other}")
+    for line in p.left_out:
+        say(f"  not correcting {line}")
+    if p.waiting:
+        say(f"  {p.waiting} more merge(s) with a yes are over the limit for one cleanup: plan again after this one")
     for pair, why in p.blocked:
         say(f"  not merging {pair.merge} into {pair.keep}: {why}")
     say(f"  before: {d.folder / 'runs' / p.run_id / cleanup.BEFORE_CSV}")
@@ -107,7 +115,8 @@ def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], inter
     say(f"crm-cleanup: {run_id}: {len(c.corrections)} correction(s) and {len(c.merges)} merge(s) in {d.crm} account "
         f"{c.account}")  # fmt: skip
     for x in c.corrections[:SHOWN]:
-        say(f"  correct {x['object']} {x['record_id']} {x['field']}: {x['before']!r} -> {x['after']!r}")
+        say(f"  correct {cleanup.RECORD[x['object']]} {x['name']} (id {x['record_id']}), {x['field']}: "
+            f"{x['before']!r} -> {x['after']!r}")  # fmt: skip
     if len(c.corrections) > SHOWN:
         say(f"  ... and {len(c.corrections) - SHOWN} more in {cleanup.AFTER_CSV}")
     for line in c.merges:  # every one: each is permanent
@@ -134,7 +143,8 @@ def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[st
         say(f"  stopped: {done.reason}")
     unsettled = f.get("sending", 0) + m["sending"] + m["merged_check"]
     if unsettled:
-        say(f"  {unsettled} change(s) need a look: {command(f'--check {done.run_id}')}")
+        say(f"  {unsettled} change(s) need a look, listed in {cleanup.RESULT_CSV}. "
+            f"After {wb.SETTLE_MINUTES} minutes: {command(f'--check {done.run_id}')}")
     result, live, read = d.save_result(done.run_id)
     if not read:
         say(f"  the CRM could not be read for {live.name}: {command(f'--check {done.run_id}')}")

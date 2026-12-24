@@ -23,6 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ class Confirmation:
     account: str  # the CRM account it changes
     approver: str  # the only name that may approve, set by the business
     phrase: str  # typed exactly
-    corrections: Sequence[Mapping[str, Any]]  # object, record_id, field, before, after
+    corrections: Sequence[Mapping[str, Any]]  # object, record_id, name, field, before, after
     merges: Sequence[str]  # one line per pair, every one of them
     before: Path
     after: Path
@@ -83,6 +84,10 @@ class Desk:
     def adapter(self) -> wb.Adapter:
         return wb.ADAPTERS[self.crm]
 
+    @property
+    def merge_seconds(self) -> float | None:
+        return cleanup.MERGERS[self.crm].merge_seconds if self.crm in cleanup.MERGERS else None
+
     def run_folder(self, run_id: str) -> Path:
         if not wb.RUN_ID.fullmatch(run_id):  # it names a folder
             raise wb.WritebackError("a run id looks like 20261219T120000Z-1a2b3c")
@@ -98,8 +103,10 @@ class Desk:
         people = tables["accounts"], tables["contacts"], tables["opportunities"]
         found = review_lists.duplicates(*people)
         merges = review_lists.merge_rows(*people, found)
-        # A record that may be merged away is not worth correcting first.
-        going = {m.duplicate_id for m in found.matches}
+        # A record that may be merged away is not worth correcting first, unless someone said it is no duplicate.
+        declined = cleanup.last_declined(self.conn, self.tenant, self.crm)
+        going = {m.duplicate_id for m in found.matches if frozenset(
+            i.split(":", 1)[-1] for i in (m.survivor_id, m.duplicate_id)) not in declined}  # fmt: skip
         names = {str(a["account_id"]).split(":", 1)[-1]: str(a["name"] or "") for a in tables["accounts"]}
         fixes: list[tuple[object, ...]] = []
         for obj, listed in wb.allowed(self.connection.settings, self.crm).items():
@@ -112,8 +119,11 @@ class Desk:
             current: dict[str, Any] = {}
             for i in range(0, len(rids) if fields else 0, self.adapter.batch):
                 current |= self.adapter.read(self.client, obj, rids[i:i + self.adapter.batch], list(fields))
-            fixes += worklist.fix_rows(obj, fields, current, names if obj == "accounts" else {}, self.crm)
-        worklist.save(self.folder, merges, fixes, cleanup.last_declined(self.conn, self.tenant, self.crm))
+            whose = names if obj == "accounts" else {
+                str(r[KEYS[obj]]).split(":", 1)[-1]: f"at {names.get(str(r['account_id']).split(':', 1)[-1], '')}"
+                for r in tables[obj]}  # fmt: skip
+            fixes += worklist.fix_rows(obj, fields, current, whose, self.crm)
+        worklist.save(self.folder, merges, fixes, declined)
         return len(merges), len(fixes)
 
     def _tables(self) -> dict[str, list[dict[str, Any]]]:
@@ -138,6 +148,8 @@ class Desk:
     def plan(self) -> cleanup.Plan:
         """Save every affected record as it is and as it would be. Nothing in the CRM changes."""
         yes, no, changes = worklist.read(self.folder, self.crm)
+        done = cleanup.already_merged(self.conn, self.tenant, self.crm)
+        yes = [p for p in yes if frozenset((p.keep, p.merge)) not in done]  # a list can be planned more than once
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,
                             runs=self.folder / "runs")  # fmt: skip
         self.touched.append(made.run_id)
@@ -148,19 +160,32 @@ class Desk:
         run = self.run_folder(run_id)
         r, fixes, todo = cleanup.check_apply(self.conn, self.tenant, self.adapter, run_id, run)
         who = cleanup.approver(self.connection.settings)
-        before, _ = cleanup.load(run)
-        merges = [f"merge {_label(before, m['merge_id'])} into {_label(before, m['keep_id'])}" for m in todo]
+        before, data = cleanup.load(run)
+        names = cleanup.names_in(data)
+        fixes = [{**x, "name": names[x["object"], x["record_id"]]} for x in fixes]
+        merges = [_question(before, data, cleanup.Pair(**p)) for p in data["merges"]]
         saved = run / cleanup.BEFORE_CSV
-        warning = ["You are about to change your live CRM.",
-                   "The new values are saved in your CRM, and the old ones are removed from it for good."]  # fmt: skip
+        warning = ["You are about to change your live CRM."]
         if todo:
-            warning += [f"{len(todo)} pair(s) of companies become one record each. MERGES ARE PERMANENT: {self.crm} "
-                        "can't separate them again, and neither can we.",
-                        "Where the two records disagree, your CRM keeps only the value in the after file."]  # fmt: skip
+            unread = ", ".join(data["links_not_read"])
+            warning += [
+                f"{len(todo)} pair(s) of companies become one record each. MERGES ARE PERMANENT: {self.crm} can't "
+                "separate them again, and neither can we.",
+                "Where the two records disagree, your CRM keeps the value in the after file and drops the other for "
+                "good. For a few fields the CRM has a rule of its own, and the after file says so.",
+                "Everything linked to either company moves to the one that stays. A contact whose main company was the "
+                "other one loses that mark."]  # fmt: skip
+        if fixes:
+            warning.append(f"{len(fixes)} field(s) are written over with the new value. These can be undone, except on "
+                           "a company that is then merged.")  # fmt: skip
         warning.append(f"The old values stay saved in {saved}. Keep that file.")
         if todo:
-            warning.append("It lists every field and what was linked to each company. It can't undo a merge.")
-        phrase = f"MERGE {len(todo)}" if todo else f"CHANGE {len(fixes)}"
+            warning.append("For each company it holds every field and the id of each record linked to it. It doesn't "
+                           "hold the text of notes and emails, and it can't undo a merge.")  # fmt: skip
+            if unread:
+                warning.append(f"This connection can't read links to {unread}, so the file doesn't list any. The merge "
+                               "moves them too.")  # fmt: skip
+        phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + [f"CHANGE {len(fixes)}"] * bool(fixes))
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
         shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)
         return Confirmation(run_id, r["account"], who, phrase, fixes, merges, saved, run / cleanup.AFTER_CSV, warning,
@@ -185,13 +210,14 @@ class Desk:
         calls = len(wb.batches(self.adapter, asked.corrections))
         return cleanup.apply(self.conn, self.tenant, self.adapter, run_id, folder=self.run_folder(run_id),
                              who=f"{asked.approver} ({user})", client=self.approved(updates, calls),
-                             once=self.approved({"merge_companies"}, len(asked.merges), attempts=1),
+                             once=self.approved({"merge_companies"}, len(asked.merges), attempts=1,
+                                                timeout=self.merge_seconds),
                              **self.waits)  # fmt: skip
 
-    def check(self, run_id: str) -> cleanup.Outcome:
+    def check(self, run_id: str, *, now: datetime | None = None) -> cleanup.Outcome:
         """Settle what a stopped run left unsettled, by reading the CRM."""
         return cleanup.check(self.conn, self.tenant, self.adapter, run_id, client=self.client,
-                             folder=self.run_folder(run_id), **self.waits)  # fmt: skip
+                             folder=self.run_folder(run_id), now=now, **self.waits)  # fmt: skip
 
     def save_result(self, run_id: str) -> tuple[Path, Path, bool]:
         """Write `result.csv` and `after-live.csv`. Returns both, and whether the CRM could be read for the second."""
@@ -203,9 +229,17 @@ class Desk:
         return run / cleanup.RESULT_CSV, run / cleanup.LIVE_CSV, True
 
 
+def _question(before: Mapping[str, cleanup.Snapshot], data: Mapping[str, Any], p: cleanup.Pair) -> str:
+    _, gone = cleanup.expected(before[p.keep], before[p.merge], data["editable"])
+    doubt = f" CHECK FIRST: {p.why}." if p.suggestion == "check first" else ""
+    return (f"merge {_label(before, p.merge)} into {_label(before, p.keep)}; {len(gone)} value(s) differ and only one "
+            f"of each is kept.{doubt}")  # fmt: skip
+
+
 def _label(before: Mapping[str, cleanup.Snapshot], rid: str) -> str:
     s = before[rid]
-    linked = ", ".join(f"{len(ids)} {kind}" for kind, ids in sorted(s.links.items())) or "nothing linked"
+    linked = ", ".join(f"{len(ids)} {kind}" for kind, ids in sorted(s.links.items())
+                       if cleanup.LABELLED not in kind) or "nothing linked"
     return f"{s.values.get('name', '(no name)')!r} ({s.values.get('domain', 'no domain')}, id {rid}, {linked})"
 
 

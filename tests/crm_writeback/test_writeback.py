@@ -284,6 +284,7 @@ def test_a_schema_read_that_fails_is_not_mistaken_for_a_missing_field(conn: sqli
 
 NUM, TXT, BOOL = wb.Field("n", "number", True), wb.Field("t", "text", True), wb.Field("b", "bool", True)
 OPT = wb.Field("o", "option", True, options=frozenset({"a"}))
+DAY = wb.Field("d", "date", True)
 
 
 @pytest.mark.parametrize(("value", "f", "want"), [
@@ -299,7 +300,8 @@ def test_values_are_checked_into_one_canonical_form(value: Any, f: wb.Field, wan
     ([1], TXT, "not text"), ("x", NUM, "not a number"), (True, NUM, "not a number"), (float("inf"), NUM, "number"),
     ("NaN", NUM, "not a number"), ("yes", BOOL, "true/false"), (float("nan"), TXT, "finite"),
     ("x" * 1001, TXT, "too long"), ("a\x07b", TXT, "control"), ("=HYPERLINK()", TXT, "formula"),
-    ("@x", TXT, "formula"), ("c", OPT, "options"),
+    ("@x", TXT, "formula"), ("c", OPT, "one of the field's values"), ("12/31/2026", DAY, "not a date"),
+    ("2026-13-01", DAY, "not a date"),
 ])  # fmt: skip
 def test_values_that_cannot_be_written_are_refused(value: Any, f: wb.Field, why: str) -> None:
     with pytest.raises(ValueError, match=why):

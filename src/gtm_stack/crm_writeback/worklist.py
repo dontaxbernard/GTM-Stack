@@ -112,7 +112,14 @@ def save(folder: Path, merge_rows: Sequence[tuple[object, ...]], fixes: Sequence
          declined: Collection[frozenset[str]] = ()) -> None:  # fmt: skip
     """Write both lists. An earlier list is moved to `earlier/`, never written over: it may hold someone's answers."""
     folder.mkdir(parents=True, exist_ok=True)
+    declined = set(declined)
     if (folder / MADE).exists():
+        try:  # the latest answers win over what earlier runs recorded, even when they were never planned
+            last = {frozenset((_bare(p.record_id), _bare(p.merge_record_id))): p.decision
+                    for p in proposals(folder) if p.kind == "merge"}  # fmt: skip
+        except wb.WritebackError:  # a list too broken to read is still kept below
+            last = {}
+        declined = (declined - set(last)) | {pair for pair, said in last.items() if said == "no"}
         old = folder / "earlier"
         old.mkdir(exist_ok=True)
         n = sum(1 for _ in old.iterdir()) + 1
@@ -234,7 +241,7 @@ def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change
             raise wb.WritebackError(f"{MERGES} row {n}: the ids and names don't match a pair on the list, as when one "
                                     "column was sorted without the others")  # fmt: skip
         # The leading quote is the list's own, for a name a spreadsheet would run as a formula.
-        pair = Pair(_bare(key[0]), _bare(key[2]), _unquote(key[1]), _unquote(key[3]))
+        pair = Pair(_bare(key[0]), _bare(key[2]), _unquote(key[1]), _unquote(key[3]), row["suggestion"], row["why"])
         (yes if said else no).append(pair)
     changes = []
     for n, row in enumerate(_read(folder / FIXES, FIX_HEADER), 2):
@@ -245,7 +252,8 @@ def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change
                                     "when one column was sorted without the others")  # fmt: skip
         if not (value := _unquote(row["change_to"].strip())):
             raise wb.WritebackError(f"{FIXES} row {n}: it says yes, but change_to is empty")
-        changes.append(wb.Change(OBJECT[row["record"]], row["record_id"], row["field"], value))
+        changes.append(wb.Change(OBJECT[row["record"]], row["record_id"], row["field"], value,
+                                 _unquote(row["value_now"]), _unquote(row["name"])))  # fmt: skip
     said_once = {frozenset((p.keep, p.merge)) for p in (*yes, *no)}
     if len(said_once) != len(yes) + len(no):
         raise wb.WritebackError(f"{MERGES}: one pair is on two rows")
