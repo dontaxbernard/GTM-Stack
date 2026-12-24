@@ -328,8 +328,8 @@ What `records_to_fix.csv` calls probably wrong (nothing is changed or held for i
   once, closed before it was created, dated before 1990 or in the future, open for over 3 years, or the same company,
   amount, stage and create date as another.
 
-The record to keep is the one with the most linked contacts and deals, then the most filled fields; a record with a
-domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
+The record to keep is the one with the most linked contacts and deals, then the most filled fields, then the one whose
+name isn't all in capitals or all in small letters; a record with a domain is kept over one without. It is a suggestion: contacts with no email are not read, so they are not in these
 counts (the scorecard shows how many were skipped). Swap the two if the other record is the better one.
 
 The CRM's own record id is the part after `hubspot:` or `salesforce:`. A merge can't be undone in either.
@@ -532,17 +532,20 @@ are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, s
 
 ## 3e. Monthly CRM cleanup
 
-Fixes empty and misspelled fields and merges duplicate companies, with a person's yes on every change. **A merge can't be
+Fixes empty and misspelled fields and merges duplicate companies, contacts, leads and deals, with a person's yes on every change. **A merge can't be
 undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
 not run on a live CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
 
 **Set up once** (HubSpot), on the write-back connection of section 3d:
 
-1. Give its key `crm.objects.companies.read` and `.write`, `crm.schemas.companies.read`, and read access to what your
-   companies are linked to (contacts, deals, tickets; quotes, invoices and custom objects if you use them). A kind the
+1. Give its key `crm.objects.companies.read` and `.write`, `crm.schemas.companies.read`, `.read` and
+   `.write` for contacts and deals too, and read access to what they are linked to (tickets; line items, quotes, invoices and
+   custom objects if you use them). A kind the
    key can't read is named in the last question, because the before file won't list it.
 2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the person at the business who may
-   say the last yes. `max_merges` is how many pairs one cleanup may merge, at most 100; merging is off without it.
+   say the last yes. `max_merges` is how many pairs one cleanup may merge, all kinds together, at most 100; merging is off without it.
+   `merge_records` is optional: it names the kinds to look for (`accounts,contacts,opportunities`; for Salesforce
+   `accounts,contacts,leads`). Without it, all of them.
    `fields` lists the fields to clean:
 
 ```sh
@@ -551,35 +554,39 @@ make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:G
 ```
 
 For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
-(`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, and must be able to **see every
-account field and every record linked to an account** (the permissions **View All Fields** on Account and **View All
+(`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, contacts and leads, and must be able to
+**see every field and every linked record of all three** (the permissions **View All Fields** on each and **View All
 Data**): a merge drops what the user can't see, and we can't warn about it. In the steps below, use `CRM=salesforce`.
 
 **Each month:**
 
-1. `make crm-sync CRM=hubspot ARGS="--mode full"`, so the lists are up to date.
+1. `make crm-sync CRM=hubspot SYNC_ARGS="--mode full"`, so the lists are up to date.
 2. `make crm-cleanup TENANT=acme CRM=hubspot ARGS=--list` writes `merges.csv` and `fixes.csv` in
    `out/cleanup/acme/hubspot/`. Type `yes`, `no` or `not sure` in the `decision` column, and the right value in
-   `change_to`. Save as CSV UTF-8. Leave a doubtful pair empty.
+   `change_to`. Save as CSV UTF-8. Leave a doubtful pair empty. An empty field that a listed merge can fill says so, with
+   the value, so you need not type it.
 3. `ARGS=--plan` saves the before and after files and prints where. Read `after.csv`: `value_replaced` is what the CRM
    will no longer hold. Give the business its copy of the run's folder now.
 4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
+   Each merge took about 25 seconds on a live HubSpot test account, so 100 take about 40 minutes. Leave the terminal open.
 5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones.
 
 | It says | Do this |
 |---|---|
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
-| `need a look` | Open `result.csv` in the run's folder and compare the company in the CRM with `before.csv` |
+| `need a look` | Open `result.csv` in the run's folder and compare the record in the CRM with `before.csv` |
+| `what the list said of them no longer holds` | Something they were matched by changed, or their companies were not merged. List again and answer again |
+| `products listed (line items)` | Both deals have products. Remove one deal's list in HubSpot if they are the same order, then list again |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
 | `what this connection may see or edit ... changed` | Nothing was sent. Plan again, so the files hold the new fields too |
 | `not merging ...` | It says why. Merge by hand in the CRM only if you are sure |
 | `is missing` or `changed after it was saved` | Nothing was sent. Plan again, and don't open the files in a spreadsheet that saves them |
 
-**Undo.** Corrections: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`, except on a company merged since.
-A merge can't be undone. To get a company back, make a new one in the CRM with the values `before.csv` lists for its id,
-and link the records listed beside it. In HubSpot its history stays with the merged company. In Salesforce an admin can
-also take the deleted account out of the recycle bin while it is there, but its links have to be moved back by hand.
+**Undo.** Corrections: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`, except on a record merged since.
+A merge can't be undone. To get a record back, make a new one in the CRM with the values `before.csv` lists for its id,
+and link the records listed beside it. In HubSpot its history stays with the merged record. In Salesforce an admin can
+also take the deleted record out of the recycle bin while it is there, but its links have to be moved back by hand.
 
 **The files are the only record of what was there.** Keep `out/cleanup/`; they hold the business's own CRM data, so keep
 them private. Erasing one person (section 9) says how many cleanups may name them and leaves them to you. Offboarding
@@ -599,7 +606,7 @@ to be connected or turned on.
 5. Use the clean files from now on, and start from them next month.
 
 In the run's folder, `before/` has the files as they were, and `taken-out/` has each row that was left out because another
-row holds the same company. Give the business the whole folder: if a clean file replaces its own, `before/` is the only
+row holds the same company, person or deal. Give the business the whole folder: if a clean file replaces its own, `before/` is the only
 copy of what that said.
 
 What a merge does in files: the rows of the company merged away take the kept company's name and website, and in the same
@@ -607,7 +614,13 @@ file its record id. A second row about it in the same file is taken out only whe
 a row with another person, another order or anything else that is not a detail of the company stays, with the kept name
 and its own record id. The row that stays gets its empty
 cells filled from the other. A "do not contact" on one row goes to every row of that company that has the column. A row
-never leaves a file because of a row in another file, and a person's or a deal's row never leaves.
+never leaves a file because of a row in another file.
+
+People and deals are on `merges.csv` too. A `yes` takes the second row out. The first keeps its own
+values and gets the second's where it had none; the line you approve shows each value that is left out, such as another amount
+or date, and `taken-out/` has the whole row. Every id that named the second row, in any of the files, names the first.
+Pairs that look alike but can't be one row are in `look-alikes.csv`, with the reason. There is nothing to answer there: if
+two of them are one person, make them one row in your own file and import again.
 
 Two rows of one file that already have the same name and website, but say different things in another column, both stay.
 They are not asked about: `out/cleanup/acme/csv/look-alikes.csv` lists them with the columns that differ. To make them one,
@@ -620,6 +633,9 @@ A `no` is kept in `out/cleanup/acme/csv/said-no.json` and filled in for you next
 | `changed or moved since the CSV import`, `the files were imported again` | Import again, then make the list again. Answers about the same records carry over on the page, and a `no` to a pair does here too |
 | `an answer changed after run ... was planned` | `ARGS=--plan` again: an old run is never carried out |
 | `not merging ...: its record id is on rows with different company names` | Give each company its own id in the file, and import again |
+| `each says something of its own under ...`, `they are at different companies` (`look-alikes.csv`) | Both rows stay. If they are one, correct the row in your file and import again |
+| `may name it by its record id, under ... and nobody can tell for sure` (`look-alikes.csv`) | Both rows stay. Look at the row it names: put the right id there, or take the id out, and import again |
+| `has rows about both` (`look-alikes.csv`) | Another file tells the two apart, such as two orders' lines. If they are one, make them one there first |
 | `the name that would stay has a semicolon in it` | Change the name in the file, and import again |
 | `row N of ... may name it, and can't be read` | That row has more cells than the header. Fix it and import again |
 | `is not saved as UTF-8` | Open the file, save it as **CSV UTF-8**, and import again. Only letters like é are at stake; other merges go on |

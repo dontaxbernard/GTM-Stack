@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import page_work as work
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, salesforce, worklist
 
 LONGEST = 300
 WARNING = 5_000  # our own lines, which quote a few names: a warning must be read to its end
@@ -158,15 +158,18 @@ def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Seq
     table = (f"<table><tr><th>Record</th><th>Name or number</th><th>What is wrong</th></tr>{rows}</table>"
              f'<p class="soft">Showing {min(10, len(fixes))} of {len(fixes)}. '
              '<a href="/file/records_to_fix.csv">Download the full list</a></p>') if fixes else ""  # fmt: skip
+    more = "" if crm == csv_desk.CRM else (
+        '<p class="soft">Duplicate contacts and deals are looked for once cleaning is turned on for this CRM.'
+        + f" {salesforce.NO_DEALS}." * (crm == salesforce.NAME) + "</p>")  # fmt: skip
     return (f"<p>Read from {work.NAMES[crm]} on {html.escape(when)}: {counts['accounts']} companies, "
             f"{counts['contacts']} contacts and {counts['opportunities']} deals.</p>"
-            f"<p><b>{pairs}</b> possible duplicate companies. "
-            f"<b>{len(fixes)}</b> records with something missing or wrong.</p>{table}")  # fmt: skip
+            f"<p><b>{pairs}</b> possible duplicates. "
+            f"<b>{len(fixes)}</b> records with something missing or wrong.</p>{more}{table}")  # fmt: skip
 
 
 def look_alikes(n: int) -> str:
-    return (f'<p class="soft">{n} more pair(s) of rows are about one company, but one row can\'t hold what both say, '
-            f'so both stay. <a href="/file/{csv_desk.ALIKE}">See which columns differ</a></p>')  # fmt: skip
+    return (f'<p class="soft">{n} more pair(s) of rows look alike, but one row can\'t hold what both say, '
+            f'so both stay. <a href="/file/{csv_desk.ALIKE}">See why for each</a></p>')  # fmt: skip
 
 
 def _value(field: str, value: Any) -> str:
@@ -191,6 +194,8 @@ def _form(p: worklist.Proposal, inside: str, choices: Sequence[tuple[str, str]])
 def pair(p: worklist.Proposal, keep: Mapping[str, Any], gone: Mapping[str, Any]) -> str:
     """One question: the record that stays, the one that goes into it, and what is left after."""
     d = p.details
+    if p.record != "company":
+        return _twin(p)
     keep = {**keep, "name": p.name, "domain": d["keep_domain"]}
     gone = {**gone, "name": p.merge_name, "domain": d["merge_domain"]}
     lines = []
@@ -212,6 +217,18 @@ def pair(p: worklist.Proposal, keep: Mapping[str, Any], gone: Mapping[str, Any])
                             ("swap", "Keep the other one instead"))))  # fmt: skip
 
 
+def _twin(p: worklist.Proposal) -> str:
+    """The same for two people or two deals, by what tells them apart."""
+    hint, d = "Looks safe" if p.suggestion == "merge" else "Check first", p.details
+    who = "person" if p.record == "contact" else p.record
+    return (f'<p id="{anchor(p)}"><b>{hint}:</b> {text(p.why)}.</p><table><tr><td></td><th>This one stays</th><th>This '
+            f"one goes into it</th></tr><tr><th>Name</th><td>{text(p.name)}</td><td>{text(p.merge_name)}</td></tr><tr>"
+            f"<th>Known by</th><td>{text(d['keep_about'])}</td><td>{text(d['merge_about'])}</td></tr><tr><th>Record "
+            f"number</th><td>{text(p.record_id)}</td><td>{text(p.merge_record_id)}</td></tr></table>"
+            + _form(p, "", (("yes", f"Same {who}: merge"), ("no", "Different: keep both"), ("not sure", "Not sure"),
+                            ("swap", "Keep the other one instead"))))  # fmt: skip
+
+
 def detail(p: worklist.Proposal) -> str:
     """One empty or oddly spelled value, and a box for the right one."""
     now = f"Now: {text(p.value_now)}. " if p.value_now else ""
@@ -224,19 +241,20 @@ def detail(p: worklist.Proposal) -> str:
 
 
 def groups(pairs: Sequence[worklist.Proposal]) -> list[list[worklist.Proposal]]:
-    """Pairs that share a record, together, in the list's order: they are one question about one company."""
-    root: dict[str, str] = {}
+    """Pairs that share a record, together, in the list's order: they are one question about one company
+    or person."""
+    root: dict[tuple[str, str], tuple[str, str]] = {}  # HubSpot numbers each kind of record on its own
 
-    def top(key: str) -> str:
+    def top(key: tuple[str, str]) -> tuple[str, str]:
         while root.setdefault(key, key) != key:
             key = root[key]
         return key
 
     for p in pairs:
-        root[top(p.merge_record_id)] = top(p.record_id)
-    out: dict[str, list[worklist.Proposal]] = {}
+        root[top((p.record, p.merge_record_id))] = top((p.record, p.record_id))
+    out: dict[tuple[str, str], list[worklist.Proposal]] = {}
     for p in pairs:
-        out.setdefault(top(p.record_id), []).append(p)
+        out.setdefault(top((p.record, p.record_id)), []).append(p)
     return list(out.values())
 
 
@@ -272,13 +290,13 @@ def result(crm: str, last: work.Last, *, key: bool) -> str:
             f'<a href="/file/{cleanup.LIVE_CSV}">the records after</a></p>')  # fmt: skip
 
 
-def doing(crm: str, merges: int, changes: int) -> str:
+def doing(crm: str, merges: Mapping[str, int], changes: int) -> str:
     """What the last button says it does, in full."""
     if crm == csv_desk.CRM:
         return "Make these my clean files"
-    parts = [f"merge {merges} pair{'s' * (merges != 1)} of companies"] * bool(merges)
+    parts = [f"merge {n} pair{'s' * (n != 1)} of {cleanup.PLURAL[obj]}" for obj, n in merges.items()]
     parts += [f"change {changes} value{'s' * (changes != 1)}"] * bool(changes)
-    return f"Permanently {' and '.join(parts)} in {work.NAMES[crm]}"
+    return f"Permanently {desk.listed(parts)} in {work.NAMES[crm]}"
 
 
 STOP = '<p><a class="button" href="/">Stop, change nothing</a></p>'
@@ -297,7 +315,7 @@ def clean_files(names: Mapping[str, Sequence[str]], *, old: str = "") -> str:
     when files were brought in after it."""
     gone = names[csv_desk.TAKEN]
     head, use = "Your clean files", ("Use the clean ones from now on, and bring them in above next month. If they came "
-                                     "from a CRM, it still has every company it had.")  # fmt: skip
+                                     "from a CRM, it still has every record it had.")  # fmt: skip
     if old:
         day = datetime.strptime(old[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).astimezone().strftime("%B %d, %Y")
         head, use = f"From your last cleanup, {day}", "These don't have what you brought in after that."
@@ -306,7 +324,7 @@ def clean_files(names: Mapping[str, Sequence[str]], *, old: str = "") -> str:
            f'away</h3><p><a href="/file/{cleanup.AFTER_CSV}">Every value that changed</a> and '
            f'<a href="/file/{cleanup.RESULT_CSV}">what happened to each answer</a>. Your files as they were:</p>'
            f"{copies(names[csv_desk.BEFORE], csv_desk.BEFORE)}")  # fmt: skip
-    return out + (f"<p>The rows left out, because another row holds the same company:</p>"
+    return out + (f"<p>The rows left out, because another row holds the same company, person or deal:</p>"
                   f"{copies(gone, csv_desk.TAKEN)}" if gone else "")  # fmt: skip
 
 
@@ -325,10 +343,10 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
             f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
             f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
     if c.merges:
-        body += ("<h3>Companies that become one</h3><ul>"
+        body += ("<h3>Records that become one</h3><ul>"
                  + "".join(f"<li>{text(m, WARNING)}</li>" for m in c.merges) + "</ul>")  # fmt: skip
     if lost:
-        body += ("<h3>Values that will not be kept</h3><table><tr><th>Company</th><th>Detail</th><th>Stays</th>"
+        body += ("<h3>Values that will not be kept</h3><table><tr><th>Record</th><th>Detail</th><th>Stays</th>"
                  f"<th>Not kept</th></tr>{lost}</table>")  # fmt: skip
     if cells:
         body += ("<h3>Every cell that changes</h3><table><tr><th>Where</th><th>Column</th><th>Now</th><th>After</th>"
@@ -363,8 +381,8 @@ def sure(r: work.Ready, c: desk.Confirmation) -> str:
     """The second: what is permanent, and the words to type."""
     lines = "".join(f"<li>{text(line, WARNING)}</li>" for line in c.warning)
     if any(csv_desk.LOOK in line for line in c.warning):
-        lines += f'<li><a href="/file/{csv_desk.LOOK}">Every row and company to look at</a>, in full.</li>'
+        lines += f'<li><a href="/file/{csv_desk.LOOK}">Every row to look at</a>, in full.</li>'
     return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul><p><b>Nothing has changed yet.</b></p>'
             f'<form method="post" action="/clean" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{_field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'
-            f'<button class="danger">{doing(r.crm, len(c.merges), len(c.corrections))}</button></p></form>{STOP}</div>')
+            f'<button class="danger">{doing(r.crm, c.pairs, len(c.corrections))}</button></p></form>{STOP}</div>')

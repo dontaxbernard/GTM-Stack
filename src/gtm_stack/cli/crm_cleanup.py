@@ -4,7 +4,8 @@
     --plan                  read the answers (only yes counts), save every affected record to a before file, and work
                             out the after file. The CRM is only read
     --apply RUN             the approver types their name, reads what becomes permanent, and confirms. Then the
-                            corrections are written and the companies merged, one pair at a time
+                            corrections are written and the companies, contacts, leads and deals merged,
+                            one pair at a time
     --check RUN             read the CRM to settle merges a stopped run left unsettled, and save what it holds now
 
 Run it once a month, after a full `make crm-sync`. Write-back must be connected, tested and turned on first, with
@@ -29,7 +30,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, salesforce, worklist
 
 ROOT = Path(__file__).resolve().parents[3]
 SHOWN = 20
@@ -82,15 +83,17 @@ def _list(d: desk.Desk | csv_desk.CsvDesk, say: Say, command: Callable[[str], st
     merges, fixes = d.make_lists()
     say(f"crm-cleanup: {merges} possible merge(s) and {fixes} field(s) to look at; "
         f"{'your files were' if isinstance(d, csv_desk.CsvDesk) else 'the CRM was'} only read")  # fmt: skip
-    say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column. The keep_ company stays and its "
-        "values win; the merge_ company stops being a record of its own, for good. To keep the other one, swap every "
+    say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column. The keep_ record stays and its "
+        "values win; the merge_ record stops being a record of its own, for good. To keep the other one, swap every "
         "keep_ cell with its merge_ cell")  # fmt: skip
     say(f"  {d.folder / worklist.FIXES}: type yes, and the right value in change_to")
-    say("  type no when two companies are really separate: we remember it. An empty decision changes nothing, and we "
+    say("  type no when two records are really separate: we remember it. An empty decision changes nothing, and we "
         "ask again next time")  # fmt: skip
+    if d.crm == salesforce.NAME:
+        say(f"  {salesforce.NO_DEALS}")
     if isinstance(d, csv_desk.CsvDesk) and (n := csv_desk.look_alikes(d.folder)):
-        say(f"  {d.folder / csv_desk.ALIKE}: {n} more pair(s) of rows are about one company, but one row can't hold "
-            "what both say, so both stay. It says which columns differ")  # fmt: skip
+        say(f"  {d.folder / csv_desk.ALIKE}: {n} more pair(s) of rows look alike, but one row "
+            "can't hold what both say, so both stay. It says why for each")  # fmt: skip
     say(f"  then: {command('--plan')}")
     return True
 

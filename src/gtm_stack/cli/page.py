@@ -49,7 +49,7 @@ CLOSING_S = 2.0  # the last page still has its style sheet to fetch
 FORM_BYTES = 64_000
 # shortcut: one upload, all its files, is held in memory; write it out as it arrives if a business has larger exports.
 FILES_BYTES = 200_000_000
-PER_PAGE = 20  # companies, or details, on one screen
+PER_PAGE = 20  # duplicates, or details, on one screen
 FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
          cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE)  # fmt: skip
 HEADERS = {
@@ -222,12 +222,12 @@ class App:
                query: Mapping[str, str]) -> str:  # fmt: skip
         every = view.groups(pairs)
         if not every:
-            return "<p>No duplicate companies were found.</p>"
+            return "<p>No duplicates were found.</p>"
         at, pages = _at(query.get("page", ""), [all(p.decision for p in g) for g in every])
         cards = ""
         for g in every[(at - 1) * PER_PAGE:at * PER_PAGE]:
             note = ('<p class="note">These records overlap. If you say yes to more than one, they all end up as one '
-                    "company.</p>") if len(g) > 1 else ""  # fmt: skip
+                    "record.</p>") if len(g) > 1 else ""  # fmt: skip
             inside = "".join(view.pair(p, accounts.get(p.record_id, {}), accounts.get(p.merge_record_id, {}))
                              for p in g)  # fmt: skip
             cards += f'<div class="card"><h3>{view.text(g[0].name)}</h3>{note}{inside}</div>'

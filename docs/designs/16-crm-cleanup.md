@@ -1,11 +1,11 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
-Status: built for HubSpot companies, Salesforce accounts and CSV files, run only on made-up records so far. Builds on
-[07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
+Status: built for companies, contacts, leads and deals in HubSpot, Salesforce and CSV files, run only on made-up records
+so far. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
 
-A small sales team's CRM fills with the same company twice, empty fields, and one country spelled three ways. The
+A small sales team's CRM fills with the same company, person and deal twice, empty fields, and one country spelled three ways. The
 business wants it cleaned every month, and wants to be sure nothing it had is gone. A merge can't be undone, by
 the business or by us.
 
@@ -18,10 +18,10 @@ disk before the merge is sent, and the approver was told it would go.
 
 ## How it works
 
-1. **List.** Two files from the last sync: `merges.csv` (companies that look like one) and `fixes.csv` (empty fields,
+1. **List.** Two files from the last sync: `merges.csv` (records that look like one) and `fixes.csv` (empty fields,
    and one value spelled several ways). Only a typed `yes` changes anything. `no` is remembered next month; empty and
    `not sure` are asked again. A row whose ids no longer sit beside their own names (one column sorted alone) is refused.
-2. **Plan.** Reads the CRM, sends nothing. It saves `before.json` and `before.csv` (every field of each company, and the
+2. **Plan.** Reads the CRM, sends nothing. It saves `before.json` and `before.csv` (every field of each record, and the
    id and label of each record linked to it), works out `after.csv` (each value the change leaves, beside the one it
    replaces), and reads the before file back from the disk.
 3. **Are you sure.** The approver named in the connection types their name, reads what becomes permanent, each merge with
@@ -30,9 +30,9 @@ disk before the merge is sent, and the approver was told it would go.
    refuses the run. A plan is good for 24 hours.
 4. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
    new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left
-   alone. Then one merge at a time: read both companies again; skip the pair if anything a person can change did, except
+   alone. Then one merge at a time: read both records again; skip the pair if anything a person can change did, except
    for a new note, call or email, or if the CRM's own reasons not to merge (below) now apply; save both to
-   `before-merge.jsonl`, on the disk; send once, never twice; read the merged company back until it holds what both held.
+   `before-merge.jsonl`, on the disk; send once, never twice; read the merged record back until it holds what both held.
    The first merge that fails, isn't answered or comes back short stops the run.
 5. **Check.** `--check` settles what a stopped run left unknown, by reading. A merge that was never answered is called
    failed only after 10 minutes. `result.csv` says what happened to each approved change, and `after-live.csv` holds the
@@ -47,10 +47,46 @@ disk before the merge is sent, and the approver was told it would go.
 - A typed `no` and the yeses would still make the two one company, through a third.
 - One company merged into two, or kept in one merge and merged away in another.
 
+## Contacts, leads and deals
+
+| | Contacts | Leads | Deals |
+|---|---|---|---|
+| HubSpot | yes | they are contacts | yes |
+| Salesforce | yes | yes | no: Salesforce has no way to merge two opportunities |
+| CSV files | yes | they are people | yes |
+
+The same lists, files, questions and checks as for companies, in the same run. What is different:
+
+- **Order.** Companies first, then contacts, then leads or deals, so two people at a company listed twice are at one company
+  when their turn comes. `max_merges` counts all kinds together, and `merge_records` can name fewer kinds.
+- **Who looks like one person.** The same email address, the same name and phone number, or the same full name at one
+  company. An address that more than three different names share says nothing about two of them with other names. Only the
+  same name and the same address, with no different status, is suggested as safe; every other pair says what may make them
+  two people. A record is offered for one merge at a time, the clearest one, and a `no` to a weak match hides no clear one.
+- **What looks like one deal.** The same name at the same company. Two finished deals must also agree on the amount, the
+  currency and the close date, because a customer who buys again is not a duplicate, and an open one is not last year's
+  finished one (more than 90 days apart). Safe means both have an amount and a close date, and those and the stage agree.
+  Two that are won are never suggested as safe: merging them counts the money once.
+- **A yes stands only while its reason does.** The reason the list gave is worked out again from the records as they are,
+  when the plan is made and just before each merge. If an amount, an address, a stage or a company has changed since, the
+  pair is not merged and has to be asked again. So is a pair at two companies that were on the list as one, when the
+  companies got a `no`, were blocked or were skipped.
+- **"Leave me alone" is never lost.** The one who said so is the one that stays. If the one merged away says it in any field
+  and the other doesn't, the pair is refused, unless the CRM itself carries it over. It counts in any words, as anything
+  but a no in a field such as "Do not contact" (a date, `Yes`, `unknown`), as anything but a yes in one such as "Email
+  opt-in", and as a campaign status such as Unsubscribed. The rule is at least as strict as the one emails are sent by.
+- **The last question shows what goes.** Each merge names the company, the amount, stage and date of a deal, and the values
+  that are left out beside the ones that stay (six on the line, all in `after.csv`).
+- **Never merged in HubSpot:** two deals that both have products listed (line items), which would count twice, and a contact
+  or deal that syncs with Salesforce, as the one that goes.
+- **Never merged in Salesforce:** a lead already converted, a contact who signs in to a portal, two contacts at different
+  companies, two who report to one another, and two with a data privacy record (`Individual`) each.
+- Names, addresses and phone numbers are read from the CRM when the list is made. They are kept only in the cleanup's folder.
+
 ## HubSpot's own rules
 
 HubSpot keeps the kept company's value and fills its empty fields from the other. For a few fields it decides by itself:
-the life cycle stage furthest along, the domains of both, the older original source. Fields it works out (counts, scores)
+the life cycle stage furthest along, the older create date, the domains of both, the older original source. Fields it works out (counts, scores)
 are worked out again. `after.csv` says so on each of those rows instead of promising a value. A contact whose main company
 was the one merged away loses that mark, so the marks are saved too. A merge gives the company a new record id until March
 2027; the journal keeps both, and later lists and answers follow it. Source:
@@ -98,8 +134,8 @@ a clean file in the place of its own; the last question says so, and that `befor
   order, a person or a note is never dropped. In any other list only the name, website, address, industry, size and owner
   may differ. A "do not contact" or "do not call" in any words, with no column of its own, keeps both too.
   Under a header about consent, `unknown` or `none` counts as a no, as it does when emails are sent. Rows that stay
-  keep their own record id and are named in the last question. A row taken out is kept whole in `taken-out/`. A person's
-  or a deal's row never leaves.
+  keep their own record id and are named in the last question. A row taken out is kept whole in `taken-out/`. A
+  company's merge never takes out a person's or a deal's row.
 - **Rows that both stay are told.** Two rows of one file with the same name and website that say different things elsewhere
   are in `look-alikes.csv`, with the columns. Two that say nothing different are asked about, even when another file lists
   the company as well.
@@ -120,12 +156,29 @@ a clean file in the place of its own; the last question says so, and that `befor
   `said-no.json` by both companies' ids (where the file gives them), names and websites, and filled in only when exactly
   one pair fits.
 
+- **A person or a deal listed twice in one file** is asked about only when one row can hold everything both say. Both rows
+  stay, and `look-alikes.csv` says why, when they are at different companies, have two addresses or phone numbers, hold
+  two orders or two notes, have a different outcome, name each other, or when an id somewhere in the files may be meant
+  for the second row and nobody can be sure. After a yes the same is checked again on the rows as the company merges and
+  corrections left them. The first row gets its empty cells filled, a list such as `Associated Deal IDs` holds both rows'
+  ids, and a "do not contact" on either stays.
+- **Every id that named the second row names the first**, in all the files: a deal's `Contact ID`, a list of ids however it
+  separates them, and a list of its own such as who unsubscribed. A row of another file is taken to be about the same
+  person or deal only when it has the same name or address, or has neither and every id in its column is one of these
+  files' own. Otherwise both rows stay, and the reason names the row. They also stay when another file has rows about both
+  that one row couldn't hold, when both deals have lines in another file, and when the same two ids got a `no` there.
+- **Nobody who said no is lost.** Before the clean copies are offered, everyone the originals say may not be emailed is
+  looked up in the copies. If one is missing, no copy is made.
+
 ## Where it lives
 
 `crm_writeback/cleanup.py` (plan, files, merge, check), `worklist.py` (the two lists), `desk.py` (the steps, shared by the
-command line and a page), `csv_clean.py` and `csv_desk.py` (the clean copies of files, and their steps), `hubspot.py` and `salesforce.py` (the calls). It adds two writes,
-`hubspot-write.merge_companies` and `salesforce-write.merge_companies`, and nine reads HubSpot takes only as POST,
-`hubspot-write.links_*`, all in `writes.toml`. Merging is off until `max_merges` is set (at most 100 a run). Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state.
+command line and a page), `twins.py` (which people
+and deals look like one), `csv_clean.py`, `csv_twins.py` and `csv_desk.py` (the clean copies of files, and their steps),
+`hubspot.py` and `salesforce.py` (the calls). Its writes are `merge_companies`, `merge_contacts` and `merge_deals` for
+HubSpot and `merge_companies`, `merge_contacts` and `merge_leads` for Salesforce; they and the reads HubSpot takes only as
+POST (`hubspot-write.links_*`) are in `writes.toml`. Merging is off until `max_merges` is set (at most 100 a run).
+Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state, and 018 the kind of record.
 
 ## Tests
 
@@ -145,15 +198,30 @@ have, random answers, and a check of the bytes that shares no code with the clea
 python -m tests.crm_writeback.csv_stress --runs 40000 [--seed 1000000] [--whole]
 ```
 
+`people_stress.py` runs contacts, leads and deals the same way (`--crm salesforce` for that one), and `csv_people_stress.py`
+does people and deals in files.
+
+```
+python -m tests.crm_writeback.people_stress --runs 40000 --workers 4 [--crm salesforce] [--start 1000000]
+python -m tests.crm_writeback.csv_people_stress --runs 40000 [--seed 1000000]
+```
+
 ## Not covered
 
+- Links of a kind HubSpot doesn't tell us of. They move with the merge, but no file lists them; the last question says so.
+- A deal's products when the key can't read line items. The last question names that kind; give the key the access first.
 - Salesforce fields and records the connection's user may not see. Nothing tells us they exist, so the last question asks
   that an admin gives the user sight of every account field and record first.
 - The merged-away Salesforce account's own field history and Chatter posts. The last question says so.
 - What only a live test org can settle: which kinds of link Salesforce really moves (one we read that doesn't move stops
   the run with "needs a look"), and whether each kind of access token works for the SOAP call (a refused one merges
   nothing, and `--check` says so). Test there a pair with over 2,000 links, archived tasks and two currencies too.
-- Duplicate contacts and deals.
+- Duplicate deals in Salesforce, which has no way to merge them, and a lead that is also a contact.
+- One person under two spellings of a name ("Bob" and "Robert") with no email address in common.
+- A person or deal in two different files: a row is only ever joined to a row of its own file.
+- A `no` to two companies in a file is asked again when one of them was known by a record id that also sits on rows with
+  another company's name, and next month's rows give that id to the other one.
+- A `no` to two people or deals in a file with no record ids is asked again once a detail that tells them apart changes.
 - In a file, a company named only in free text, such as a note. Ids and names are followed only in the columns the import
   reads, and in a parent company's column.
 - Rows with an Email column are read as people, so a list of companies with one is not checked for duplicates (runbook 2c).

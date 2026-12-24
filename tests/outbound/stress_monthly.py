@@ -410,8 +410,8 @@ def load(w: World, c: Case) -> None:
                    [(*r[:4], "undo" if r[3] else "write", r[4]) for r in c["runs"]])  # fmt: skip
     db.executemany("INSERT INTO crm_writes (tenant, run_id, crm, object, record_id, field, before, status, at) VALUES "
                    "(?, ?, ?, ?, ?, ?, ?, ?, ?)", c["writes"])  # fmt: skip
-    db.executemany("INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, at) VALUES "
-                   "(?, ?, ?, ?, ?, ?, ?, ?)", c["merges"])  # fmt: skip
+    db.executemany("INSERT INTO crm_merges (tenant, run_id, crm, object, position, keep_id, merge_id, status, at) VALUES "
+                   "(?, ?, ?, 'accounts', ?, ?, ?, ?, ?)", c["merges"])  # fmt: skip
     db.executemany("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, outcome) "
                    "VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", c["listed"])  # fmt: skip
     w.crm = c["crm"]

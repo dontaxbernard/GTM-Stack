@@ -89,8 +89,8 @@ class World:
                           (tenant or self.tenant, run, crm or self.crm, object, record, field, before, status, when))
 
     def merged(self, record: str, when: str, *, status: str = "merged", tenant: str = "") -> None:
-        self.conn.execute("INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, at) VALUES "
-                          "(?, 'r1', ?, 0, 'keep', ?, ?, ?)", (tenant or self.tenant, self.crm, record, status, when))
+        self.conn.execute("INSERT INTO crm_merges (tenant, run_id, crm, object, position, keep_id, merge_id, status, at) VALUES "
+                          "(?, 'r1', ?, 'accounts', 0, 'keep', ?, ?, ?)", (tenant or self.tenant, self.crm, record, status, when))
 
     def listed(self, deal: str, when: str, *, kind: str = "quiet", stage: str = "demo", outcome: str | None = None,
                tenant: str = "", crm: str = "") -> None:  # fmt: skip

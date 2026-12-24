@@ -214,7 +214,7 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
                           "'merged_check', 'sending')", (tenant, crm)):  # fmt: skip
         if month.has(local_day(r["at"])):
             if r["status"] == "merged":
-                fixed.add(("accounts", r["merge_id"]))
+                fixed.add((r["object"], r["merge_id"]))
             did["merged" if r["status"] == "merged" else "unsure"] += 1
     if did["unsure"]:
         why.append(f"{_count(did['unsure'], 'more change')} still to be checked in the CRM")

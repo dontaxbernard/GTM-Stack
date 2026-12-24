@@ -39,7 +39,8 @@ from gtm_stack.data import warehouse
 
 ENV = {"GTM_ACME_HS": "made-up"}
 FIELDS = ("city", "country", "tier", "score", "note")
-SETTINGS = {"fields": "accounts:city,country,tier,score;contacts:jobtitle", "max_merges": "100", "approver": "Ana Ruiz"}
+SETTINGS = {"fields": "accounts:city,country,tier,score;contacts:jobtitle", "max_merges": "100", "approver": "Ana Ruiz",
+            "merge_records": "accounts"}
 KINDS = (*hubspot.LINKS, "quotes", "invoices", "2-7")  # the last is a custom object
 STAGES = ("", "lead", "customer", "evangelist")  # HubSpot keeps the furthest of two, whichever record it is on
 SECRET = "tax_id"  # a sensitive field: HubSpot lists it only when asked for those
@@ -333,7 +334,7 @@ class Account:
 
 
 SF_SETTINGS = {"fields": "accounts:BillingCity,billingcountry,Tier__c,Score__c;contacts:Title", "max_merges": "100",
-               "approver": "Ana Ruiz", "instance_url": "https://acme.my.salesforce.com"}  # fmt: skip
+               "approver": "Ana Ruiz", "instance_url": "https://acme.my.salesforce.com", "merge_records": "accounts"}  # fmt: skip
 
 
 class Org(Account):
@@ -692,7 +693,7 @@ def lists(r: random.Random, a: Account, folder: Path) -> set[tuple[str, str]] | 
         if r.random() < 0.3:
             f = ("yes", *f[1:6], r.choice(("Ely", "Napa", *WORDS)) if messy or not f[6] else f[6], f[7])
         answered.append(f)
-    worklist.save(folder, rows, answered)
+    worklist.save(folder, worklist.companies(rows), answered)
     if messy and r.random() < 0.3:
         spoil(r, folder / r.choice((worklist.MERGES, worklist.FIXES)))
         return None
@@ -734,7 +735,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
                   {"sleep": lambda s: None}, audit)  # fmt: skip
     listed = {i: dict(v) for i, v in a.co.items()}
     truly = lists(r, a, folder)
-    names_ok = {frozenset((x[0].split(":")[1], x[2].split(":")[1])) for x in
+    names_ok = {frozenset((x[1].split(":")[1], x[3].split(":")[1])) for x in
                 json.loads((folder / worklist.MADE).read_text())["merges"]}  # fmt: skip
     for _ in range(r.choice((0, 0, 0, 1, 3)) if attack in ("edits", "everything") else 0):
         a.edit()
@@ -756,7 +757,9 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     need(a.writes_seen == 0, "planning sends nothing")
     stuck = {p.merge for p, _ in plan.blocked}
     where = folder / "runs" / plan.run_id
-    before, saved = cleanup.load(where)
+    every, whole = cleanup.load(where)
+    before = every.get("accounts", {})
+    saved = whole["parts"].get("accounts", {"links_not_read": []})
     named = told_unread(saved)
     need(not plan.waiting or len(plan.pairs) == limit, "a pair waits only when the limit is full", plan.waiting)
     need(attack in ("faults", "everything") or named <= {"2-7" if k == "schemas" else k for k in a.closed} | a.never,
@@ -937,7 +940,7 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
             raise Broken(f"only approved fields are written: {obj} {rid} {f}")
         need(now == x["after"] and now, "only approved values are written", obj, rid, f, now)
         need(unseen or was == now or (was or None) == x["before"], "a person's edit is never written over", rid, f, was, x)
-    named = told_unread(cleanup.load(where)[1]) if a.asked else set()
+    named = told_unread(cleanup.load(where)[1]["parts"]["accounts"]) if a.asked else set()
     looks = [json.loads(x) for x in (where / cleanup.LAST_LOOK).read_text().splitlines()] if a.asked else []
     look = {(x["keep"], x["merge"]): x["records"] for x in looks}
     made: set[str] = set()

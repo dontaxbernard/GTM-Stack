@@ -35,12 +35,23 @@ WHY = {
 }
 
 
-def links(accounts: Rows, contacts: Rows, deals: Rows) -> tuple[Counter[str], Counter[str], dict[str, tuple[int, int]]]:
+def tidy(name: object) -> bool:
+    """Not shouted or whispered: a CRM keeps the kept record's own spelling, so between equals the tidier one stays."""
+    return isinstance(name, str) and not name.isupper() and not name.islower()
+
+
+def links(accounts: Rows, contacts: Rows,
+          deals: Rows) -> tuple[Counter[str], Counter[str], dict[str, tuple[int, ...]]]:  # fmt: skip
     """Contacts per account, deals per account, and each account's weight for `dedupe.find_duplicates`: its linked
-    contacts and deals, then its filled fields. The heavier record is the one to keep, so a merge moves less."""
+    contacts and deals, then its filled fields, then a tidy name. The heavier record is the one to keep, so a
+    merge moves less."""
+    # shortcut: a busier or fuller record is kept even when it is the untidy one, and its spelling with it; propose the
+    # other's name as a correction once a customer asks for names to be cleaned.
     people, money = Counter(str(c["account_id"]) for c in contacts), Counter(str(d["account_id"]) for d in deals)
-    weight = {str(a["account_id"]): (people[str(a["account_id"])] + money[str(a["account_id"])],
-                                     sum(a.get(f) not in (None, "") for f in LABELS)) for a in accounts}  # fmt: skip
+    weight: dict[str, tuple[int, ...]] = {}
+    for a in accounts:
+        key = str(a["account_id"])
+        weight[key] = people[key] + money[key], sum(a.get(f) not in (None, "") for f in LABELS), tidy(a.get("name"))
     return people, money, weight
 
 

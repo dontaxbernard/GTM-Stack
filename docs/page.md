@@ -23,7 +23,7 @@ the page reads, shows and saves answers, and changes nothing.
 1. **Bring in your customers.** Pick HubSpot, Salesforce or a file. For a CRM, paste its key; for files, choose one or more
    CSV exports.
 2. **What we found.** How many records, possible duplicates, and records with something missing.
-3. **Check the duplicates.** The two companies side by side, and what is left after merging. Say *Same company*,
+3. **Check the duplicates.** The two companies, people or deals side by side, and what is left after merging. Say *Same company*,
    *Different* or *Not sure*, or keep the other one instead. Each answer is saved as you click.
 4. **Fill in details.** Empty or oddly spelled values, with a box for the right one. For a CRM, this step appears where
    cleaning is turned on.
@@ -53,7 +53,10 @@ step away.
 ## Known limits
 
 - The approver's typed name records who said yes. It doesn't prove who is typing.
-- It merges duplicate companies, not contacts or deals.
+- It can't merge two deals in Salesforce, because Salesforce has no way to.
+- A yes to two people or deals stands only while the reason for it does. If their companies stay apart, or an amount or
+  address changed since, they are not merged, and the last screen or the result says why.
+- In a file, two rows for one person or deal that each say something of their own both stay. The page links the list of them.
 - It has not been run against a live CRM yet, only made-up ones.
 - One person at a time on one computer. The answers are files on that computer.
 - Mac and Linux only. The file to double-click has been tried on Linux, not yet on a Mac.

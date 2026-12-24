@@ -255,7 +255,7 @@ class Work:
             accounts, contacts, deals = self.tables(crm).values()
             rows = review_lists.merge_rows(accounts, contacts, deals,
                                            review_lists.duplicates(accounts, contacts, deals))  # fmt: skip
-            worklist.save(folder, rows, [])
+            worklist.save(folder, worklist.companies(rows), [], worklist.said_no(folder, ()))
         new = {_same(p): p for p in worklist.proposals(folder)}
         kept = {n.id: worklist.Answer(p.decision, p.change_to if p.kind == "correct" else None,
                                       swap=p.record_id != n.record_id)
@@ -378,6 +378,6 @@ def _same(p: worklist.Proposal) -> tuple[object, ...]:
     if p.kind == "correct":
         return p.id, p.name, p.value_now
     d = p.details
-    return p.id, frozenset((rid, name, *(d[f"{side}_{k}"] for k in ("domain", "contacts", "deals")))
+    return p.id, frozenset((rid, name, *(d[f"{side}_{k}"] for k in ("domain", "contacts", "deals", "about")))
                            for side, rid, name in (("keep", p.record_id, p.name),
                                                    ("merge", p.merge_record_id, p.merge_name)))  # fmt: skip

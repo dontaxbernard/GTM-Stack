@@ -54,7 +54,7 @@ Enforced by: `tests/standards/test_c2_read_only_crm.py`
 - CRM write-back lives only in `src/gtm_stack/crm_writeback/`, outside the readers: each write is declared on its
   `Provider`, listed in `writes.toml` and gated by criterion 3 (GG6). It is off until a business turns it on, sends
   only a stored preview a person approved by typing its size, and journals each field for undo
-  (`docs/designs/09-crm-writeback.md`). A company merge can't be undone: it is sent once, after both companies are
+  (`docs/designs/09-crm-writeback.md`). A merge can't be undone: it is sent once, after both records are
   saved to disk and the business's named approver typed the exact change (`docs/designs/16-crm-cleanup.md`).
 - Only `core/client.py` reaches outside. Denied elsewhere in `src/` and `scripts/`: network modules (`urllib.request`,
   `urllib3`, `http.client`, `socket`, `ssl`, `smtplib`, `requests`, `httpx`, `aiohttp`, `pycurl`, websockets and

@@ -140,7 +140,8 @@ def test_the_clean_files_come_out_whole_after_a_yes(shop: Shop) -> None:
     assert sorted(p.name for p in shop.folder(run).iterdir()) == [
         "after.csv", "before", "clean", "plan.json", "result.csv", "taken-out"]  # fmt: skip
     rows = parse((shop.folder(run) / cleanup.RESULT_CSV).read_bytes())
-    assert [(r[0], r[1], r[8]) for r in rows[1:]] == [("correct", "people-row-3", "changed"), ("merge", "1", "merged")]
+    assert [(r[0], r[1], r[2], r[9]) for r in rows[1:]] == [
+        ("correct", "contact", "people-row-3", "changed"), ("merge", "company", "1", "merged")]
     conn = warehouse.connect(shop.out / "warehouse.db")
     assert tuple(conn.execute("SELECT crm, status, approved_by FROM crm_write_runs").fetchone()) == (
         "csv", "applied", "Ana Ruiz (ana)")  # fmt: skip
@@ -602,7 +603,7 @@ def test_two_rows_of_one_company_that_both_stay_are_told_with_what_they_say(tmp_
              other="Company,Website,Priority\nAcme,acme.example,3\n")  # fmt: skip
     code, said = command(s, "--list")
     assert code == 0 and "crm-cleanup: 1 possible merge(s)" in said
-    assert "look-alikes.csv: 1 more pair(s) of rows are about one company" in said
+    assert "look-alikes.csv: 1 more pair(s) of rows look alike" in said
     folder = s.out / "cleanup" / "acme" / "csv"
     # nothing about the other file: two lists that each name a company are not two rows to settle
     assert parse((folder / csv_desk.ALIKE).read_bytes())[1:] == [
@@ -749,6 +750,18 @@ def test_a_spelling_is_changed_only_where_it_is_the_one_shown(tmp_path: Path) ->
     assert s.table(p.run_id)[1] == ["1", "Acme", "acme.example", "United States"]
     assert [r[1:] for r in s.table(p.run_id, "people")[1:]] == [["Acme ;Birch", "1", "USA"],  # their own country
                                                                 ["Acme", "1", "Peru"]]  # fmt: skip
+
+
+def test_an_empty_cell_the_other_row_can_fill_says_so(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies="Record ID,Company,Website,Industry\n1,Acme,acme.example,\n2,ACME,acme.example,Retail\n"
+                                 "3,Birch,birch.example,\n")
+    why = {(p.record_id, p.field): p.why for p in s.lists() if p.kind == "correct"}
+    assert "csv:1 on merges.csv" not in str(why) and why["csv:3", "industry"].startswith("empty: type")
+    assert [p.record_id for p in s.lists() if p.kind == "merge"] == ["csv:2"]  # the fuller row stays, so nothing to ask
+    s = Shop(tmp_path / "b", companies="Record ID,Company,Website,Industry,City\n1,Acme,acme.example,,Reno\n"
+                                 "2,Acme,acme.example,Retail,\n", people="Email,Company ID\na@acme.example,1\n")
+    why = {(p.record_id, p.field): p.why for p in s.lists() if p.kind == "correct"}
+    assert "csv:2 on merges.csv has Retail" in why["csv:1", "industry"]
 
 
 def test_a_row_too_short_for_the_column_is_left_short(tmp_path: Path) -> None:
@@ -1073,7 +1086,7 @@ def test_a_no_is_never_an_answer_about_another_pair(tmp_path: Path) -> None:
     answer_all(s, "no")
     s.bring(companies=head + two + "3,Acme,acme.example\n")
     pairs = {p.id: p.decision for p in s.lists() if p.kind == "merge"}
-    assert len(pairs) > 1 and [i for i, said in pairs.items() if said] == ["merge csv:1 csv:2"]
+    assert len(pairs) > 1 and [i for i, said in pairs.items() if said] == ["merge company csv:1 csv:2"]
     nameless = Shop(tmp_path / "b", companies="Company Name,Website\nAcme,acme.example\nAcme Inc,acme.example\n")
     nameless.lists()
     answer_all(nameless, "no")
@@ -1161,7 +1174,7 @@ def test_a_slice_of_the_stress_run_breaks_nothing(whole: bool, capsys: pytest.Ca
 
 def test_the_stress_run_can_fail(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Planted: a no on the row taken out is dropped."""
-    monkeypatch.setattr(csv_clean, "_refuses", lambda *a: False)
+    monkeypatch.setattr(csv_clean, "refuses", lambda *a: False)
     assert csv_stress.main(["--runs", "400"]) == 1
     assert "doesn't say no though another does" in capsys.readouterr().out
 

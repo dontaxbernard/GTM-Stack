@@ -12,6 +12,8 @@ writes = [
     "google_calendar.create_event",
     "google_calendar.delete_event",
     "hubspot-write.merge_companies",
+    "hubspot-write.merge_contacts",
+    "hubspot-write.merge_deals",
     "hubspot-write.update_companies",
     "hubspot-write.update_contacts",
     "hubspot-write.update_deals",
@@ -21,6 +23,8 @@ writes = [
     "outlook_mail.create_draft",
     "outlook_mail.send",
     "salesforce-write.merge_companies",
+    "salesforce-write.merge_contacts",
+    "salesforce-write.merge_leads",
     "salesforce-write.update",
     "sendgrid.send",
 ]

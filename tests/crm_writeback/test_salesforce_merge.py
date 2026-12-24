@@ -121,10 +121,10 @@ def test_a_merge_saves_both_fills_the_gaps_and_moves_everything(shop: Shop, work
         said = " ".join(shown.warning)
         assert shown.phrase == "MERGE 1" and "Chatter" in said and "not allowed to see" in said
         assert "Salesforce deletes the other record" in said
-        assert "don't read links to Odd.Acc__c, TopicAssignments" in said
+        assert "don't read links from companies to Odd.Acc__c, TopicAssignments" in said
         assert "alder.example" in shown.merges[0]
         folder = d.run_folder(plan.run_id)
-        saved = json.loads((folder / cleanup.BEFORE).read_text())["records"][gone]
+        saved = json.loads((folder / cleanup.BEFORE).read_text())["parts"]["accounts"]["records"][gone]
         assert (saved["values"]["BillingCity"], saved["values"]["Flag__c"]) == ("Sparks", "false")
         assert saved["links"] == {"Contacts": [link("c2")], "Tasks": [link("t1"), link("t2"), link("t3")]}
         after = {r["field"]: r for r in rows(folder / cleanup.AFTER_CSV) if r["what"] == "field"}
@@ -157,7 +157,7 @@ def test_a_correction_typed_in_other_capitals_does_not_stop_the_merge(shop: Shop
 def test_the_token_is_put_in_once_and_never_in_a_value(shop: Shop) -> None:
     shop.co[B]["Tier__c"] = TOKEN_HERE
     cl = client(shop, approve=True)
-    assert SFA.merge(cl, A, B, {"Tier__c": TOKEN_HERE}) == A
+    assert SFA.merge(cl, "accounts", A, B, {"Tier__c": TOKEN_HERE}) == A
     assert shop.co[A]["Tier__c"] == TOKEN_HERE
     assert (shop.sent[-1].body or b"").count(ENV["GTM_ACME_HS"].encode()) == 1
     shop.answers["/Soap/"] = Response(200, {}, b"")
@@ -168,7 +168,7 @@ def test_the_token_is_put_in_once_and_never_in_a_value(shop: Shop) -> None:
 def test_a_merge_needs_a_persons_yes(shop: Shop) -> None:
     cl = client(shop)
     with pytest.raises(guard.GuardRefused) as err:
-        SFA.merge(cl, A, B, {})
+        SFA.merge(cl, "accounts", A, B, {})
     assert err.value.result.rule_id == "GG6" and not shop.sent
     records = cl.audit.records  # type: ignore[attr-defined]
     assert [r["rule_id"] for r in records] == ["GG6"] and TOKEN_HERE not in json.dumps(records)
@@ -197,7 +197,7 @@ def test_a_pair_salesforce_would_break_is_blocked(shop: Shop, work: Any, change:
 
 
 def refusal(shop: Shop, keep: dict[str, str], merge: dict[str, str]) -> str | None:
-    return SFA.refuses(client(shop))(cleanup.Snapshot(keep, {}), cleanup.Snapshot(merge, {}))
+    return SFA.refuses(client(shop), "accounts")(cleanup.Snapshot(keep, {}), cleanup.Snapshot(merge, {}))
 
 
 def test_people_and_portals_are_never_merged_as_companies(shop: Shop) -> None:
@@ -211,7 +211,7 @@ def test_people_and_portals_are_never_merged_as_companies(shop: Shop) -> None:
 def test_an_encrypted_value_is_never_carried_over_as_asterisks(shop: Shop) -> None:
     shop.answers["/describe"] = _json({"fields": [{"name": "Name", "updateable": True}, {
         "name": "Tax__c", "type": "encryptedstring", "updateable": True}]})  # fmt: skip
-    assert SFA.fields(client(shop)) == {"Name": True, "Tax__c": False}
+    assert SFA.fields(client(shop), "accounts") == {"Name": True, "Tax__c": False}
     same = {"Tax__c": "****1234"}  # two values can end in the same four digits
     assert "may not edit Tax__c" in str(refusal(shop, same, same)) and refusal(shop, same, {}) is None
 
@@ -306,8 +306,9 @@ def test_what_goes_together_is_read_from_the_description(shop: Shop) -> None:
         {"name": "Site__City__s", "compoundFieldName": "Site__c"},
         {"name": "Site__Street__s", "compoundFieldName": "Site__c"},
         {"name": "AnnualRevenue", "type": "currency"}, {"name": "No__c", "autoNumber": True}]})  # fmt: skip
-    assert SFA.rules(client(shop)) == {"together": [["BillingCity", "BillingStreet"], ["CurrencyIsoCode", "AnnualRevenue"],
-                                                    ["Site__City__s", "Site__Street__s"]], "numbered": ["No__c"]}  # fmt: skip
+    assert SFA.rules(client(shop), "accounts") == {
+        "together": [["BillingCity", "BillingStreet"], ["CurrencyIsoCode", "AnnualRevenue"],
+                     ["Site__City__s", "Site__Street__s"]], "numbered": ["No__c"], "said_no": []}  # fmt: skip
 
 
 # --- what changes between the plan and the merge ---------------------------------------------------------------------
@@ -341,8 +342,8 @@ def test_a_merge_someone_else_made_is_not_taken_for_ours(shop: Shop, work: Any) 
         assert shop.moved == {B: C} and d.check(plan.run_id).merges["sending"] == 1  # ours may still be on its way
         assert d.check(plan.run_id, now=LATER).merges["failed"] == 1
         (row,) = cleanup.merges(d.conn, "acme", plan.run_id)
-        assert "someone else merged the company into" in row["detail"] and row["result_id"] is None
-        assert cleanup.now_ids(d.conn, "acme", "salesforce")(A) == A
+        assert "someone else merged the record into" in row["detail"] and row["result_id"] is None
+        assert cleanup.now_ids(d.conn, "acme", "salesforce")("accounts", A) == A
 
 
 # --- answers to a merge ----------------------------------------------------------------------------------------------
@@ -371,7 +372,7 @@ def test_only_a_clear_answer_is_believed(shop: Shop, work: Any, reply: Response,
 
 def test_text_xml_cannot_hold_is_not_sent(shop: Shop) -> None:
     with pytest.raises(CallFailed, match="UNSENDABLE_TEXT_IN_Tier__c") as err:
-        SFA.merge(client(shop, approve=True), A, B, {"Tier__c": "a\x0bb"})
+        SFA.merge(client(shop, approve=True), "accounts", A, B, {"Tier__c": "a\x0bb"})
     assert err.value.status == 400 and not shop.sent
 
 
@@ -382,18 +383,18 @@ def test_text_xml_cannot_hold_is_not_sent(shop: Shop) -> None:
 def test_a_description_that_is_not_whole_stops_the_plan(shop: Shop, fields: Any) -> None:
     shop.answers["/describe"] = _json({"fields": fields})
     with pytest.raises(wb.WritebackError, match="could not be read"):
-        SFA.fields(client(shop))
+        SFA.fields(client(shop), "accounts")
 
 
 def test_a_kind_with_an_odd_name_stops_the_plan(shop: Shop) -> None:
     shop.answers["/describe"] = _json({"childRelationships": [{"childSObject": "X", "relationshipName": "a) b"}]})
     with pytest.raises(wb.WritebackError, match="kinds of link"):
-        SFA.kinds(client(shop), A)
+        SFA.kinds(client(shop), "accounts", A)
 
 
 def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop) -> None:
     shop.closed = {"Orders": 400}
-    readable, unread = SFA.kinds(client(shop), A)
+    readable, unread = SFA.kinds(client(shop), "accounts", A)
     assert unread == ["Odd.Acc__c", "Orders", "TopicAssignments"]
     assert "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
 
@@ -401,7 +402,7 @@ def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop
 def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop) -> None:
     shop.answers["/query?"] = Response(403, {}, b'[{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]')
     with pytest.raises(CallFailed, match="403"):
-        SFA.kinds(client(shop), A)
+        SFA.kinds(client(shop), "accounts", A)
 
 
 def query(rows: Any, done: bool = True) -> Response:
@@ -419,7 +420,7 @@ def query(rows: Any, done: bool = True) -> Response:
 def test_a_short_or_garbled_list_of_links_is_refused(shop: Shop, reply: Response, why: str) -> None:
     shop.answers["/query?"] = reply
     with pytest.raises(wb.WritebackError, match=why):
-        SFA._linked(client(shop), [A], ["Contacts"])
+        SFA._linked(client(shop), "accounts", [A], ["Contacts"])
 
 
 def test_a_list_that_never_ends_is_refused(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,17 +433,17 @@ def test_a_list_that_never_ends_is_refused(shop: Shop, monkeypatch: pytest.Monke
 
 def test_an_empty_list_is_no_link(shop: Shop) -> None:
     shop.answers["/query?"] = query([{"Id": A, "Contacts": {"records": [], "done": True}}])
-    assert SFA._linked(client(shop), [A], ["Contacts"]) == {A: {}}
+    assert SFA._linked(client(shop), "accounts", [A], ["Contacts"]) == {A: {}}
 
 
 def test_an_account_that_goes_between_two_reads_is_refused(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(salesforce, "NAMES_PER_QUERY", 1)
     names = ["BillingCity", "Name"]
-    assert SFA.snapshot(client(shop), [A], names)[A].values == {"BillingCity": "Reno", "Name": "Alder Labs"}
+    assert SFA.snapshot(client(shop), "accounts", [A], names)[A].values == {"BillingCity": "Reno", "Name": "Alder Labs"}
     reads = iter([{A: {"Name": "x"}}, {}])
     monkeypatch.setattr(SFA, "read", lambda *a: next(reads))
     with pytest.raises(wb.WritebackError, match="came or went"):
-        SFA.snapshot(client(shop), [A], names)
+        SFA.snapshot(client(shop), "accounts", [A], names)
 
 
 def deleted(rid: str, gone: Any, into: str | None) -> dict[str, Any]:
@@ -452,9 +453,9 @@ def deleted(rid: str, gone: Any, into: str | None) -> dict[str, Any]:
 def test_where_an_account_is_now(shop: Shop) -> None:
     cl = client(shop)
     shop.moved = {B: A}
-    assert (SFA.now_at(cl, A), SFA.now_at(cl, B), SFA.now_at(cl, link("zz"))) == (A, A, None)
+    assert (SFA.now_at(cl, "accounts", A), SFA.now_at(cl, "accounts", B), SFA.now_at(cl, "accounts", link("zz"))) == (A, A, None)
     shop.answers["/queryAll"] = query([deleted(A, True, None)])
-    assert SFA.now_at(cl, A) is None
+    assert SFA.now_at(cl, "accounts", A) is None
 
 
 @pytest.mark.parametrize("reply", [
@@ -465,7 +466,7 @@ def test_where_an_account_is_now(shop: Shop) -> None:
 def test_an_unclear_answer_is_not_a_gone(shop: Shop, reply: Response) -> None:
     shop.answers["/queryAll"] = reply
     with pytest.raises(wb.WritebackError, match="still there could not be read"):
-        SFA.now_at(client(shop), A)
+        SFA.now_at(client(shop), "accounts", A)
 
 
 def test_the_connection_test_reads_what_a_merge_needs(shop: Shop, tmp_path: Path) -> None:

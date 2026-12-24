@@ -22,9 +22,11 @@ from gtm_stack.cli.page_work import Work
 from gtm_stack.core.client import Monitor, Response
 from gtm_stack.crm_writeback import cleanup, desk, worklist
 from tests.cli.page_browser import Person, Seen
+from tests.crm_writeback.people_world import Force, Hub, sf
 from tests.crm_writeback.stress import ENV as ORG_ENV
 from tests.crm_writeback.stress import SF_SETTINGS as ORG_SETTINGS
 from tests.crm_writeback.test_cleanup import Desk, seed
+from tests.crm_writeback.test_people import FIRM, Office, deal, human, person
 from tests.crm_writeback.test_salesforce_merge import A, B, Shop
 from tests.crm_writeback.test_writeback import ENV, HS
 
@@ -105,7 +107,7 @@ def test_what_the_page_shows_is_what_hubspot_is_sent(biz: Business) -> None:
     assert [(k, g) for g, k in zip(listed[::2], listed[1::2], strict=True)] == shown
     (changes,) = [t for t in seen.tables if t[0] == ["Record", "Detail", "Now", "After"]]
     assert changes[1:] == [["Cobalt Foods", "city", " Las  Vegas", "Las Vegas"]]
-    (lost,) = [t for t in seen.tables if t[0] == ["Company", "Detail", "Stays", "Not kept"]]
+    (lost,) = [t for t in seen.tables if t[0] == ["Record", "Detail", "Stays", "Not kept"]]
     assert ["Alder Labs", "city", "Reno", "Sparks"] in lost
     seen = biz.sure()
     assert "MERGES ARE PERMANENT" in seen.text and "Nothing has changed yet." in seen.text
@@ -252,7 +254,7 @@ def test_a_value_someone_changed_since_and_merges_over_the_limit_are_told(tmp_pa
     biz.p.wait()
     seen = biz.p.see("/confirm")
     assert "Not changed, although you said yes" in seen.text and "Cobalt Foods (id 5), city" in seen.text
-    assert "1 more merge(s) with a yes are over the limit" in seen.text and seen.text.count("merge '") == 1
+    assert "1 more merge(s) with a yes are over the limit" in seen.text and seen.text.count("merge company '") == 1
     assert "Values that change" not in seen.text
 
 
@@ -467,3 +469,54 @@ def test_the_answers_in_the_file_are_the_ones_on_the_page(biz: Business) -> None
     biz.answer("yes", "no")
     with (biz.work.folder("hubspot") / worklist.MERGES).open(encoding="utf-8-sig", newline="") as f:
         assert [r["decision"] for r in csv.DictReader(f)] == ["yes", "no"]
+
+
+# --- people and deals -----------------------------------------------------------------------------------------------
+
+
+def _people(tmp: Path, crm: str) -> tuple[Office[Any], Person, Work]:
+    """The page on a CRM where one person is twice, in HubSpot beside one deal twice and in Salesforce one lead."""
+    world = Hub() if crm == "hubspot" else Force()
+    office = Office[Any](world, tmp)
+    if isinstance(world, Hub):
+        world.recs["accounts"] = {"1": {"name": "Alder Labs"}}
+        for i in ("1", "2"):
+            world.recs["contacts"][i] = person(phone="212-555-0101" if i == "1" else "")
+            world.recs["opportunities"][i] = deal()
+            world.tie(("opportunities", i), ("accounts", "1"))
+    else:
+        world.recs["accounts"] = {FIRM: {"Name": "Alder Labs"}}
+        for n in (1, 2):
+            world.recs["contacts"][sf("contacts", n)] = human()
+            world.recs["leads"][sf("leads", n)] = human(at="", Company="Birch", IsConverted="false")
+    office.sync()
+    work = Work("acme", office.out, office.db, ORG_ENV, transport=world, sleep=lambda s: None)
+    (office.out / "crm" / crm / "records_to_fix.csv").write_text("record,record_id,name,problem\n", encoding="utf-8")
+    work._lists(crm)
+    return office, Person(page.App(work)), work
+
+
+@pytest.mark.parametrize(("crm", "kinds", "button", "told"), [
+    ("hubspot", ["Same person: merge", "Same deal: merge"],
+     "Permanently merge 1 pair of contacts and merge 1 pair of deals in HubSpot", False),
+    ("salesforce", ["Same person: merge", "Same lead: merge"],
+     "Permanently merge 1 pair of contacts and merge 1 pair of leads in Salesforce", True)])  # fmt: skip
+def test_people_and_deals_are_asked_about_and_merged(
+        crm: str, kinds: list[str], button: str, told: bool, tmp_path: Path) -> None:  # fmt: skip
+    office, who, _ = _people(tmp_path, crm)
+    seen = who.see()
+    assert [k for k in kinds if k in seen.text] == kinds and len(seen.questions()) == 2
+    assert ("no way to merge two deals" in seen.text) is told
+    assert "ana@a.example" in seen.text and "at Alder Labs" in seen.text
+    for n in range(2):
+        assert who.press(who.see().questions()[n][1], "yes").status == 303
+    who.press(who.see().form("/plan"))
+    who.wait()
+    seen = who.see("/confirm")
+    assert "Records that become one" in seen.text and seen.text.count("merge contact ") == 1
+    who.press(seen.form("/approve"), name="Ana Ruiz")
+    seen = who.see("/sure")
+    assert button in seen.text and office.w.writes == 0
+    assert who.press(seen.form("/clean"), phrase="MERGE 2").status == 303
+    who.wait()
+    assert [m["obj"] for m in office.w.merged] == ["contacts", "opportunities" if crm == "hubspot" else "leads"]
