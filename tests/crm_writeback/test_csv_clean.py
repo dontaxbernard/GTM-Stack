@@ -171,7 +171,8 @@ def test_a_file_keeps_its_shape_whatever_it_is_written_in(tmp_path: Path, delimi
     csv.writer(text, delimiter=delimiter).writerows(rows)
     s = Shop(tmp_path, companies=text.getvalue().encode(encoding))
     run = s.plan().run_id
-    assert parse((s.folder(run) / "to-approve" / "companies.csv").read_bytes(), delimiter) == [
+    clean = (s.folder(run) / "to-approve" / "companies.csv").read_bytes()
+    assert csv_clean.table(clean, delimiter, "cp1252" if encoding == "cp1252" else "utf-8-sig") == [
         *rows[:4], *rows[5:]]  # fmt: skip
 
 
@@ -200,12 +201,11 @@ def test_two_files_that_number_their_rows_alike_are_never_mixed_up(tmp_path: Pat
     """Both have a company 1. A person at `1` is at the first file's; the second's row is not what the id means."""
     s, run = clean(tmp_path, files={
         "a": "ID,Company Name,Website\n1,Birch,birch.example\n2,Acme,acme.example\n",
-        "b": "ID,Company Name,Website,Size\n1,Acme,acme.example,40\n",
+        "b": "ID,Company Name,Website,Size\n1,Acme Inc,acme.example,40\n",
         "people": "Email,Company ID,Company\nx@birch.example,1,Birch\ny@acme.example,2,Acme\nz@acme.example\n"})  # fmt: skip
     assert s.table(run, "a")[1:] == [["1", "Birch", "birch.example"], ["2", "Acme", "acme.example"]]
-    assert s.table(run, "b")[1:] == [] and s.table(run, "people")[1][1:] == ["1", "Birch"]
-    assert ["b.csv", "2", "Size", "40", "", "row taken out: merged into row 3 of a.csv"] in parse(
-        (s.folder(run) / "after.csv").read_bytes())  # fmt: skip
+    assert s.table(run, "b")[1:] == [["1", "Acme", "acme.example", "40"]]  # its row, and its own number, stay
+    assert s.table(run, "people")[1][1:] == ["1", "Birch"]
 
 
 @pytest.mark.parametrize("head, keep, gone, left", [
@@ -243,12 +243,20 @@ def test_a_signal_never_gets_another_ones_source(tmp_path: Path, source: str, le
     assert c.rows[0].cells[2:] == left
 
 
-def test_a_no_the_other_file_has_no_column_for_stops_the_merge(tmp_path: Path) -> None:
+def test_a_no_goes_to_every_file_that_can_say_so_and_the_others_are_named(tmp_path: Path) -> None:
     s = Shop(tmp_path, a="ID,Company Name,Website\n1,Acme,acme.example\n",
-             b="ID,Company Name,Website,Do Not Contact\n2,Acme,acme.example,yes\n3,Birch,birch.example,\n")  # fmt: skip
+             b="ID,Company Name,Website,Do Not Contact\n2,Acme Inc,acme.example,yes\n3,Birch,birch.example,\n",
+             c="Company Name,Website,Do Not Contact\nAcme LLC,acme.example,\n")  # fmt: skip
+    run = s.plan().run_id
+    assert s.table(run, "c")[1] == [s.table(run, "a")[1][1], "acme.example", "yes"]
+    with s.desk() as d:
+        said = " ".join(d.confirmation(run).warning)
+    assert "1 row(s) don't say \"do not contact\"" in said and "row 2 of a.csv" in said
+
+
+def test_a_plan_with_only_blocked_pairs_has_nothing_to_confirm(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies="ID,Company Name,Website,Parent Company ID\n1,Acme,acme.example,\n2,Acme Inc,acme.example,1\n")
     p = s.plan()
-    assert p.pairs == [] and p.blocked[0][1] == ("one says not to contact them, and the file the other is in has no "
-                                                 "column for that")  # fmt: skip
     with s.desk() as d, pytest.raises(wb.WritebackError, match="nothing to change"):
         d.confirmation(p.run_id)
 
@@ -303,12 +311,17 @@ def test_a_parents_id_is_read_as_the_import_reads_it(tmp_path: Path) -> None:
     assert c.cannot("1", "2", [], ("Acme", "Acme Inc")) == "one is the other's parent company"
 
 
-def test_ids_that_are_another_tools_are_left(tmp_path: Path) -> None:
-    c = cleaner(tmp_path, companies="Record ID,Company name,Website\n1,Acme,acme.example\n2,Acme Inc,acme.test\n",
-                people="Email,Company ID,Company Name,Website\na@dove.example,2,Dove,dove.example\n"
-                       "b@acme.test,9;2,Acme Inc,acme.test\n")  # fmt: skip
+def test_ids_are_followed_in_every_row_of_a_file_that_uses_these_ids_and_left_when_they_are_another_tools(
+    tmp_path: Path,
+) -> None:
+    companies = "Record ID,Company name,Website\n1,Acme,acme.example\n2,Acme Inc,acme.test\n"
+    one = "Email,Company ID,Company Name,Website\na@dove.example,2,Dove,dove.example\n"
+    c = cleaner(tmp_path / "a", companies=companies, people=one + "b@acme.test,9;2,Acme Inc,acme.test\n")
     c.merge("1", ["2"])
-    assert [r[1:3] for r in c.tables()["people.csv"][0][1:]] == [["2", "Dove"], ["9;1", "Acme"]]
+    assert [r[1:3] for r in c.tables()["people.csv"][0][1:]] == [["1", "Dove"], ["9;1", "Acme"]]
+    c = cleaner(tmp_path / "b", companies=companies, people=one)
+    c.merge("1", ["2"])
+    assert c.tables()["people.csv"][0][1:] == [["a@dove.example", "2", "Dove", "dove.example"]]
 
 
 def test_an_id_in_either_of_two_columns_is_followed(tmp_path: Path) -> None:
@@ -340,6 +353,115 @@ def test_a_value_changed_on_a_row_that_is_then_taken_out_is_no_change(tmp_path: 
     assert s.table(run)[1:] == [["1", "Acme", "acme.example", ""], ["3", "Birch", "birch.example", "1"]]
     assert s.table(run, where="taken-out")[1:] == [["2", "Acme Inc", "acme.example", ""],
                                                    ["4", "Birch Inc", "birch.example", "2"]]  # fmt: skip
+
+
+# --- what is never lost, mixed up or changed unasked ---
+
+
+def of(c: csv_clean.Cleaner, name: str = "companies.csv") -> Rows:
+    return c.tables()[name][0][1:]
+
+
+@pytest.mark.parametrize("text, left", [
+    # two people at one company, in a file nothing says is about people; and two orders
+    ("Company,Website,Main contact,Phone\nAcme,acme.example,Ana Ruiz,\nAcme Inc,acme.example,Ben Oh,212-555-0102\n",
+     [["Acme", "acme.example", "Ana Ruiz", ""], ["Acme", "acme.example", "Ben Oh", "212-555-0102"]]),
+    ("Company,Website,Order No,Total\nAcme,acme.example,1001,50\nAcme Inc,acme.example,1002,900\n",
+     [["Acme", "acme.example", "1001", "50"], ["Acme", "acme.example", "1002", "900"]]),
+    # also where every row is a record of its own: the person would be gone from the file
+    ("Record ID,Company,Website,Primary Contact\n1,Acme,acme.example,Ana\n2,Acme Inc,acme.example,Ben\n",
+     [["1", "Acme", "acme.example", "Ana"], ["1", "Acme", "acme.example", "Ben"]]),
+    # but a CRM's own count of people is no person, and an address is the company's
+    ("Record ID,Company,Website,Number of Associated Contacts\n1,Acme,acme.example,3\n2,Acme Inc,acme.example,1\n",
+     [["1", "Acme", "acme.example", "3"]]),
+    ("Company,Website,City\nAcme,acme.example,Austin\nAcme Inc,acme.example,Boston\n",
+     [["Acme", "acme.example", "Austin"]]),
+    # a no under another header, on either row
+    ("Record ID,Company,Website,Status\n1,Acme,acme.example,Active\n2,Acme Inc,acme.example,Do not contact - legal\n",
+     [["1", "Acme", "acme.example", "Active"], ["1", "Acme", "acme.example", "Do not contact - legal"]]),
+    ("Record ID,Company,Website,Status,Renewal\n1,Acme,acme.example,,2026\n2,Acme Inc,acme.example,Do not contact,\n",
+     [["1", "Acme", "acme.example", "Do not contact", "2026"]]),
+])  # fmt: skip
+def test_a_row_leaves_only_when_nothing_is_lost_sight_of(tmp_path: Path, text: str, left: Rows) -> None:
+    c = cleaner(tmp_path, companies=text)
+    keep, *gone = c.values
+    c.merge(keep, gone)
+    assert of(c) == left
+
+
+def test_two_rows_that_both_stay_are_asked_about_once(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies="Company,Website,Main contact\nAcme,acme.example,Ana\nAcme Inc,acme.example,Ben\n",
+             renewals="Company,Website,Renewal date\nAcme LLC,acme.example,2026-03-04\n")  # fmt: skip
+    run = s.plan().run_id
+    assert [len(s.table(run, f)) for f in ("companies", "renewals")] == [3, 2]
+    with s.desk() as d:
+        assert not any("would not all read as one" in w for w in d.confirmation(run).warning)
+    s.finish(run)
+    s.bring(**{p.stem: p.read_bytes() for p in (s.folder(run) / "clean").iterdir()})
+    assert [p for p in s.lists() if p.kind == "merge"] == []
+
+
+@pytest.mark.parametrize("keep, gone", [(",Ana", "212-555-0102,Ben"), ("Active,,", "Active,2026-01-02,")])
+def test_one_rows_person_or_status_never_joins_anothers(tmp_path: Path, keep: str, gone: str) -> None:
+    head = "Phone,Notes on contacts" if keep[0] == "," else "Stage,Cancelled on,Lifecycle status"
+    keep, gone = (keep, gone) if keep[0] == "," else ("Active,,Customer", "Active,2026-01-02,Former")
+    c = cleaner(tmp_path, companies=f"Record ID,Company,Website,{head}\n1,Acme,acme.example,{keep}\n"
+                                    f"2,Acme Inc,acme.example,{gone}\n")  # fmt: skip
+    c.merge("1", ["2"])
+    assert of(c)[0][3:] == keep.split(",")
+
+
+def test_an_id_on_two_companies_is_never_merged_or_corrected(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website,Industry\n8,Acme,acme.example,\n7,Acme Inc,acme.example,\n"
+                                    "7,Birch Foods,birch.example,\n")  # fmt: skip
+    assert c.cannot("8", "7", [], ("Acme", "Acme Inc")) == csv_clean.SHARED
+    assert c.correct("accounts", "7", "industry", "", "Retail") == csv_clean.SHARED
+    assert c.list_of_changes() == []
+
+
+def test_a_companys_detail_is_never_typed_over_a_persons(tmp_path: Path) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Country,Owner\n1,Acme,Usa,jon smith\n",
+                people="Email,Company ID,Country,Contact Owner,Company Country\na@acme.example,1,Usa,jon smith,Usa\n")
+    assert c.correct("accounts", "1", "country", "Usa", "Canada") is None
+    assert c.correct("accounts", "1", "owner", "jon smith", "Maria Lopez") is None
+    assert of(c)[0][2:] == ["Canada", "Maria Lopez"]
+    assert of(c, "people.csv")[0][2:] == ["Usa", "jon smith", "Canada"]
+
+
+@pytest.mark.parametrize("encoding, word", [("cp1250", "Łódź"), ("cp1251", "Ромашка"), ("mac_roman", "Müller")])
+def test_letters_read_wrong_are_written_back_right(tmp_path: Path, encoding: str, word: str) -> None:
+    text = f"Record ID,Company,Website,City\r\n1,Acme,acme.example,{word}\r\n2,Acme Inc,acme.example,\r\n"
+    s = Shop(tmp_path, companies=text.encode(encoding))
+    run = s.plan().run_id
+    clean = (s.folder(run) / "to-approve" / "companies.csv").read_bytes().decode(encoding)
+    assert clean == f"Record ID,Company,Website,City\r\n1,Acme,acme.example,{word}\r\n"
+    with s.desk() as d:
+        assert any("not saved as UTF-8" in w and "companies.csv" in w for w in d.confirmation(run).warning)
+
+
+def test_letters_read_wrong_never_move_to_another_file(tmp_path: Path) -> None:
+    for name, text in (("a", "Record ID,Company,Website\n1,Łódź,lodz.example\n2,Lodz Inc,lodz.example\n3,Łódź,x.example\n"),
+                       ("b", "Company,Website,Industry\nLodz,lodz.example,\n")):  # fmt: skip
+        (tmp_path / f"{name}.csv").write_bytes(text.encode("cp1250"))
+    fields = fieldmap.Mapping_("csv", dict(fieldmap.DEFAULTS["csv"]))
+    files = [csv_files.read(tmp_path / f"{n}.csv", fields) for n in "ab"]
+    c = csv_clean.Cleaner(files)
+    name = str(c.book.companies["1"].values["name"])
+    assert c.cannot("1", "2", [], (name, "Lodz Inc")) == f"a.csv {csv_clean.NOT_UTF8}"
+    assert c.cannot("2", "b-row-2", [], ("Lodz Inc", "Lodz")) is None
+    assert csv_clean.Cleaner(files[:1]).cannot("1", "2", [], (name, "Lodz Inc")) is None  # one file, one alphabet
+    assert c.correct("accounts", "1", "name", name, "Łódź") == f"a.csv {csv_clean.NOT_UTF8}"
+    assert c.correct("accounts", "1", "name", name, "Lodz") is None
+
+
+@pytest.mark.parametrize("row, found", [("b@acme.test,2,Acme Inc,VP, Sales", True), ("b@acme.test,9,Acme Inc,VP, Sales", True),
+                                        ("b@acme.test,2,x,VP, Sales", True), ("b@acme.test,1,Acme,VP, Sales", False),
+                                        ("Total: 2", False)])  # fmt: skip
+def test_a_row_that_can_not_be_read_and_names_it_stops_the_merge(tmp_path: Path, row: str, found: bool) -> None:
+    c = cleaner(tmp_path, companies="Record ID,Company,Website\n1,Acme,acme.example\n2,Acme Inc,acme.example\n",
+                people=f"Email,Company ID,Company,Job Title\na@acme.example,1,Acme,CEO\n{row}\n")  # fmt: skip
+    why = c.cannot("1", "2", [], ("Acme", "Acme Inc"))
+    assert ("row 3 of people.csv may name it" in str(why)) == found and (found or why is None)
 
 
 # --- corrections ----------------------------------------------------------------------------------------------------
@@ -377,7 +499,7 @@ def test_a_spelling_is_changed_only_where_it_is_the_one_shown(tmp_path: Path) ->
              people="Email,Company,Company ID,Country\na@acme.example,Acme ;Birch,1,USA\nb@acme.example,Acme,1,Peru\n")
     p = s.plan(**{"1__country": "United States", "1__name": "Acme"})
     assert s.table(p.run_id)[1] == ["1", "Acme", "acme.example", "United States"]
-    assert [r[1:] for r in s.table(p.run_id, "people")[1:]] == [["Acme ;Birch", "1", "United States"],
+    assert [r[1:] for r in s.table(p.run_id, "people")[1:]] == [["Acme ;Birch", "1", "USA"],  # their own country
                                                                 ["Acme", "1", "Peru"]]  # fmt: skip
 
 
@@ -441,6 +563,33 @@ def test_the_file_changing_after_the_import_stops_everything(shop: Shop) -> None
                 d.answer({p.id: worklist.Answer("yes") for p in d.proposals() if p.kind == "merge"})
             with pytest.raises(wb.WritebackError, match=r"companies\.csv changed or moved"):
                 step()
+
+
+def test_two_files_a_disk_may_take_for_one_are_refused(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = read(shop)
+    files[1].name = files[0].name.upper()
+    monkeypatch.setattr(csv_send, "imported", lambda _: files)
+    with pytest.raises(wb.WritebackError, match="one name but for capitals"):
+        shop.lists()
+
+
+def test_a_plan_is_refused_once_anything_it_came_from_changed(shop: Shop) -> None:
+    run = shop.plan().run_id
+    with shop.desk() as d:
+        pair = next(p.id for p in d.proposals() if p.kind == "merge")
+        d.answer({pair: worklist.Answer("no")})
+        with pytest.raises(wb.WritebackError, match="an answer changed after run"):
+            d.confirmation(run)
+        d.answer({pair: worklist.Answer("yes")})
+        d.confirmation(run)
+    file = shop.at / "companies.csv"
+    file.write_text(COMPANIES + "4,Elm,elm.example,,,\n")
+    with pytest.raises(wb.WritebackError, match=r"companies\.csv changed or moved"):
+        shop.finish(run)
+    shop.bring(companies=file.read_bytes(), people=PEOPLE)
+    with pytest.raises(wb.WritebackError, match="imported again after run"):
+        shop.finish(run)
+    assert not (shop.folder(run) / "clean").exists()
 
 
 def test_a_newer_import_needs_a_new_list(shop: Shop) -> None:
@@ -537,7 +686,7 @@ def test_cut_off_just_before_it_was_noted_it_can_be_approved_again(shop: Shop) -
 
 def test_a_copy_that_does_not_hold_everything_is_never_offered(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
     real = csv_clean.write
-    monkeypatch.setattr(csv_clean, "write", lambda t, d: real(t[:-1] if len(t) == 3 else t, d))
+    monkeypatch.setattr(csv_clean, "write", lambda t, *a: real(t[:-1] if len(t) == 3 else t, *a))
     with pytest.raises(wb.WritebackError, match="doesn't hold everything the file did"):
         shop.plan()
 
@@ -605,6 +754,56 @@ def test_a_no_is_kept_by_who_it_was_about_not_by_the_row_number(tmp_path: Path) 
         d.answer({p.id: worklist.Answer("no") for p in d.proposals()})
     s.bring(companies="Company Name,Website\nAcme,acme.example\nAcme Inc,acme.example\n" + pair)
     assert {p.name.split()[0]: p.decision for p in s.lists() if p.kind == "merge"} == {"Acme": "", "Birch": "no"}
+
+
+def answer_all(s: Shop, said: str) -> None:
+    with s.desk() as d:
+        d.answer({p.id: worklist.Answer(said) for p in d.proposals() if p.kind == "merge"})
+
+
+def said_now(s: Shop) -> list[str]:
+    return [p.decision for p in s.lists() if p.kind == "merge"]
+
+
+def test_a_no_is_kept_until_it_is_taken_back(tmp_path: Path) -> None:
+    elm = "Company Name,Website\nElm,elm.example\nElm Inc,elm.example\n"
+    s = Shop(tmp_path, companies=elm)
+    s.lists()
+    answer_all(s, "no")
+    s.bring(companies="Company Name,Website\nOak,oak.example\n")
+    assert said_now(s) == []
+    s.bring(companies=elm)  # another list came between
+    assert said_now(s) == ["no"]
+    answer_all(s, "")
+    assert said_now(s) == [""]
+    (s.out / "cleanup" / "acme" / "csv" / csv_desk.NO).write_text("[1]")
+    with s.desk() as d, pytest.raises(wb.WritebackError, match=r"said-no\.json can't be read"):
+        d.make_lists()
+
+
+def test_a_no_is_never_an_answer_about_another_pair(tmp_path: Path) -> None:
+    head, two = "Record ID,Company Name,Website\n", "1,Acme,acme.example\n2,Acme,acme.example\n"
+    s = Shop(tmp_path, companies=head + two)
+    s.lists()
+    answer_all(s, "no")
+    s.bring(companies=head + two + "3,Acme,acme.example\n")
+    pairs = {p.id: p.decision for p in s.lists() if p.kind == "merge"}
+    assert len(pairs) > 1 and [i for i, said in pairs.items() if said] == ["merge csv:1 csv:2"]
+    nameless = Shop(tmp_path / "b", companies="Company Name,Website\nAcme,acme.example\nAcme Inc,acme.example\n")
+    nameless.lists()
+    answer_all(nameless, "no")
+    nameless.bring(companies="Company Name,Website\nAcme,acme.example\nAcme Inc,acme.example\nAcme Inc,acme.example\n")
+    assert set(said_now(nameless)) == {""}  # which of the two was it about?
+
+
+def test_a_list_saved_with_semicolons_is_read(shop: Shop) -> None:
+    shop.lists()
+    path = shop.out / "cleanup" / "acme" / "csv" / worklist.MERGES
+    rows = parse(path.read_bytes())
+    rows[1][0] = "yes"
+    path.write_bytes(csv_clean.write(rows, ";"))
+    with shop.desk() as d:
+        assert len(d.plan().pairs) == 1
 
 
 # --- the command ----------------------------------------------------------------------------------------------------

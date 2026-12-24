@@ -20,9 +20,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -42,7 +43,9 @@ from gtm_stack.quality import review_lists
 
 CRM = "csv"
 BEFORE, DRAFT, CLEAN, TAKEN = "before", "to-approve", "clean", "taken-out"
-PLAN, FROM = "plan.json", "files.json"
+PLAN, FROM, NO = "plan.json", "files.json", "said-no.json"
+ROW_ID = re.compile(r".+-row-[0-9]+\Z")  # what stands for a record's id where the file gives none
+Side = tuple[str, str, str]  # one company of a pair a person said no to: its id if the file gives one, name, website
 CHANGES_HEADER = ("file", "row", "column", "before", "after", "why")
 AGAIN = "the files were imported again after the list was made: make the list again"
 
@@ -78,9 +81,12 @@ class CsvDesk:
 
     def _files(self) -> list[csv_files.File]:
         try:
-            return list(csv_send.imported(self.imported))
+            files = list(csv_send.imported(self.imported))
         except (crm.ImportFailed, fieldmap.MappingError) as err:
             raise wb.WritebackError(str(err)) from None
+        if len({f.name.casefold() for f in files}) < len(files):  # many disks would write one over the other
+            raise wb.WritebackError("two files have one name but for capitals: rename one and import again")
+        return files
 
     def make_lists(self) -> tuple[int, int]:
         """Work out what could be cleaned in the files last imported. Returns how many merges and fields there are."""
@@ -88,9 +94,12 @@ class CsvDesk:
         accounts, contacts, deals = self._tables()
         found = review_lists.duplicates(accounts, contacts, deals)
         merges = review_lists.merge_rows(accounts, contacts, deals, found)
-        no = self._said_no()
-        declined = {frozenset((_bare(r[2]), _bare(r[7]))) for r in merges if _pair(r[3], r[4], r[8], r[9]) in no}
-        going = {_bare(m.duplicate_id) for m in found.matches} - {i for pair in declined for i in pair}
+        merges = [r for r in merges if not cleaner.nothing_to_do(_bare(r[2]), _bare(r[7]))]
+        no, sides = self._said_no(), [_sides((r[2], r[3], r[4]), (r[7], r[8], r[9])) for r in merges]
+        often = Counter(sides)  # a no is about one pair: where it could be about several, each is asked again
+        declined = {frozenset((_bare(r[2]), _bare(r[7]))) for r, both in zip(merges, sides, strict=True)
+                    if both in no and often[both] == 1}  # fmt: skip
+        going = {_bare(r[7]) for r in merges} - {i for pair in declined for i in pair}
         fixes: list[tuple[object, ...]] = []
         for obj, fields in csv_clean.FIELDS.items():
             known = {rid: x for rid, x in cleaner.records(obj).items() if rid not in going}
@@ -100,17 +109,32 @@ class CsvDesk:
             # An empty field the files have no column for is no gap a person could fill.
             fixes += [r for r in rows if now[_bare(r[2])][str(r[4])] is not None]
         # A row's number is its id where the file gives none, so an id can be somebody else in the next file.
+        new = self.folder / f"{NO}.new"
+        new.write_text(json.dumps(sorted(no), indent=1) + "\n", encoding="utf-8")
+        new.replace(self.folder / NO)
         worklist.save(self.folder, merges, fixes, declined, ids_last=False)
         (self.folder / FROM).write_text(json.dumps(csv_send.fingerprint(self.imported)), encoding="utf-8")
         return len(merges), len(fixes)
 
-    def _said_no(self) -> set[frozenset[tuple[str, str]]]:
-        """The pairs answered no on the last list, by both companies' names and websites."""
+    def _said_no(self) -> set[tuple[Side, Side]]:
+        """Every pair a person said no to, on this list or an earlier one, unless they changed their mind since."""
+        no: set[tuple[Side, Side]] = set()
         try:
-            return {_pair(p.name, p.details["keep_domain"], p.merge_name, p.details["merge_domain"])
-                    for p in self.proposals() if p.kind == "merge" and p.decision == "no"}  # fmt: skip
+            no = {_sides(a, b) for a, b in json.loads((self.folder / NO).read_text(encoding="utf-8"))}
+        except FileNotFoundError:
+            pass
+        except (ValueError, TypeError):
+            raise wb.WritebackError(f"{self.folder / NO} can't be read, and it holds the pairs you said no to. Move it "
+                                    "away to be asked about them again") from None  # fmt: skip
+        try:
+            last = [p for p in self.proposals() if p.kind == "merge"]
         except wb.WritebackError:  # no list yet, or one too broken to read
-            return set()
+            last = []
+        for p in last:
+            pair = _sides((p.record_id, p.name, p.details["keep_domain"]),
+                          (p.merge_record_id, p.merge_name, p.details["merge_domain"]))  # fmt: skip
+            no = no | {pair} if p.decision == "no" else no - {pair}
+        return no
 
     def _tables(self) -> list[list[dict[str, Any]]]:
         path = self.imported / "warehouse.db"
@@ -169,8 +193,8 @@ class CsvDesk:
         folder = self.run_folder(run)
         doubts = self._save(folder, files, cleaner, {p.merge: p.keep for p in pairs})
         listed = cleaner.list_of_changes()
-        data = {"merges": [asdict(p) for p in pairs], "fixes": fixes, "doubts": doubts,
-                "taken_out": len(cleaner.out), "changes": [asdict(c) for c in listed],
+        data = {"answers": _answers(yes, no, changes), "merges": [asdict(p) for p in pairs], "fixes": fixes,
+                "doubts": doubts, "taken_out": len(cleaner.out), "changes": [asdict(c) for c in listed],
                 "into": {p.keep: cleaner.label(p.keep) for p in pairs}}  # fmt: skip
         (folder / PLAN).write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
         self._store(run, now, fixes, [*((p, "planned", None) for p in pairs), *((p, "blocked", w) for p, w in stop),
@@ -191,14 +215,14 @@ class CsvDesk:
         for f in files:
             clean, gone = tables[f.name]
             _write(folder / BEFORE / f.name, paths[f.name].read_bytes())
-            _write(folder / DRAFT / f.name, csv_clean.write(clean, f.delimiter))
+            _write(folder / DRAFT / f.name, csv_clean.write(clean, f.delimiter, csv_clean.encoding(f)))
             if gone:
-                _write(folder / TAKEN / f.name, csv_clean.write(gone, f.delimiter))
+                _write(folder / TAKEN / f.name, csv_clean.write(gone, f.delimiter, csv_clean.encoding(f)))
             original = csv_files.read(folder / BEFORE / f.name, fields).table
             changed = {(c.row, c.column): (c.before, c.after) for c in listed if c.file == f.name and c.kept}
             out = [row for name, row in cleaner.out if name == f.name]
-            if not csv_clean.kept_whole(original, _table(folder / DRAFT / f.name, f.delimiter),
-                                        _table(folder / TAKEN / f.name, f.delimiter) if gone else [], changed, out):
+            if not csv_clean.kept_whole(original, _table(folder / DRAFT / f.name, f),
+                                        _table(folder / TAKEN / f.name, f) if gone else [], changed, out):
                 raise wb.WritebackError(f"the clean copy of {f.name} doesn't hold everything the file did, so it was "
                                         "not made: nothing changed")  # fmt: skip
             again.append(csv_files.read(folder / DRAFT / f.name, fields))
@@ -206,9 +230,15 @@ class CsvDesk:
         names = {r: cleaner.label(r) or r for r in set(groups.values())}
         apart, mixed = csv_clean.read_again(cleaner, again, groups)
         doubts = []
+        if cleaner.unsaid:
+            doubts.append(f"{len(cleaner.unsaid)} row(s) don't say \"do not contact\", though another row about the "
+                          "same company does. They stay as they are: " + _some(cleaner.unsaid))  # fmt: skip
+        if wrong := [f.name for f in files if f.guessed_text]:
+            doubts.append("Letters like é may look wrong on this page and in the lists, because these files are not "
+                          "saved as UTF-8. In the clean files they are just as they were: " + _some(wrong))  # fmt: skip
         if apart:
             doubts.append(f"{len(apart)} of the companies you said to merge would not all read as one if you bring "
-                          "the clean files in again, because a file has no company website or id to join them by: "
+                          "the clean files in again, because their rows have no website or id to join them by: "
                           + _some(names[r] for r in sorted(apart)))  # fmt: skip
         if mixed:
             doubts.append(f"{len(mixed)} companies would be read differently from now on, mixed up with another or "
@@ -253,8 +283,13 @@ class CsvDesk:
         if (folder / CLEAN).is_dir() and not (folder / DRAFT).exists():  # approved, and cut off before it was noted
             (folder / CLEAN).rename(folder / DRAFT)
         cleanup.check_files(self.conn, self.tenant, run_id, folder)
-        files = cleanup.saved_files(self.conn, self.tenant, run_id)
-        return folder, json.loads((folder / PLAN).read_text(encoding="utf-8")), files
+        data = json.loads((folder / PLAN).read_text(encoding="utf-8"))
+        self._files()  # refuses when one of the business's own files changed since it was imported
+        if run["settings_sha256"] != csv_send.fingerprint(self.imported):
+            raise wb.WritebackError(f"the files were imported again after run {run_id} was planned: plan it again")
+        if data["answers"] != _answers(*worklist.read(self.folder, CRM)):
+            raise wb.WritebackError(f"an answer changed after run {run_id} was planned: plan it again")
+        return folder, data, cleanup.saved_files(self.conn, self.tenant, run_id)
 
     def confirmation(self, run_id: str) -> Confirmation:
         """What the approver reads and types. Refused when the plan may not be approved now."""
@@ -267,11 +302,16 @@ class CsvDesk:
                    f"{len(kept)} cell(s) differ in the clean files. {folder / cleanup.AFTER_CSV} lists every one, with "
                    "the old and the new value."]  # fmt: skip
         if merges:
-            warning.append(f"{len(merges)} pair(s) of companies become one each. {data['taken_out']} row(s) are left "
-                           f"out of the clean files, because another row holds that company. Each is saved whole in "
-                           f"{folder / TAKEN}. No row about a person or a deal is left out.")  # fmt: skip
-            warning.append("Where the two disagree, the clean file has the value of the company that stays. The "
-                           "other value is in the list of changes.")  # fmt: skip
+            warning.append(f"{len(merges)} pair(s) of companies become one each: every row about either has the one "
+                           f"name and website. {data['taken_out']} row(s) are left out of the clean files, because "
+                           "another row of the same file is about that company. "
+                           + (f"Each is saved whole in {folder / TAKEN}. " if data["taken_out"] else "")
+                           + "A row with another person or order on it is never left out.")  # fmt: skip
+            warning.append("Where a row that is left out disagrees with the one that stays, the clean file has the "
+                           "value of the one that stays, except that a \"do not contact\" on either is kept. The "
+                           "list of changes has the other value.")  # fmt: skip
+            warning.append("If these files came from a CRM, it still holds both companies: clean files change nothing "
+                           "there.")  # fmt: skip
         warning += data["doubts"]
         warning.append(f"Your files as they are now are saved in {folder / BEFORE}. Keep that folder. If you put the "
                        "clean files in the place of your own, or load them into another tool, that folder is the only "
@@ -284,10 +324,11 @@ class CsvDesk:
                             hashlib.sha256(shown.encode()).hexdigest())  # fmt: skip
 
     def after(self, run_id: str) -> list[dict[str, object]]:
-        """Each value a merge changes or doesn't keep, once, under `cleanup.AFTER_HEADER`."""
+        """Every cell that changes, and each value of a row left out that the one that stays doesn't have, under
+        `cleanup.AFTER_HEADER`."""
         _, data, _ = self._plan(run_id)
-        rows = [("company", "", f"{c['file']}, row {c['row']}", "field", c["header"], c["after"], c["before"], "merge")
-                for c in data["changes"] if not c["kept"]]  # fmt: skip
+        rows = [("company", "", f"{c['file']}, row {c['row']}", "cell" if c["kept"] else "field", c["header"],
+                 c["after"], c["before"], "" if c["kept"] else "merge") for c in data["changes"]]  # fmt: skip
         return [dict(zip(cleanup.AFTER_HEADER, r, strict=True)) for r in rows]
 
     # --- the clean files ---
@@ -335,17 +376,26 @@ def _write(path: Path, raw: bytes) -> None:
         cleanup.to_disk(f)
 
 
-def _table(path: Path, delimiter: str) -> list[list[str]]:
+def _answers(yes: Sequence[cleanup.Pair], no: Sequence[cleanup.Pair], changes: Sequence[wb.Change]) -> str:
+    """Says whether the answers are still the ones a plan was made from."""
+    said = [sorted(str(x) for x in some) for some in (yes, no, changes)]
+    return hashlib.sha256(json.dumps(said).encode()).hexdigest()
+
+
+def _table(path: Path, f: csv_files.File) -> list[list[str]]:
     csv.field_size_limit(csv_files.MAX_CELL)
-    return csv_clean.table(path.read_bytes(), delimiter)
+    return csv_clean.table(path.read_bytes(), f.delimiter, csv_clean.encoding(f))
 
 
 def _bare(record_id: object) -> str:
     return str(record_id).removeprefix(OWN)
 
 
-def _pair(name: object, site: object, other: object, other_site: object) -> frozenset[tuple[str, str]]:
-    return frozenset({(str(name or ""), str(site or "")), (str(other or ""), str(other_site or ""))})
+def _sides(a: Sequence[object], b: Sequence[object]) -> tuple[Side, Side]:
+    """A pair of companies, the same whichever comes first, without row numbers: they mean nothing next month."""
+    one, two = sorted((("" if ROW_ID.match(_bare(rid)) else _bare(rid)), str(name or ""), str(site or ""))
+                      for rid, name, site in (a, b))  # fmt: skip
+    return one, two
 
 
 def _some(names: Any) -> str:

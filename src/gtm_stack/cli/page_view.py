@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import unicodedata
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -277,16 +278,25 @@ def doing(crm: str, merges: int, changes: int) -> str:
 STOP = '<p><a class="button" href="/">Stop, change nothing</a></p>'
 
 
+CELLS = 500  # changed cells shown on the screen; more would make it too slow to scroll, and the list has them all
+
+
 def copies(names: Sequence[str], folder: str) -> str:
     links = ((html.escape(urlencode({"in": folder, "name": n}, errors="replace")), text(n)) for n in names)
     return "<ul>" + "".join(f'<li><a href="/copy?{where}">{n}</a></li>' for where, n in links) + "</ul>"
 
 
-def clean_files(names: Mapping[str, Sequence[str]]) -> str:
-    """What a cleanup of CSV files left: the clean copies first, then everything the originals held."""
+def clean_files(names: Mapping[str, Sequence[str]], *, old: str = "") -> str:
+    """What a cleanup of CSV files left: the clean copies first, then everything the originals held. `old`: the run,
+    when files were brought in after it."""
     gone = names[csv_desk.TAKEN]
-    out = (f"<h3>Your clean files</h3>{copies(names[csv_desk.CLEAN], csv_desk.CLEAN)}<p>Your own files were not "
-           "changed. Use the clean ones from now on, and bring them in above next month.</p><h3>Nothing was thrown "
+    head, use = "Your clean files", ("Use the clean ones from now on, and bring them in above next month. If they came "
+                                     "from a CRM, it still has every company it had.")  # fmt: skip
+    if old:
+        day = datetime.strptime(old[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).astimezone().strftime("%B %d, %Y")
+        head, use = f"From your last cleanup, {day}", "These don't have what you brought in after that."
+    out = (f"<h3>{head}</h3>{copies(names[csv_desk.CLEAN], csv_desk.CLEAN)}<p>Your own files were not "
+           f"changed. {use}</p><h3>Nothing was thrown "
            f'away</h3><p><a href="/file/{cleanup.AFTER_CSV}">Every value that changed</a> and '
            f'<a href="/file/{cleanup.RESULT_CSV}">what happened to each answer</a>. Your files as they were:</p>'
            f"{copies(names[csv_desk.BEFORE], csv_desk.BEFORE)}")  # fmt: skip
@@ -301,7 +311,10 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
                     f"<td>{text(x['before'])}</td><td>{text(x['after'])}</td></tr>" for x in c.corrections)  # fmt: skip
     lost = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_after'])}</td>"
                    f"<td>{text(x['value_replaced'])}</td></tr>" for x in after
-                   if x["value_replaced"] and x["from_record_id"] != x["record_id"])  # fmt: skip
+                   if x["value_replaced"] and x["from_record_id"] not in (x["record_id"], ""))  # fmt: skip
+    changed = [x for x in after if x["what"] == "cell"]
+    cells = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_replaced'])}</td>"
+                    f"<td>{text(x['value_after'])}</td></tr>" for x in changed[:CELLS])  # fmt: skip
     body = (f"<p>These are the clean copies. Your own files are not changed.</p>"
             f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
             f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
@@ -310,6 +323,11 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
     if lost:
         body += ("<h3>Values that will not be kept</h3><table><tr><th>Company</th><th>Detail</th><th>Stays</th>"
                  f"<th>Not kept</th></tr>{lost}</table>")  # fmt: skip
+    if cells:
+        body += ("<h3>Every cell that changes</h3><table><tr><th>Where</th><th>Column</th><th>Now</th><th>After</th>"
+                 f"</tr>{cells}</table>")  # fmt: skip
+        if len(changed) > CELLS:
+            body += f"<p>And {len(changed) - CELLS} more, all in the list below.</p>"
     if fixes:
         body += ("<h3>Values that change</h3><table><tr><th>Record</th><th>Detail</th><th>Now</th><th>After</th></tr>"
                  f"{fixes}</table>")  # fmt: skip

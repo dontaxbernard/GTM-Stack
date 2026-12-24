@@ -211,8 +211,9 @@ class App:
                 "page" in query or (still and "details" not in query))]  # fmt: skip
         if details:
             out.append((f"Fill in details ({_answered(details)})", self._details(details, query), "details" in query))
-        done = "" if not last or w.ready else (view.clean_files(self._copies(crm, last.run_id)) if files else
-                                               view.result(crm, last, key=key))  # fmt: skip
+        done = "" if not last or w.ready else (
+            view.clean_files(self._copies(crm, last.run_id), old=last.run_id) if files else
+            view.result(crm, last, key=key))  # fmt: skip
         return [*out, ("Clean", self._last_step(crm, asked, name, here=key) + done, w.ready is not None or not still)]
 
     def _cards(self, pairs: Sequence[worklist.Proposal], accounts: Mapping[str, Mapping[str, Any]],

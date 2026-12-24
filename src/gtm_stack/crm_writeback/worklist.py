@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import io
 import json
 import re
 from collections import Counter, defaultdict
@@ -205,7 +206,10 @@ def _pick(row: Mapping[str, str], key: Sequence[str]) -> list[str]:
 def _read(path: Path, header: Sequence[str]) -> list[dict[str, str]]:
     try:
         with path.open(encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.reader(f, strict=True))
+            text = f.read()
+        # A spreadsheet writes `;` between columns where the comma is the decimal mark.
+        comma = ";" if text.partition("\n")[0].count(";") == len(header) - 1 else ","
+        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=comma, strict=True))
     except (OSError, UnicodeDecodeError, csv.Error):
         raise wb.WritebackError(f"{path} can't be read: save it as CSV UTF-8, or make the list again") from None
     if not rows or tuple(rows[0]) != tuple(header):
