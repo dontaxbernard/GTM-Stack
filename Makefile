@@ -122,6 +122,13 @@ outbound-send:
 lead-check:
 	$(PY) -m gtm_stack.cli.lead_check --leads "$(LEADS)" $(ARGS)
 
+# Deals gone quiet, lost deals worth another try and leads nobody followed up with, as a call list ranked by what each
+# deal is worth, from the last import or sync. Sends and changes nothing. See docs/missed-revenue.md and
+# src/gtm_stack/cli/missed_revenue.py. Example: make missed-revenue TENANT=acme CRM=hubspot ARGS="--quiet-days 45"
+.PHONY: missed-revenue
+missed-revenue:
+	$(PY) -m gtm_stack.cli.missed_revenue --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
 # LinkedIn notes and calls done by a person: today's list with the text, a log of what happened, and results per test
 # version. Nothing is sent. See src/gtm_stack/cli/by_hand.py. Example: make by-hand TENANT=acme ARGS="list --copy emails.toml"
 by-hand:
