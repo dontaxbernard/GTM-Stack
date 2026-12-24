@@ -21,11 +21,12 @@ from urllib.parse import urlsplit
 from gtm_stack import core as guard
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport
 from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.crm import person_ids
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.quality import dedupe, plausible
 
-TABLES = ("segments", "accounts", "contacts", "opportunities", "signals")
+TABLES = ("segments", "accounts", "contacts", "opportunities", "signals", "leads")
 # shortcut: every mapped signal counts at one strength (with a good fit it qualifies, see outbound.QUALIFY_AT);
 # take a strength per kind from the mapping file once a company asks to weigh them.
 SIGNAL_STRENGTH = 0.8
@@ -57,17 +58,22 @@ FAILURE_KINDS = frozenset({"bad_file",
 BLANKED_IDS_KEPT = 5
 # SQLite stores integers as signed 64-bit; a larger number would stop the batch it is in.
 INT_RANGE = range(-(2**63), 2**63)
+# Stored for an activity date that is there but can't be read: something happened, nobody knows when.
+UNREADABLE = "unreadable"
+# HubSpot's lifecycle stages past being a lead.
+PAST_LEAD = frozenset({"opportunity", "customer", "evangelist"})
 
 
 class ImportFailed(RuntimeError):
     """The import stopped. The message names the CRM, object and page, never the token or a record's values;
-    `kind` is one of FAILURE_KINDS."""
+    `kind` is one of FAILURE_KINDS, `code` the CRM's own error code when it gave one."""
 
-    def __init__(self, kind: str, message: str) -> None:
+    def __init__(self, kind: str, message: str, code: str | None = None) -> None:
         if kind not in FAILURE_KINDS:
             raise ValueError(f"unknown import failure kind: {kind!r}")
         super().__init__(message)
         self.kind = kind
+        self.code = code
 
 
 @dataclass
@@ -97,6 +103,8 @@ class Import:
     clash: set[str] = field(default_factory=set)
     # The first few companies whose signals were left out because their source is not known to be about them.
     unproven_ids: list[str] = field(default_factory=list)
+    # Tables the token may not read, and why. Only leads may be missing: everything else stops the import.
+    unread: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.mapping is None:
@@ -123,6 +131,7 @@ class Import:
             self.tables["contacts"] = kept
             self.counts["contacts:loaded"] -= removed
             self.counts["contacts:skipped:erased"] += removed
+        self.tables["leads"] = [r for r in self.tables["leads"] if r["email_hash"] not in excluded]
 
     def blank(self, table: str, name: str, key: str) -> None:
         """Note that record `key`'s `name` value could not be read and was left empty."""
@@ -203,7 +212,8 @@ def get_json(client: Client, operation: str, path: str, params: Mapping[str, str
 
 def refusal(err: CallFailed, where: str) -> ImportFailed:
     fallback = {401: "token expired or invalid", 403: "token refused"}.get(err.status, err.reason)
-    return ImportFailed("refused", f"{where}: {ERROR_CODES.get(error_code(err.body) or '', fallback)}")
+    code = error_code(err.body)
+    return ImportFailed("refused", f"{where}: {ERROR_CODES.get(code or '', fallback)}", code)
 
 
 def expired(err: CallFailed) -> bool:
@@ -349,11 +359,19 @@ def segment(imp: Import, industry: Any) -> str | None:
     return sid
 
 
-def outcome(closed: Any, won: Any) -> str | None:
-    """"won", "lost" or None (still open). Both CRMs send booleans, HubSpot as "true"/"false" strings."""
-    def yes(v: Any) -> bool:
-        return v is True or str(v).strip().lower() == "true"
+def yes(value: Any) -> bool:
+    """Both CRMs send booleans, HubSpot as "true"/"false" strings."""
+    return value is True or str(value).strip().lower() == "true"
 
+
+def refused(value: Any) -> bool:
+    """A "do not call" or "opted out" field: anything in it but a no counts, because calling one person who said no is
+    worse than leaving one out."""
+    return (text(value) or "no").lower() not in {"no", "n", "false", "0"}
+
+
+def outcome(closed: Any, won: Any) -> str | None:
+    """"won", "lost" or None (still open)."""
     return ("won" if yes(won) else "lost") if yes(closed) or yes(won) else None
 
 
@@ -365,6 +383,12 @@ def _read(imp: Import, table: str, name: str, key: str, value: Any, read: Callab
     return out
 
 
+def _activity(imp: Import, table: str, key: str, value: Any, name: str = "last_activity_at") -> str | None:
+    """An activity date; UNREADABLE when there is one that can't be read, so it never passes for no activity."""
+    found: str | None = _read(imp, table, name, key, value, timestamp)
+    return found or (UNREADABLE if text(value) else None)
+
+
 def _first(imp: Import, table: str, key: str) -> bool:
     """True the first time a record id is seen; a repeat is counted as `skipped:duplicate_id`."""
     if (table, key) in imp.ids:
@@ -374,16 +398,19 @@ def _first(imp: Import, table: str, key: str) -> bool:
     return True
 
 
+def owner_id(imp: Import, owner: Any) -> str | None:
+    return f"{imp.crm}:owner:{found}" if (found := text(owner)) else None
+
+
 def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any, employees: Any, region: Any,
                 owner: Any, signals: Mapping[str, Any] | None = None,
-                unproven_kinds: Collection[str] = ()) -> None:  # fmt: skip
+                unproven_kinds: Collection[str] = (), activity: Any = None) -> None:  # fmt: skip
     """`signals`: each signal kind's date from the mapped fields (`Mapping_.signals`). A date that can't be read is
     counted as `signals:skipped:bad_date`, never guessed. `unproven_kinds`: those whose source fails `unproven`; they
     are left out, counted, and their company named for a person to check."""
     if (key := text(rid)) is None:
         imp.counts["accounts:skipped:no_id"] += 1
         return
-    owner_id = text(owner)
     if not _first(imp, "accounts", key):
         return
     account_id = f"{imp.crm}:{key}"
@@ -391,8 +418,9 @@ def add_account(imp: Import, rid: Any, *, name: Any, website: Any, industry: Any
         "account_id": account_id, "domain": _read(imp, "accounts", "domain", key, website, domain),
         "name": text(name) or "", "segment_id": segment(imp, industry),
         "employees": _read(imp, "accounts", "employees", key, employees, whole), "region": text(region),
-        "owner_id": f"{imp.crm}:owner:{owner_id}" if owner_id else None,
+        "owner_id": owner_id(imp, owner),
         "source_ids": json.dumps({"crm": f"{imp.crm}:{key}"}), "merged_into": None, "deleted_in_crm_at": None,
+        "last_activity_at": _activity(imp, "accounts", key, activity),
     })  # fmt: skip
     imp.counts["accounts:loaded"] += 1
     for kind, value in (signals or {}).items():
@@ -443,7 +471,9 @@ def add_contact(imp: Import, rid: Any, *, account: Any, email: Any, role: Any, v
 
 
 def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, created: Any, closed: Any,
-             is_closed: Any, is_won: Any, loss_reason: Any, undated: bool = False) -> None:  # fmt: skip
+             is_closed: Any, is_won: Any, loss_reason: Any, undated: bool = False, owner: Any = None,
+             activity: Any = None, next_activity: Any = None, open_task: bool | None = None,
+             currency: Any = None) -> None:  # fmt: skip
     """`undated` keeps a deal with no created date (a spreadsheet often has none) with that field empty, because a
     dropped deal would make a customer look like a prospect. A CRM always has the date, so there it is skipped."""
     key, created_at, acc = text(rid), timestamp(created), text(account)
@@ -463,10 +493,51 @@ def add_deal(imp: Import, rid: Any, *, account: Any, stage: Any, amount: Any, cr
         "amount": _read(imp, "opportunities", "amount", key, amount, whole), "created_at": created_at,
         "closed_at": _read(imp, "opportunities", "closed_at", key, closed, timestamp) if result else None,
         "outcome": result, "loss_reason": text(loss_reason) if result == "lost" else None, "first_touch_id": None,
-        "deleted_in_crm_at": None,
+        "deleted_in_crm_at": None, "owner_id": owner_id(imp, owner),
+        "last_activity_at": _activity(imp, "opportunities", key, activity),
+        "next_activity_at": _activity(imp, "opportunities", key, next_activity, "next_activity_at"),
+        "has_open_task": None if open_task is None else int(open_task),
+        "expected_close_at": None if result else timestamp(closed), "currency": (text(currency) or "").upper() or None,
     })  # fmt: skip
     imp.counts["opportunities:loaded"] += 1
     imp.added()
+
+
+def add_lead(imp: Import, rid: Any, *, account: Any, email: Any, phones: Iterable[Any], created: Any,
+             company: Any = None, role: Any = None, status: Any = None, owner: Any = None, activity: Any = None,
+             next_activity: Any = None, do_not_call: bool = False, email_opt_out: bool = False,
+             moved_on: bool = False, pages: Iterable[str] = ()) -> None:  # fmt: skip
+    """Someone who may be a lead nobody followed up with (`gtm_stack.revenue`). One with no phone number and no address
+    anybody reads can't be followed up with, and one with no create date can't be shown to have waited, so neither is
+    kept. A phone number is kept only as a hash, like an address, to match people who asked not to be called."""
+    key, made, digest, acc = text(rid), timestamp(created), hashed_email(email), text(account)
+    if digest and (plausible.machine_address(str(email)) or plausible.placeholder_address(str(email))):
+        digest = None
+    numbers = sorted({person_ids.digest(("phone", k)) for p in phones for k in person_ids.phone_keys(text(p) or "")})
+    if key is None or made is None or not (digest or numbers):
+        why = "no_id" if key is None else "no_way_to_reach" if made else "no_create_date"
+        imp.counts[f"leads:skipped:{why}"] += 1
+        return
+    if not _first(imp, "leads", key):
+        return
+    imp.tables["leads"].append({
+        "lead_id": f"{imp.crm}:{key}", "account_id": f"{imp.crm}:{acc}" if acc else "", "company": text(company),
+        "role": text(role), "status": text(status), "owner_id": owner_id(imp, owner), "created_at": made,
+        "last_activity_at": _activity(imp, "leads", key, activity),
+        "next_activity_at": _activity(imp, "leads", key, next_activity, "next_activity_at"),
+        "email_hash": digest, "phone_ids": ",".join(numbers),
+        "page_ids": ",".join(sorted(person_ids.digest(("linkedin", p)) for p in pages)),
+        "do_not_call": int(do_not_call), "email_opt_out": int(email_opt_out), "moved_on": int(moved_on),
+        "deleted_in_crm_at": None,
+    })  # fmt: skip
+    imp.counts["leads:loaded"] += 1
+    imp.added()
+
+
+def mark_read(conn: Any, name: str, at: datetime) -> None:
+    """Note when a CRM was read, for whoever works from the copy (`crm_reads`). The caller commits."""
+    conn.execute("INSERT INTO crm_reads (crm, at) VALUES (?, ?) ON CONFLICT (crm) DO UPDATE SET at = excluded.at",
+                 (name, at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")))
 
 
 def load(conn: Any, imp: Import) -> dict[str, int]:

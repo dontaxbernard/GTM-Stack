@@ -27,6 +27,8 @@ PERSON_COLUMNS = {
     "email_test_versions": "to_sha256",
     "outreach_log": "to_sha256",
     "person_ids": "to_sha256",
+    "leads": "email_hash",
+    "revenue_listed": "person_sha256",
 }
 HASH_LEN = 64
 LOCK_WAIT = 5.0  # seconds a restore waits for another run to let go of the database

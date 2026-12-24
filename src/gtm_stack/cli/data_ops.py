@@ -33,6 +33,7 @@ from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.quality import review_lists
+from gtm_stack.revenue import listed
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -151,7 +152,7 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
             rows = sum(rec["deleted"].values())
             say(f"data: {db}: {rows} rows erased, 0 remain; receipt {_save(out, lifecycle.seal(rec))}")
         # Lists contact ids, which can't be traced to a hash: drop the list, and the next import writes it again.
-        for stale in sorted({db.parent / review_lists.FIXES for db in dbs}):
+        for stale in sorted({db.parent / name for db in dbs for name in (review_lists.FIXES, *listed.FILES)}):
             if stale.is_file():
                 stale.unlink()
                 say(f"data: removed {stale}; delete the person in the CRM too, or the next import brings them back")

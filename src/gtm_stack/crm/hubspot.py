@@ -27,7 +27,9 @@ OBJECTS = ("companies", "contacts", "deals")
 TABLE = {"companies": "accounts", "contacts": "contacts", "deals": "opportunities"}
 MODIFIED = {"companies": "hs_lastmodifieddate", "contacts": "lastmodifieddate", "deals": "hs_lastmodifieddate"}
 # Read whatever the mapping says; these too, because the row needs them whatever the mapping.
-FIXED = {"companies": ["hs_lastmodifieddate"], "contacts": ["associatedcompanyid", "lastmodifieddate"],
+FIXED = {"companies": ["hs_lastmodifieddate"],
+         "contacts": ["associatedcompanyid", "lastmodifieddate", "createdate", "lifecyclestage", "num_associated_deals",
+                      "hs_email_optout"],
          "deals": ["createdate", "closedate", "hs_is_closed", "hs_is_closed_won", "hs_lastmodifieddate"]}  # fmt: skip
 PRIMARY = {"contacts": 1, "deals": 5}  # HubSpot's association type id for a record's primary company
 SEARCH_LIMIT = 200
@@ -196,7 +198,8 @@ def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: M
     imp = crm.Import("hubspot", mapping, sink, flush_every)
     m = imp.fields
     for obj in OBJECTS:
-        props = m.properties(TABLE[obj]) + [p for p in FIXED[obj] if p not in m.properties(TABLE[obj])]
+        mapped = m.properties(TABLE[obj]) + (m.properties("leads") if obj == "contacts" else [])
+        props = list(dict.fromkeys([*mapped, *FIXED[obj]]))
         start = (since or {}).get(TABLE[obj])
         records = _list(client, obj, props, max_pages) if start is None else _search(client, obj, props, start,
                                                                                          max_pages)  # fmt: skip
@@ -207,15 +210,26 @@ def pull(token: str, *, transport: Transport, audit: guard.AuditSink, monitor: M
                 crm.add_account(imp, r.get("id"), name=m.pick(p, "name"), website=m.pick(p, "domain"),
                                 industry=m.pick(p, "industry"), employees=m.pick(p, "employees"),
                                 region=m.pick(p, "region"), owner=m.pick(p, "owner"), signals=m.signals(p),
-                                unproven_kinds=crm.unchecked(m, p))  # fmt: skip
+                                unproven_kinds=crm.unchecked(m, p), activity=m.pick(p, "company_activity"))  # fmt: skip
             elif obj == "contacts":
                 # A contact's primary company is its own property; the association is the fallback.
-                crm.add_contact(imp, r.get("id"), account=crm.text(p.get("associatedcompanyid")) or r.get("_company"),
-                                email=m.pick(p, "email"), role=m.pick(p, "role"),
+                account, email, role = (crm.text(p.get("associatedcompanyid")) or r.get("_company"),
+                                        m.pick(p, "email"), m.pick(p, "role"))  # fmt: skip
+                crm.add_contact(imp, r.get("id"), account=account, email=email, role=role,
                                 verified=m.pick(p, "verified_at"))  # fmt: skip
+                crm.add_lead(imp, r.get("id"), account=account, email=email, role=role,
+                             phones=[p.get(f) for f in m.fields["lead_phone"]], created=p.get("createdate"),
+                             status=m.pick(p, "lead_status"), owner=m.pick(p, "lead_owner"),
+                             activity=m.pick(p, "lead_activity"), next_activity=m.pick(p, "lead_next"),
+                             do_not_call=crm.refused(m.pick(p, "do_not_call")),
+                             email_opt_out=crm.refused(p.get(OPTED_OUT)),
+                             moved_on=str(p.get("lifecyclestage")).lower() in crm.PAST_LEAD
+                             or (crm.whole(p.get("num_associated_deals")) or 0) > 0)  # fmt: skip
             else:
                 crm.add_deal(imp, r.get("id"), account=r.get("_company"), stage=m.pick(p, "stage"),
                              amount=m.pick(p, "amount"), created=p.get("createdate"), closed=p.get("closedate"),
                              is_closed=p.get("hs_is_closed"), is_won=p.get("hs_is_closed_won"),
-                             loss_reason=m.pick(p, "loss_reason"))  # fmt: skip
+                             loss_reason=m.pick(p, "loss_reason"), owner=m.pick(p, "deal_owner"),
+                             activity=m.pick(p, "deal_activity"), next_activity=m.pick(p, "deal_next"),
+                             currency=m.pick(p, "currency"))  # fmt: skip
     return imp

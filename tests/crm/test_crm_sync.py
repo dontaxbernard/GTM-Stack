@@ -357,7 +357,7 @@ def test_the_mapping_file_replaces_a_fields_list_and_keeps_the_rest(tmp_path: Pa
     m = fieldmap.load(path, "hubspot")
     assert m.fields["employees"] == ("numberofemployees", "clay_employee_count") and m.fields["name"] == ("name",)
     assert m.properties("accounts") == ["name", "domain", "industry", "numberofemployees", "clay_employee_count",
-                                        "country", "hubspot_owner_id"]  # fmt: skip
+                                        "country", "hubspot_owner_id", *m.fields["company_activity"]]  # fmt: skip
     assert m.pick({"numberofemployees": " ", "clay_employee_count": 40}, "employees") == 40
     assert m.pick({}, "employees") is None
     assert fieldmap.load(None, "salesforce") == fieldmap.default("salesforce")
@@ -520,7 +520,7 @@ def test_a_full_run_marks_what_the_crm_no_longer_has_and_a_returning_record_keep
     conn.commit()
     script.companies, script.deals = [co("1"), co("2")], []
     result = sync.run(conn, "hubspot", script, mode="full", clock=at(1))
-    assert result.deleted == {"opportunities": 1, "contacts": 0, "accounts": 1}
+    assert result.deleted == {"leads": 0, "opportunities": 1, "contacts": 0, "accounts": 1}
     assert live(conn) == {"hubspot:1": None, "hubspot:2": None, "salesforce:9": "hubspot:3"}  # nothing cleared
     gone = {r["account_id"]: r["deleted_in_crm_at"] for r in warehouse.rows(conn, "accounts")}["hubspot:3"]
     assert gone == "2026-11-30T13:00:00Z" and sync.runs(conn, "hubspot")[-1]["deleted"] == 2
@@ -568,7 +568,7 @@ def test_a_clock_far_from_the_crms_stops_the_run_before_any_mark_moves(tmp_path:
         sync.run(conn, "hubspot", script, clock=at(0), server_time=lambda: T0 + timedelta(minutes=7))
     assert marks(conn) == {}
     sync.run(conn, "hubspot", script, clock=at(0), server_time=lambda: T0 - timedelta(minutes=4))
-    assert len(marks(conn)) == 3
+    assert len(marks(conn)) == 4
 
 
 @pytest.mark.parametrize(("error", "detail"), [(crm.ImportFailed("refused", "hubspot companies page 2: HTTP 500"),

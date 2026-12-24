@@ -22,13 +22,18 @@ from gtm_stack.crm import mapping as fieldmap
 
 API = "/services/data/v61.0/query"
 TOKEN_PATH = "/services/oauth2/token"  # nosec B105: a URL path, not a secret
-SOBJECT = {"accounts": "Account", "contacts": "Contact", "opportunities": "Opportunity"}
+SOBJECT = {"accounts": "Account", "contacts": "Contact", "opportunities": "Opportunity",
+           "leads": "Lead"}
 # Read whatever the mapping says; these too, because the row needs them whatever the mapping.
 FIXED = {
     "accounts": ["Id", "SystemModstamp"],
     "contacts": ["Id", "AccountId", "SystemModstamp"],
-    "opportunities": ["Id", "AccountId", "CreatedDate", "CloseDate", "IsClosed", "IsWon", "SystemModstamp"],
+    "opportunities": ["Id", "AccountId", "CreatedDate", "CloseDate", "IsClosed", "IsWon", "HasOpenActivity",
+                      "HasOverdueTask", "SystemModstamp"],
+    "leads": ["Id", "Company", "Title", "Email", "CreatedDate", "IsConverted", "HasOptedOutOfEmail", "SystemModstamp"],
 }
+# What Salesforce answers when the integration user may not read an object, or one of its fields.
+HIDDEN = frozenset({"INVALID_TYPE", "INVALID_FIELD"})
 HOSTS = (".my.salesforce.com",)  # My Domain hosts, sandboxes too (<org>--<box>.sandbox.my.salesforce.com)
 OPTED_OUT = "HasOptedOutOfEmail"
 MAX_SIGN_INS = 3  # per run: a token that keeps expiring at once is a broken app, not a slow run
@@ -153,19 +158,40 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
     m = imp.fields
     for obj in SOBJECT:
         fields = FIXED[obj] + [f for f in m.properties(obj) if not any(m.same(f, x) for x in FIXED[obj])]
-        for r in _query(client, obj, soql(obj, fields, (since or {}).get(obj)), max_pages, reauth):
+        for r in _records(imp, obj, _query(client, obj, soql(obj, fields, (since or {}).get(obj)), max_pages, reauth)):
             imp.saw(obj, r.get("SystemModstamp"))
             if obj == "accounts":
                 crm.add_account(imp, r.get("Id"), name=m.pick(r, "name"), website=m.pick(r, "domain"),
                                 industry=m.pick(r, "industry"), employees=m.pick(r, "employees"),
                                 region=m.pick(r, "region"), owner=m.pick(r, "owner"), signals=m.signals(r),
-                                unproven_kinds=crm.unchecked(m, r))  # fmt: skip
+                                unproven_kinds=crm.unchecked(m, r), activity=m.pick(r, "company_activity"))  # fmt: skip
             elif obj == "contacts":
                 crm.add_contact(imp, r.get("Id"), account=r.get("AccountId"), email=m.pick(r, "email"),
                                 role=m.pick(r, "role"), verified=m.pick(r, "verified_at"))  # fmt: skip
+            elif obj == "leads":
+                crm.add_lead(imp, r.get("Id"), account=None, company=r.get("Company"), role=r.get("Title"),
+                             email=r.get("Email"), phones=[r.get(f) for f in m.fields["lead_phone"]],
+                             created=r.get("CreatedDate"), status=m.pick(r, "lead_status"),
+                             owner=m.pick(r, "lead_owner"), activity=m.pick(r, "lead_activity"),
+                             next_activity=m.pick(r, "lead_next"), do_not_call=crm.refused(m.pick(r, "do_not_call")),
+                             email_opt_out=crm.refused(r.get(OPTED_OUT)), moved_on=crm.yes(r.get("IsConverted")))
             else:
                 crm.add_deal(imp, r.get("Id"), account=r.get("AccountId"), stage=m.pick(r, "stage"),
                              amount=m.pick(r, "amount"), created=r.get("CreatedDate"), closed=r.get("CloseDate"),
                              is_closed=r.get("IsClosed"), is_won=r.get("IsWon"),
-                             loss_reason=m.pick(r, "loss_reason"))  # fmt: skip
+                             loss_reason=m.pick(r, "loss_reason"), owner=m.pick(r, "deal_owner"),
+                             activity=m.pick(r, "deal_activity"), next_activity=m.pick(r, "deal_next"),
+                             open_task=crm.yes(r.get("HasOpenActivity")) and not crm.yes(r.get("HasOverdueTask")),
+                             currency=m.pick(r, "currency"))  # fmt: skip
     return imp
+
+
+def _records(imp: crm.Import, obj: str, found: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The records; leads the integration user may not read are noted on the import instead of stopping it, because an
+    org may not use them and an import set up before leads were read must keep working."""
+    try:
+        yield from found
+    except crm.ImportFailed as err:
+        if obj != "leads" or err.code not in HIDDEN:
+            raise
+        imp.unread["leads"] = str(err)
