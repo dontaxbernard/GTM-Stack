@@ -22,6 +22,7 @@ message that names the file, never a value in it. Printed lines hold file names,
 from __future__ import annotations
 
 import csv
+import functools
 import io
 import re
 from collections import Counter, defaultdict
@@ -84,6 +85,8 @@ class File:
     follow_order: str | None = None  # the same for FOLLOW_UP dates; None when they can't be told
     header: tuple[str, ...] = ()
     left: tuple[list[str], ...] = ()  # the skipped rows' cells
+    delimiter: str = ","
+    table: list[list[str]] = field(default_factory=list)  # every record in the file, row 1 first
 
     @property
     def kind(self) -> str:
@@ -135,6 +138,11 @@ class Row:
         return read_date(raw, self.file.follow_order) or raw
 
     @property
+    def listed(self) -> bool:
+        """Whether its file is a list of companies, one a row."""
+        return self.file.has == ("companies",)
+
+    @property
     def here(self) -> str:
         """An id a person can find: the file and the row their spreadsheet shows."""
         return f"{self.file.stem}-row-{self.number}"
@@ -151,6 +159,7 @@ class Company:
     sources: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)  # signal -> its page, and the site
 
 
+@functools.lru_cache(maxsize=4096)  # the same few hundred headers, asked for each file's every reading
 def squash(header: str) -> str:
     return re.sub(r"[\W_]+", "", OBJECT_PREFIX.sub("", header)).lower()
 
@@ -289,9 +298,12 @@ def columns(header: Sequence[str], mapping: fieldmap.Mapping_) -> tuple[dict[str
     """Each warehouse field's columns, best first, and what the rows hold (nothing when this is no known header)."""
     found: dict[str, list[int]] = defaultdict(list)
     keys = [squash(h) for h in header]
+    places: dict[str, list[int]] = defaultdict(list)
+    for i, k in enumerate(keys):
+        places[k].append(i)
     for name, wanted in mapping.fields.items():
         for w in wanted:
-            found[name] += [i for i, k in enumerate(keys) if k == squash(w) and i not in found[name]]
+            found[name] += [i for i in places.get(squash(w), ()) if i not in found[name]]
     cols = {f: ix for f, ix in found.items() if ix}
     deals = bool(DEAL & set(keys)) or (
         "stage" in cols and bool({"amount", "closed_at", "is_closed", "is_won"} & set(cols)))  # fmt: skip
@@ -349,7 +361,7 @@ def read(path: Path, mapping: fieldmap.Mapping_) -> File:
     used = {i for ix in cols.values() for i in ix} | set(own)
     unused = [h.strip() for i, h in enumerate(header) if h.strip() and i not in used]
     return File(path.name, stem(path), has, cols, own, unused, rows, skipped, guessed, header=tuple(header),
-                left=tuple(left))
+                left=tuple(left), delimiter=delimiter, table=[cells for _, cells in everything])  # fmt: skip
 
 
 def _top_rows(text: str, delimiter: str) -> list[list[str]]:
@@ -532,6 +544,32 @@ def first_email(row: Row) -> str | None:
     return next((a for cell in email_cells(row) if (a := one_address(cell))), None)
 
 
+def link(files: Sequence[File], counts: Counter[str]) -> tuple[Book, list[Row], int]:
+    """The companies in the files, every row with the one it belongs to, and how many ids no companies file lists are
+    on people at different domains."""
+    book, ids = Book(), Ids()
+    rows = [Row(f, number, cells) for f in files for number, cells in f.rows]
+    for row in rows:
+        if row.listed:
+            key = ids.key(row, dedupe.split_name(row.get("name") or ""))
+            book.listed |= key != row.here
+            book.from_file = True
+            if key == row.here and not row.get("name") and not row.get("domain"):
+                counts["accounts:skipped:no_name_or_website"] += 1
+                continue
+            row.account = key
+            if key in book.companies:
+                counts["accounts:skipped:duplicate_id"] += 1
+            else:
+                book.add(key, Company(made=False), row)
+    rest = [r for r in rows if not r.listed]
+    shared = book.find_mixed(rest)
+    # Rows that say most about their company first, so a bare name finds the company another row's website made.
+    for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
+        row.account = book.link(row)
+    return book, rows, shared
+
+
 def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
          dates: str | None = None) -> tuple[crm.Import, list[str]]:  # fmt: skip
     """Every record in the files, and one line per file or finding for the person running it: file names, column
@@ -546,24 +584,8 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
         f.order = date_order(f, dates)
         f.follow_order = _order(f, (*DATES, *FOLLOW_UP)) or dates
         imp.counts[f"{TABLE[f.kind]}:skipped:not_a_record"] += len(f.skipped)
-    book, ids = Book(), Ids()
-    rows = [Row(f, number, cells) for f in files for number, cells in f.rows]
-    for row in rows:
-        if row.file.has == ("companies",):
-            key = ids.key(row, dedupe.split_name(row.get("name") or ""))
-            book.listed |= key != row.here
-            if key == row.here and not row.get("name") and not row.get("domain"):
-                imp.counts["accounts:skipped:no_name_or_website"] += 1
-            elif key in book.companies:
-                imp.counts["accounts:skipped:duplicate_id"] += 1
-            else:
-                book.add(key, Company(made=False), row)
-            book.from_file = True
-    rest = [r for r in rows if r.file.has != ("companies",)]
-    shared = book.find_mixed(rest)
-    # Rows that say most about their company first, so a bare name finds the company another row's website made.
-    for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
-        row.account = book.link(row)
+    book, rows, shared = link(files, imp.counts)
+    rest = [r for r in rows if not r.listed]
     from_mail = _accounts(imp, book)
     # People with an id first, so a lead list's copy of someone in a CRM export is the one left out.
     _contacts(imp, sorted((r for r in rest if "contacts" in r.file.has),

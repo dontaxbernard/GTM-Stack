@@ -31,14 +31,14 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import campaign_metrics
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
-from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
 from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -51,7 +51,7 @@ FORM_BYTES = 64_000
 FILES_BYTES = 200_000_000
 PER_PAGE = 20  # companies, or details, on one screen
 FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
-         cleanup.LIVE_CSV)  # fmt: skip
+         cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE)  # fmt: skip
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
                                "frame-ancestors 'none'",
@@ -88,7 +88,7 @@ class App:
         self.get: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/start": self._start, "/": self._home, "/confirm": self._confirm, "/sure": self._sure,
             "/style.css": lambda _: Reply(200, view.CSS.encode(), {"Content-Type": "text/css; charset=utf-8"}),
-            **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
+            "/copy": self._copy, **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
             "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close}  # fmt: skip
@@ -185,6 +185,11 @@ class App:
 
     def _steps(self, crm: str, query: Mapping[str, str]) -> list[tuple[str, str, bool]]:
         w, last, (name, key) = self.work, self.work.last(crm), self.work.key(crm)
+        files = crm == csv_desk.CRM
+        if files:  # cleaning files needs no key and no one to turn it on
+            name, key = NAMES[crm], True
+        if files and last and (last.newer or last.open):
+            return [("Clean", view.clean_files(self._copies(crm, last.run_id)), True)]
         if last and (last.open or last.newer):
             again = "" if last.open else (
                 '<p class="note">Your CRM has changed since these lists were made. Read it in again to see it as it is '
@@ -199,6 +204,8 @@ class App:
         made = datetime.fromtimestamp((w.folder(crm) / worklist.MADE).stat().st_mtime)
         found = view.found(crm, made.strftime("%B %d, %Y at %I:%M %p"), {t: len(x) for t, x in tables.items()},
                            len(pairs), fixes)  # fmt: skip
+        if files and (alike := csv_desk.look_alikes(w.folder(crm))):
+            found += view.look_alikes(alike)
         still = any(not p.decision for p in pairs)  # the first step with something left to do is the open one
         out = [("What we found", found, not asked),
                (f"Check the duplicates ({_answered(pairs)})",
@@ -206,7 +213,9 @@ class App:
                 "page" in query or (still and "details" not in query))]  # fmt: skip
         if details:
             out.append((f"Fill in details ({_answered(details)})", self._details(details, query), "details" in query))
-        done = view.result(crm, last, key=key) if last and not w.ready else ""
+        done = "" if not last or w.ready else (
+            view.clean_files(self._copies(crm, last.run_id), old=last.run_id) if files else
+            view.result(crm, last, key=key))  # fmt: skip
         return [*out, ("Clean", self._last_step(crm, asked, name, here=key) + done, w.ready is not None or not still)]
 
     def _cards(self, pairs: Sequence[worklist.Proposal], accounts: Mapping[str, Mapping[str, Any]],
@@ -222,8 +231,8 @@ class App:
             inside = "".join(view.pair(p, accounts.get(p.record_id, {}), accounts.get(p.merge_record_id, {}))
                              for p in g)  # fmt: skip
             cards += f'<div class="card"><h3>{view.text(g[0].name)}</h3>{note}{inside}</div>'
-        return ("<p>Each answer is saved as you click, so you can stop and come back. Nothing in your CRM changes "
-                f"here. A pair with no answer, or Not sure, is never merged.</p>{cards}"
+        return ("<p>Each answer is saved as you click, so you can stop and come back. Nothing is changed "
+                f"yet. A pair with no answer, or Not sure, is never merged.</p>{cards}"
                 f"{_turn('page', at, pages)}")  # fmt: skip
 
     def _details(self, details: Sequence[worklist.Proposal], query: Mapping[str, str]) -> str:
@@ -237,20 +246,24 @@ class App:
         kept = (f"<p>You said yes to {yes} change{'s' * (yes != 1)}. Your answers are saved on this computer: "
                 f'<a href="/file/{worklist.MERGES}">download the list of duplicates</a>.</p>')  # fmt: skip
         if not name:
-            why = ("GTM Stack does not make a cleaned file from a CSV yet." if crm == "csv" else
-                   f"Cleaning {NAMES[crm]} is not turned on yet. Ask the person who set up GTM Stack.")  # fmt: skip
+            why = f"Cleaning {NAMES[crm]} is not turned on yet. Ask the person who set up GTM Stack."
             return f'{kept}<p class="note">{why} Nothing is changed for you.</p>'
         if not here:
             return kept + view.key_box(crm)
         if not yes:
             return kept + "<p>Say yes to at least one change first.</p>"
         go = '<p><a class="button" href="/confirm">Look over every change</a></p>' if self.work.ready else ""
+        if crm == csv_desk.CRM:
+            return (f"{kept}<p>GTM Stack makes a clean copy of each file. Your own files are never changed.</p>{go}"
+                    f"{view.button('/plan', 'Make them again' if go else 'Make clean copies')}")  # fmt: skip
         return (f"{kept}<p>First, GTM Stack saves a copy of every record that would change. Nothing in {NAMES[crm]} "
                 f"changes yet.</p>{go}{view.button('/plan', 'Get it ready again' if go else 'Get it ready')}"
                 f"<details><summary>Use another key</summary>{view.key_box(crm)}</details>")  # fmt: skip
 
     def _confirm(self, query: Mapping[str, str]) -> Reply:
-        return _page(200, "Look over every change", view.confirm(*self._question()))
+        r, c, after = self._question()
+        copies = self._copies(r.crm, r.run_id) if r.crm == csv_desk.CRM else {}
+        return _page(200, "Look over every change", view.confirm(r, c, after, copies))
 
     def _sure(self, query: Mapping[str, str]) -> Reply:
         r, c, _ = self._question()
@@ -263,6 +276,22 @@ class App:
             raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
         return self.work.question()
 
+    def _copies(self, crm: str, run_id: str) -> dict[str, list[str]]:
+        """The names of the files a cleanup of files left, by the folder they are in."""
+        run = self.work.folder(crm) / "runs" / run_id
+        return {f: sorted(p.name for p in (run / f).iterdir()) if (run / f).is_dir() else []
+                for f in (csv_desk.CLEAN, csv_desk.DRAFT, csv_desk.TAKEN, csv_desk.BEFORE)}  # fmt: skip
+
+    def _copy(self, query: Mapping[str, str]) -> Reply:
+        """One of those files. Only a name that is in its folder is ever opened."""
+        w, crm = self.work, csv_desk.CRM
+        last = w.last(crm)
+        run = w.ready.run_id if w.ready else last.run_id if last else ""
+        folder, name = query.get("in", ""), query.get("name", "")
+        if w.current() != crm or not run or name not in self._copies(crm, run).get(folder, []):
+            raise Refused(404, "That file is not there yet.")
+        return _file((w.folder(crm) / "runs" / run / folder / name).read_bytes(), name)
+
     def _download(self, name: str) -> Callable[[Mapping[str, str]], Reply]:
         def send(query: Mapping[str, str]) -> Reply:
             w = self.work
@@ -271,12 +300,11 @@ class App:
                 raise Refused(404, "There is no list yet. Bring in your customers first.")
             last = w.last(crm)
             run = w.ready.run_id if w.ready else last.run_id if last else ""
-            path = {review_lists.FIXES: w.out / "crm" / crm / name, worklist.MERGES: w.folder(crm) / name}.get(
-                name, w.folder(crm) / "runs" / run / name)  # fmt: skip
+            path = {review_lists.FIXES: w.out / "crm" / crm / name, worklist.MERGES: w.folder(crm) / name,
+                    csv_desk.ALIKE: w.folder(crm) / name}.get(name, w.folder(crm) / "runs" / run / name)  # fmt: skip
             if not path.is_file():
                 raise Refused(404, "That file is not there yet.")
-            return Reply(200, path.read_bytes(), {"Content-Type": "text/csv; charset=utf-8",
-                                                  "Content-Disposition": f'attachment; filename="{name}"'})  # fmt: skip
+            return _file(path.read_bytes(), name)
 
         return send
 
@@ -374,6 +402,13 @@ class App:
 
 
 HOME = Reply(303, b"", {"Location": "/"})
+
+
+def _file(raw: bytes, name: str) -> Reply:
+    # The second form carries a name in any language; the first can't, and a quote or a line break would end it.
+    plain_name = re.sub(r"[^\w. -]", "_", name, flags=re.ASCII)
+    said = f"attachment; filename=\"{plain_name}\"; filename*=UTF-8''{quote(name, safe='', errors='replace')}"
+    return Reply(200, raw, {"Content-Type": "text/csv; charset=utf-8", "Content-Disposition": said})
 
 
 def _page(status: int, title: str, body: str, *, refresh: bool = False, close: bool = True) -> Reply:

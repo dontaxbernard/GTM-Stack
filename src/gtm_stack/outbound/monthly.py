@@ -42,7 +42,7 @@ TIE = timedelta(days=90)  # a deal opened longer than this after the interest is
 SHOWN = 5  # deals listed by name, so the page stays one page
 TESTS = 3  # and tests, which take three lines each
 MEANS = {"interested": ("yes",), "meeting": ("yes", "meeting"), "not_interested": ("no",), "stop": ("no",)}
-OWNERS = {"hubspot": hubspot.ADAPTER.owner_fields, "salesforce": salesforce.ADAPTER.owner_fields}
+OWNERS = {"hubspot": hubspot.ADAPTER.owner_fields, "salesforce": salesforce.ADAPTER.owner_fields, "csv": ()}
 HIDDEN = "see the record"  # what the missed-revenue list writes for a stage that may hold a phone number or address
 PROVEN = ("medium", "high")  # the Engine's confidence at which it lets a result become a lesson
 Rows = Sequence[Mapping[str, Any]]
@@ -169,16 +169,15 @@ def money(deals: Iterable[Deal]) -> str:
 
 def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tuple[Figure, str]:
     """How many records were fixed, and what was done to them."""
-    if crm == "csv":
-        return Figure(None, "CSV files are read, never changed"), ""
     runs = {r["run_id"]: r for r in conn.execute("SELECT * FROM crm_write_runs WHERE tenant = ? AND crm = ? AND status "
                                                  "!= 'previewed'", (tenant, crm))}  # fmt: skip
     if not runs:
-        return Figure(None, "no cleanup has been applied to the CRM yet"), ""
+        return Figure(None, f"no cleanup has been applied to the {'files' if crm == 'csv' else 'CRM'} yet"), ""
     why = []
-    saved = conn.execute("SELECT settings FROM integrations WHERE tenant = ? AND provider = ?",
-                         (tenant, wb.provider_name(crm))).fetchone()  # fmt: skip
+    saved = crm != "csv" and conn.execute("SELECT settings FROM integrations WHERE tenant = ? AND provider = ?",
+                                          (tenant, wb.provider_name(crm))).fetchone()  # fmt: skip
     settings = json.loads(saved["settings"]) if saved else {}
+    saved = saved or crm == "csv"  # only a cleanup changes files, so every change there is a fix
     if not saved:
         why.append("write-back was disconnected, so fixes can't be told from lead scores and owners")
     # shortcut: a score or owner field renamed since then counts as a fix; keep its role in the journal when one is.

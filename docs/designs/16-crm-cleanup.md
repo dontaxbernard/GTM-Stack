@@ -1,6 +1,6 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
-Status: built for HubSpot companies and Salesforce accounts, run only on made-up records so far. Builds on
+Status: built for HubSpot companies, Salesforce accounts and CSV files, run only on made-up records so far. Builds on
 [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
@@ -79,10 +79,51 @@ break a Salesforce rule we can see coming (a contact related to both, or a loop 
 an earlier merge of the same run would cause). Source:
 [Salesforce, merge()](https://developer.salesforce.com/docs/platform/api/guide/sforce-api-calls-merge.html).
 
+## CSV files
+
+A business that brings files gets a clean copy of each. Its own files are only read, so nothing is permanent until it puts
+a clean file in the place of its own; the last question says so, and that `before/` then holds the only old copy.
+
+- **Same steps, same lists.** The questions come from the last `csv-import`, and an answer counts only for the exact files
+  that were imported (SHA-256) and the names the list showed. A plan is refused once the files, the import or an answer
+  changed after it was made.
+- **A clean copy is the file, but for the listed changes.** Same rows, order, columns and separator; title rows, blank rows
+  and footers stay. It is written in the encoding it was read in, so letters read wrong are written back right. A file that
+  is not UTF-8 is read as Windows text, a guess, so no value with such letters goes into it or out of it.
+- **A merge** gives every row about the company merged away the kept company's name and website, and rows that named it by
+  record id, in a list of several, or as a parent, now name the one that stays.
+- **A row is taken out** only into another row of the same file, and only when nothing it says would be lost sight of. In a
+  file with a record id on every row, both rows stay unless they differ only in columns a CRM keeps about a company
+  (`csv_clean.DETAIL`: phone, revenue, owner, life cycle stage and the like). A header not on that list keeps both, so an
+  order, a person or a note is never dropped. In any other list only the name, website, address, industry, size and owner
+  may differ. A "do not contact" or "do not call" in any words, with no column of its own, keeps both too.
+  Under a header about consent, `unknown` or `none` counts as a no, as it does when emails are sent. Rows that stay
+  keep their own record id and are named in the last question. A row taken out is kept whole in `taken-out/`. A person's
+  or a deal's row never leaves.
+- **Rows that both stay are told.** Two rows of one file with the same name and website that say different things elsewhere
+  are in `look-alikes.csv`, with the columns. Two that say nothing different are asked about, even when another file lists
+  the company as well.
+- **Filling empty cells** goes by column header, within one file. Cells that belong together (an address, a person and their
+  phone, a status and its date, an amount and its currency, a signal and its source) are filled only when the rows agree
+  on the rest. A "do not contact" goes to every row of the company that has the column; rows that can't say it are named
+  in the last question.
+- **A correction** changes the cells that say what the list showed. A company's country or owner is never written over a
+  person's own, a merge replaces a website or company name on a person's row only where it was the merged company's, and a "do not contact" is never corrected away.
+- **Checked before anyone is asked.** The copies are read back from the disk. Every cell of the original must be in the
+  copy, on the list of changes with exactly that value, or in a row taken out, or no plan is stored. They are also
+  imported again, in memory: a merge that would not hold, a company that would now be mixed up with another, and a row
+  that fit no company and now would, are named in the last question. `look-at.csv` has all of them. The page shows every
+  cell that changes.
+- **Never merged:** a parent and its child, a company the files no longer show as the list did, a company whose record id is
+  on rows with different names, one whose name would stay with a semicolon in it, and one that a row nobody could read may name.
+- A row's number is its id where the file gives none, and next month that number is someone else. So a `no` is kept in
+  `said-no.json` by both companies' ids (where the file gives them), names and websites, and filled in only when exactly
+  one pair fits.
+
 ## Where it lives
 
 `crm_writeback/cleanup.py` (plan, files, merge, check), `worklist.py` (the two lists), `desk.py` (the steps, shared by the
-command line and a page), `hubspot.py` and `salesforce.py` (the calls). It adds two writes,
+command line and a page), `csv_clean.py` and `csv_desk.py` (the clean copies of files, and their steps), `hubspot.py` and `salesforce.py` (the calls). It adds two writes,
 `hubspot-write.merge_companies` and `salesforce-write.merge_companies`, and nine reads HubSpot takes only as POST,
 `hubspot-write.links_*`, all in `writes.toml`. Merging is off until `max_merges` is set (at most 100 a run). Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state.
 
@@ -97,6 +138,13 @@ checks every promise above. The same seed gives the same run.
 python -m tests.crm_writeback.stress --runs 40000 --workers 4 [--crm salesforce] [--only faults] [--start 1000000]
 ```
 
+`tests/crm_writeback/test_csv_clean.py` and `csv_stress.py` do the same for files: random files with the mess real exports
+have, random answers, and a check of the bytes that shares no code with the cleaner.
+
+```
+python -m tests.crm_writeback.csv_stress --runs 40000 [--seed 1000000] [--whole]
+```
+
 ## Not covered
 
 - Salesforce fields and records the connection's user may not see. Nothing tells us they exist, so the last question asks
@@ -105,7 +153,10 @@ python -m tests.crm_writeback.stress --runs 40000 --workers 4 [--crm salesforce]
 - What only a live test org can settle: which kinds of link Salesforce really moves (one we read that doesn't move stops
   the run with "needs a look"), and whether each kind of access token works for the SOAP call (a refused one merges
   nothing, and `--check` says so). Test there a pair with over 2,000 links, archived tasks and two currencies too.
-- Duplicate contacts and deals, and a cleaned file for a business that works from CSV files.
+- Duplicate contacts and deals.
+- In a file, a company named only in free text, such as a note. Ids and names are followed only in the columns the import
+  reads, and in a parent company's column.
+- Rows with an Email column are read as people, so a list of companies with one is not checked for duplicates (runbook 2c).
 - The text of notes and emails. They move to the merged company; the files hold their ids.
 - An edit made in the instant between the last look and the merge. It stays in
   the CRM if it was on the kept company, except in Salesforce when it was typed into a field that was empty: the merge

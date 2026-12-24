@@ -349,9 +349,10 @@ def expected(c: Case) -> dict[str, Any]:
     mine = {run: before for t, run, crm, before, status in c["runs"]
             if (t, crm) == ("acme", c["crm"]) and status != "previewed"}  # fmt: skip
     cells: dict[tuple[str, ...], list[tuple[datetime, int, Any]]] = {}
-    for w in c["writes"] if c["connected"] else ():
-        if w[0] == "acme" and w[1] in mine and w[7] in ("written", "sending") and w[5] in ("phone", "city", *(
-                {"hubspot": ["OwnerId"], "salesforce": ["hubspot_owner_id"]}.get(c["crm"], []))):  # fmt: skip
+    files = c["crm"] == "csv"  # nothing to connect, and only a cleanup changes a file, so every field is a fix
+    for w in c["writes"] if c["connected"] or files else ():
+        if w[0] == "acme" and w[1] in mine and w[7] in ("written", "sending") and (files or w[5] in ("phone", "city", *(
+                {"hubspot": ["OwnerId"], "salesforce": ["hubspot_owner_id"]}.get(c["crm"], [])))):  # fmt: skip
             chain = [w[1]]
             while mine[chain[-1]] in mine:
                 chain.append(mine[chain[-1]])
@@ -366,7 +367,7 @@ def expected(c: Case) -> dict[str, Any]:
     joined = [m for m in c["merges"] if (m[0], m[2]) == ("acme", c["crm"]) and inside(day(m[7]))]
     records |= {("accounts", m[5]) for m in joined if m[6] == "merged"}
     unsure |= any(m[6] in ("sending", "merged_check") for m in joined)
-    out["fixed"] = show(len(records), c["connected"] and not unsure) if mine and c["crm"] != "csv" else "?"
+    out["fixed"] = show(len(records), (c["connected"] or files) and not unsure) if mine else "?"
     ended = [t for t in c["tests"] or () if t["status"] == "concluded" and inside(date.fromisoformat(t["ended"]))]
     out["winners"] = "?" if c["tests"] is None else str(sum(
         t["results"]["guardrails_ok"] and t["results"]["confidence"] in ("high", "medium")

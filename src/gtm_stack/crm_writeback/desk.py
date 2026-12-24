@@ -20,7 +20,7 @@ import json
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -164,6 +164,7 @@ class Desk:
         """What the approver reads and types. Refused when the plan may not be applied now."""
         run = self.run_folder(run_id)
         r, fixes, todo = cleanup.check_apply(self.conn, self.tenant, self.adapter, run_id, run)
+        self._still_yes((m["keep_id"], m["merge_id"]) for m in todo)
         who = cleanup.approver(self.connection.settings)
         before, data = cleanup.load(run)
         names = cleanup.names_in(data)
@@ -198,6 +199,18 @@ class Desk:
         shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)
         return Confirmation(run_id, r["account"], who, phrase, fixes, merges, saved, run / cleanup.AFTER_CSV, warning,
                             hashlib.sha256(shown.encode()).hexdigest())  # fmt: skip
+
+    def _still_yes(self, todo: Iterable[tuple[str, str]]) -> None:
+        """A pair answered no after the plan was made is never merged: the last answer is the one that counts."""
+        try:
+            asked = worklist.proposals(self.folder)
+        except wb.WritebackError:  # no list to say otherwise; the plan itself is checked whole
+            return
+        now_id = cleanup.now_ids(self.conn, self.tenant, self.crm)
+        no = {frozenset(now_id(i.split(":", 1)[-1]) for i in (p.record_id, p.merge_record_id))
+              for p in asked if p.kind == "merge" and p.decision == "no"}  # fmt: skip
+        if any(frozenset(pair) in no for pair in todo):
+            raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
 
     def after(self, run_id: str) -> list[dict[str, object]]:
         """The after file's rows as data (`cleanup.AFTER_HEADER`): each value a record ends up with, and in

@@ -104,7 +104,8 @@ class Read(HTMLParser):
 def text(r: random.Random, home: Path) -> tuple[str, object]:
     raw = [hostile(r) for _ in range(12)]
     plain = [f"w{i}" if x else "" for i, x in enumerate(raw)]
-    which = r.choice(("pair", "detail", "confirm", "sure", "message", "found"))
+    which = r.choice(("pair", "detail", "confirm", "sure", "message", "found", "files"))
+    what = r.choice(("field", "cell"))
     # One value said on both sides is not "not kept": keep the two versions of the page alike.
     if raw[4] == raw[5]:
         plain[5] = plain[4]
@@ -120,6 +121,8 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
         if which == "detail":
             return view.detail(worklist.Proposal(t[10], "correct", "company", "a", t[0], "empty", "", field=t[1],
                                                  value_now=t[2], change_to=t[3]))  # fmt: skip
+        if which == "files":
+            return view.clean_files({"clean": [t[0]], "before": [t[1]], "to-approve": [], "taken-out": [t[2]]})
         if which == "message":
             return view.message(t[0] or "x", bad=True)
         if which == "found":
@@ -127,10 +130,10 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
                 {"record": "company", "name": t[0], "record_id": t[1], "problem": t[2]}])  # fmt: skip
         c = desk.Confirmation("r", t[0], NAME, "MERGE 1", [{"record_id": "1", "name": t[11], "field": t[1], "before": t[2],
                                                             "after": t[3]}], [t[4]], home, home, [t[5]], "0" * 64)  # fmt: skip
-        after = [{"record_id": "1", "from_record_id": "2", "name": t[6], "field": "f", "value_after": t[7],
-                  "value_replaced": "z" + t[8]}]  # fmt: skip
+        after = [{"record_id": "1", "from_record_id": "2", "name": t[6], "what": what, "field": "f",
+                  "value_after": t[7], "value_replaced": "z" + t[8]}]  # fmt: skip
         ready = page_work.Ready("hubspot", "r", "", [(t[9], t[10])])
-        return view.confirm(ready, c, after) if which == "confirm" else view.sure(ready, c)
+        return view.confirm(ready, c, after, {"to-approve": [t[0]]} if t[1] else {}) if which == "confirm" else view.sure(ready, c)
 
     got, calm = Read(draw(raw, True)), Read(draw(plain, False))
     marks = sum(1 for tag, _ in got.tags if tag == "span") - sum(1 for tag, _ in calm.tags if tag == "span")
@@ -139,6 +142,10 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
     need(len(got.texts) == len(calm.texts), "every text is shown", which, raw)
     if which != "found":  # its cells drop the list's own quote mark
         known = {x[:view.LONGEST] for x in raw} | {("z" + x)[:view.LONGEST] for x in raw} | set(calm.texts)
+        ours = {"confirm": (raw[4], raw[10]), "sure": (raw[5],)}.get(which, ())  # our own lines, never cut at a name's length
+        known |= {x[:view.WARNING] for x in ours}
+        need(all(len(t) > view.LONGEST for t in got.texts for x in ours if len(x) > view.LONGEST and t == x[:view.LONGEST]),
+             "a warning is not cut", which)  # fmt: skip
         for t in got.texts:
             need(t in known or t.capitalize() in known, "every text is shown as it is", which, t)
     last = ""

@@ -100,7 +100,8 @@ crm-writeback:
 	$(PY) -m gtm_stack.cli.crm_writeback --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
 # Clean the CRM once a month: ARGS=--list, a person's yes or no on each row, ARGS=--plan (saves every affected record),
-# then ARGS='--apply <run>' with two typed confirmations. Merges are permanent. See src/gtm_stack/cli/crm_cleanup.py.
+# then ARGS='--apply <run>' with two typed confirmations. Merges are permanent. CRM=csv makes a clean copy of each file of
+# the last csv-import instead, and never changes the files themselves. See src/gtm_stack/cli/crm_cleanup.py.
 crm-cleanup:
 	$(PY) -m gtm_stack.cli.crm_cleanup --tenant $(TENANT) --crm $(CRM) $(ARGS)
 

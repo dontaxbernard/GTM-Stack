@@ -25,10 +25,12 @@ the page reads, shows and saves answers, and changes nothing.
 2. **What we found.** How many records, possible duplicates, and records with something missing.
 3. **Check the duplicates.** The two companies side by side, and what is left after merging. Say *Same company*,
    *Different* or *Not sure*, or keep the other one instead. Each answer is saved as you click.
-4. **Fill in details.** Empty or oddly spelled values, with a box for the right one. This step appears where cleaning is
-   turned on.
+4. **Fill in details.** Empty or oddly spelled values, with a box for the right one. For a CRM, this step appears where
+   cleaning is turned on.
 5. **Clean.** *Get it ready* saves a copy of every record that would change. Then the approver reads every change and types
    their full name, reads what is permanent, and types the words on the screen. Only then does the CRM change.
+   For files, *Make clean copies* makes a clean copy of each one. After the same two screens you download them, with a
+   list of every cell that changed and every row left out. Your own files are never changed.
 
 If a cleanup is cut off, the page says so and offers *Check what happened* before anything else. If the CRM never
 answered, wait ten minutes first. The next month, read your customers in again: answers to pairs that haven't changed
@@ -51,7 +53,7 @@ step away.
 ## Known limits
 
 - The approver's typed name records who said yes. It doesn't prove who is typing.
-- It cleans companies in HubSpot and Salesforce. A cleaned file from CSV isn't made yet; the answers can be downloaded.
+- It merges duplicate companies, not contacts or deals.
 - It has not been run against a live CRM yet, only made-up ones.
 - One person at a time on one computer. The answers are files on that computer.
 - Mac and Linux only. The file to double-click has been tried on Linux, not yet on a Mac.

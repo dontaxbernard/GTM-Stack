@@ -5,13 +5,16 @@ from __future__ import annotations
 import html
 import unicodedata
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlencode
 
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import page_work as work
-from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
 
 LONGEST = 300
+WARNING = 5_000  # our own lines, which quote a few names: a warning must be read to its end
 FIELDS = (("Name", "name"), ("Website", "domain"), ("Industry", "segment_id"), ("Country", "region"),
           ("Employees", "employees"), ("Owner", "owner_id"))  # fmt: skip
 
@@ -57,16 +60,16 @@ def _hidden(ch: str, before: str) -> bool:
     return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") or ord(ch) in UNSEEN
 
 
-def text(value: object) -> str:
+def text(value: object, most: int = LONGEST) -> str:
     """Untrusted text, safe in HTML and shown as it is: characters that would hide or reorder it are spelled out."""
     raw = "" if value is None else str(value)
     out = []
-    for before, ch in zip(" " + raw, raw[:LONGEST], strict=False):
+    for before, ch in zip(" " + raw, raw[:most], strict=False):
         if _hidden(ch, before):
             out.append(f'<span class="hidden">[hidden character {ord(ch):X}]</span>')
         else:
             out.append(html.escape(ch))
-    more = f' <span class="hidden">[cut: {len(raw)} characters]</span>' if len(raw) > LONGEST else ""
+    more = f' <span class="hidden">[cut: {len(raw)} characters]</span>' if len(raw) > most else ""
     return f"<bdi>{''.join(out)}</bdi>{more}"
 
 
@@ -159,6 +162,11 @@ def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Seq
             f"{counts['contacts']} contacts and {counts['opportunities']} deals.</p>"
             f"<p><b>{pairs}</b> possible duplicate companies. "
             f"<b>{len(fixes)}</b> records with something missing or wrong.</p>{table}")  # fmt: skip
+
+
+def look_alikes(n: int) -> str:
+    return (f'<p class="soft">{n} more pair(s) of rows are about one company, but one row can\'t hold what both say, '
+            f'so both stay. <a href="/file/{csv_desk.ALIKE}">See which columns differ</a></p>')  # fmt: skip
 
 
 def _value(field: str, value: Any) -> str:
@@ -266,6 +274,8 @@ def result(crm: str, last: work.Last, *, key: bool) -> str:
 
 def doing(crm: str, merges: int, changes: int) -> str:
     """What the last button says it does, in full."""
+    if crm == csv_desk.CRM:
+        return "Make these my clean files"
     parts = [f"merge {merges} pair{'s' * (merges != 1)} of companies"] * bool(merges)
     parts += [f"change {changes} value{'s' * (changes != 1)}"] * bool(changes)
     return f"Permanently {' and '.join(parts)} in {work.NAMES[crm]}"
@@ -274,43 +284,86 @@ def doing(crm: str, merges: int, changes: int) -> str:
 STOP = '<p><a class="button" href="/">Stop, change nothing</a></p>'
 
 
-def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, object]]) -> str:
+CELLS = 500  # changed cells shown on the screen; more would make it too slow to scroll, and the list has them all
+
+
+def copies(names: Sequence[str], folder: str) -> str:
+    links = ((html.escape(urlencode({"in": folder, "name": n}, errors="replace")), text(n)) for n in names)
+    return "<ul>" + "".join(f'<li><a href="/copy?{where}">{n}</a></li>' for where, n in links) + "</ul>"
+
+
+def clean_files(names: Mapping[str, Sequence[str]], *, old: str = "") -> str:
+    """What a cleanup of CSV files left: the clean copies first, then everything the originals held. `old`: the run,
+    when files were brought in after it."""
+    gone = names[csv_desk.TAKEN]
+    head, use = "Your clean files", ("Use the clean ones from now on, and bring them in above next month. If they came "
+                                     "from a CRM, it still has every company it had.")  # fmt: skip
+    if old:
+        day = datetime.strptime(old[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).astimezone().strftime("%B %d, %Y")
+        head, use = f"From your last cleanup, {day}", "These don't have what you brought in after that."
+    out = (f"<h3>{head}</h3>{copies(names[csv_desk.CLEAN], csv_desk.CLEAN)}<p>Your own files were not "
+           f"changed. {use}</p><h3>Nothing was thrown "
+           f'away</h3><p><a href="/file/{cleanup.AFTER_CSV}">Every value that changed</a> and '
+           f'<a href="/file/{cleanup.RESULT_CSV}">what happened to each answer</a>. Your files as they were:</p>'
+           f"{copies(names[csv_desk.BEFORE], csv_desk.BEFORE)}")  # fmt: skip
+    return out + (f"<p>The rows left out, because another row holds the same company:</p>"
+                  f"{copies(gone, csv_desk.TAKEN)}" if gone else "")  # fmt: skip
+
+
+def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, object]],
+            names: Mapping[str, Sequence[str]]) -> str:  # fmt: skip
     """The first of the approver's two screens: everything that will change."""
     fixes = "".join(f"<tr><td>{text(x['name'] or x['record_id'])}</td><td>{text(x['field'])}</td>"
                     f"<td>{text(x['before'])}</td><td>{text(x['after'])}</td></tr>" for x in c.corrections)  # fmt: skip
     lost = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_after'])}</td>"
                    f"<td>{text(x['value_replaced'])}</td></tr>" for x in after
-                   if x["value_replaced"] and x["from_record_id"] != x["record_id"])  # fmt: skip
-    body = f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>"
+                   if x["value_replaced"] and x["from_record_id"] not in (x["record_id"], ""))  # fmt: skip
+    changed = [x for x in after if x["what"] == "cell"]
+    cells = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_replaced'])}</td>"
+                    f"<td>{text(x['value_after'])}</td></tr>" for x in changed[:CELLS])  # fmt: skip
+    body = (f"<p>These are the clean copies. Your own files are not changed.</p>"
+            f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
+            f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
     if c.merges:
-        body += "<h3>Companies that become one</h3><ul>" + "".join(f"<li>{text(m)}</li>" for m in c.merges) + "</ul>"
+        body += ("<h3>Companies that become one</h3><ul>"
+                 + "".join(f"<li>{text(m, WARNING)}</li>" for m in c.merges) + "</ul>")  # fmt: skip
     if lost:
         body += ("<h3>Values that will not be kept</h3><table><tr><th>Company</th><th>Detail</th><th>Stays</th>"
                  f"<th>Not kept</th></tr>{lost}</table>")  # fmt: skip
+    if cells:
+        body += ("<h3>Every cell that changes</h3><table><tr><th>Where</th><th>Column</th><th>Now</th><th>After</th>"
+                 f"</tr>{cells}</table>")  # fmt: skip
+        if len(changed) > CELLS:
+            body += f"<p>And {len(changed) - CELLS} more, all in the list below.</p>"
     if fixes:
         body += ("<h3>Values that change</h3><table><tr><th>Record</th><th>Detail</th><th>Now</th><th>After</th></tr>"
                  f"{fixes}</table>")  # fmt: skip
     if r.blocked:
         body += ("<h3>Not merged, although you said yes</h3><ul>"
-                 + "".join(f"<li>{text(a)}: {text(why)}</li>" for a, why in r.blocked) + "</ul>")  # fmt: skip
+                 + "".join(f"<li>{text(a)}: {text(why, WARNING)}</li>" for a, why in r.blocked) + "</ul>")  # fmt: skip
     if r.left_out:
         body += ("<h3>Not changed, although you said yes</h3><ul>"
-                 + "".join(f"<li>{text(x)}</li>" for x in r.left_out) + "</ul>")  # fmt: skip
+                 + "".join(f"<li>{text(x, WARNING)}</li>" for x in r.left_out) + "</ul>")  # fmt: skip
     if r.waiting:
         body += (f'<p class="note">{r.waiting} more merge(s) with a yes are over the limit for one cleanup. After this '
                  "one, read your CRM in again and clean once more: your answers are kept.</p>")  # fmt: skip
-    return (f'<div class="step"><h2>Look over every change</h2>{body}<p>Both copies are saved on this computer: '
-            f'<a href="/file/{cleanup.BEFORE_CSV}">the records before</a> and '
-            f'<a href="/file/{cleanup.AFTER_CSV}">the records after</a>.</p>'
+    saved = (f'<p>Your files as they are now are saved too. <a href="/file/{cleanup.AFTER_CSV}">Every value that '
+             "differs</a> is in one list, with the old and the new.</p>" if names else
+             f'<p>Both copies are saved on this computer: <a href="/file/{cleanup.BEFORE_CSV}">the records before</a> '
+             f'and <a href="/file/{cleanup.AFTER_CSV}">the records after</a>.</p>')  # fmt: skip
+    who = "" if names else "Only the person your business named can go on. "
+    return (f'<div class="step"><h2>Look over every change</h2>{body}{saved}'
             f'<form method="post" action="/approve" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{_field("name", "If you have read this and may approve it, type your full name")}'
-            '<p class="soft">Only the person your business named can go on. This records who said yes. It does not '
+            f'<p class="soft">{who}This records who said yes. It does not '
             f'prove who is typing.</p><button class="go">Go on</button></form>{STOP}</div>')  # fmt: skip
 
 
 def sure(r: work.Ready, c: desk.Confirmation) -> str:
     """The second: what is permanent, and the words to type."""
-    lines = "".join(f"<li>{text(line)}</li>" for line in c.warning)
+    lines = "".join(f"<li>{text(line, WARNING)}</li>" for line in c.warning)
+    if any(csv_desk.LOOK in line for line in c.warning):
+        lines += f'<li><a href="/file/{csv_desk.LOOK}">Every row and company to look at</a>, in full.</li>'
     return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul><p><b>Nothing has changed yet.</b></p>'
             f'<form method="post" action="/clean" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{_field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'

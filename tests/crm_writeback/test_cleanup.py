@@ -776,7 +776,7 @@ def test_a_new_note_does_not_hold_a_merge_back_and_is_saved_before_it(desk: Desk
 def test_both_records_are_on_the_disk_before_each_merge(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     run = desk.planned()
     synced: list[int] = []
-    monkeypatch.setattr(cleanup, "_to_disk", lambda f: synced.append(desk.fake.merges))
+    monkeypatch.setattr(cleanup, "to_disk", lambda f: synced.append(desk.fake.merges))
     assert desk.go("--apply", run, answers=CONFIRM) == 0
     assert synced[:2] == [0, 1]
 
@@ -1212,6 +1212,21 @@ def test_no_change_to_the_records_shown_can_slip_under_the_confirmation(desk: De
         assert one.digest == d.confirmation(a).digest != two.digest
         with pytest.raises(wb.WritebackError, match="not what the approver was shown"):
             d.apply(b, name=one.approver, phrase=two.phrase, digest=one.digest, user="page")
+
+
+def test_a_no_after_the_plan_stops_it(desk: Desk) -> None:
+    """The last answer is the one that counts, and a list that is gone says nothing either way."""
+    run = desk.planned()
+    with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
+        c = d.confirmation(run)
+        d.answer({"merge hubspot:1 hubspot:2": worklist.Answer("no")})
+        for step in (lambda: d.confirmation(run),
+                     lambda: d.apply(run, name=c.approver, phrase=c.phrase, digest=c.digest, user="page")):  # fmt: skip
+            with pytest.raises(wb.WritebackError, match="answered no after it was made"):
+                step()
+        assert desk.fake.writes() == 0
+        (d.folder / worklist.MERGES).unlink()
+        assert d.confirmation(run).digest == c.digest
 
 
 # --- HubSpot's replies ------------------------------------------------------------------------------------------------

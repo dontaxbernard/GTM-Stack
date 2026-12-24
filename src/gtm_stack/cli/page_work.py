@@ -20,7 +20,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import crm_import, crm_sync, run_health
 from gtm_stack.core.client import Monitor, Transport
 from gtm_stack.crm import sync
-from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 
@@ -240,8 +240,11 @@ class Work:
         except wb.WritebackError:
             old = []
         self.ready = None
-        made = False
-        if self.key(crm)[1]:
+        made = crm == csv_desk.CRM
+        if made:
+            with self._desk(crm) as d:
+                d.make_lists()
+        elif self.key(crm)[1]:
             try:
                 with self._desk(crm) as d:
                     d.make_lists()
@@ -284,17 +287,22 @@ class Work:
     # --- the cleanup ---
 
     @contextmanager
-    def _desk(self, crm: str) -> Iterator[desk.Desk]:
+    def _desk(self, crm: str) -> Iterator[desk.Desk | csv_desk.CsvDesk]:
         """The cleanup, open for one step, which leaves a health record as the command's steps do."""
         monitor, audit, ok = Monitor(), guard.ListAudit(), False
         try:
-            with desk.opened(self.tenant, crm, db=self.db, out=self.out, env=self.env, transport=self.transport,
-                             sleep=self.sleep, audit=audit, monitor=monitor) as d:  # fmt: skip
+            with self._open(crm, audit=audit, monitor=monitor) as d:
                 yield d
             ok = True
         finally:
             run_health.record(self.out, "crm-cleanup", ok=ok, monitor=monitor,
                               refused=sum(1 for r in audit.records if r["decision"] == "deny"))  # fmt: skip
+
+    def _open(self, crm: str, **kw: Any) -> AbstractContextManager[desk.Desk | csv_desk.CsvDesk]:
+        if crm == csv_desk.CRM:
+            return csv_desk.opened(self.tenant, db=self.db, out=self.out)
+        return desk.opened(self.tenant, crm, db=self.db, out=self.out, env=self.env, transport=self.transport,
+                           sleep=self.sleep, **kw)  # fmt: skip
 
     def get_ready(self, crm: str) -> None:
         def run() -> str:
@@ -307,10 +315,13 @@ class Work:
                                                   *(f"Not merging {a}: {b}." for a, b in stop),
                                                   *(f"Not changing {x}." for x in p.left_out)]))  # fmt: skip
             self.ready = Ready(crm, p.run_id, answers, stop, p.left_out, p.waiting)
+            if crm == csv_desk.CRM:
+                return "Ready to look over. A copy of your files as they are is saved, and the files are not changed"
             return "Ready to look over. A copy of every record that would change is saved. Nothing has changed yet"
 
         self.ready = None
-        self._go("Saving a copy of every record that would change", run)
+        self._go("Making a clean copy of your files" if crm == csv_desk.CRM else
+                 "Saving a copy of every record that would change", run)  # fmt: skip
 
     def question(self) -> tuple[Ready, desk.Confirmation, list[dict[str, object]]]:
         """What the approver has to read, while it still matches the answers."""
@@ -318,7 +329,7 @@ class Work:
         if r is None or r.answers != self.mark(r.crm):
             self.ready = None
             raise wb.WritebackError("the answers changed, so this cleanup is out of date: get it ready again")
-        with desk.opened(self.tenant, r.crm, db=self.db, out=self.out, env=self.env, transport=self.transport) as d:
+        with self._open(r.crm) as d:
             return r, d.confirmation(r.run_id), d.after(r.run_id)
 
     def clean(self, crm: str, run_id: str, *, name: str, phrase: str, digest: str) -> None:
@@ -327,17 +338,20 @@ class Work:
         def run() -> str:
             with self._desk(crm) as d:
                 done = d.apply(run_id, name=name, phrase=phrase, digest=digest, user=getpass.getuser())
+                if isinstance(d, csv_desk.CsvDesk):
+                    return "Your clean files are ready"
                 d.save_result(run_id)
                 if done.reason:
                     raise wb.WritebackError(f"it stopped early: {done.reason}")
             return f"{NAMES[crm]} is cleaned"
 
         self.ready = None  # a cleanup is confirmed once
-        self._go(f"Cleaning {NAMES[crm]}", run, run_id=run_id)
+        self._go("Saving your clean files" if crm == csv_desk.CRM else f"Cleaning {NAMES[crm]}", run, run_id=run_id)
 
     def settle(self, crm: str, run_id: str) -> None:
         def run() -> str:
             with self._desk(crm) as d:
+                assert isinstance(d, desk.Desk)  # nosec B101 - only a CRM's cleanup is ever left unsettled
                 done = d.check(run_id)
                 d.save_result(run_id)
                 if left := sum(done.fixes.get(s, 0) + done.merges.get(s, 0) for s in UNSETTLED):

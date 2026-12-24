@@ -513,7 +513,18 @@ def test_no_cleanup_a_disconnected_crm_and_files_are_not_measured() -> None:
     w.merged("9", at("12-05"))
     assert str(w.report().fixed) == "At least 1"
     w.crm = "csv"
-    assert w.report().fixed.why == "CSV files are read, never changed"
+    assert w.report().fixed.why == "no cleanup has been applied to the files yet"
+
+
+def test_a_cleanup_of_files_counts_every_value_it_changed() -> None:
+    """No connection and no lead scores there: whatever changed in a file was a fix."""
+    w = World()
+    w.crm = "csv"
+    w.run()
+    w.wrote("1", at("12-05"))
+    w.merged("9", at("12-05"))
+    r = w.report()
+    assert str(r.fixed) == "2" and r.fixed.why == ""
 
 
 # --- tests ----------------------------------------------------------------------------------------------------------
