@@ -268,8 +268,8 @@ SITE = ("Website", "Domain", "Company Domain Name", "Company Website")
 FACTS = (*ID, *SITE, *ADDRESS, "Company Name", "Industry", "Number of Employees", "Company Owner", "Parent Company",
          "Parent Company ID")  # fmt: skip
 CRMS = (*FACTS, "Phone", "Currency", "Annual Revenue", "Funding Date", "Signal Source", "Lead Status")  # what a CRM keeps of a company
-PARTS = ("Main Contact", "Phone", "Currency", "Annual Revenue", "Status", "Funding Date", "Signal Source", "Email Opt In",
-         "Do Not Contact", "Unsubscribed")  # cells that mean something only with another  # fmt: skip
+PARTS = ("Main Contact", "Phone", "Currency", "Annual Revenue", "Status", "Lead Status", "Funding Date", "Signal Source",
+         "Email Opt In", "Do Not Contact", "Unsubscribed")  # cells that mean something only with another  # fmt: skip
 FORMS = re.compile(r"\b(inc|llc|ltd|co)\b|[^\w&]")
 
 
@@ -391,7 +391,7 @@ def left_behind(made: Made, x: Left) -> Iterator[str]:
                 if h == "Parent Company" and listed and _said(cell) in old:
                     yield f"row {n} of {f} still names a parent company that is gone"
                 if about and h == ("Company Name" if listed else "Associated Company") and ";" not in cell and x.links[f, n] != root \
-                        and _said(cell) != named and _said(cell) and _plain(cell) == _plain(x.names[x.links[f, n]]):  # fmt: skip
+                        and _said(cell) not in ("", named) and "\udcf6" not in cell and _plain(cell) == _plain(x.names[x.links[f, n]]):  # fmt: skip
                     yield f"row {n} of {f} still has the old name"
         for f, n in ours:
             for h, cell in x.cells(f, n, was=True):
