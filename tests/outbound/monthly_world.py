@@ -14,8 +14,6 @@ from gtm_stack.outbound import by_hand, monthly
 
 MONTH = monthly.Month(date(2026, 12, 1))
 NOW = datetime(2027, 1, 2, 18, tzinfo=UTC)
-MERGES = """CREATE TABLE IF NOT EXISTS crm_merges (tenant TEXT, run_id TEXT, crm TEXT, position INTEGER, keep_id TEXT,
-    merge_id TEXT, result_id TEXT, status TEXT, detail TEXT, at TEXT, PRIMARY KEY (tenant, run_id, merge_id, keep_id))"""
 
 
 def at(day: str, hour: int = 12) -> str:
@@ -91,7 +89,6 @@ class World:
                           (tenant or self.tenant, run, crm or self.crm, object, record, field, before, status, when))
 
     def merged(self, record: str, when: str, *, status: str = "merged", tenant: str = "") -> None:
-        self.conn.execute(MERGES)
         self.conn.execute("INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, at) VALUES "
                           "(?, 'r1', ?, 0, 'keep', ?, ?, ?)", (tenant or self.tenant, self.crm, record, status, when))
 

@@ -284,6 +284,7 @@ def test_a_schema_read_that_fails_is_not_mistaken_for_a_missing_field(conn: sqli
 
 NUM, TXT, BOOL = wb.Field("n", "number", True), wb.Field("t", "text", True), wb.Field("b", "bool", True)
 OPT = wb.Field("o", "option", True, options=frozenset({"a"}))
+DAY = wb.Field("d", "date", True)
 
 
 @pytest.mark.parametrize(("value", "f", "want"), [
@@ -299,7 +300,8 @@ def test_values_are_checked_into_one_canonical_form(value: Any, f: wb.Field, wan
     ([1], TXT, "not text"), ("x", NUM, "not a number"), (True, NUM, "not a number"), (float("inf"), NUM, "number"),
     ("NaN", NUM, "not a number"), ("yes", BOOL, "true/false"), (float("nan"), TXT, "finite"),
     ("x" * 1001, TXT, "too long"), ("a\x07b", TXT, "control"), ("=HYPERLINK()", TXT, "formula"),
-    ("@x", TXT, "formula"), ("c", OPT, "options"),
+    ("@x", TXT, "formula"), ("c", OPT, "one of the field's values"), ("12/31/2026", DAY, "not a date"),
+    ("2026-13-01", DAY, "not a date"),
 ])  # fmt: skip
 def test_values_that_cannot_be_written_are_refused(value: Any, f: wb.Field, why: str) -> None:
     with pytest.raises(ValueError, match=why):
@@ -445,6 +447,23 @@ def test_apply_journals_partial_failures_and_unknown_outcomes(conn: sqlite3.Conn
     assert statuses == sorted([k for k, n in counts.items() for _ in range(n)])
     details = {r["detail"] for r in wb.rows(conn, "acme", p.run_id, "failed")}
     assert details <= {"VALIDATION_ERROR", "error"}
+
+
+def test_a_refusal_after_a_retry_is_not_called_failed(conn: sqlite3.Connection) -> None:
+    """The first try landed and its answer was lost, so the refusal of the second says nothing about it."""
+    fake = FakeHubSpot()
+    turn_on(conn, "hubspot", fake)
+    p = _preview(conn, fake)
+    real, tries = fake._update, list[str]()
+
+    def update(obj: str, body: dict[str, Any]) -> Response:
+        tries.append(obj)
+        real(obj, body)
+        return _json(503 if len(tries) == 1 else 400, {"category": "VALIDATION_ERROR"})
+
+    fake._update = update  # type: ignore[method-assign]
+    done = wb.apply(conn, "acme", HSA, p.run_id, client=yes(conn, "hubspot", fake), who="ana")
+    assert len(tries) == 2 and done.counts == {"sending": 3} and "whether the batch landed is unknown" in done.reason
 
 
 def test_a_dropped_connection_leaves_rows_sending(conn: sqlite3.Connection) -> None:
@@ -717,11 +736,12 @@ def test_hubspot_owner_lookup_errors_are_loud(conn: sqlite3.Connection) -> None:
     assert err.value.status == 500
 
 
-def test_hubspot_read_ignores_a_reply_with_no_results(conn: sqlite3.Connection) -> None:
+def test_hubspot_read_refuses_a_reply_with_no_results(conn: sqlite3.Connection) -> None:
     fake = FakeHubSpot()
     turn_on(conn, "hubspot", fake)
     fake.send = lambda request, timeout: _json(200, [])  # type: ignore[method-assign]
-    assert HSA.read(client(conn, "hubspot", fake), "accounts", ["1"], ["gtm_score"]) == {}
+    with pytest.raises(wb.WritebackError, match="could not be read"):  # else every record would look deleted
+        HSA.read(client(conn, "hubspot", fake), "accounts", ["1"], ["gtm_score"])
 
 
 def test_error_codes_keep_only_plain_codes() -> None:

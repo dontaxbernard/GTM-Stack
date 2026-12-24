@@ -8,8 +8,9 @@
                                                   rep packets) and the lead-check lists; their hash
                                                   stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
-                                                  folders and their inbound and outbound runs, the lead-check lists
-                                                  and monthly results, and write a receipt
+                                                  folders and their inbound and outbound runs, the lead-check lists,
+                                                  monthly results, saved write-back and cleanup files,
+                                                  and write a receipt
 
 Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
 (`out/crm/*/warehouse.db`).
@@ -165,6 +166,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if leads.is_dir():  # names with no address to match, so all of it goes; the next check writes it again
             lifecycle.delete_folder(leads)
             say(f"data: removed {leads}; delete the person from your lead and proof files too")
+        if held := len(list((out / "cleanup").glob("*/*/runs/*"))):
+            say(f"data: {held} CRM cleanup(s) in {out / 'cleanup'} are the only record of what was changed, so they "
+                "are kept; their files may still name this person until you delete them")
         if held := len(list((out / "backups").rglob("*.db"))):
             say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
                 "person until they are pruned (see --keep) or deleted")
@@ -184,13 +188,16 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     # Each imported CRM's inbound and outbound runs (plans, rep packets with addresses) go with it.
     crm_dirs += [p for d in list(crm_dirs) for p in (out / "inbound" / d.name, out / "outbound" / d.name)
                  if p.exists()]  # fmt: skip
+    # What write-back and cleanups saved, which holds the CRM's own values.
+    crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
         crm_dirs += [p for p in (leads, out / "results") if p.is_dir()]
-    say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} CRM, inbound and outbound "
-        "folder(s)")
+    say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} folder(s) of CRM "
+        "data and runs")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes
-        say(f"  deletes {d}")
+        only = "; it is the only record of companies we merged, so give the business its copy first"
+        say(f"  deletes {d}{only if d.parent.name == 'cleanup' else ''}")
     if ask(f"Type the business name ({args.tenant}) to delete its data for good: ").strip() != args.tenant:
         say("data: offboarding cancelled; nothing changed")
         return 1

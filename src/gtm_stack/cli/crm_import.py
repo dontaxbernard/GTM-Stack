@@ -58,9 +58,7 @@ Tables = Mapping[str, Sequence[Mapping[str, Any]]]
 
 
 def duplicates(tables: Tables) -> dedupe.Result:
-    """Duplicate accounts, keeping the record with the most linked contacts and deals."""
-    _, _, weight = review_lists.links(tables["accounts"], tables["contacts"], tables["opportunities"])
-    return dedupe.find_duplicates(tables["accounts"], weight)
+    return review_lists.duplicates(tables["accounts"], tables["contacts"], tables["opportunities"])
 
 
 def suite(tables: Tables, dupes: dedupe.Result) -> dq.SuiteReport:

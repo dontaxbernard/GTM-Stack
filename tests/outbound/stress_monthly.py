@@ -30,7 +30,7 @@ if __name__ == "__main__":  # run as a script: the same folders pytest puts on t
 
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.outbound import monthly
-from tests.outbound.monthly_world import MERGES, World
+from tests.outbound.monthly_world import World
 
 ZONES = ("UTC", "America/Los_Angeles", "Asia/Kolkata", "Pacific/Auckland", "America/St_Johns", "Pacific/Kiritimati")
 MONTHS = (date(2026, 12, 1), date(2026, 3, 1), date(2024, 2, 1), date(2026, 11, 1), date(2026, 9, 1))
@@ -204,7 +204,7 @@ def make(seed: int) -> Case:
     return {"zone": zone.key, "first": first.isoformat(), "now": now.isoformat(), "crm": crm, "accounts": accounts,
             "contacts": contacts, "deals": deals, "sends": sends, "log": list(log.values()),
             "again": sorted(again), "reported": reported, "marks": marks,
-            "runs": runs, "writes": list(writes.values()), "merges": list(merges.values()) if r.random() < 0.7 else None,
+            "runs": runs, "writes": list(writes.values()), "merges": list(merges.values()) if r.random() < 0.7 else [],
             "listed": list(listed.values()) if r.random() < 0.8 else [], "connected": r.random() < 0.85,
             "read": (now - timedelta(days=r.choice((0, 0, 0, 1, 6, 7, 8, 40)))).isoformat(),
             "copy": r.random() < 0.93, "tests": tests if r.random() < 0.8 else None}  # fmt: skip
@@ -363,7 +363,7 @@ def expected(c: Case) -> dict[str, Any]:
         if done and inside(day((best := max(done, key=lambda x: x[:2]))[2][8])):
             unsure |= end[2][7] == "sending"
             records |= {best[2][3:5]} if end is best and end[2][7] == "written" else set()
-    joined = [m for m in c["merges"] or () if (m[0], m[2]) == ("acme", c["crm"]) and inside(day(m[7]))]
+    joined = [m for m in c["merges"] if (m[0], m[2]) == ("acme", c["crm"]) and inside(day(m[7]))]
     records |= {("accounts", m[5]) for m in joined if m[6] == "merged"}
     unsure |= any(m[6] in ("sending", "merged_check") for m in joined)
     out["fixed"] = show(len(records), c["connected"] and not unsure) if mine and c["crm"] != "csv" else "?"
@@ -393,7 +393,7 @@ def _total(said: str, sign: str) -> int:
 def load(w: World, c: Case) -> None:
     db = w.conn
     for t in TABLES:
-        db.execute(f"DELETE FROM {t}" if t != "crm_merges" else f"DROP TABLE IF EXISTS {t}")
+        db.execute(f"DELETE FROM {t}")
     db.executemany("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status) VALUES "
                    "(?, ?, ?, ?, 'live', ?, ?)", c["sends"])  # fmt: skip
     db.executemany("INSERT INTO outreach_log (tenant, to_sha256, channel, event, day, at, logged_at) VALUES "
@@ -409,10 +409,8 @@ def load(w: World, c: Case) -> None:
                    [(*r[:4], "undo" if r[3] else "write", r[4]) for r in c["runs"]])  # fmt: skip
     db.executemany("INSERT INTO crm_writes (tenant, run_id, crm, object, record_id, field, before, status, at) VALUES "
                    "(?, ?, ?, ?, ?, ?, ?, ?, ?)", c["writes"])  # fmt: skip
-    if c["merges"] is not None:
-        db.execute(MERGES)
-        db.executemany("INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, at) VALUES "
-                       "(?, ?, ?, ?, ?, ?, ?, ?)", c["merges"])  # fmt: skip
+    db.executemany("INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, at) VALUES "
+                   "(?, ?, ?, ?, ?, ?, ?, ?)", c["merges"])  # fmt: skip
     db.executemany("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, outcome) "
                    "VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", c["listed"])  # fmt: skip
     w.crm = c["crm"]

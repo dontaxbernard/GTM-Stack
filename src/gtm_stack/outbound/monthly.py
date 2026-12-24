@@ -167,10 +167,6 @@ def money(deals: Iterable[Deal]) -> str:
 # --- CRM records ---------------------------------------------------------------------------------------------------
 
 
-def _has(conn: sqlite3.Connection, table: str) -> bool:
-    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone())
-
-
 def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tuple[Figure, str]:
     """How many records were fixed, and what was done to them."""
     if crm == "csv":
@@ -215,13 +211,12 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
         elif undone % 2 == 0:
             fixed.add((fix["object"], fix["record_id"]))
             did["blank" if fix["before"] is None else "corrected"] += 1
-    if _has(conn, "crm_merges"):
-        for r in conn.execute("SELECT * FROM crm_merges WHERE tenant = ? AND crm = ? AND status IN ('merged', "
-                              "'merged_check', 'sending')", (tenant, crm)):  # fmt: skip
-            if month.has(local_day(r["at"])):
-                if r["status"] == "merged":
-                    fixed.add(("accounts", r["merge_id"]))
-                did["merged" if r["status"] == "merged" else "unsure"] += 1
+    for r in conn.execute("SELECT * FROM crm_merges WHERE tenant = ? AND crm = ? AND status IN ('merged', "
+                          "'merged_check', 'sending')", (tenant, crm)):  # fmt: skip
+        if month.has(local_day(r["at"])):
+            if r["status"] == "merged":
+                fixed.add(("accounts", r["merge_id"]))
+            did["merged" if r["status"] == "merged" else "unsure"] += 1
     if did["unsure"]:
         why.append(f"{_count(did['unsure'], 'more change')} still to be checked in the CRM")
     return partial(len(fixed), "; ".join(why)), (

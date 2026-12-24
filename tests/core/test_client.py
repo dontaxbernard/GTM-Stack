@@ -1,5 +1,7 @@
+import http.client
 import json
 import re
+import ssl
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -216,6 +218,18 @@ def test_urllib_transport_refuses_plain_urls_and_maps_network_errors() -> None:
             t.send(c.Request("GET", url, {}), 1)
     with pytest.raises(c.TransientError, match="network"):
         t.send(c.Request("GET", "http://127.0.0.1:9/", {}), 1)  # port 9 (discard) is closed
+
+
+@pytest.mark.parametrize("error", [http.client.IncompleteRead(b"half"), ssl.SSLError("bad record"), OSError("reset")])
+def test_an_answer_cut_off_part_way_is_a_network_error(error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It must not escape as a traceback: after a write, the caller has to record that nobody knows if it landed."""
+    def cut(*args: object, **kwargs: object) -> None:
+        raise error
+
+    t = c.UrllibTransport()
+    monkeypatch.setattr(t, "_open", cut)
+    with pytest.raises(c.TransientError, match=type(error).__name__):
+        t.send(c.Request("POST", "https://api.example.test/", {}), 1)
 
 
 NETWORK = re.compile(r"^\s*(import|from)\s+(urllib\.request|urllib\s+import\s+request|http\.client|socket|ssl|smtplib|"

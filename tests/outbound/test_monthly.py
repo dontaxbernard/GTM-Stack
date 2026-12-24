@@ -13,6 +13,7 @@ from gtm_stack import revenue
 from gtm_stack.crm_writeback import hubspot
 from gtm_stack.data import engine_link
 from gtm_stack.outbound import by_hand, monthly
+from tests.crm_writeback import test_cleanup as cleanup
 from tests.crm_writeback import test_writeback as writeback
 from tests.data import engine_folder
 from tests.outbound.monthly_world import MONTH, NOW, World, at, credited, days
@@ -465,6 +466,19 @@ def test_a_fix_belongs_to_the_month_it_was_made_in() -> None:
     assert str(w.report().fixed) == "0"  # taking a fix back is no fix
     november = monthly.Month(date(2026, 11, 1))
     assert w.report(month=november).fixed.why == "1 more change still to be checked in the CRM"
+
+
+def test_a_real_cleanup_is_counted_as_it_was_carried_out(tmp_path: Path) -> None:
+    desk = cleanup.Desk(tmp_path)
+    desk.on()
+    cleanup.seed(desk.out, "hubspot", desk.fake.records["companies"], ("51",))
+    run, now = desk.planned(c3="Fresno"), datetime.now(UTC)
+    month = monthly.Month(now.astimezone().date().replace(day=1))
+    for fixed, changes in (("Not measured", ""), ("3", "2 duplicates merged, 1 blank filled, 0 values corrected")):
+        with desk.conn() as conn:
+            r = monthly.build(conn, "acme", "hubspot", month, now, copy="no copy", decisions="no Engine")
+        assert (str(r.fixed), r.changes) == (fixed, changes)
+        assert fixed == "3" or desk.go("--apply", run, answers=cleanup.BOTH) == 0, desk.lines
 
 
 def test_only_a_merge_that_was_checked_is_a_fixed_record() -> None:

@@ -71,7 +71,7 @@ is left alone.
 
 ## Non-goals
 
-Creating or deleting records, associations, notes, tasks or sequence enrollments. Writing on a schedule without a
+Merging companies is [16 CRM cleanup](16-crm-cleanup.md). Creating or deleting records, associations, notes, tasks or sequence enrollments. Writing on a schedule without a
 person. Other CRMs (Pipedrive, Attio, Close, Dynamics). Pushing data into Clay. Writing contact details. Refreshing
 a Salesforce token mid-run.
 
