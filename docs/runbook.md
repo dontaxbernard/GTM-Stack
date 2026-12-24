@@ -608,6 +608,11 @@ Backups use SQLite's online backup, so they are safe while a run is going. The n
 encrypted storage, `.sha256` files included. A restore checks the file's SHA-256 and SQLite's integrity check, asks you
 to type `restore`, and keeps the replaced database as `warehouse.db.before-restore`, even one too damaged to open.
 
+### Each month: the owner's results page
+
+After the month ends, mark every inbox checked and run `make crm-sync`, then `make results TENANT=<business> CRM=hubspot`.
+[results.md](results.md) has what each number means and what is never counted.
+
 ## 9. Erase one person
 
 ```
@@ -635,7 +640,7 @@ It deletes every imported CRM in the folder it works on (`out/` unless you give 
 lists them first. Check the list is this business's before you confirm.
 
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
-imported CRM folders and the `lead-check` lists, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
+imported CRM folders, the `lead-check` lists and the monthly results pages, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
 Then revoke the listed keys and the CRM token at each provider, and delete the `backups` folder in the
 same place.
 

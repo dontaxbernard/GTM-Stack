@@ -9,7 +9,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
 | 4 | `outbound`, `reliability`, `inbound` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing |
-| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make crm-writeback`, `make outbound-run`, `make outbound-send`, `make by-hand`, `make lead-check`, `make inbound-run`, `make data` |
+| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make crm-writeback`, `make outbound-run`, `make outbound-send`, `make by-hand`, `make lead-check`, `make results`, `make inbound-run`, `make data` |
 
 ## The rules
 
@@ -40,10 +40,10 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `ai_model` | The business's own Claude, OpenAI, Gemini, Azure OpenAI or self-hosted model | [docs](../../docs/llm.md) |
 | `scoring` | Fit and timing points from firmographics | |
 | `copilot` | Account research with citations, prompts, golden set, and `model_gate` for the business's own model | [README](copilot/README.md) |
-| `outbound` | Fresh signals into leads with an owner and a checked sequence; `by_hand` (LinkedIn and calls a person does) and `metrics` (counts per test version); `buy_gate` (which leads are real enough to pay to look up); the n8n schedule file | [README](outbound/README.md) |
+| `outbound` | Fresh signals into leads with an owner and a checked sequence; `by_hand` (LinkedIn and calls a person does) and `metrics` (counts per test version); `buy_gate` (which leads are real enough to pay to look up); `monthly` (the owner's results page: [docs](../../docs/results.md)); the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_writeback`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_writeback`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `results`, `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 

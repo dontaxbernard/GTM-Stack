@@ -167,6 +167,8 @@ What catching bad rows in files costs in rows that are right:
 - CSV files feed the scorecard, proposed merges, records to fix and outbound email in the business's own words
   ([docs/email.md](docs/email.md)). `inbound-run` doesn't read them yet. An opt-out is only as current as the file. Each tool's column names come from its documentation and common exports, not yet from a customer's own files;
   a mapping file names any that differ.
+- `make results` writes the owner's monthly page. It shows the order things happened in, not proof that our message was
+  the reason, and "Not measured" for what nobody checked. It has run on made-up data only ([docs/results.md](docs/results.md)).
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
@@ -234,6 +236,10 @@ sending those from companies with no owner to the reps you name (runbook section
 anything. `make outbound-send TENANT=acme CRM=hubspot` shows the plan's first emails in full and sends exactly those
 once you type yes, through the email account you connected ([docs/email.md](docs/email.md)).
 
+At the end of a month, `make results TENANT=acme CRM=hubspot` writes one page for the owner: records fixed, meetings,
+new and won deals that came after our outreach, and which messages won their test
+([docs/results.md](docs/results.md)). It reads only.
+
 ## Connect your own accounts
 
 Before you pay anyone for emails or phone numbers, `make lead-check LEADS=leads.csv` says which leads are shown to be
@@ -275,7 +281,7 @@ make demo
 - `make test` runs ruff, mypy strict, Bandit, pip-audit and pytest at 100% coverage.
 - `make demo` runs every module end to end on sample data, and exits 1 if any answer is wrong.
 
-`make setup` installs the engine from GitHub at commit `24a7846`; `make setup ENGINE_SRC=../gtm-platform` uses a
+`make setup` installs the engine from GitHub at commit `ebd4373`; `make setup ENGINE_SRC=../gtm-platform` uses a
 local checkout instead. `make audit`, `make outbound`, `make reliability`, `make eval`, `make copilot` and `make inbound` run one module.
 `make demo` writes to `out/` (never committed), including the scorecard at `out/scorecard.html`.
 
@@ -283,7 +289,7 @@ local checkout instead. `make audit`, `make outbound`, `make reliability`, `make
 
 Code lives in `src/gtm_stack/`, one folder per job, in layers that only use the layers below them; a test
 enforces it. Every folder and the rules: [src/gtm_stack/README.md](src/gtm_stack/README.md). The GTM Engine
-(sealed outreach tests and lessons) is a pinned dependency at commit `24a7846`, read only through its own schema
+(sealed outreach tests and lessons) is a pinned dependency at commit `ebd4373`, read only through its own schema
 and seal checks; see [OVERVIEW.md](OVERVIEW.md).
 
 Rules the code keeps: no real company data in the repository; contact emails hashed in the
