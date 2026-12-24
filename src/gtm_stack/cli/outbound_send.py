@@ -117,7 +117,7 @@ def still_good(leads: Sequence[outbound.Lead], tables: Mapping[str, list[dict[st
     """The leads the latest sync still allows, by contact id."""
     accounts = {a["account_id"]: a for a in tables["accounts"] if not a["merged_into"]}
     contacts = {c["contact_id"]: c for c in tables["contacts"]}
-    deals = outbound.in_a_deal(tables["opportunities"])
+    deals = outbound.in_a_deal(tables["opportunities"], tables["accounts"])
     # An old CRM holds one person several times, and only the record they answered from says they opted out. One since
     # deleted still counts: deleting a record is not a yes.
     no_mail = {r["email_hash"] for r in tables["leads"] if r["email_opt_out"] and r["email_hash"]}

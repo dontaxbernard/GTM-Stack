@@ -130,7 +130,8 @@ Name (or Full Name, or First Name and Last Name) column, the list holds each gre
 contact's name:
 
 - One that has another listed person's name leaves the row out. Three such rows (one in 50 when more than 150 rows
-  have a text for it), and nothing on that channel is listed until you fix the file. Emails that greet another listed person are left out of the plan the same way.
+  greet someone by name, or have a page), and nothing on that channel is listed until you fix the file. Emails that
+  greet another listed person are left out of the plan the same way.
 - One that fits nobody may be a nickname or a number, so the row is listed with a line starting `check:`.
 - A contact with no name in the file can't be checked, and the list says how many there are.
 

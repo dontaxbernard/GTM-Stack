@@ -115,6 +115,8 @@ class Trial:
         (out / "emails.toml").write_text(EMAIL, encoding="utf-8")
         self.by_address = {p.email: p for p in self.made.people if p.email}
         self.stopped = {p.email for p in self.made.people if p.no_mail}
+        # Companies with an open or won deal, whichever of their records it is on: never cold-emailed.
+        self.busy = {self.made.who[d[7]] for d in self.made.tables["deals.csv"][1:] if d[8] == "false" or d[9] == "true"}
         header, *rows = self.made.tables["contacts.csv"]
         self.contacts = [dict(zip(header, r, strict=True)) for r in rows]
         self.reachable = [r for r in self.contacts if re.fullmatch(r"\S+@\S+\.\S+", r["Email"].strip())]
@@ -299,6 +301,8 @@ class Trial:
         self.need(len(to) == 50, "a day's limit is sent and no more", len(to))
         self.need(len({x.lower() for x in to}) == len(to), "nobody is emailed twice")
         self.need(not self.stopped & {x.strip().lower() for x in to}, "nobody who opted out is emailed")
+        sold = [x for x in to if (p := self.by_address.get(x.strip().lower())) and p.company.id in self.busy]
+        self.need(not sold, "nobody at a customer or an open deal is emailed", len(sold))
         most = max(Counter(x.rsplit("@", 1)[1].lower() for x in to).values(), default=0)
         self.need(most <= 3, "at most three people at one company in a day", most)
 

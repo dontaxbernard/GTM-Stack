@@ -37,7 +37,7 @@ import argparse
 import os
 import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -166,7 +166,9 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     day = by_hand.local_day(now)
     due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "message": [], "second": [],
                                                                   "phone": []}
-    strangers, looked = dict.fromkeys(due, 0), dict.fromkeys(due, 0)  # rows with another listed person's text or page
+    strangers = dict.fromkeys(due, 0)  # rows with another listed person's text or page
+    # For each column, how many rows showed whose it is, and how many showed somebody else's.
+    looked, moved = Counter[str](), Counter[str]()
     yours: list[tuple[outbound.Lead, str, str]] = []  # replied on LinkedIn: a person answers, in their own words
     for contact_id, lead in good.items():
         who = found[contact_id]
@@ -194,18 +196,23 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             if why is None and companies.other([text], names[lead.account_id]):
                 why = "its text names another company on the list"
             why = why or pitch.held(copy, cells[person]).get(columns[0])
-            looked[channel] += bool(text)
             strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
+            looked[channel] += known.greets(person, text)
+            moved[channel] += known.greeting(person, text)[0] is not None
+            if channel != "phone" and (key := profile_key(where)):
+                looked["page"] += 1
+                moved["page"] += known.page(person, key)[0] is not None
             if why:
                 skip(lead, f"{WHAT[channel] if channel in LATER else channel}: {why}")
             else:
                 due[channel].append((lead, who.email, where, text))
-    # Each channel is held against its own rows: twenty messages that slid must not get lost among 40,000 notes. One
-    # page column serves all three LinkedIn steps, so they also count together.
-    page = ("linkedin", *LATER)
-    slid = [c for c in due if c not in LATER and any(
-        people.slid(sum(strangers[x] for x in some), sum(looked[x] for x in some))
-        for some in ([[x] for x in page] + [page] if c == "linkedin" else [[c]]))]  # fmt: skip
+    # Each column is held against the rows where a slide would show: twenty messages that slid must not get lost
+    # among 40,000 notes, nor among notes that greet nobody. The LinkedIn steps share one page column, and also count
+    # together.
+    steps = ("linkedin", *LATER, "page")
+    slid = [c for c, columns in (("linkedin", [*((x,) for x in steps), steps]), ("phone", [("phone",)]))
+            if any(people.slid(sum(moved[x] for x in some), sum(looked[x] for x in some)) for some in columns)]
+    strangers["linkedin"] += sum(strangers[c] for c in LATER)
     for channel in slid:
         due[channel].clear()
         if channel == "linkedin":

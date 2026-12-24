@@ -8,6 +8,7 @@ import pytest
 
 from gtm_stack.cli.outbound_send import still_good
 from gtm_stack.crm_writeback.twins import Twin
+from gtm_stack.outbound import in_a_deal
 from tests.scale import old_crm, run
 
 SMALL = 1500
@@ -28,6 +29,8 @@ def test_every_part_gets_a_small_old_crm_right() -> None:
      ["hubspot"], "nobody who opted out is emailed"),
     ("cli.outbound_send._answered", lambda *a: False, ["hubspot"], "nobody who answered gets a follow-up"),
     ("cli.connect.SENDS_LISTED", 10**6, ["hubspot"], "list what was sent: fits on a screen"),
+    ("cli.outbound_send.outbound.in_a_deal", lambda deals, accounts=(): in_a_deal(deals), ["hubspot"],
+     "nobody at a customer or an open deal is emailed"),
     # Limits and promises any of the parts could break.
     ("email_sending.DAILY_LIMIT", 70, ["outreach"], "a day's limit is sent"),
     ("email_sending.DOMAIN_DAILY_LIMIT", 100, ["outreach"], "at most three people"),

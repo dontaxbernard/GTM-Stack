@@ -350,6 +350,18 @@ def test_a_few_texts_that_slid_are_not_lost_in_a_long_list(tmp_path: Path) -> No
     assert "0 LinkedIn notes to send" in text and "slid" in text
 
 
+@pytest.mark.parametrize("column, channel", [("LinkedIn Profile", "linkedin"), ("Call Notes", "phone")])
+def test_a_slide_counts_against_the_rows_that_can_show_one(tmp_path: Path, column: str, channel: str) -> None:
+    """Every lead has a note and call notes, but only eight have a page or are greeted by name."""
+    few = [person(name, n, **{"Call Notes": f"Hi {name.split()[0]}, about your emails."}) for n, name in enumerate(PEOPLE)]
+    rest = [lead(f"quiet{a}{b}") | {"LinkedIn Profile": "", "Call Notes": "Ask about their emails."}
+            for a in "abcdefghijklmnopqrst" for b in "abcdefghijklmnopqrst"]  # fmt: skip
+    ready(tmp_path, *slid(few, column, 1), *rest)
+    text = show(tmp_path, "--limit", "100", env=CALLS)[1]
+    assert f"  {channel}: " in text and "a column probably slid" in text
+    assert ("0 LinkedIn notes" if channel == "linkedin" else "0 calls") in text
+
+
 def test_a_long_list_shows_a_day_of_calls_and_counts_what_it_does_not_name(tmp_path: Path) -> None:
     rows = [person(name, n) for n, name in enumerate(PEOPLE)]
     ready(tmp_path, *rows)

@@ -433,6 +433,20 @@ def test_a_list_too_long_to_read_keeps_live_sending_off(conn: sqlite3.Connection
     assert len(fake.sent) == 3  # every list is read, one page of each
 
 
+@pytest.mark.parametrize("then", [(500, {}), (403, {}), (200, "not json")])
+def test_a_list_cut_short_stops_sending_whatever_goes_wrong_after_it(
+    then: tuple[int, Any], conn: sqlite3.Connection, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(health, "PAGE", 1)
+    monkeypatch.setattr(health, "MAX_PAGES", 1)
+    on(conn, "sendgrid", **LIVE)  # read whole earlier today
+    bounces, complaints, _ = EMPTY
+    fake = Fake({bounces: [(200, [{"email": "a@x.example", "created": 1}])], complaints: [then] * 9})
+    with pytest.raises((mail.MailError, ValueError)):
+        health.sync(conn, "acme", factory(fake))
+    assert "bounce lists are not read" in str(mailer(conn, fake).stopped())
+
+
 def test_a_list_read_whole_again_turns_sending_back_on(conn: sqlite3.Connection, monkeypatch: Any) -> None:
     on(conn, "sendgrid", **LIVE)
     with conn:

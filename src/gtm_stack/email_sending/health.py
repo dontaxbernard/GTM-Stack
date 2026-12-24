@@ -237,9 +237,11 @@ def sync(conn: sqlite3.Connection, tenant: str, client: Callable[..., Client]) -
     except CallFailed as err:
         hint = ": the key needs read access to suppressions" if err.status in (401, 403) else ""
         raise mail.MailError(f"{c.provider.name}: reading suppression lists failed (HTTP {err.status}){hint}") from err
+    finally:
+        if cut:  # whatever else went wrong after it
+            with conn:
+                ig._event(conn, tenant, c.provider.name, mail.CUT_SHORT, ", ".join(cut))
     if cut:
-        with conn:
-            ig._event(conn, tenant, c.provider.name, mail.CUT_SHORT, ", ".join(cut))
         raise mail.MailError(f"the {' and '.join(cut)} list has over {PAGE * MAX_PAGES:,} entries and was not "
                              "read to its end, so live sending is off until it is: send this message to whoever "
                              "set up GTM Stack for you")  # fmt: skip

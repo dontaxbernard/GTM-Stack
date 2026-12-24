@@ -55,6 +55,11 @@ class Names:
     def _others(self, first: str, own: set[Words]) -> set[Words]:
         return self._by_first.get(first, set()) - own
 
+    def greets(self, person: str, text: str) -> bool:
+        """Whether the text greets somebody by name, so that `greeting` can tell whose it is."""
+        found = GREETING.match(text)
+        return found is not None and bool(set(words(found[1])) - NOBODY) and bool(self.of(person))
+
     def greeting(self, person: str, text: str) -> tuple[str | None, str | None]:
         """(why the text is someone else's, or None; what to check about it, or None)."""
         found, own = GREETING.match(text), self.of(person)
@@ -79,7 +84,7 @@ class Names:
 
 
 def slid(strangers: int, rows: int) -> bool:
-    """Whether this many rows with another person's text, of the rows that have one, mean the whole column moved."""
+    """Whether this many rows with another person's text, of the rows where one would show, mean the column moved."""
     return strangers >= max(SLID, rows / SLID_SHARE)
 
 
