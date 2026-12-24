@@ -526,6 +526,8 @@ class Sorter:
         cells = {n: v for n, v in cells.items() if v}
         if not mail and any(c.strip() and c.strip().lower() not in EMPTY for c in csv_files.email_cells(r)):
             x.notes.append("email: not an address that can be read for sure")
+        if not cells and not x.notes and (r.account or csv_clean.is_deal(r)):
+            return  # the row is about its company or its deal, with nobody in it
         self._fill(x, cells)
         employer = x.employer = r.company() or ""
         x.about = "; ".join(filter(None, [mail, cells.get("job title"), f"at {employer}" if employer else ""]))
