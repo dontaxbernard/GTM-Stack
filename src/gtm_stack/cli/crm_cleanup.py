@@ -1,0 +1,154 @@
+"""`make crm-cleanup TENANT=<t> CRM=hubspot|salesforce ARGS="..."`: clean the CRM with a person's yes on every change.
+
+    --list                  make the two lists to work through, `merges.csv` and `fixes.csv`, from the last sync
+    --plan                  read the answers (only yes counts), save every affected record to a before file, and work
+                            out the after file. The CRM is only read
+    --apply RUN             the approver types their name, reads what becomes permanent, and confirms. Then the
+                            corrections are written and the companies merged, one pair at a time
+    --check RUN             read the CRM to settle merges a stopped run left unsettled, and save what it holds now
+
+Run it once a month, after a full `make crm-sync`. Write-back must be connected, tested and turned on first, with
+`approver` and, to merge, `max_merges` set (docs/runbook.md, "Monthly CRM cleanup"). A merge can't be undone. A
+correction can: `make crm-writeback ... ARGS='--undo RUN'`. Files go to `out/cleanup/<tenant>/<crm>/`. They hold the
+business's own CRM data, so they stay on this machine. Exits 1 when a step is refused or a run stops early.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+from gtm_stack import core as guard
+from gtm_stack import crm_writeback as wb
+from gtm_stack.cli import run_health
+from gtm_stack.core.client import Monitor, Transport
+from gtm_stack.crm_writeback import cleanup, desk, worklist
+
+ROOT = Path(__file__).resolve().parents[3]
+SHOWN = 20
+Say = Callable[[str], None]
+
+
+def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+         transport: Transport | None = None, say: Say = print, ask: Callable[[str], str] = input,
+         interactive: Callable[[], bool] = lambda: sys.stdin.isatty(),
+         sleep: Callable[[float], None] = time.sleep) -> int:  # fmt: skip
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tenant", required=True)
+    ap.add_argument("--crm", required=True, choices=sorted(wb.ADAPTERS))
+    ap.add_argument("--db", type=Path, default=ROOT / "out" / "warehouse.db")
+    ap.add_argument("--out", type=Path, default=ROOT / "out")
+    how = ap.add_mutually_exclusive_group(required=True)
+    how.add_argument("--list", action="store_true")
+    how.add_argument("--plan", action="store_true")
+    how.add_argument("--apply", metavar="RUN")
+    how.add_argument("--check", metavar="RUN")
+    args = ap.parse_args(argv)
+    audit, monitor, ok = guard.ListAudit(), Monitor(), False
+
+    def command(step: str) -> str:
+        return f"make crm-cleanup TENANT={args.tenant} CRM={args.crm} ARGS='{step}'"
+
+    try:
+        with desk.opened(args.tenant, args.crm, db=args.db, out=args.out, env=env, transport=transport, sleep=sleep,
+                         audit=audit, monitor=monitor) as d:  # fmt: skip
+            if args.list:
+                ok = _list(d, say, command)
+            elif args.plan:
+                ok = _plan(d, say, command)
+            elif args.check:
+                ok = _report(d, d.check(args.check), say, command)
+            else:
+                ok = _apply(d, args.apply, say, ask, interactive, command)
+    except wb.WritebackError as err:
+        say(f"crm-cleanup: refused: {err}")
+    finally:
+        run_health.record(args.out, "crm-cleanup", ok=ok, monitor=monitor,
+                          refused=sum(1 for r in audit.records if r["decision"] == "deny"))  # fmt: skip
+    return 0 if ok else 1
+
+
+def _list(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
+    merges, fixes = d.make_lists()
+    say(f"crm-cleanup: {merges} possible merge(s) and {fixes} field(s) to look at; the CRM was only read")
+    say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column. The keep_ company stays and its "
+        "values win; the merge_ company stops being a record of its own, for good. To keep the other one, swap every "
+        "keep_ cell with its merge_ cell")  # fmt: skip
+    say(f"  {d.folder / worklist.FIXES}: type yes, and the right value in change_to")
+    say("  type no when two companies are really separate: we remember it. An empty decision changes nothing, and we "
+        "ask again next time")  # fmt: skip
+    say(f"  then: {command('--plan')}")
+    return True
+
+
+def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
+    p = d.plan()
+    say(f"crm-cleanup: plan {p.run_id}: {len(p.fixes)} correction(s) and {len(p.pairs)} merge(s); nothing in the CRM "
+        "changed")  # fmt: skip
+    if other := ", ".join(f"{k} {v}" for k, v in sorted(p.counts.items()) if v and k != "planned"):
+        say(f"  corrections not needed or not possible: {other}")
+    for line in p.left_out:
+        say(f"  not correcting {line}")
+    if p.waiting:
+        say(f"  {p.waiting} more merge(s) with a yes are over the limit for one cleanup: plan again after this one")
+    for pair, why in p.blocked:
+        say(f"  not merging {pair.merge} into {pair.keep}: {why}")
+    say(f"  before: {d.folder / 'runs' / p.run_id / cleanup.BEFORE_CSV}")
+    say(f"  after:  {d.folder / 'runs' / p.run_id / cleanup.AFTER_CSV}")
+    if p.replaced:
+        say(f"  {p.replaced} value(s) differ between the records of a pair and will not be in the merged record: see "
+            "value_replaced in the after file")  # fmt: skip
+    if p.fixes or p.pairs:
+        say(f"  when both files look right, within 24 hours: {command(f'--apply {p.run_id}')}")
+    return True
+
+
+def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], interactive: Callable[[], bool],
+           command: Callable[[str], str]) -> bool:  # fmt: skip
+    c = d.confirmation(run_id)
+    if not interactive():
+        raise wb.WritebackError("a person must confirm at a terminal; this input is not one")
+    say(f"crm-cleanup: {run_id}: {len(c.corrections)} correction(s) and {len(c.merges)} merge(s) in {d.crm} account "
+        f"{c.account}")  # fmt: skip
+    for x in c.corrections[:SHOWN]:
+        say(f"  correct {cleanup.RECORD[x['object']]} {x['name']} (id {x['record_id']}), {x['field']}: "
+            f"{x['before']!r} -> {x['after']!r}")  # fmt: skip
+    if len(c.corrections) > SHOWN:
+        say(f"  ... and {len(c.corrections) - SHOWN} more in {cleanup.AFTER_CSV}")
+    for line in c.merges:  # every one: each is permanent
+        say(f"  {line}")
+    say(f"  before: {c.before}")
+    say(f"  after:  {c.after}")
+    name = ask(f"Step 1 of 2. If you have read both files and may approve this for {d.tenant}, type your full name: ")
+    c.check_name(name)
+    say("")
+    say("ARE YOU SURE?")
+    for line in c.warning:
+        say(f"  {line}")
+    say("  Nothing has changed yet. To stop, press Enter.")
+    phrase = ask(f"Step 2 of 2. To go ahead, type {c.phrase}: ")
+    return _report(d, d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser()), say, command)
+
+
+def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[str], str]) -> bool:
+    f, m = done.fixes, done.merges
+    say(f"crm-cleanup: {done.status} {done.run_id}: {f.get('written', 0)} corrected, {m['merged']} merged, "
+        f"{f.get('skipped_changed', 0) + m['skipped_changed']} skipped (changed since approval), "
+        f"{f.get('failed', 0) + m['failed']} failed, {f.get('planned', 0) + m['planned']} not reached")  # fmt: skip
+    if done.reason:
+        say(f"  stopped: {done.reason}")
+    unsettled = f.get("sending", 0) + m["sending"] + m["merged_check"]
+    if unsettled:
+        say(f"  {unsettled} change(s) need a look, listed in {cleanup.RESULT_CSV}. "
+            f"After {wb.SETTLE_MINUTES} minutes: {command(f'--check {done.run_id}')}")
+    result, live, read = d.save_result(done.run_id)
+    if not read:
+        say(f"  the CRM could not be read for {live.name}: {command(f'--check {done.run_id}')}")
+    say(f"  what happened to each change: {result}")
+    say(f"  the records as the CRM holds them now: {live}")
+    say(f"  then bring GTM Stack up to date: make crm-sync CRM={d.crm} SYNC_ARGS='--mode full'")
+    return done.status == "applied" and read and not (unsettled or f.get("failed") or m["failed"])

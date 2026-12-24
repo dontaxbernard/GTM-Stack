@@ -1,7 +1,8 @@
 # Runbook
 
 How to connect a CRM, run an import, keep it in sync on a schedule, read the result and fix what goes wrong.
-Imports and syncs are read-only. CRM write-back (section 3d) and sending email (section 3b) each wait for a typed yes.
+Imports and syncs are read-only. CRM write-back (section 3d), the CRM cleanup (section 3e) and
+sending email (section 3b) each wait for a typed yes.
 
 ## 1. Make a read-only token
 
@@ -529,6 +530,54 @@ make crm-writeback TENANT=acme CRM=hubspot ARGS="--from-outbound out/outbound/hu
 while it is off. Each run's rows
 are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, so writes can still be undone).
 
+## 3e. Monthly CRM cleanup
+
+Fixes empty and misspelled fields and merges duplicate companies, with a person's yes on every change. **A merge can't be
+undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
+not run on a live CRM yet: run it on a HubSpot test account first. How it works: [design](designs/16-crm-cleanup.md).
+
+**Set up once** (HubSpot), on the write-back connection of section 3d:
+
+1. Give its key `crm.objects.companies.read` and `.write`, `crm.schemas.companies.read`, and read access to what your
+   companies are linked to (contacts, deals, tickets; quotes, invoices and custom objects if you use them). A kind the
+   key can't read is named in the last question, because the before file won't list it.
+2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the person at the business who may
+   say the last yes. `max_merges` is how many pairs one cleanup may merge, at most 100; merging is off without it.
+   `fields` lists the fields to clean:
+
+```sh
+make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:GTM_ACME_HUBSPOT_WRITE \
+  --setting fields=accounts:city,country,industry --setting approver='Ana Ruiz' --setting max_merges=25"
+```
+
+**Each month:**
+
+1. `make crm-sync CRM=hubspot ARGS="--mode full"`, so the lists are up to date.
+2. `make crm-cleanup TENANT=acme CRM=hubspot ARGS=--list` writes `merges.csv` and `fixes.csv` in
+   `out/cleanup/acme/hubspot/`. Type `yes`, `no` or `not sure` in the `decision` column, and the right value in
+   `change_to`. Save as CSV UTF-8. Leave a doubtful pair empty.
+3. `ARGS=--plan` saves the before and after files and prints where. Read `after.csv`: `value_replaced` is what the CRM
+   will no longer hold. Give the business its copy of the run's folder now.
+4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
+   permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
+5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones.
+
+| It says | Do this |
+|---|---|
+| `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
+| `need a look` | Open `result.csv` in the run's folder and compare the company in HubSpot with `before.csv` |
+| `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
+| `not merging ...` | It says why. Merge by hand in HubSpot only if you are sure |
+| `is missing` or `changed after it was saved` | Nothing was sent. Plan again, and don't open the files in a spreadsheet that saves them |
+
+**Undo.** Corrections: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`, except on a company merged since.
+A merge can't be undone. To get a company back, make a new one in HubSpot with the values `before.csv` lists for its id,
+and link the records listed beside it. Its history stays with the merged company.
+
+**The files are the only record of what was there.** Keep `out/cleanup/`; they hold the business's own CRM data, so keep
+them private. Erasing one person (section 9) says how many cleanups may name them and leaves them to you. Offboarding
+(section 10) deletes them, so hand the business its copy first.
+
 ## Your data on disk
 
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that
@@ -655,6 +704,9 @@ lists them first. Check the list is this business's before you confirm.
 
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
 imported CRM folders and the `lead-check` lists, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
+If you cleaned this business's CRM, give it a copy of `out/cleanup/<business>/`: before you confirm: it
+holds the only record of the companies that were merged, and offboarding deletes it.
+
 Then revoke the listed keys and the CRM token at each provider, and delete the `backups` folder in the
 same place.
 

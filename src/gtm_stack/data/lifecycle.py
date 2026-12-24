@@ -176,6 +176,9 @@ def purge_tenant(conn: sqlite3.Connection, tenant: str) -> dict[str, Any]:
     scoped = [t for t in _tables(conn) if "tenant" in _columns(conn, t)]
     deleted: dict[str, int] = {}
     with conn:
+        # Tables go in name order, so a run can go before the rows that point at it: check the links at the end.
+        conn.execute("BEGIN")
+        conn.execute("PRAGMA defer_foreign_keys = ON")
         for t in scoped:
             deleted[t] = conn.execute(f"DELETE FROM {t} WHERE tenant = ?", (tenant,)).rowcount  # nosec B608
     left = {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE tenant = ?", (tenant,)).fetchone()[0]  # nosec B608

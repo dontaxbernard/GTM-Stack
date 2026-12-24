@@ -55,10 +55,13 @@ class TransientError(Exception):
 
 
 class CallFailed(RuntimeError):
-    """`body` is the error reply, for a caller to read a vendor's error code from; it is never in the message."""
+    """`body` is the error reply, for a caller to read a vendor's error code from; it is never in the message. `tries`
+    is how many times it was sent: after a retry, a refusal says nothing about whether an earlier try landed."""
 
-    def __init__(self, system: str, operation: str, status: int, reason: str, body: bytes = b"") -> None:
+    def __init__(self, system: str, operation: str, status: int, reason: str, body: bytes = b"",
+                 tries: int = 1) -> None:  # fmt: skip
         super().__init__(f"{system}.{operation} failed: {reason}")
+        self.tries = tries
         self.system, self.operation, self.status, self.reason, self.body = system, operation, status, reason, body
 
 
@@ -90,12 +93,15 @@ class UrllibTransport:
         req = urllib.request.Request(request.url, data=request.body, method=request.method,
                                      headers=dict(request.headers))  # fmt: skip
         try:
-            with self._open(req, timeout=timeout) as resp:
+            try:
+                resp = self._open(req, timeout=timeout)
+            except urllib.error.HTTPError as err:  # an answer all the same, with its own status
+                resp = err
+            with resp:
                 return Response(resp.status, dict(resp.headers), _read(resp))
-        except urllib.error.HTTPError as err:
-            with err:
-                return Response(err.code, dict(err.headers), _read(err))
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
+        except ValueError:  # an oversized answer or a malformed URL: asking again won't help
+            raise
+        except Exception as err:  # the network failed, or the answer was cut off part way
             raise TransientError(f"network: {type(err).__name__}") from err
 
 
@@ -223,12 +229,12 @@ class Client:
             raise
         except TransientError as err:
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
-            raise CallFailed(self.system, operation, err.status, str(err)) from err
+            raise CallFailed(self.system, operation, err.status, str(err), tries=tries) from err
         except Exception:  # anything else (a refused URL, an oversized body) is loud, and still counted
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
             raise
         if not 200 <= resp.status < 300:
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
-            raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}", resp.body)
+            raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}", resp.body, tries)
         self.monitor.record(self.system, operation, attempts=tries, outcome="ok")
         return resp

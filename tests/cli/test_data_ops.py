@@ -115,6 +115,14 @@ def test_erase_drops_the_fix_list_because_it_names_contact_ids(tmp_path: Path) -
     assert code == 0 and not fixes.exists() and sum(f"removed {fixes}" in s for s in said) == 1
 
 
+def test_erase_says_a_crm_cleanup_is_kept_and_may_name_the_person(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    run = out / "cleanup" / "acme" / "hubspot" / "runs" / "20261224T000000Z-abc123"
+    run.mkdir(parents=True)
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 0 and run.is_dir() and any("1 CRM cleanup(s)" in s and "may still name" in s for s in said)
+
+
 def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "offboard", "--tenant", "acme", answers=("acm",))
@@ -136,6 +144,18 @@ def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(t
     conn = warehouse.connect(out / "warehouse.db")
     assert warehouse.rows(conn, "integrations") == []
     conn.close()
+
+
+def test_offboard_says_a_cleanup_is_the_only_record_before_deleting_it(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    (out / "cleanup" / "acme" / "hubspot").mkdir(parents=True)
+    code, said = _run(out, "offboard", "--tenant", "acme", answers=("",))
+    assert code == 1 and (out / "cleanup" / "acme").is_dir()
+    assert [s for s in said if "give the business its copy first" in s] == [
+        f"  deletes {out / 'cleanup' / 'acme'}; it is the only record of companies we merged, so give the business its "
+        "copy first"]  # fmt: skip
+    assert _run(out, "offboard", "--tenant", "acme", answers=("acme",))[0] == 0
+    assert not (out / "cleanup" / "acme").exists()
 
 
 def test_offboard_a_business_with_no_keys(tmp_path: Path) -> None:
