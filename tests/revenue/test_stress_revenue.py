@@ -64,6 +64,8 @@ BUGS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
     "silence taken for neglect": no_doubt_about_silence,
     "an overdue task hides another": never("busy", False),
     "unreadable dates read as none": lambda mp: mp.setattr(revenue, "UNREADABLE", "no such mark"),
+    "stages HubSpot numbered are hidden": lambda mp: mp.setattr(revenue, "plain", lambda text, _="", p=revenue.plain: p(text)),
+    "a number typed as a stage is kept": lambda mp: mp.setattr(revenue, "plain", lambda text, _="": text),
 }  # fmt: skip
 
 

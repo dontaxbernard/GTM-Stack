@@ -174,10 +174,15 @@ def reason_kind(reason: object) -> str:
     return next((kind for found, kind in REASONS if found.search(text)), OTHER_REASON) if text else "no reason given"
 
 
-def plain(label: Any) -> str | None:
-    """A stage or status as the CRM has it, unless someone typed an address or a phone number there."""
+def plain(label: Any, record: str = "") -> str | None:
+    """A stage or status as the CRM has it, unless someone typed an address or a phone number there. HubSpot itself
+    numbers the stages a business adds, and nobody types those, so on a HubSpot deal (`record`) a bare number stays:
+    it is how the results page later sees that the deal moved."""
     text = None if label is None else str(label)
-    return "see the record" if text and ("@" in text or len(re.sub(r"\D", "", text)) >= 7) else text
+    # shortcut: a text property mapped as HubSpot's stage could hold a typed number; revisit if a business maps one.
+    if not text or (record.startswith("hubspot:") and text.isdecimal()):
+        return text
+    return "see the record" if "@" in text or len(re.sub(r"\D", "", text)) >= 7 else text
 
 
 def later(day: str | None, other: str) -> str:
@@ -399,7 +404,7 @@ class _Finder:
         account = str(d["account_id"])
         self.out.rows.append(Listed(
             kind, str(d["opp_id"]), account, self.companies.name(account), amount if (amount or 0) > 0 else None,
-            d.get("currency") or "", plain(d.get("stage")), d.get("outcome"),
+            d.get("currency") or "", plain(d.get("stage"), str(d["opp_id"])), d.get("outcome"),
             d.get("owner_id") or (self.companies.rows.get(account) or {}).get("owner_id"), since,
             self.days(since) if since else None, why, check=tuple(check)))  # fmt: skip
 

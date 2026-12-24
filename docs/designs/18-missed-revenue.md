@@ -40,7 +40,7 @@ the time to look for them, and a CRM's own views don't put the three together or
 
 - 73 kinds of wrong row, 5 of each, in `tests/revenue/test_revenue.py`.
 - `tests/revenue/stress.py`: random CRMs written in each system's own format, read by the real connector and compared with
-  a list worked out separately. 960 run in CI, with 19 planted bugs it has to notice.
+  a list worked out separately. 960 run in CI, with 21 planted bugs it has to notice.
 
 ## Not built
 

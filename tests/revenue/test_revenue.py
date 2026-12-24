@@ -296,6 +296,16 @@ def test_nothing_a_person_typed_about_someone_is_copied() -> None:
     assert "their contact left" in next(r.why for r in rows if r.kind == LOST)
 
 
+@pytest.mark.parametrize(("record", "stage", "kept"), [
+    ("hubspot:1", "998751160", True), ("hubspot:1", "4155550100", True), ("hubspot:1", "appointmentscheduled", True),
+    ("hubspot:1", "415 555 0100", False), ("hubspot:1", "+14155550100", False), ("hubspot:1", "a@example.com", False),
+    ("salesforce:1", "4155550100", False), ("csv:1", "4155550100", False), ("csv:1", "Stage 3", True),
+])  # fmt: skip
+def test_a_stage_hubspot_numbered_is_kept_and_a_typed_number_is_not(record: str, stage: str, kept: bool) -> None:
+    (row,) = find(tables([deal(1, opp_id=record, stage=stage)]), now=NOW).rows
+    assert row.stage == (stage if kept else "see the record")
+
+
 @pytest.mark.parametrize(("text", "kind"), [
     ("Too expensive", "price or budget"), ("Went with a competitor", "went with someone else"),
     ("Not now", "timing"), ("No decision", "no decision or no answer"), ("Missing SSO", "something the product lacked"),

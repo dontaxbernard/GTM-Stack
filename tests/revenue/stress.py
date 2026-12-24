@@ -65,6 +65,7 @@ WORKED = ("Attempted to contact", "ATTEMPTED_TO_CONTACT", "Connected", "In progr
           "Meeting booked", "Contacted", "Left voicemail", "Called twice")  # fmt: skip
 RULED_OUT = ("Unqualified", "UNQUALIFIED", "Junk", "Bad data", "Not a fit", "Do not call", "Duplicate", "Disqualified",
              "Competitor", "Student", "Wrong person")  # fmt: skip
+TYPED = ("415 555 0100", "+1 (415) 555-0100", "ask jane@example.com")  # in a stage, where a person's details don't belong
 EDGES = (0, 1, 2, 3, 29, 30, 31, 89, 90, 91, 539, 540, 541)
 
 
@@ -239,6 +240,10 @@ def world(seed: int) -> World:
             w.crm == "salesforce" and r.random() < 0.15, w.crm == "salesforce" and r.random() < 0.15, reason, sense,
             (r.choice(("USD", "EUR", "GBP")) if r.random() < 0.1 else coin) if w.crm != "salesforce" else None,
             r.choice(("Discovery", "Proposal", "Contract sent"))))  # fmt: skip
+        if w.crm == "hubspot" and r.random() < 0.3:  # it numbers the stages a business adds
+            w.deals[-1].stage = str(r.randrange(10**6, 10**11))
+        elif r.random() < 0.05:
+            w.deals[-1].stage = r.choice(TYPED)
         if n and r.random() < 0.04:  # the same deal entered twice
             a, b = w.deals[-2:]
             b.company, b.record, b.amount, b.stage, b.outcome, b.created = (a.company, a.record, a.amount, a.stage,
@@ -605,6 +610,9 @@ def check(w: World, folder: Path, full: bool = False) -> list[str]:
     seen: Counter[str] = Counter(x.kind for x in found.rows)
     for (kind, _), n in found.left_out.items():
         seen[kind] += n
+    stages = {d.id: "closed" if d.outcome else "see the record" if d.stage in TYPED else d.stage for d in w.deals}
+    wrong += [f"{x.record_id}: stage {x.stage}, expected {stages[ids[x.record_id]]}" for x in found.rows
+              if x.kind != revenue.NEW_LEAD and x.stage != stages[ids[x.record_id]]]  # fmt: skip
     wrong += [f"{k}: {seen[k]} accounted for of {total[k]}" for k in revenue.KINDS if seen[k] != total[k]]
     if len(got) != len(found.rows):
         wrong.append("a record is on the list twice")
@@ -671,8 +679,8 @@ def command(w: World, imp: crm.Import, found: revenue.Found, contacted: dict[str
                  str(w.rules.oldest)], env={}, say=said.append, clock=lambda: NOW)  # fmt: skip
             with (home / listed.CALL_LIST).open(encoding="utf-8-sig", newline="") as f:
                 rows = list(csv.DictReader(f))
-            kept = own.execute("SELECT record_id, kind, amount FROM revenue_listed ORDER BY 1, 2").fetchall()
-            ready = sorted((x.record_id, x.kind, x.amount) for x in found.rows if not x.check)
+            kept = own.execute("SELECT record_id, kind, amount, stage FROM revenue_listed ORDER BY 1, 2").fetchall()
+            ready = sorted((x.record_id, x.kind, x.amount, x.stage) for x in found.rows if not x.check)
             if code or [(x["Record"], x["Value"]) for x in rows] != [
                     (x.record_id, "" if x.amount is None else str(x.amount)) for x in found.rows]:  # fmt: skip
                 wrong.append(f"the command's list differs from the module's (turn {turn})")
