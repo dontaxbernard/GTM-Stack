@@ -41,6 +41,7 @@ SETTINGS = {"fields": "accounts:city,country,tier,score;contacts:jobtitle", "max
 KINDS = (*hubspot.LINKS, "quotes", "invoices", "2-7")  # the last is a custom object
 STAGES = ("", "lead", "customer", "evangelist")  # HubSpot keeps the furthest of two, whichever record it is on
 SECRET = "tax_id"  # a sensitive field: HubSpot lists it only when asked for those
+NEVER = set(hubspot.MORE_LINKS) - set(KINDS)  # kinds this account answers 400 for
 OWN_RULE = ("lifecyclestage", "hs_additional_domains")
 WORDS = ("Reno", "reno", " Reno ", "St. Louis", "St Louis", "=1+1", "-", "@x", "+Plus", "'quoted", "a,b", 'say "hi"',
          "two\nlines", "tab\there", "Zoë", "東京", "ß", "0", "00", "1.0", "1e3", "false", "null", "None", " ", "x" * 300,
@@ -192,6 +193,8 @@ class Account:
                 one[n] for n in self.names if (n == SECRET) == (query == "dataSensitivity=sensitive")
                 and "highly" not in query]})  # fmt: skip
         if parts[:3] == ["crm", "v4", "objects"]:
+            if parts[4] not in self.co:
+                return Response(404, {}, b"{}")
             if parts[6] in self.closed or parts[6] not in KINDS:
                 return Response(self.closed.get(parts[6], 400), {}, b"{}")
             return _json({"results": self._to(parts[4], sorted(self.links.get(parts[4], {}).get(parts[6], ())))})
@@ -248,6 +251,7 @@ class Account:
         a, b, la, lb = self.co.pop(keep), self.co.pop(gone), self.links.pop(keep), self.links.pop(gone)
         new = str(100_000 + len(self.merged)) if self.new_ids else keep
         self.co[new] = {n: a.get(n) or b.get(n) or "" for n in {*a, *b}}
+        self.co[new]["hs_calc"] = str(int(a["hs_calc"]) + int(b["hs_calc"]))
         self.co[new]["lifecyclestage"] = max(a["lifecyclestage"], b["lifecyclestage"], key=STAGES.index)
         more = {*a["hs_additional_domains"].split(";"), *b["hs_additional_domains"].split(";"), b["domain"]}
         self.co[new]["hs_additional_domains"] = ";".join(sorted(more - {"", self.co[new]["domain"]}))
@@ -256,7 +260,7 @@ class Account:
         self.moved |= {i: new for i in (keep, gone) if i != new}
         lost = False
         if self.attack in ("loses", "everything") and self.r.random() < (0.3 if self.attack == "loses" else 0.03):
-            # Only what one of the two held and the key can read: a loss anywhere else can't be seen, and the approver
+            # Only what one of the two stuck and the key can read: a loss anywhere else can't be seen, and the approver
             # is told by name which links those are.
             full = [n for n in self.co[new] if (a.get(n) or b.get(n)) and self.names[n]]
             some = [k for k in self.saved_links(new) if cleanup.LABELLED not in k]
@@ -376,6 +380,9 @@ def run(seed: int, attack: str, home: Path) -> str:
     a, conn, audit = Account(r, attack), database(), guard.ListAudit()
     folder = home / "work"
     shutil.rmtree(folder, ignore_errors=True)
+    limit = r.choice((1, 2, 100))
+    conn.execute("UPDATE integrations SET settings = ?", (json.dumps({**SETTINGS, "max_merges": str(limit)}),))
+    conn.commit()
     c = ig.get(conn, "acme", "hubspot-write")
 
     def approved(ops: set[str], calls: int, **kw: Any) -> Client:
@@ -406,9 +413,13 @@ def run(seed: int, attack: str, home: Path) -> str:
         need(a.writes_seen == 0, "planning sends nothing")
         return "died planning"
     need(a.writes_seen == 0, "planning sends nothing")
+    stuck = {p.merge for p, _ in plan.blocked}
     where = folder / "runs" / plan.run_id
     before, saved = cleanup.load(where)
     named = told_unread(saved)
+    need(not plan.waiting or len(plan.pairs) == limit, "a pair waits only when the limit is full", plan.waiting)
+    need(attack in ("faults", "everything") or named <= {"2-7" if k == "schemas" else k for k in a.closed} | NEVER,
+         "no kind of link is called unreadable when it isn't", named)  # fmt: skip
     need(not plan.pairs or {"2-7" if k == "schemas" else k for k in a.closed} <= named,
          "every kind of link the key can't read is named", a.closed, named)  # fmt: skip
     planned = {(p.keep, p.merge) for p in plan.pairs}
@@ -493,6 +504,20 @@ def run(seed: int, attack: str, home: Path) -> str:
     truth(a, plan, conn, after, where)
     if not a.edits and not a.lossy:
         told_true(a, d.after(plan.run_id), conn, plan.run_id)
+    if attack == "calm":
+        for _ in range(plan.waiting):  # the same list, planned again, gets to every yes
+            if not plan.waiting:
+                break
+            plan = d.plan()
+            stuck |= {p.merge for p, _ in plan.blocked}
+            if not plan.pairs:
+                break
+            shown = d.confirmation(plan.run_id)
+            d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
+        need(not plan.waiting, "every yes gets its turn", plan.waiting)
+        gone = {m["gone"] for m in a.merged}
+        for keep, merge in truly or ():
+            need(merge in gone or merge in stuck, "a yes is merged or named as blocked", keep, merge)
     return ended
 
 
@@ -514,6 +539,8 @@ def told_true(a: Account, rows: Sequence[dict[str, Any]], conn: sqlite3.Connecti
         rec, name = a.co[a.now(i)], str(x["field"])
         if x["what"] == "linked":
             need(str(x["value_after"]) in a.saved_links(a.now(i)).get(name, ()), "each link the after file shows is there", x)
+        elif name == "hs_calc" and str(x["value_after"]).startswith("decided by the CRM (worked out"):
+            need(rec[name], "a worked-out field still has a value", x)
         elif name in OWN_RULE and str(x["value_after"]).startswith("decided by the CRM"):
             need(rec[name], "a field with HubSpot's own rule still has a value", x)
         else:

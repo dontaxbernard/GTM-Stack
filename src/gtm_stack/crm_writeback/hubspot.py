@@ -203,6 +203,7 @@ class HubSpot:
         but a clear answer is an error: a list that came back short would be saved as if it were whole."""
         found: dict[str, dict[str, set[str]]] = {r: {} for r in rids}
         ask: list[dict[str, str]] = [{"id": r} for r in rids]
+        clear, told = set[str](), 0
         path = f"/crm/v4/associations/companies/{kind}/batch/read"
         for _ in range(MAX_LINK_PAGES):
             reply = wb.reply(client.call(f"links_{kind}", "POST", path, body={"inputs": ask}))
@@ -210,13 +211,17 @@ class HubSpot:
             if not isinstance(results, list) or any(not str(crm.dig(e, "subCategory")).endswith(NO_LINKS)
                                                     for e in crm.dig(reply, "errors") or []):  # fmt: skip
                 break
-            ask = []
+            ask, told = [], told + len(crm.dig(reply, "errors") or [])
             for r in results:
                 rid = str(crm.dig(r, "from", "id"))
+                clear.add(rid)
                 _add(found.get(rid), kind, crm.dig(r, "to"))
                 if after := crm.text(crm.dig(r, "paging", "next", "after")):
                     ask.append({"id": rid, "after": after})
             if not ask:
+                left = [r for r in rids if r not in clear]
+                for rid in left if len(left) > told else ():  # left out without a word: ask for each by itself
+                    found[rid] = self._linked(client, kind, rid)
                 return found
         raise wb.WritebackError(f"hubspot: the {kind} linked to a company could not be read in full")
 

@@ -77,6 +77,8 @@ class Portal(FakeHubSpot):
         if path == "/crm/v3/schemas":
             return _json(200, {"results": self.custom}) if self.custom is not None else _json(403, {})
         if parts[:3] == ["crm", "v4", "objects"]:
+            if parts[4] not in self.records["companies"]:
+                return _json(404, {})
             if parts[6] in self.closed:
                 return _json(self.closed[parts[6]], {})
             one = self._links(parts[6], {"inputs": [{"id": parts[4], **dict(parse_qsl(urlsplit(request.url).query))}]})
@@ -137,8 +139,8 @@ class Portal(FakeHubSpot):
         self.gone |= {i: new for i in (keep, gone) if i != new}
         if self.on_merge is not None:
             self.on_merge()
-        if self.trouble == "503-landed":
-            return _json(503, {})
+        if self.trouble in ("503-landed", "408-landed"):
+            return _json(int(self.trouble[:3]), {})
         if self.trouble == "text":
             return Response(200, {}, b"<html>")
         return _json(200, {"id": None if self.trouble == "no-id" else new})
@@ -552,7 +554,7 @@ def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk) -> None:
     def late(kind: str, body: dict[str, Any]) -> Response:
         if fake.merges and kind == "contacts" and slow[0]:
             slow[0] -= 1
-            return _json(200, {"results": []})
+            return _json(207, {"results": [], "errors": [{"subCategory": "crm.associations.NO_ASSOCIATIONS_FOUND"}]})
         return real(kind, body)
 
     fake._links = late  # type: ignore[method-assign]
@@ -864,6 +866,86 @@ def test_the_connection_test_reads_what_a_merge_needs(desk: Desk) -> None:
         assert not test()[0]
         desk.fake._links = lambda kind, body: _json(200, {})  # type: ignore[method-assign]
         assert "could not be read" in test()[1]
+
+
+def test_a_company_that_is_gone_hides_no_links_of_the_others(desk: Desk) -> None:
+    desk.fake.links["3"]["invoices"] = ["601"]
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
+    del desk.fake.records["companies"]["1"]
+    assert desk.go("--plan") == 0 and desk.said("1 merge(s)")
+    run = desk.lines[0].split("plan ")[1].split(":")[0]
+    data = json.loads((desk.run_dir(run) / "before.json").read_text())
+    assert data["records"]["3"]["links"] == {"invoices": ["601"]} and data["links_not_read"] == ["quotes", "carts"]
+    desk.fake.records["companies"].clear()
+    assert desk.go("--plan") == 0 and desk.said("0 merge(s)")
+
+
+def test_a_company_deleted_while_its_links_are_tried_is_not_taken_for_a_closed_kind(
+        desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    real, tried = type(HSA).kinds, list[str]()
+
+    def kinds(self: Any, client: Any, rid: str) -> Any:
+        if not tried:
+            del desk.fake.records["companies"][rid]
+        tried.append(rid)
+        return real(self, client, rid)
+
+    monkeypatch.setattr(type(HSA), "kinds", kinds)
+    run = desk.planned()
+    assert len(tried) == 2
+    assert json.loads((desk.run_dir(run) / "before.json").read_text())["links_not_read"] == ["quotes", "carts"]
+
+
+def test_a_field_the_crm_works_out_is_never_promised_as_it_was(desk: Desk) -> None:
+    run = desk.planned()
+    score = next(r for r in desk.rows(desk.run_dir(run) / "after.csv") if r["field"] == "hs_score")
+    assert score["value_after"] == f"decided by the CRM ({cleanup.WORKED_OUT}): 9 or 4"
+
+
+def test_the_question_counts_what_a_correction_makes_a_merge_drop(desk: Desk) -> None:
+    run = desk.planned(c3="Fresno")
+    desk.go("--apply", run, answers=("",))
+    after = [r for r in desk.rows(desk.run_dir(run) / "after.csv") if r["from_record_id"] == "4"]
+    assert {r["field"] for r in after} == {"city", "domain"}
+    assert desk.said("2 value(s) differ") and not desk.said("1 value(s) differ")
+
+
+def test_a_blocked_pair_does_not_hold_up_the_ones_behind_it(desk: Desk) -> None:
+    desk.fake.records["companies"]["2"][SYNC] = "001"
+    desk.on({**SETTINGS, "max_merges": "1"})
+    desk.planned()
+    assert desk.said("syncs with Salesforce") and desk.said("1 merge(s)") and not desk.said("plan again")
+
+
+def test_the_same_list_follows_a_company_to_its_new_id(desk: Desk) -> None:
+    folder = desk.work
+    pairs = [("yes", "merge", "hubspot:1", "Alder Labs", "", 0, 0, i, name, "", 0, 0, "w") for i, name in (
+        ("hubspot:2", "ALDER  LABS"), ("hubspot:5", "Cobalt Foods"), ("hubspot:4", "Birch Works"))]  # fmt: skip
+    folder.mkdir(parents=True, exist_ok=True)
+    worklist.save(folder, pairs, [])
+    desk.on({**SETTINGS, "max_merges": "1"})
+    for _ in range(3):
+        assert desk.go("--plan") == 0 and desk.said("1 merge(s)"), desk.lines
+        run = desk.lines[0].split("plan ")[1].split(":")[0]
+        assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
+    assert desk.fake.gone == {"1": "1001", "2": "1001", "1001": "1002", "5": "1002", "1002": "1003", "4": "1003"}
+
+
+def test_a_timeout_answered_by_the_crm_is_unknown_not_failed(desk: Desk) -> None:
+    run = desk.planned()
+    desk.fake.trouble = "408-landed"
+    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said("whether it landed is unknown")
+    assert desk.go("--check", run) == 1
+    assert api.progress(desk.db, "acme", run)[2] == {"merged": 1, "planned": 1}
+
+
+def test_a_company_left_out_of_a_links_answer_is_asked_for_by_itself(desk: Desk) -> None:
+    real = desk.fake._links
+    desk.fake._links = lambda kind, body: (  # type: ignore[method-assign]
+        _json(200, {"results": []}) if kind == "notes" and len(body["inputs"]) > 1 else real(kind, body))
+    run = desk.planned()
+    assert json.loads((desk.run_dir(run) / "before.json").read_text())["records"]["2"]["links"]["notes"] == ["91", "92"]
 
 
 # --- the lists --------------------------------------------------------------------------------------------------------

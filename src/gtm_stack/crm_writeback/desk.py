@@ -148,8 +148,12 @@ class Desk:
     def plan(self) -> cleanup.Plan:
         """Save every affected record as it is and as it would be. Nothing in the CRM changes."""
         yes, no, changes = worklist.read(self.folder, self.crm)
-        done = cleanup.already_merged(self.conn, self.tenant, self.crm)
-        yes = [p for p in yes if frozenset((p.keep, p.merge)) not in done]  # a list can be planned more than once
+        # A list can be planned more than once: a pair merged since is one record now, and the rest follow the new id.
+        now_id, own = cleanup.now_ids(self.conn, self.tenant, self.crm), f"{self.crm}:"
+        yes, no = ([cleanup.Pair(now_id(p.keep), now_id(p.merge), p.keep_name, p.merge_name, p.suggestion, p.why)
+                    for p in some if now_id(p.keep) != now_id(p.merge)] for some in (yes, no))  # fmt: skip
+        changes = [wb.Change(x.object, own + now_id(x.record_id.removeprefix(own)), x.field, x.value, x.was, x.name)
+                   if x.object == "accounts" else x for x in changes]  # fmt: skip
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,
                             runs=self.folder / "runs")  # fmt: skip
         self.touched.append(made.run_id)
@@ -163,7 +167,9 @@ class Desk:
         before, data = cleanup.load(run)
         names = cleanup.names_in(data)
         fixes = [{**x, "name": names[x["object"], x["record_id"]]} for x in fixes]
-        merges = [_question(before, data, cleanup.Pair(**p)) for p in data["merges"]]
+        dropped = Counter((x["record_id"], x["from_record_id"]) for x in self.after(run_id)
+                          if x["record"] == "company" and x["what"] == "field")  # fmt: skip
+        merges = [_question(before, dropped[p["keep"], p["merge"]], cleanup.Pair(**p)) for p in data["merges"]]
         saved = run / cleanup.BEFORE_CSV
         warning = ["You are about to change your live CRM."]
         if todo:
@@ -172,7 +178,7 @@ class Desk:
                 f"{len(todo)} pair(s) of companies become one record each. MERGES ARE PERMANENT: {self.crm} can't "
                 "separate them again, and neither can we.",
                 "Where the two records disagree, your CRM keeps the value in the after file and drops the other for "
-                "good. For a few fields the CRM has a rule of its own, and the after file says so.",
+                "good. For some fields the CRM has its own rule or works the value out, and the after file says so.",
                 "Everything linked to either company moves to the one that stays. A contact whose main company was the "
                 "other one loses that mark."]  # fmt: skip
         if fixes:
@@ -229,10 +235,9 @@ class Desk:
         return run / cleanup.RESULT_CSV, run / cleanup.LIVE_CSV, True
 
 
-def _question(before: Mapping[str, cleanup.Snapshot], data: Mapping[str, Any], p: cleanup.Pair) -> str:
-    _, gone = cleanup.expected(before[p.keep], before[p.merge], data["editable"])
+def _question(before: Mapping[str, cleanup.Snapshot], dropped: int, p: cleanup.Pair) -> str:
     doubt = f" CHECK FIRST: {p.why}." if p.suggestion == "check first" else ""
-    return (f"merge {_label(before, p.merge)} into {_label(before, p.keep)}; {len(gone)} value(s) differ and only one "
+    return (f"merge {_label(before, p.merge)} into {_label(before, p.keep)}; {dropped} value(s) differ and only one "
             f"of each is kept.{doubt}")  # fmt: skip
 
 

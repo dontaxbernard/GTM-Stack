@@ -410,6 +410,7 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
     for key in [k for k, v in values.items() if k[2] in owners_of and (v is None or v not in active)]:
         del values[key]
         p.counts["bad_owner"] += 1
+        p.named.append((*key, "not an active user in the CRM"))
     for obj in OBJECTS:
         mine = {k: v for k, v in values.items() if k[0] == obj}
         if not mine:
@@ -584,7 +585,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
             break
         except CallFailed as err:
             code = error_code(err)
-            if err.status == 0 or err.status >= 429:
+            if err.status in (0, 408) or err.status >= 429:
                 counts["sending"] += len(send)
                 status, reason = "stopped", f"the CRM did not answer ({code}): whether the batch landed is unknown"
                 break

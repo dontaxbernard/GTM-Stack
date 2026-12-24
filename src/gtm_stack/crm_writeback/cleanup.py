@@ -221,19 +221,22 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
         raise wb.WritebackError("a cleanup never empties a field")
     merger = _merger(adapter.crm) if pairs else None
     limit = wb.max_merges(c.settings)
-    pairs, waiting = pairs[:limit] or pairs, pairs[limit:]
     check_pairs(pairs, declined, changes, adapter, limit)
     editable = merger.fields(client) if merger else {}
-    more, unread = merger.kinds(client, pairs[0].keep) if merger else ([], [])
-    found = merger.snapshot(client, in_order({i for p in pairs for i in (p.keep, p.merge)}), sorted(editable),
-                            more) if merger else {}  # fmt: skip
+    more, unread = _kinds(merger, client, pairs) if merger else ([], [])
+    found: dict[str, Snapshot] = {}
     go: list[Pair] = []
     stop: list[tuple[Pair, str]] = []
-    for p in pairs:
-        if (why := blocked(p, found, [x.merge for x in go if x.keep == p.keep])) is None:
-            go.append(p)
-        else:
-            stop.append((p, why))
+    waiting = list(pairs)
+    while merger and waiting and len(go) < limit:  # a blocked pair doesn't use up the limit: the next takes its place
+        some, waiting = waiting[:limit - len(go)], waiting[limit - len(go):]
+        found |= merger.snapshot(client, in_order({i for p in some for i in (p.keep, p.merge)} - set(found)),
+                                 sorted(editable), more)  # fmt: skip
+        for p in some:
+            if (why := blocked(p, found, [x.merge for x in go if x.keep == p.keep])) is None:
+                go.append(p)
+            else:
+                stop.append((p, why))
     names = {(ch.object, ch.record_id.split(":", 1)[-1]): ch.name for ch in changes}
     made = wb.preview(conn, tenant, adapter, changes, client=client, now=now)
     if made.dropped:
@@ -275,6 +278,17 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
                      f"{made.run_id}: {len(made.rows)} corrections, {len(go)} merges, {len(stop)} blocked")  # fmt: skip
     return Plan(made.run_id, made.rows, go, stop, replaced, dict(made.counts), _left_out(made, names),
                 len(waiting))  # fmt: skip
+
+
+def _kinds(merger: Merger, client: Client, pairs: Sequence[Pair]) -> tuple[list[str], list[str]]:
+    """The kinds of link this key can read, tried on a company that is still there: one that is gone answers like a
+    kind the key can't read, and its links would be left out of every company's file."""
+    for i in dict.fromkeys(i for p in pairs for i in (p.keep, p.merge)):
+        if merger.now_at(client, i) == i:
+            out = merger.kinds(client, i)
+            if merger.now_at(client, i) == i:
+                return out
+    return [], []  # every pair is blocked: there is nothing to read
 
 
 def _left_out(made: wb.Preview, names: Mapping[tuple[str, str], str]) -> list[str]:
@@ -359,14 +373,23 @@ def _after(pairs: Sequence[Pair], found: Mapping[str, Snapshot], data: Mapping[s
                     kept = _ruled(rule, f"{kept} or {v}")
                 out.append(("company", keep, result.values.get("name", ""), "field", n, kept, v, p.merge))
         told = {line[4] for line in out if line[1] == keep}
+        ids = [keep, *(p.merge for p in pairs if p.keep == keep)]
         for *who, what, col, value in _lines([("accounts", keep, result)]):
-            if col not in told:  # a rule can change even a value the two records agree on
-                rule = data["decides"].get(str(col)) if what == "field" else None
-                cell = _ruled(rule, str(value)) if rule else value
-                out.append((*who, what, col, cell, "", ""))
+            if col in told:
+                continue
+            cell = value  # a rule can change even a value the two records agree on
+            if what == "field" and not data["editable"].get(str(col)):
+                both = dict.fromkeys(found[i].values.get(str(col), "") for i in ids)
+                cell = _ruled(WORKED_OUT, " or ".join(v for v in both if v))
+            elif what == "field" and (rule := data["decides"].get(str(col))):
+                cell = _ruled(rule, str(value))
+            out.append((*who, what, col, cell, "", ""))
     names = names_in(data)
     out += [(*_line(r, r["after"], names), r["before"] or "", r["record_id"]) for r in fixes]
     return out, replaced
+
+
+WORKED_OUT = "worked out again once they are one record"  # a field no person can edit, such as a count
 
 
 def _ruled(rule: str, values: str) -> str:
@@ -407,22 +430,23 @@ def last_declined(conn: sqlite3.Connection, tenant: str, crm: str) -> set[frozen
     latest = {frozenset((r["keep_id"], r["merge_id"])): r["status"] for r in conn.execute(
         "SELECT keep_id, merge_id, status FROM crm_merges WHERE tenant = ? AND crm = ? ORDER BY run_id",
         (tenant, crm))}  # fmt: skip
+    now_id = now_ids(conn, tenant, crm)
+    return {frozenset(map(now_id, pair)) for pair, status in latest.items() if status == "declined"}
+
+
+def now_ids(conn: sqlite3.Connection, tenant: str, crm: str) -> Callable[[str], str]:
+    """Which record an id stands for since our merges: one can give the kept company a new id, and an answer about the
+    old one still holds."""
     moved = {i: r["result_id"] for r in conn.execute(
         "SELECT keep_id, merge_id, result_id FROM crm_merges WHERE tenant = ? AND crm = ? AND result_id IS NOT NULL "
         "ORDER BY run_id, position", (tenant, crm)) for i in (r["keep_id"], r["merge_id"])}  # fmt: skip
 
-    def now_id(i: str) -> str:  # a merge can give the kept company a new id: the no still holds
+    def now_id(i: str) -> str:
         for _ in range(len(moved)):
             i = moved.get(i, i)
         return i
 
-    return {frozenset(map(now_id, pair)) for pair, status in latest.items() if status == "declined"}
-
-
-def already_merged(conn: sqlite3.Connection, tenant: str, crm: str) -> set[frozenset[str]]:
-    return {frozenset((r["keep_id"], r["merge_id"])) for r in conn.execute(
-        "SELECT keep_id, merge_id FROM crm_merges WHERE tenant = ? AND crm = ? AND status IN "
-        "('merged', 'merged_check')", (tenant, crm))}  # fmt: skip
+    return now_id
 
 
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: str, folder: Path, *,
@@ -543,7 +567,7 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
             if err.status == 429:  # turned away before it was looked at
                 _set(conn, m, "planned")
                 return "the CRM is taking no more calls for now, so the rest was not merged: plan it again later"
-            if err.status == 0 or err.status >= 500:
+            if err.status in (0, 408) or err.status >= 500:
                 return f"the CRM did not answer a merge ({wb.error_code(err)}): whether it landed is unknown"
             _set(conn, m, "failed", wb.error_code(err))
             return f"the CRM refused a merge ({wb.error_code(err)})"
