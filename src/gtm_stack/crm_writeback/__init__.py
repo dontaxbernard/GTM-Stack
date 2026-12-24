@@ -92,6 +92,7 @@ class Adapter(Protocol):
     crm: str
     batch: int
     owner_fields: frozenset[str]
+    merges: Mapping[str, str]  # the kinds of record this CRM can merge, each with the write that does it
 
     def valid_id(self, rid: str) -> bool: ...
 
@@ -161,11 +162,22 @@ def max_merges(settings: Mapping[str, str]) -> int:
     return int(raw)
 
 
+def merge_records(settings: Mapping[str, str], able: Iterable[str]) -> tuple[str, ...]:
+    """The kinds of record a cleanup looks for duplicates of (setting `merge_records`): all this CRM can merge, unless
+    the business names fewer, such as for a key that may not read its contacts."""
+    able = tuple(able)
+    said = tuple(x.strip() for x in settings.get("merge_records", ",".join(able)).split(","))
+    if len(set(said)) != len(said) or not set(said) <= set(able):
+        raise ig.IntegrationError(f"merge_records: name each of {', '.join(able)} at most once, with commas between")
+    return tuple(x for x in able if x in said)
+
+
 def check_settings(crm: str) -> Callable[[Mapping[str, str]], None]:
     def check(s: Mapping[str, str]) -> None:
         listed = allowed(s, crm)
         max_records(s)
         max_merges(s)
+        merge_records(s, ADAPTERS[crm].merges)
         for key in ("score_field", "owner_field"):
             if key in s and s[key] not in listed.get("accounts", ()):
                 raise ig.IntegrationError(f"{key} must also be on the accounts allow-list (fields)")
@@ -222,7 +234,7 @@ def test(adapter: Adapter) -> Callable[[Client, Mapping[str, str], Mapping[str, 
 # --- values --------------------------------------------------------------------------------------------------------
 
 
-def _number(value: Any) -> str | None:
+def number(value: Any) -> str | None:
     """Canonical text for a number (`42`, `42.0` and "42" -> "42"; "4.50" -> "4.5"), or None if it isn't one."""
     if isinstance(value, bool) or not isinstance(value, int | float | str):
         return None
@@ -238,12 +250,12 @@ def _number(value: Any) -> str | None:
 
 
 def canonical(value: Any, f: Field) -> str | None:
-    """A CRM value in one text form, for comparing: empty is None, booleans true/false, numbers as `_number`."""
+    """A CRM value in one text form, for comparing: empty is None, booleans true/false, numbers as `number`."""
     if value is None or value == "":
         return None
     if f.kind == "bool" and (isinstance(value, bool) or str(value).lower() in ("true", "false")):
         return str(value).lower()
-    if f.kind == "number" and (n := _number(value)) is not None:
+    if f.kind == "number" and (n := number(value)) is not None:
         return n
     return str(value)
 
@@ -255,7 +267,7 @@ def check_value(value: Any, f: Field) -> str | None:
     if not isinstance(value, str | int | float | bool):
         raise ValueError("not text, a number or true/false")
     if f.kind == "number":
-        if (n := _number(value)) is None:
+        if (n := number(value)) is None:
             raise ValueError("not a number")
         return n
     if f.kind == "bool":
@@ -267,7 +279,7 @@ def check_value(value: Any, f: Field) -> str | None:
     text = str(value).lower() if isinstance(value, bool) else str(value)
     if len(text) > MAX_TEXT or CONTROL.search(text):
         raise ValueError("too long or has control characters")
-    if text.startswith(FORMULA_START) and _number(text) is None:
+    if text.startswith(FORMULA_START) and number(text) is None:
         raise ValueError("starts like a spreadsheet formula")
     if f.kind == "date" and not DATE.fullmatch(text):  # a spreadsheet rewrites dates its own way
         raise ValueError("not a date written like 2026-12-31")
@@ -462,12 +474,12 @@ def undo(conn: sqlite3.Connection, tenant: str, adapter: Adapter, of: str, *, cl
     p = Preview(new_run_id(now), adapter.crm, "undo", [])
     # Every field the run wrote, even one since taken off the allow-list: undo only puts back what was written.
     keep = rows(conn, tenant, of, "written", "sending")
-    # A company merged since is another record now, holding values from both: putting one back could empty a field.
-    merged = {i for r in conn.execute("SELECT keep_id, merge_id FROM crm_merges WHERE tenant = ? AND crm = ? AND "
-                                      "run_id >= ? AND status IN ('merged', 'merged_check', 'sending')",
-                                      (tenant, adapter.crm, of)) for i in r}  # fmt: skip
-    p.counts["merged_since"] = sum(r["object"] == "accounts" and r["record_id"] in merged for r in keep)
-    keep = [r for r in keep if r["object"] != "accounts" or r["record_id"] not in merged]
+    # A record merged since is another one now, holding values from both: putting one back could empty a field.
+    merged = {(r[0], i) for r in conn.execute(
+        "SELECT object, keep_id, merge_id FROM crm_merges WHERE tenant = ? AND crm = ? AND run_id >= ? AND status IN "
+        "('merged', 'merged_check', 'sending')", (tenant, adapter.crm, of)) for i in r[1:]}  # fmt: skip
+    p.counts["merged_since"] = sum((r["object"], r["record_id"]) in merged for r in keep)
+    keep = [r for r in keep if (r["object"], r["record_id"]) not in merged]
     schemas = _schemas(adapter, client, {o: [r["field"] for r in keep if r["object"] == o]
                                          for o in {r["object"] for r in keep}})  # fmt: skip
     for obj in OBJECTS:

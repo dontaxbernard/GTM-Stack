@@ -218,6 +218,13 @@ def test_another_tools_company_ids_link_by_what_the_row_says(tmp_path: Path) -> 
 LISTED = "Record ID,Company name,Company Domain Name\n1,Birch,birch.example\n2,Cedar,cedar.example\n3,Dune,\n4,Dune,\n"
 
 
+@pytest.mark.parametrize("rows", ["a@gmail.com,1441,\nb@gmail.com,1441,birch.example\n",
+                                  "b@gmail.com,1441,birch.example\na@gmail.com,1441,\n"])
+def test_an_id_alone_finds_its_company_whichever_row_comes_first(tmp_path: Path, rows: str) -> None:
+    imp, _ = pull(tmp_path, companies=HS_COMPANIES, people="Email,Company ID,Website\n" + rows)
+    assert {c["account_id"] for c in by_id(imp, "contacts").values()} == {"csv:9001"}
+
+
 def test_an_id_no_file_lists_says_nothing_once_its_people_are_at_different_domains(tmp_path: Path) -> None:
     people = ("Email,Company,Website,Company ID\na@birch.example,,,999\nb@cedar.example,,,999\nc@old-birch.example,,,999\n"
               "d@gmail.com,,,999\ne@fern.example,Fern,,999\nf@gmail.com,,gorse.example,999\ng@gmail.com,Dune,,999\n"

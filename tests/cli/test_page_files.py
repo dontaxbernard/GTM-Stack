@@ -75,7 +75,7 @@ def test_the_next_month_starts_from_the_clean_files(tmp_path: Path) -> None:
     clean = {n: csv_clean.write(t, ",") for n, t in got(p, p.wait(), "clean").items()}
     p.choose(clean)
     seen = p.wait()
-    assert "No duplicate companies were found." in seen.text and "From your last cleanup, " in seen.text
+    assert "No duplicates were found." in seen.text and "From your last cleanup, " in seen.text
     assert "These don't have what you brought in after that." in seen.text and "Your clean files" not in seen.text
 
 
@@ -166,9 +166,24 @@ def test_companies_on_no_list_leave_no_rows_out(tmp_path: Path) -> None:
     assert "The rows left out" not in done.text and len(got(p, done, "clean")["people.csv"]) == 3
 
 
+def test_a_person_listed_twice_is_asked_about_or_the_page_says_why_not(tmp_path: Path) -> None:
+    p = person(tmp_path)
+    p.choose({"people.csv": b"Email,First Name,Last Name,Notes\nana@birch.test,Ana,Ruiz,\nana@birch.test,Ana,Ruiz,\n"
+                            b"bo@birch.test,Bo,Oh,tea\nbo@birch.test,Bo,Oh,coffee\n"})  # fmt: skip
+    seen = p.wait()
+    assert "1 more pair(s) of rows look alike" in seen.text
+    listed = rows(p.get("/file/look-alikes.csv").body)
+    assert [r[2] for r in listed[1:]] == ["Bo Oh"] and listed[1][-1].endswith("under 'Notes'")
+    p.press(p.see().questions()[0][1], "yes")
+    p.press(p.see().form("/plan"))
+    assert "Ready to look over" in p.wait().text
+    assert [r[0] for r in got(p, p.see("/confirm"), "to-approve")["people.csv"][1:]] == [
+        "ana@birch.test", "bo@birch.test", "bo@birch.test"]  # fmt: skip
+
+
 def test_rows_that_both_stay_are_told_with_a_list_of_what_they_say(tmp_path: Path) -> None:
     p = person(tmp_path)
     p.choose({"list.csv": b"Company,Website,Fit note\nBirch,birch.test,calls first\nBirch,birch.test,has a team\n"})
     p.wait()
-    assert "1 more pair(s) of rows are about one company" in p.see().text
+    assert "1 more pair(s) of rows look alike" in p.see().text
     assert rows(p.get("/file/look-alikes.csv").body)[1][-1] == "each says something of its own under Fit note"

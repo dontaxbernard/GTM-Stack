@@ -12,8 +12,8 @@ The business's own files are only read. A plan's folder, `out/cleanup/<tenant>/c
     after.csv    every cell that changed, with the old and the new value, and each value a merge did not keep
     result.csv   once approved: what happened to each answer
 
-`said-no.json`, beside the two lists, keeps every "no" for the next month, and `look-alikes.csv` has the companies with
-two rows in one file that both have to stay, with the columns that say two things.
+`said-no.json`, beside the two lists, keeps every "no" for the next month, and `look-alikes.csv` the companies,
+people and deals with two rows that look like one but can't be one row, each with why.
 
 Every refusal is a `crm_writeback.WritebackError`, safe to show.
 """
@@ -26,7 +26,7 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,19 +38,22 @@ from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
 from gtm_stack.crm import csv_files, csv_send, sync
 from gtm_stack.crm import mapping as fieldmap
-from gtm_stack.crm_writeback import cleanup, csv_clean, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_clean, csv_twins, desk, worklist
 from gtm_stack.crm_writeback.csv_clean import OWN
 from gtm_stack.data import warehouse
 from gtm_stack.data.lifecycle import sha256_file
 from gtm_stack.quality import review_lists
 
 CRM = "csv"
+KEEP, GONE = (worklist.MERGE_HEADER.index(f"{side}_record_id") for side in ("keep", "merge"))
 BEFORE, DRAFT, CLEAN, TAKEN = "before", "to-approve", "clean", "taken-out"
 PLAN, FROM, NO = "plan.json", "files.json", "said-no.json"
 ALIKE = "look-alikes.csv"
 LOOK = "look-at.csv"  # every row and company the last question warns about
 ROW_ID = re.compile(r".+-row-[0-9]+\Z")  # what stands for a record's id where the file gives none
-Side = tuple[str, str, str]  # one company of a pair a person said no to: its id if the file gives one, name, website
+# One record of a pair a person said no to: its kind, its id if the file gives one, its name, and what tells it apart.
+Side = tuple[str, str, str, str]
+OWN_ID = re.compile(r"id ([^;]+)")  # how a row's own id starts what a person or a deal is known by
 ALIKE_HEADER = ("record", "one", "one_name", "one_known_by", "other", "other_name", "other_known_by", "why_two_rows")
 CHANGES_HEADER = ("file", "row", "column", "before", "after", "why")
 AGAIN = "the files were imported again after the list was made: make the list again"
@@ -73,6 +76,7 @@ class CsvDesk:
     out: Path
     folder: Path
     conn: sqlite3.Connection
+    crm: str = CRM
 
     @property
     def imported(self) -> Path:
@@ -100,15 +104,22 @@ class CsvDesk:
         accounts, contacts, deals = self._tables()
         found = review_lists.duplicates(accounts, contacts, deals)
         merges = review_lists.merge_rows(accounts, contacts, deals, found)
-        merges, apart = _still_to_ask(cleaner, merges)
-        no, sides = self._said_no(), [_sides((r[2], r[3], r[4]), (r[7], r[8], r[9])) for r in merges]
-        often = Counter(sides)  # a no is about one pair: where it could be about several, each is asked again
-        declined = {frozenset((_bare(r[2]), _bare(r[7]))) for r, both in zip(merges, sides, strict=True)
-                    if both in no and often[both] == 1}  # fmt: skip
-        going = {_bare(r[7]) for r in merges} - {i for pair in declined for i in pair}
+        ask, apart = _still_to_ask(cleaner, merges)
+        merges = worklist.companies(ask)
+        no = self._said_no()
+        declined = _declined(merges, no)
+        one = {b: a for a, b in _ids(merges) if ("accounts", frozenset((a, b))) not in declined}
+        for obj, (same, alike) in csv_twins.Twins(cleaner, self._fields().stages).found(one, lambda obj, t: bool(
+                _declined(worklist.twin_rows(obj, [t], CRM), no))).items():  # fmt: skip
+            merges += worklist.twin_rows(obj, same, CRM)
+            apart += [(cleanup.RECORD[obj], t.keep.id, t.keep.name, t.keep.about, t.merge.id, t.merge.name,
+                       t.merge.about, why) for t, why in alike]  # fmt: skip
+        declined |= _declined(merges, no)
+        going = {(worklist.OBJECT[str(r[2])], b) for r, (a, b) in zip(merges, _ids(merges), strict=True)
+                 if (worklist.OBJECT[str(r[2])], frozenset((a, b))) not in declined}  # fmt: skip
         fixes: list[tuple[object, ...]] = []
         for obj, fields in csv_clean.FIELDS.items():
-            known = {rid: x for rid, x in cleaner.records(obj).items() if rid not in going}
+            known = {rid: x for rid, x in cleaner.records(obj).items() if (obj, rid) not in going}
             now = {rid: {f: cleaner.current(obj, rows, f) for f in fields} for rid, (_, rows) in known.items()}
             kinds = {f: wb.Field(f, "text" if f in csv_clean.SPELLED else "other", True) for f in fields}
             rows = worklist.fix_rows(obj, kinds, now, {rid: name for rid, (name, _) in known.items()}, CRM)
@@ -118,7 +129,7 @@ class CsvDesk:
         new = self.folder / f"{NO}.new"
         new.write_text(json.dumps(sorted(no), indent=1) + "\n", encoding="utf-8")
         new.replace(self.folder / NO)
-        worklist.save(self.folder, merges, fixes, declined, ids_last=False)
+        worklist.save(self.folder, merges, fixes, declined)
         review_lists.save(self.folder / ALIKE, ALIKE_HEADER, apart)
         (self.folder / FROM).write_text(json.dumps(csv_send.fingerprint(self.imported)), encoding="utf-8")
         return len(merges), len(fixes)
@@ -127,7 +138,7 @@ class CsvDesk:
         """Every pair a person said no to, on this list or an earlier one, unless they changed their mind since."""
         no: set[tuple[Side, Side]] = set()
         try:
-            no = {_sides(a, b) for a, b in json.loads((self.folder / NO).read_text(encoding="utf-8"))}
+            no = {(_said(a), _said(b)) for a, b in json.loads((self.folder / NO).read_text(encoding="utf-8"))}
         except FileNotFoundError:
             pass
         except (ValueError, TypeError):
@@ -138,10 +149,15 @@ class CsvDesk:
         except wb.WritebackError:  # no list yet, or one too broken to read
             last = []
         for p in last:
-            pair = _sides((p.record_id, p.name, p.details["keep_domain"]),
-                          (p.merge_record_id, p.merge_name, p.details["merge_domain"]))  # fmt: skip
+            pair = _sides(p.record, (p.record_id, p.name, p.details["keep_domain"] or p.details["keep_about"]), (
+                p.merge_record_id, p.merge_name, p.details["merge_domain"] or p.details["merge_about"]))  # fmt: skip
             no = no | {pair} if p.decision == "no" else no - {pair}
         return no
+
+    def _fields(self) -> fieldmap.Mapping_:
+        """The columns and stages the files were last imported with."""
+        named = (csv_send.last(self.imported) or {}).get("mapping")
+        return fieldmap.load(Path(named) if named else None, CRM)
 
     def _tables(self) -> list[list[dict[str, Any]]]:
         path = self.imported / "warehouse.db"
@@ -177,9 +193,10 @@ class CsvDesk:
         cleanup.check_pairs(yes, no, changes, CRM, len(yes), bool)
         files = self._files()
         cleaner = csv_clean.Cleaner(files)
+        companies = [p for p in yes if p.object == "accounts"]
         stop: list[tuple[cleanup.Pair, str]] = []
         go: dict[str, list[cleanup.Pair]] = {}
-        for p in yes:
+        for p in companies:
             others = [x.merge for x in go.get(p.keep, [])]
             if why := cleaner.cannot(p.keep, p.merge, others, (p.keep_name, p.merge_name)):
                 stop.append((p, why))
@@ -196,13 +213,25 @@ class CsvDesk:
         for keep, pairs in go.items():
             cleaner.merge(keep, [p.merge for p in pairs])
         pairs = [p for some in go.values() for p in some]
+        same = {p.merge: p.keep for p in pairs}
+        rows, about = csv_twins.Twins(cleaner, self._fields().stages), dict[str, str]()
+        for p in no:
+            rows.differ(p.object, p.keep, p.merge)
+        for p in yes:
+            if p.object != "accounts":
+                about |= {i: rows.about(i) for i in (p.keep, p.merge)}
+                if why := rows.join(p.object, p.keep, p.merge, (p.keep_name, p.merge_name)):
+                    stop.append((p, why))
+                else:
+                    pairs.append(p)
         run = wb.new_run_id(now)
         folder = self.run_folder(run)
-        doubts = self._save(folder, files, cleaner, {p.merge: p.keep for p in pairs})
+        doubts = self._save(folder, files, cleaner, same)
         listed = cleaner.list_of_changes()
         data = {"answers": _answers(yes, no, changes), "merges": [asdict(p) for p in pairs], "fixes": fixes,
-                "doubts": doubts, "taken_out": len(cleaner.out), "changes": [asdict(c) for c in listed],
-                "into": {p.keep: cleaner.label(p.keep) for p in pairs}}  # fmt: skip
+                "doubts": doubts, "about": about, "taken_out": len(cleaner.out), "changes": [asdict(c) for c in listed],
+                "into": {f"{p.object} {p.keep}": cleaner.label(p.keep) if p.object == "accounts" else p.keep_name
+                         for p in pairs}}  # fmt: skip
         (folder / PLAN).write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
         self._store(run, now, fixes, [*((p, "planned", None) for p in pairs), *((p, "blocked", w) for p, w in stop),
                                       *((p, "declined", None) for p in no)])  # fmt: skip
@@ -215,9 +244,10 @@ class CsvDesk:
         record = csv_send.last(self.imported) or {}
         paths = {Path(f["path"]).name: Path(f["path"]) for f in record["files"]}
         listed, again = cleaner.list_of_changes(), []
+        quiet: tuple[set[str], set[str]] = set(), set()  # everyone who said no, in the originals and in the copies
         for name in (BEFORE, DRAFT, TAKEN):
             (folder / name).mkdir(parents=True)
-        fields = fieldmap.load(Path(record["mapping"]) if record["mapping"] else None, CRM)
+        fields = self._fields()
         tables = cleaner.tables()
         for f in files:
             clean, gone = tables[f.name]
@@ -233,6 +263,11 @@ class CsvDesk:
                 raise wb.WritebackError(f"the clean copy of {f.name} doesn't hold everything the file did, so it was "
                                         "not made: nothing changed")  # fmt: skip
             again.append(csv_files.read(folder / DRAFT / f.name, fields))
+            for said, table in zip(quiet, (original, again[-1].table), strict=True):
+                said |= {x for cells in table if csv_send.opted_out(f.header, cells) for x in csv_twins.mails_in(cells)}
+        if lost := quiet[0] - quiet[1]:  # an address is only ever filled in, never changed
+            raise wb.WritebackError(f"{len(lost)} person(s) who said not to contact them would no longer be marked "
+                                    "so, so no clean copy was made: nothing changed. Tell us; it should not happen")
         review_lists.save(folder / cleanup.AFTER_CSV, CHANGES_HEADER, csv_clean.lines(listed))
         names = {r: cleaner.label(r) or r for r in set(groups.values())}
         apart, mixed, placed = csv_clean.read_again(cleaner, again, groups)
@@ -274,9 +309,9 @@ class CsvDesk:
             self.conn.execute("INSERT INTO crm_cleanups (tenant, run_id, crm, status, files) VALUES (?, ?, ?, "
                               "'planned', ?)", (self.tenant, run, CRM, json.dumps(files, sort_keys=True)))  # fmt: skip
             self.conn.executemany(
-                "INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, detail, at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(self.tenant, run, CRM, n, p.keep, p.merge, status, why, at)
+                "INSERT INTO crm_merges (tenant, run_id, crm, object, position, keep_id, merge_id, status, detail, at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(self.tenant, run, CRM, p.object, n, p.keep, p.merge, status, why, at)
                  for n, (p, status, why) in enumerate(pairs)])  # fmt: skip
             ig.log_event(self.conn, self.tenant, CRM, "cleanup planned",
                          f"{run}: {len(fixes)} corrections, {len(pairs)} pairs answered")  # fmt: skip
@@ -308,23 +343,32 @@ class CsvDesk:
         if not data["fixes"] and not data["merges"]:
             raise wb.WritebackError(f"run {run_id} has nothing to change")
         kept = [c for c in data["changes"] if c["kept"]]
-        merges = [_question(p) for p in data["merges"]]
+        lost: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        for c in data["changes"]:
+            if not c["kept"]:
+                lost[f"{csv_files.stem(Path(c['file']))}-row-{c['row']}"].append((c["header"], c["before"], c["after"]))
+        merges = [_question(p, data.get("about", {}), lost[p["merge"]]) for p in data["merges"]]
         warning = ["This makes a clean copy of each of your files. Your own files are never changed.",
                    f"{len(kept)} cell(s) differ in the clean files. {folder / cleanup.AFTER_CSV} lists every one, with "
                    "the old and the new value."]  # fmt: skip
+        kinds = Counter(p["object"] for p in data["merges"])
+        if n := kinds["accounts"]:
+            warning.append(f"{n} pair(s) of companies become one each: every row about either has the one name and "
+                           "website.")  # fmt: skip
+        if parts := [f"{kinds[obj]} pair(s) of {cleanup.PLURAL[obj]}" for obj in csv_twins.KINDS if kinds[obj]]:
+            warning.append(f"{' and '.join(parts)} become one row each: the first fills its empty cells from the "
+                           "second, which is left out.")  # fmt: skip
         if merges:
-            warning.append(f"{len(merges)} pair(s) of companies become one each: every row about either has the one "
-                           "name and website. "
-                           + (f"{data['taken_out']} row(s) are left out of the clean files, because another row of the "
-                              f"same file is about that company. Each is saved whole in {folder / TAKEN}. "
+            warning.append((f"{data['taken_out']} row(s) are left out of the clean files, because another row of the "
+                              f"same file is about the same one. Each is saved whole in {folder / TAKEN}. "
                               if data["taken_out"] else "No row is left out of any file. ")
-                           + "A row that says something of its own, such as another person or order, is never left "
-                           "out.")  # fmt: skip
+                           + "Two rows both stay when one can't hold what they say, such as two email addresses of one "
+                           "person. What two people or two deals disagree on is on their line.")  # fmt: skip
             warning.append("Where a row that is left out disagrees with the one that stays, the clean file has the "
                            "value of the one that stays, except that a \"do not contact\" on either is kept. The "
                            "list of changes has the other value.")  # fmt: skip
-            warning.append("If these files came from a CRM, it still holds both companies: clean files change nothing "
-                           "there.")  # fmt: skip
+            warning.append("If these files came from a CRM, it still holds both records of each pair: clean files "
+                           "change nothing there.")  # fmt: skip
         warning += data["doubts"]
         warning.append(f"Your files as they are now are saved in {folder / BEFORE}. Keep that folder. If you put the "
                        "clean files in the place of your own, or load them into another tool, that folder is the only "
@@ -334,13 +378,13 @@ class CsvDesk:
         shown = json.dumps([run_id, phrase, data, warning, files], sort_keys=True)
         return Confirmation(run_id, "files", "", phrase, data["fixes"], merges, folder / BEFORE,
                             folder / cleanup.AFTER_CSV, warning,
-                            hashlib.sha256(shown.encode()).hexdigest())  # fmt: skip
+                            hashlib.sha256(shown.encode()).hexdigest(), dict(kinds))
 
     def after(self, run_id: str) -> list[dict[str, object]]:
         """Every cell that changes, and each value of a row left out that the one that stays doesn't have, under
         `cleanup.AFTER_HEADER`."""
         _, data, _ = self._plan(run_id)
-        rows = [("company", "", f"{c['file']}, row {c['row']}", "cell" if c["kept"] else "field", c["header"],
+        rows = [("row", "", f"{c['file']}, row {c['row']}", "cell" if c["kept"] else "field", c["header"],
                  c["after"], c["before"], "" if c["kept"] else "merge") for c in data["changes"]]  # fmt: skip
         return [dict(zip(cleanup.AFTER_HEADER, r, strict=True)) for r in rows]
 
@@ -357,9 +401,10 @@ class CsvDesk:
         pairs = cleanup.merges(self.conn, self.tenant, run_id)
         done = {"planned": "merged"}
         review_lists.save(folder / cleanup.RESULT_CSV, cleanup.RESULT_HEADER, [
-            *(("correct", x["record_id"], x["name"], x["field"], x["before"] or "", x["after"], "", "",
-               cleanup.OUTCOMES["written"], "") for x in data["fixes"]),
-            *(("merge", m["keep_id"], data["into"].get(m["keep_id"], ""), "", "", "", m["merge_id"], "",
+            *(("correct", cleanup.RECORD[x["object"]], x["record_id"], x["name"], x["field"],
+               x["before"] or "", x["after"], "", "", cleanup.OUTCOMES["written"], "") for x in data["fixes"]),
+            *(("merge", cleanup.RECORD[m["object"]], m["keep_id"],
+               data["into"].get(f"{m['object']} {m['keep_id']}", ""), "", "", "", m["merge_id"], "",
                cleanup.OUTCOMES[done.get(m["status"], m["status"])], m["detail"] or "") for m in pairs)])  # fmt: skip
         (folder / DRAFT).rename(folder / CLEAN)
         key, at = (self.tenant, run_id), wb.stamp(datetime.now(UTC))
@@ -378,9 +423,12 @@ class CsvDesk:
                                Counter(done.get(m["status"], m["status"]) for m in pairs))  # fmt: skip
 
 
-def _question(p: Mapping[str, str]) -> str:
+def _question(p: Mapping[str, str], about: Mapping[str, str], lost: Sequence[tuple[str, str, str]]) -> str:
     doubt = f" CHECK FIRST: {p['why']}." if p["suggestion"] == "check first" else ""
-    return f"merge {p['merge_name']!r} (id {p['merge']}) into {p['keep_name']!r} (id {p['keep']}).{doubt}"
+    if p["object"] == "accounts":
+        return f"merge {p['merge_name']!r} (id {p['merge']}) into {p['keep_name']!r} (id {p['keep']}).{doubt}"
+    gone, stays = (f"{p[f'{x}_name']!r} ({p[x]}: {about[p[x]]})" for x in ("merge", "keep"))
+    return f"merge {cleanup.RECORD[p['object']]} {gone} into {stays}. {desk.disagree(lost)}.{doubt}"
 
 
 def _write(path: Path, raw: bytes) -> None:
@@ -417,7 +465,7 @@ def _still_to_ask(cleaner: csv_clean.Cleaner, merges: Sequence[tuple[Any, ...]]
 
 
 def look_alikes(folder: Path) -> int:
-    """How many companies of the last list have two rows in one file that both have to stay."""
+    """How many pairs of the last list look like one but need two rows."""
     path = folder / ALIKE
     if not path.is_file():
         return 0
@@ -434,11 +482,37 @@ def _bare(record_id: object) -> str:
     return str(record_id).removeprefix(OWN)
 
 
-def _sides(a: Sequence[object], b: Sequence[object]) -> tuple[Side, Side]:
-    """A pair of companies, the same whichever comes first, without row numbers: they mean nothing next month."""
-    one, two = sorted((("" if ROW_ID.match(_bare(rid)) else _bare(rid)), str(name or ""), str(site or ""))
-                      for rid, name, site in (a, b))  # fmt: skip
+def _sides(record: str, a: Sequence[object], b: Sequence[object]) -> tuple[Side, Side]:
+    """A pair, the same whichever comes first, without row numbers: they mean nothing next month."""
+    # shortcut: a person or deal without a record id is known by its details, so a no is asked again once one of them
+    # changes; keep a hash of the address when a customer's files have no ids and their noes keep coming back.
+    one, two = sorted(_side(record, *x) for x in (a, b))
     return one, two
+
+
+def _side(record: str, rid: object, name: object, known_by: object) -> Side:
+    if record != "company" and (own := OWN_ID.match(str(known_by))):
+        return record, own[1], "", ""
+    return record, "" if ROW_ID.match(_bare(rid)) else _bare(rid), str(name or ""), str(known_by or "")
+
+
+def _said(saved: Sequence[str]) -> Side:
+    record, rid, name, known_by = saved
+    return str(record), str(rid), str(name), str(known_by)
+
+
+def _ids(merges: Sequence[Sequence[object]]) -> list[tuple[str, str]]:
+    return [(_bare(r[KEEP]), _bare(r[GONE])) for r in merges]
+
+
+def _declined(merges: Sequence[Sequence[object]], no: Collection[tuple[Side, Side]]) -> set[tuple[str, frozenset[str]]]:
+    """The pairs on this list a person said no to. A no is about one pair: where it could be about several, each is
+    asked again."""
+    sides = [_sides(str(r[2]), *((r[k], r[k + 1], r[k + 2] or r[k + 5]) for k in (KEEP, GONE))) for r in merges]
+    often = Counter(sides)
+    return {(worklist.OBJECT[str(r[2])], frozenset(pair))
+            for r, pair, both in zip(merges, _ids(merges), sides, strict=True)
+            if both in no and often[both] == 1}  # fmt: skip
 
 
 def _some(names: Sequence[str], path: Path) -> str:

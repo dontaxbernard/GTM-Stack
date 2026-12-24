@@ -529,6 +529,9 @@ def whole(seed: int, folder: Path, stats: Counter[str]) -> list[str]:
     if crm_import.main(args, say=lambda _: None) != 0:
         stats["not readable"] += 1
         return []
+    if any(f.delimiter != made.delimiters[f.name] for f in read(drop, made.raw)):
+        stats["taken for one column"] += 1  # nearly all of it is one column, so nothing shows what parts it
+        return []
     with csv_desk.opened("acme", db=out / "warehouse.db", out=out) as d:
         d.make_lists()
         asked = d.proposals()
@@ -628,7 +631,12 @@ def _next_month(made: Made, out: Path, drop: Path, where: Path, asked: list[work
         now = [p for p in d.proposals() if p.kind == "merge"]
 
     def sides(p: worklist.Proposal) -> tuple[tuple[str, str], ...]:
-        return tuple(sorted(((p.name, p.details["keep_domain"]), (p.merge_name, p.details["merge_domain"]))))
+        d = p.details  # a person or deal with no id is known by its details, so a no lasts while they stay the same
+        return tuple(sorted(((p.name, d["keep_domain"] or d["keep_about"]), (
+            p.merge_name, d["merge_domain"] or d["merge_about"]))))  # fmt: skip
+
+    def numbered(p: worklist.Proposal) -> int:
+        return sum("-row-" not in i for i in (p.record_id, p.merge_record_id))
 
     pairs = [p for p in asked if p.kind == "merge"]
     before, after = Counter(map(sides, pairs)), Counter(map(sides, now))
@@ -637,7 +645,8 @@ def _next_month(made: Made, out: Path, drop: Path, where: Path, asked: list[work
         answer = said.get(p.id)
         if answer and answer.decision == "no" and before[sides(p)] == 1 and after[sides(p)] == 1:
             stats["a no looked for the next month"] += 1
-            if "" in {q.decision for q in now if sides(q) == sides(p)}:
+            # An id on rows of two companies can be the other one's next month, and then the pair is asked about again.
+            if "" in {q.decision for q in now if sides(q) == sides(p) and numbered(q) == numbered(p)}:
                 bad.append("a no was forgotten")
     told = any("would not all read as one" in w or "would be read differently" in w or "fit no company" in w for w in warning)
     merged = {(p.name or p.merge_name, p.details["keep_domain"] or p.details["merge_domain"]) for p in pairs

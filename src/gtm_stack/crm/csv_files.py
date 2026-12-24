@@ -26,7 +26,7 @@ import functools
 import io
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -564,8 +564,10 @@ def link(files: Sequence[File], counts: Counter[str]) -> tuple[Book, list[Row], 
                 book.add(key, Company(made=False), row)
     rest = [r for r in rows if not r.listed]
     shared = book.find_mixed(rest)
-    # Rows that say most about their company first, so a bare name finds the company another row's website made.
-    for row in sorted(rest, key=lambda r: 0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):
+    # Rows that say most about their company first, so a bare name finds the company another row's website made, and an
+    # id alone finds the company another row says it is.
+    for row in sorted(rest, key=lambda r: 3 if not (r.site() or r.company() or work_domain(r)) else
+                      0 if company_id(r) or r.site() else 1 if work_domain(r) else 2):  # fmt: skip
         row.account = book.link(row)
     return book, rows, shared
 
@@ -685,16 +687,9 @@ def _leads(imp: crm.Import, rows: Iterable[Row]) -> None:
 
 def _deal(imp: crm.Import, row: Row, ids: Ids) -> bool:
     """Load one deal; returns whether its file calls it closed without saying won or lost."""
-    amount, stages = row.get("amount"), imp.fields.stages
-    stage = row.get("stage") or ""
-    bare = re.sub(r"\s*\(.*\)$", "", stage)  # HubSpot adds the pipeline: "Closed Won (Sales Pipeline)"
-    named = stages.get(stage) or stages.get(bare) or bare
-    end = squash(named)
-    won = _yes(row.get("is_won")) or end == "won" or "closedwon" in end  # "6 - Closed Won", "Closed Won - Renewal"
-    lost = not won and (end == "lost" or "closedlost" in end)
-    # Closed but not won is lost only when the file says which it was; a guess would drop a customer's deal.
-    said = _yes(row.get("is_closed"))
-    closed = won or lost or (said and row.get("is_won") is not None)
+    amount = row.get("amount")
+    named, state = outcome(row, imp.fields.stages)
+    end, won, closed = squash(named), state == "won", state != "open"
     key = ids.key(row, row.account)
     if won and (end == "lost" or "closedlost" in end or (row.get("is_won") or "").lower() in {"false", "0", "no", "n"}):
         imp.clash.add(f"{imp.crm}:{key}")
@@ -703,7 +698,20 @@ def _deal(imp: crm.Import, row: Row, ids: Ids) -> bool:
                  closed=row.date("closed_at"), is_closed=closed, is_won=won, loss_reason=row.get("loss_reason"),
                  undated=True, owner=owner_key(row.get("deal_owner")), activity=row.follow_up("last_activity"),
                  next_activity=row.follow_up("next_activity"), currency=row.get("currency"))  # fmt: skip
-    return said and not closed
+    return _yes(row.get("is_closed")) and not closed
+
+
+def outcome(row: Row, stages: Mapping[str, str]) -> tuple[str, str]:
+    """A deal's stage by the name the mapping gives it, and whether it is open, won or lost."""
+    stage = row.get("stage") or ""
+    bare = re.sub(r"\s*\(.*\)$", "", stage)  # HubSpot adds the pipeline: "Closed Won (Sales Pipeline)"
+    named = stages.get(stage) or stages.get(bare) or bare
+    end = squash(named)
+    if _yes(row.get("is_won")) or end == "won" or "closedwon" in end:  # "6 - Closed Won", "Closed Won - Renewal"
+        return named, "won"
+    # Closed but not won is lost only when the file says which it was; a guess would drop a customer's deal.
+    lost = end == "lost" or "closedlost" in end or (_yes(row.get("is_closed")) and row.get("is_won") is not None)
+    return named, "lost" if lost else "open"
 
 
 def _yes(value: str | None) -> bool:

@@ -275,7 +275,7 @@ class Visit:
                 for x in csv.DictReader(f):
                     if "keep_record_id" in x:
                         two = sorted((x["keep_record_id"], x["merge_record_id"]))
-                        out["merge " + " ".join(two)] = x["decision"], x["keep_record_id"]
+                        out[f"merge {x['record']} " + " ".join(two)] = x["decision"], x["keep_record_id"]
                     else:
                         out[f"correct {x['record']} {x['record_id']} {x['field']}"] = x["decision"], x["change_to"]
         return out
@@ -345,7 +345,7 @@ class Visit:
         seen = self.look("/confirm")
         if seen is None:
             return None
-        lines = seen.text.split("merge ")[1:] if "Companies that become one" in seen.text else []
+        lines = seen.text.split("merge ")[1:] if "Records that become one" in seen.text else []
         ids = [re.findall(r", id (\d+), ", x) for x in lines]
         self.shown = {(x[1], x[0]) for x in ids if len(x) >= 2}
         return seen.form("/approve")
@@ -385,7 +385,7 @@ class Visit:
         for which, (yes, value) in said.items():
             kind, *rest = which.split(" ")
             if kind == "merge":
-                rest, value = sorted(now_id[i] for i in rest), now_id[value]
+                rest, value = [rest[0], *sorted(now_id[i] for i in rest[1:])], now_id[value]
             else:
                 rest = [now_id.get(i, i) for i in rest]
             answers.setdefault(" ".join((kind, *rest)), []).append((yes, value))
@@ -396,7 +396,7 @@ class Visit:
             pair = root.get(keep, keep), gone
             need(pair in shown, "only the merges on the screen are sent", pair, shown)
             two = sorted(f"hubspot:{i}" for i in pair)
-            given = answers.get("merge " + " ".join(two), [])
+            given = answers.get("merge company " + " ".join(two), [])
             need(("yes", f"hubspot:{pair[0]}") in given and "no" not in dict(given), "only a yes is merged, the way round "
                  "it was shown", pair, said)  # fmt: skip
         for obj, rid, f, _, now, *_ in a.updated[updated:]:

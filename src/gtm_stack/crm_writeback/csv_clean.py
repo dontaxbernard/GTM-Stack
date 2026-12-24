@@ -6,8 +6,8 @@ A clean copy is the file as it was, cell for cell and row for row, but for these
 - **Two companies that are one**: the rows about the one merged away take the kept company's name and website. A
   second row about it in the same file is taken out, whole, into a file of its own, and fills the empty cells of the one
   that stays. It is taken out only when nothing it says would be lost sight of (`_both`): a row with another person, or
-  another order, stays where it is. A row never leaves a file because of a row in another file, and a person's or a
-  deal's row never leaves at all.
+  another order, stays where it is. A row never leaves a file because of a row in another file.
+- **Two rows about one person or one deal**: the same, once a person said that they are one (`csv_twins.py`).
 
 What doesn't fill an empty cell: a part of an address, a person or a status that the two rows don't agree on, an amount
 in what may be another currency, or a signal beside another signal's source, since the parts belong together. A "do not
@@ -26,7 +26,7 @@ import csv
 import io
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,6 +35,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.crm import csv_files, csv_send
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm.csv_files import EMPTY, File, Row, squash
+from gtm_stack.crm_writeback.cleanup import says_no
 from gtm_stack.quality import dedupe
 
 OWN = "csv:"  # what the warehouse puts before a record's id
@@ -70,14 +71,7 @@ DETAIL = re.compile(
     r"(linkedin|facebook|twitter|x|instagram|youtube|social)(company)?(page|url|profile|handle|link|bio|followers)*|"
     r"tickersymbol|ispublic|ownership|webtechnologies|totalmoneyraised|numberof(associated|open|child|times|form|page|"
     r"sessions|contacts|deals)[a-z]*)")  # fmt: skip
-# Other ways a cell says to leave them alone, beside `csv_send.SAYS_SO`: with letters and spaces only.
-LEAVE = re.compile(r"\b(do no?t|don ?t|never|stop( all)?|no( more| further)) ?(please )?(ever )?(e ?mail|call|"
-                   r"contact|phone|ring|text|solicit|sms|disturb|market)(?!ed)|\bno (calls|calling|contacting|texts)|"
-                   r"\bdn[ce]\b|\bopt(ed|ing)? ?out|\bunsubscribe|\bremove (from|me|us|them)\b|\btake (me|us|them) off|"
-                   r"\b(ask(ed|s)?|want(ed|s)?|wish(ed|es)?|request(ed|s)?|told)( (me|us))?( (to|not|be))* "
-                   r"(stop|removed?|removal|left alone|no contact|erased?|erasure|deleted?|deletion|forgotten)|"
-                   r"\bno longer wants?\b|\bleave (me|us|them|him|her) alone|\bgdpr\b|\bdo not pursue|\bdeceased\b")
-# Headers where a yes says so: the import's own, and the ones about calls.
+# Headers where a yes says to leave them alone: the import's own, and the ones about calls.
 NO_HEADER = re.compile(rf"{csv_send.OPT_OUT.pattern}|donotc|dontc|donotphone")
 PARENT = re.compile(r"parent")
 SHARED = ("its record id is on rows with different company names, or with and without one, so nobody can tell which is "
@@ -118,9 +112,10 @@ class Cleaner:
         self.changes: dict[tuple[str, int, int], Change] = {}
         self.out: dict[tuple[str, int], tuple[Row, Row]] = {}  # a row taken out, and the one that stays
         self.at = {r.here: r for r in self.rows}
+        self.into: dict[str, str] = {}  # each company merged away, by the one it went into
         # Files whose company ids are these files' own, and not another tool's: one of them put somebody in a company.
         self.ours = {r.file.name for r in self.rows if not r.listed and r.account and any(
-            r.account in _ids(r.cells, i, r.file.name) for i in r.file.columns.get("company_id", ()))}  # fmt: skip
+            r.account in ids_in(r.cells, i, r.file.name) for i in r.file.columns.get("company_id", ()))}  # fmt: skip
         ids = {f.name: [r.record_id() for r in self.rows if r.file is f] for f in files}
         self.one_each = {name for name, some in ids.items() if all(some) and len(set(some)) == len(some)}
         self.shared = {key for key, rows in self.by.items() if _names_differ(rows)}
@@ -149,8 +144,8 @@ class Cleaner:
         for r in self.rows:
             if obj == "contacts" and "contacts" in r.file.has:
                 who = _person(r)
-            elif obj == "opportunities" and _is_deal(r):
-                who = _named(r, DEAL_NAMES)
+            elif obj == "opportunities" and is_deal(r):
+                who = named(r, DEAL_NAMES)
             else:
                 continue
             if who:
@@ -184,21 +179,21 @@ class Cleaner:
             return SHARED
         if not value.isascii() and (f := next((r.file for r in rows if r.file.guessed_text), None)):
             return f"{f.name} {NOT_UTF8}"
-        if _says_no(was):
+        if says_no(was):
             return "it says not to contact them, and a correction would take that away"
         source, why = FIELDS[obj][name], "corrected" if was else "filled in"
         for r in rows:
             places = self._places(obj, r, name)
             if not was:
                 for i in places[:1]:
-                    self._set(r, i, value, why)
+                    self.put(r, i, value, why)
                 continue
             for i in places:
                 if i >= len(r.cells):
                     continue
                 first, *rest = r.cells[i].split(";") if name == "name" and _several(r, r.cells[i]) else [r.cells[i]]
                 if first == was or (rest and " ".join(first.split()) == was):
-                    self._set(r, i, ";".join([value, *rest]), why)
+                    self.put(r, i, ";".join([value, *rest]), why)
         if obj == "accounts":
             self.values[rid][source] = value
         return None
@@ -228,7 +223,7 @@ class Cleaner:
                 said = {" ".join(x.split()) for c in cells for x in (c, *c.split(";"))} - {""}
                 ids = [*f.columns.get("company_id", ()), *(f.own_id if f.kind == "companies" else ()),
                        *(i for i, h in enumerate(f.header) if PARENT.search(squash(h)))]  # fmt: skip
-                if " ".join(names[1].split()) in said or any(gone in _ids(cells, i, f.name) for i in ids):
+                if " ".join(names[1].split()) in said or any(gone in ids_in(cells, i, f.name) for i in ids):
                     return (f"row {number} of {f.name} may name it, and can't be read because it doesn't fit the "
                             "file's columns: fix that row and bring the files in again")  # fmt: skip
         guessed = next((f.name for f in self.files if f.guessed_text), None)
@@ -278,20 +273,28 @@ class Cleaner:
         (`DETAIL`); in any other list, its name, website, address, industry, size and owner."""
         if r.record_id() == r.account and stay.record_id() not in (None, *group):
             return ["its record id"]  # other rows may point to it, and the one that stays has no other to give them
-        apart = []
         records = stay.file.name in self.one_each  # one row for each record
-        own = {i for f in ("name", "domain", *(FIELDS["accounts"].values())) for i in r.file.columns.get(f, ())}
-        own |= {*r.file.own_id, *_parents(r)}
+        its = {i for f in ("name", "domain", *(FIELDS["accounts"].values())) for i in r.file.columns.get(f, ())}
+        its |= {*r.file.own_id, *_parents(r)}
+
+        def minor(i: int, key: str) -> bool:
+            return i in its or bool(ADDRESS.fullmatch(key) or (records and (
+                DETAIL.fullmatch(key) or i in _signals(r))))  # fmt: skip
+
+        return [r.file.header[i] or f"column {i + 1}" for i in self.unlike(stay, r, minor)]
+
+    def unlike(self, stay: Row, r: Row, minor: Callable[[int, str], bool],
+               groups: Sequence[re.Pattern[str]] = TOGETHER) -> Iterator[int]:  # fmt: skip
+        """The columns where a row says something that the one that stays doesn't say and can't take, but for the
+        `minor` ones, where one may say otherwise and still be the same."""
         for i, key in enumerate(map(squash, r.file.header)):
-            a, b = _cell(stay, i), _cell(r, i)
-            if not b or _tidy(a) == _tidy(b) or any(_refuses(key, x, "") for x in (a, b) if x):
+            a, b = cell(stay, i), cell(r, i)
+            if not b or tidy(a) == tidy(b) or any(refuses(key, x, "") for x in (a, b) if x):
                 continue  # one no is as good as two, and is the one kept
-            if not a and (_says_no(b) or self._agree(stay, r, i)):
+            if not a and (says_no(b) or self.agree(stay, r, i, groups)):
                 continue  # it takes this one's
-            if _says_no(a) or _says_no(b) or (i not in own and not (ADDRESS.fullmatch(key) or (records and (
-                    DETAIL.fullmatch(key) or i in _signals(r))))):  # fmt: skip
-                apart.append(r.file.header[i] or f"column {i + 1}")
-        return apart
+            if says_no(a) or says_no(b) or not minor(i, key):
+                yield i
 
     def _means(self, r: Row, i: int, key: str) -> bool:
         """Whether a cell names this company, by its record id or its exact name."""
@@ -306,16 +309,16 @@ class Cleaner:
         name, site = (next((v for k in group if (v := self.values[k].get(f))), None) for f in ("name", "domain"))
         why = f"merged into {self.label(keep) or keep}"
         listed = [r for key in group for r in self.by[key] if r.listed]
-        no = [(r, i, v) for r in listed for i, v in enumerate(r.cells) if _no(r, i, v)]
+        no = [(r, i, v) for r in listed for i, v in enumerate(r.cells) if is_no(r, i, v)]
         ids: dict[str, str] = {}  # a record id that is no more, and the one that takes its place, as its file writes it
         for stay, r in self._sides(listed):
             if not self._both(stay, r, group):
-                self._fill(stay, r)
+                self.fill(stay, r)
                 self.out[r.file.name, r.number] = r, stay
             else:
                 self.beside[r.here] = r, stay
             if (old := r.record_id()) == r.account and (new := stay.record_id()) in group and old != new:
-                ids.setdefault(old, _raw_id(stay, new))
+                ids.setdefault(old, raw_id(stay, new))
         if not listed:  # the id is the one the kept company's own rows carry, or the first there is
             has = [k for k in group if any(csv_files.company_id(r) == k for r in self.by[k])]
             ids = dict.fromkeys(has[1:], next(
@@ -343,6 +346,7 @@ class Cleaner:
         self.values[keep] |= {f: v for f, v in (("name", name), ("domain", site)) if v}
         for key in gone:
             self.by[keep] += self.by.pop(key)
+            self.into[key] = keep
             del self.values[key]
 
     def _no_to_all(self, no: Sequence[tuple[Row, int, str]], stays: Sequence[Row], name: str) -> None:
@@ -351,10 +355,10 @@ class Cleaner:
             for source, i, value in no:
                 key = squash(source.file.header[i])
                 for here, h in enumerate(r.file.header):
-                    if squash(h) == key and _refuses(key, value, "".join(r.cells[here : here + 1])) and (
+                    if squash(h) == key and refuses(key, value, "".join(r.cells[here : here + 1])) and (
                             value.isascii() or r.file is source.file):  # fmt: skip
-                        self._set(r, here, value, f"from row {source.number} of {source.file.name}, the same company")
-            if not any(_no(r, i, v) for i, v in enumerate(r.cells)):
+                        self.put(r, here, value, f"from row {source.number} of {source.file.name}, the same company")
+            if not any(is_no(r, i, v) for i, v in enumerate(r.cells)):
                 self.unsaid.append(f"{name} (row {r.number} of {r.file.name})")
 
     def _rename(self, r: Row, field: str, value: str, why: str, was: set[str], *, only_empty: bool) -> None:
@@ -364,14 +368,14 @@ class Cleaner:
         filled = [i for i in columns if i < len(r.cells) and not _empty(r.cells[i])]
         if not filled:
             for i in columns[:1]:
-                self._set(r, i, value, why)
+                self.put(r, i, value, why)
         elif not only_empty:
             for i in filled:
                 first, *rest = r.cells[i].split(";") if field == "name" and _several(r, r.cells[i]) else [r.cells[i]]
                 if first.strip() == r.get(field) if r.listed else any(
                         dedupe.same_name(first, w) or " ".join(first.split()) == " ".join(w.split()) if field == "name"
                         else dedupe.base_domain(first) == dedupe.base_domain(w) for w in was):  # fmt: skip
-                    self._set(r, i, ";".join([value, *rest]), why)
+                    self.put(r, i, ";".join([value, *rest]), why)
 
     def _point(self, ids: Mapping[str, str], stays: Sequence[Row], why: str) -> None:
         """Rows that name a company by a record id that is no more now name the one that took its place."""
@@ -383,9 +387,9 @@ class Cleaner:
                 if i in r.file.own_id and r.listed and (r.here not in ours or r.here in self.beside):
                     continue  # another company's row, or one that stays as a record of its own
                 held = "".join(r.cells[i : i + 1]).split(";")
-                now = [ids.get(k or "", x) for k, x in zip(_ids(r.cells, i, r.file.name), held, strict=True)]
+                now = [ids.get(k or "", x) for k, x in zip(ids_in(r.cells, i, r.file.name), held, strict=True)]
                 if now != held:
-                    self._set(r, i, ";".join(dict.fromkeys(now)), why)
+                    self.put(r, i, ";".join(dict.fromkeys(now)), why)
 
     def _pointers(self, r: Row) -> list[int]:
         """Its columns that hold a company's record id."""
@@ -395,7 +399,7 @@ class Cleaner:
 
     def _hold(self, r: Row, columns: Sequence[int]) -> None:
         for i in columns:
-            for k in _ids(r.cells, i, r.file.name):
+            for k in ids_in(r.cells, i, r.file.name):
                 if k:
                     self.holding[k].append(r)
 
@@ -411,42 +415,42 @@ class Cleaner:
                 continue
             for i in _parents(r):
                 if " ".join(r.cells[i].split()) in old:
-                    self._set(r, i, name, why)
+                    self.put(r, i, name, why)
             for i in () if r.listed else r.file.columns.get("name", ()):
                 first, *rest = r.cells[i].split(";") if i < len(r.cells) else [""]
                 now = [name if " ".join(x.split()) in old else x for x in rest]
                 if now != rest:
-                    self._set(r, i, ";".join(dict.fromkeys([first, *now])), why)
+                    self.put(r, i, ";".join(dict.fromkeys([first, *now])), why)
 
-    def _fill(self, stay: Row, r: Row) -> None:
+    def fill(self, stay: Row, r: Row, what: str = "company", groups: Sequence[re.Pattern[str]] = TOGETHER) -> None:
         """Empty cells of the row that stays take the values of the one taken out of the same file."""
-        why = f"from row {r.number} of {r.file.name}, the same company"
-        found = [(i, value) for i in range(len(r.file.header)) if (value := _cell(r, i)) and not _cell(stay, i)
-                 and (_says_no(value) or self._agree(stay, r, i))
-                 and not (i in r.file.own_id and r.record_id() != r.account)]  # fmt: skip
+        why = f"from row {r.number} of {r.file.name}, the same {what}"
+        found = [(i, value) for i in range(len(r.file.header)) if (value := cell(r, i)) and not cell(stay, i)
+                 and (says_no(value) or self.agree(stay, r, i, groups))
+                 and not (r.listed and i in r.file.own_id and r.record_id() != r.account)]  # fmt: skip
         for i, value in found:
-            self._set(stay, i, value, why)
+            self.put(stay, i, value, why)
 
     @staticmethod
-    def _agree(stay: Row, r: Row, i: int) -> bool:
+    def agree(stay: Row, r: Row, i: int, groups: Sequence[re.Pattern[str]] = TOGETHER) -> bool:
         """The rows say the same wherever the one that stays says anything, in the columns that go with this one."""
         keys, signals = [squash(h) for h in r.file.header], _signals(stay)
-        kin = {k for g in TOGETHER if g.search(keys[i]) for k, key in enumerate(keys) if g.search(key)
+        kin = {k for g in groups if g.search(keys[i]) for k, key in enumerate(keys) if g.search(key)
                and not (g is not TOGETHER[0] and SUMS.search(key))}  # fmt: skip
         kin |= signals if i in signals else set()
-        return all(_tidy(_cell(stay, k)) in ("", _tidy(_cell(r, k))) for k in kin)
+        return all(tidy(cell(stay, k)) in ("", tidy(cell(r, k))) for k in kin)
 
     def _dropped(self) -> Iterator[Change]:
         """What each row taken out said that the row that stays does not say in the end."""
         for r, stay in self.out.values():
             for i, said in enumerate(r.file.table[r.number - 1]):
                 has = "".join(stay.cells[i : i + 1])
-                if _says(r.file.header[i], said) and _tidy(said) != _tidy(has):
+                if _says(r.file.header[i], said) and tidy(said) != tidy(has):
                     yield Change(r.file.name, r.number, i, r.file.header[i], said, has,
                                  f"row taken out: merged into row {stay.number} of {stay.file.name}",
                                  kept=False)  # fmt: skip
 
-    def _set(self, r: Row, i: int, value: str, why: str) -> None:
+    def put(self, r: Row, i: int, value: str, why: str) -> None:
         r.cells += [""] * (i + 1 - len(r.cells))
         if r.cells[i] == value:
             return
@@ -585,14 +589,14 @@ def _empty(cell: str) -> bool:
     return not cell.strip() or cell.strip().lower() in EMPTY
 
 
-def _cell(r: Row, i: int) -> str:
+def cell(r: Row, i: int) -> str:
     """What a cell says, "" when that is nothing. `unknown` is something under a header about consent: nobody may be
     contacted on it."""
     return "" if i >= len(r.cells) or not _says(r.file.header[i], r.cells[i]) else r.cells[i]
 
 
 def _says(header: str, cell: str) -> bool:
-    return not _empty(cell) or _refuses(squash(header), cell, "")
+    return not _empty(cell) or refuses(squash(header), cell, "")
 
 
 def _several(r: Row, cell: str) -> bool:
@@ -600,31 +604,34 @@ def _several(r: Row, cell: str) -> bool:
     return ";" in cell and not r.listed
 
 
-def _tidy(cell: str) -> str:
+def tidy(cell: str) -> str:
     return " ".join(cell.split()).casefold()
 
 
-def _is_deal(r: Row) -> bool:
+def is_deal(r: Row) -> bool:
     return "deals" in r.file.has and ("contacts" not in r.file.has or bool(r.get("stage") or r.get("amount")))
 
 
-def _named(r: Row, headers: Sequence[str]) -> str:
+def named(r: Row, headers: Sequence[str]) -> str:
     keys = [squash(h) for h in r.file.header]
     return next((v for h in headers if h in keys and (i := keys.index(h)) < len(r.cells)
                  and (v := " ".join(r.cells[i].split()))), "")  # fmt: skip
 
 
-def _person(r: Row) -> str:
-    """Whose row it is: a name, an address, or both."""
-    first, last = _named(r, ("firstname",)), _named(r, ("lastname",))
+def person(r: Row) -> tuple[str, str]:
+    """Whose row it is: a name and an address, each "" when it has none."""
+    first, last = named(r, ("firstname",)), named(r, ("lastname",))
     names = [n for n in csv_send.NAMES if n != "name" or not (set(r.file.columns.get("name", ())) & {
         i for i, h in enumerate(r.file.header) if squash(h) == "name"})]  # fmt: skip
-    name = f"{first} {last}".strip() or _named(r, names)
-    mail = csv_files.first_email(r) or ""
+    return f"{first} {last}".strip() or named(r, names), csv_files.first_email(r) or ""
+
+
+def _person(r: Row) -> str:
+    name, mail = person(r)
     return f"{name} ({mail})" if name and mail else name or mail
 
 
-def _ids(cells: Sequence[str], i: int, file: str) -> list[str | None]:
+def ids_in(cells: Sequence[str], i: int, file: str) -> list[str | None]:
     """The record ids in a cell, which may hold several."""
     return [csv_files.clean_id(x.strip() or None, file) for x in "".join(cells[i : i + 1]).split(";")]
 
@@ -643,14 +650,9 @@ def _signals(r: Row) -> set[int]:
             for i in r.file.columns.get(f, ())}  # fmt: skip
 
 
-def _says_no(value: str) -> bool:
-    """A cell that says not to contact them, or not to call, by itself, under any header."""
-    return bool(csv_send.SAYS_SO.match(squash(value)) or LEAVE.search(re.sub(r"[\W_]+", " ", value.lower())))
-
-
-def _no(r: Row, i: int, value: str) -> bool:
+def is_no(r: Row, i: int, value: str) -> bool:
     """Whether this cell says not to contact them."""
-    return _refuses(squash(r.file.header[i]), value, "") or _says_no(value)
+    return refuses(squash(r.file.header[i]), value, "") or says_no(value)
 
 
 def _names_differ(rows: Sequence[Row]) -> bool:
@@ -659,14 +661,14 @@ def _names_differ(rows: Sequence[Row]) -> bool:
     return any(n != names[0] and not (names[0] and n and dedupe.same_name(names[0], n)) for n in names[1:])
 
 
-def _refuses(key: str, theirs: str, mine: str) -> bool:
+def refuses(key: str, theirs: str, mine: str) -> bool:
     """Whether this column says who may not be contacted, theirs says so, and mine does not."""
     if not (NO_HEADER.search(key) or csv_send.OPT_IN.search(key)):
         return False
     return csv_send.holds(key, theirs, NO_HEADER) and not csv_send.holds(key, mine, NO_HEADER)
 
 
-def _raw_id(r: Row, clean: str) -> str:
+def raw_id(r: Row, clean: str) -> str:
     return next(r.cells[i].strip() for i in r.file.own_id if i < len(r.cells)
                 and csv_files.clean_id(r.cells[i].strip() or None, r.file.name) == clean)  # fmt: skip
 

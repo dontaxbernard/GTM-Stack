@@ -1,4 +1,4 @@
-"""The two lists a person works through before a cleanup: `merges.csv` (companies that look like one) and `fixes.csv`
+"""The two lists a person works through before a cleanup: `merges.csv` (records that look like one) and `fixes.csv`
 (empty fields, and one thing spelled several ways), each with an empty `decision` column. Only `yes` changes anything.
 
 The lists come back from a spreadsheet, where one column can be sorted or slid without the others. So `worklist.json`
@@ -19,12 +19,17 @@ from pathlib import Path
 from typing import Any
 
 from gtm_stack import crm_writeback as wb
+from gtm_stack.crm_writeback import twins
 from gtm_stack.crm_writeback.cleanup import RECORD, Pair
 from gtm_stack.quality import review_lists
 
 MERGES, FIXES, MADE = "merges.csv", "fixes.csv", "worklist.json"
 FIX_HEADER = ("decision", "record", "record_id", "name", "field", "value_now", "change_to", "why")
-MERGE_KEY = ("keep_record_id", "keep_name", "merge_record_id", "merge_name")
+# review_lists' company list, with the kind of record, and what tells two people or two deals apart.
+MERGE_HEADER = ("decision", "suggestion", "record", "keep_record_id", "keep_name", "keep_domain", "keep_contacts",
+                "keep_deals", "keep_about", "merge_record_id", "merge_name", "merge_domain", "merge_contacts",
+                "merge_deals", "merge_about", "why")  # fmt: skip
+MERGE_KEY = ("record", "keep_record_id", "keep_name", "merge_record_id", "merge_name")
 FIX_KEY = ("record", "record_id", "name", "field")
 NO_LIST = "there is no list to plan from: make one with --list"
 YES, NO = frozenset({"yes", "y"}), frozenset({"no", "n", "", "not sure"})
@@ -52,7 +57,8 @@ class Proposal:
     merge_record_id: str = ""  # the record merged away, for a merge
     merge_name: str = ""
     suggestion: str = ""  # "merge" when it looks safe, "check first" when it may be two companies
-    details: Mapping[str, str] = dataclasses.field(default_factory=dict)  # each side's domain, contacts and deals
+    # each side's domain, contacts and deals, or what a person or deal is known by
+    details: Mapping[str, str] = dataclasses.field(default_factory=dict)
     field: str = ""  # for a correction
     value_now: str = ""
     change_to: str = ""
@@ -109,19 +115,39 @@ def fix_rows(obj: str, fields: Mapping[str, wb.Field], current: Mapping[str, Map
     return out
 
 
+def companies(rows: Sequence[tuple[object, ...]]) -> list[tuple[object, ...]]:
+    """`review_lists.merge_rows` under this list's own header."""
+    old = [dict(zip(review_lists.MERGE_HEADER, r, strict=True)) for r in rows]
+    return [tuple({**r, "record": "company"}.get(k, "") for k in MERGE_HEADER) for r in old]
+
+
+def twin_rows(obj: str, found: Sequence[twins.Twin], crm: str) -> list[tuple[object, ...]]:
+    """One row per pair of people or deals, the ones that look safe first."""
+
+    def side(x: twins.One) -> tuple[object, ...]:
+        return f"{crm}:{x.id}", x.name, "", "", "", x.about
+
+    return [("", "merge" if t.safe else "check first", RECORD[obj], *side(t.keep), *side(t.merge), t.why)
+            for t in sorted(found, key=lambda t: not t.safe)]  # fmt: skip
+
+
+def said_no(folder: Path, before: Collection[tuple[str, frozenset[str]]]) -> set[tuple[str, frozenset[str]]]:
+    """The pairs a person said no to, for a CRM, where a record keeps its id from one list to the next. The answers on
+    the last list win over what earlier runs recorded (`before`), even when they were never planned."""
+    try:
+        last = {(OBJECT[p.record], frozenset((_bare(p.record_id), _bare(p.merge_record_id)))): p.decision
+                for p in proposals(folder) if p.kind == "merge"}  # fmt: skip
+    except wb.WritebackError:  # no list yet, or one too broken to read, which `save` still keeps
+        last = {}
+    return (set(before) - set(last)) | {pair for pair, said in last.items() if said == "no"}
+
+
 def save(folder: Path, merge_rows: Sequence[tuple[object, ...]], fixes: Sequence[tuple[object, ...]],
-         declined: Collection[frozenset[str]] = (), *, ids_last: bool = True) -> None:  # fmt: skip
-    """Write both lists. An earlier list is moved to `earlier/`, never written over: it may hold someone's answers.
-    `ids_last`: a record keeps its id from one list to the next, so an earlier no is found by it."""
+         declined: Collection[tuple[str, frozenset[str]]] = ()) -> None:  # fmt: skip
+    """Write both lists, with a no on the pairs that are `declined`. An earlier list is moved to `earlier/`, never
+    written over: it may hold someone's answers."""
     folder.mkdir(parents=True, exist_ok=True)
-    declined = set(declined)
     if (folder / MADE).exists():
-        try:  # the latest answers win over what earlier runs recorded, even when they were never planned
-            last = {frozenset((_bare(p.record_id), _bare(p.merge_record_id))): p.decision
-                    for p in proposals(folder) if p.kind == "merge" and ids_last}  # fmt: skip
-        except wb.WritebackError:  # a list too broken to read is still kept below
-            last = {}
-        declined = (declined - set(last)) | {pair for pair, said in last.items() if said == "no"}
         old = folder / "earlier"
         old.mkdir(exist_ok=True)
         n = sum(1 for _ in old.iterdir()) + 1
@@ -129,17 +155,18 @@ def save(folder: Path, merge_rows: Sequence[tuple[object, ...]], fixes: Sequence
         for name in (MERGES, FIXES, MADE):
             if (folder / name).exists():
                 (folder / name).rename(old / str(n) / name)
-    keep, gone = (review_lists.MERGE_HEADER.index(k) for k in ("keep_record_id", "merge_record_id"))
-    rows = [("no", *r[1:]) if frozenset((_bare(r[keep]), _bare(r[gone]))) in declined else r for r in merge_rows]
-    review_lists.save(folder / MERGES, review_lists.MERGE_HEADER, rows)
+    kind, keep, gone = (MERGE_HEADER.index(k) for k in ("record", "keep_record_id", "merge_record_id"))
+    rows = [("no", *r[1:]) if (OBJECT[str(r[kind])], frozenset((_bare(r[keep]), _bare(r[gone])))) in declined else r
+            for r in merge_rows]  # fmt: skip
+    review_lists.save(folder / MERGES, MERGE_HEADER, rows)
     review_lists.save(folder / FIXES, FIX_HEADER, fixes)
-    made = {"merges": [_pick(r, MERGE_KEY) for r in _read(folder / MERGES, review_lists.MERGE_HEADER)],
+    made = {"merges": [_pick(r, MERGE_KEY) for r in _read(folder / MERGES, MERGE_HEADER)],
             "fixes": [_pick(r, FIX_KEY) for r in _read(folder / FIXES, FIX_HEADER)]}  # fmt: skip
     (folder / MADE).write_text(json.dumps(made) + "\n", encoding="utf-8")
 
 
 def _merge_id(row: Mapping[str, str]) -> str:
-    return "merge " + " ".join(sorted((row["keep_record_id"], row["merge_record_id"])))
+    return f"merge {row['record']} " + " ".join(sorted((row["keep_record_id"], row["merge_record_id"])))
 
 
 def _fix_id(row: Mapping[str, str]) -> str:
@@ -156,10 +183,10 @@ def proposals(folder: Path) -> list[Proposal]:
     if not (folder / MADE).is_file():
         raise wb.WritebackError(NO_LIST)
     out = []
-    for row in _read(folder / MERGES, review_lists.MERGE_HEADER):
+    for row in _read(folder / MERGES, MERGE_HEADER):
         r = {k: _unquote(v) for k, v in row.items()}
-        sides = {k: r[k] for k in review_lists.MERGE_HEADER if k.endswith(("_domain", "_contacts", "_deals"))}
-        out.append(Proposal(_merge_id(r), "merge", "company", r["keep_record_id"], r["keep_name"], r["why"], _said(r),
+        sides = {k: r[k] for k in MERGE_HEADER if k.endswith(("_domain", "_contacts", "_deals", "_about"))}
+        out.append(Proposal(_merge_id(r), "merge", r["record"], r["keep_record_id"], r["keep_name"], r["why"], _said(r),
                             r["merge_record_id"], r["merge_name"], r["suggestion"], sides))  # fmt: skip
     for row in _read(folder / FIXES, FIX_HEADER):
         r = {k: _unquote(v) for k, v in row.items()}
@@ -175,7 +202,7 @@ def answer(folder: Path, answers: Mapping[str, Answer]) -> None:
         raise wb.WritebackError("an answer is for a row that is not on the list any more: open the list again")
     if not all(a.decision in ("yes", "no", "not sure", "") for a in answers.values()):
         raise wb.WritebackError("the decision must be yes, no, not sure or empty")
-    merges, fixes = _read(folder / MERGES, review_lists.MERGE_HEADER), _read(folder / FIXES, FIX_HEADER)
+    merges, fixes = _read(folder / MERGES, MERGE_HEADER), _read(folder / FIXES, FIX_HEADER)
     for r in merges:
         if (a := answers.get(_merge_id(r))) is not None:
             r["decision"] = a.decision
@@ -189,7 +216,7 @@ def answer(folder: Path, answers: Mapping[str, Answer]) -> None:
             r["change_to"] = r["change_to"] if a.change_to is None else a.change_to.strip()
             if a.decision == "yes" and not r["change_to"]:
                 raise wb.WritebackError("a correction needs the right value before it can be a yes")
-    for name, header, rows in ((MERGES, review_lists.MERGE_HEADER, merges), (FIXES, FIX_HEADER, fixes)):
+    for name, header, rows in ((MERGES, MERGE_HEADER, merges), (FIXES, FIX_HEADER, fixes)):
         new = folder / f"{name}.new"  # so a crash leaves the old answers whole, never half a list
         review_lists.save(new, header, [_pick(r, header) for r in rows])
         new.replace(folder / name)
@@ -235,10 +262,10 @@ def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change
     except (OSError, ValueError, KeyError, TypeError):
         raise wb.WritebackError(NO_LIST) from None
     # The other record may be the better one to keep: a person can swap the two sides of a row.
-    pairs_known = {*known, *((c, d, a, b) for a, b, c, d in known)}
+    pairs_known = {*known, *((what, c, d, a, b) for what, a, b, c, d in known)}
     yes: list[Pair] = []
     no: list[Pair] = []
-    for n, row in enumerate(_read(folder / MERGES, review_lists.MERGE_HEADER), 2):
+    for n, row in enumerate(_read(folder / MERGES, MERGE_HEADER), 2):
         said, key = _decision(MERGES, n, row), tuple(_pick(row, MERGE_KEY))
         if said is None:
             continue
@@ -246,7 +273,8 @@ def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change
             raise wb.WritebackError(f"{MERGES} row {n}: the ids and names don't match a pair on the list, as when one "
                                     "column was sorted without the others")  # fmt: skip
         # The leading quote is the list's own, for a name a spreadsheet would run as a formula.
-        pair = Pair(_bare(key[0]), _bare(key[2]), _unquote(key[1]), _unquote(key[3]), row["suggestion"], row["why"])
+        pair = Pair(_bare(key[1]), _bare(key[3]), _unquote(key[2]), _unquote(key[4]), row["suggestion"], row["why"],
+                    OBJECT[row["record"]])  # fmt: skip
         (yes if said else no).append(pair)
     changes = []
     for n, row in enumerate(_read(folder / FIXES, FIX_HEADER), 2):
@@ -259,7 +287,7 @@ def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change
             raise wb.WritebackError(f"{FIXES} row {n}: it says yes, but change_to is empty")
         changes.append(wb.Change(OBJECT[row["record"]], row["record_id"], row["field"], value,
                                  _unquote(row["value_now"]), _unquote(row["name"])))  # fmt: skip
-    said_once = {frozenset((p.keep, p.merge)) for p in (*yes, *no)}
+    said_once = {(p.object, frozenset((p.keep, p.merge))) for p in (*yes, *no)}
     if len(said_once) != len(yes) + len(no):
         raise wb.WritebackError(f"{MERGES}: one pair is on two rows")
     return yes, no, changes

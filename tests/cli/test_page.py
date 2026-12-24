@@ -174,7 +174,7 @@ def test_an_answer_to_a_pair_that_changed_is_refused(tmp_path: Path) -> None:
     p.wait()
     r = p.press(form, "yes")
     assert r.status == 409 and b"changed since you opened the page" in r.body
-    gone = p.post("/answer", {**form["fields"], "id": "merge csv:1 csv:404", "answer": "yes"})
+    gone = p.post("/answer", {**form["fields"], "id": "merge company csv:1 csv:404", "answer": "yes"})
     assert gone.status == 409 and decisions(merges(tmp_path)) == {"csv:2": ""}
 
 
@@ -207,7 +207,7 @@ def test_any_chain_of_overlapping_pairs_is_one_card() -> None:
 
 def test_a_list_with_no_duplicates_says_so(tmp_path: Path) -> None:
     seen = read_in(tmp_path, (HEAD + "3,Cobalt,cobalt.test,x,9,US,A\n").encode()).see()
-    assert "No duplicate companies were found." in seen.text and seen.questions() == []
+    assert "No duplicates were found." in seen.text and seen.questions() == []
 
 
 def test_the_records_to_fix_can_be_downloaded(tmp_path: Path) -> None:

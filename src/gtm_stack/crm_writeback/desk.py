@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +34,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport, UrllibTransport
 from gtm_stack.crm import sync
-from gtm_stack.crm_writeback import cleanup, hubspot, salesforce, worklist  # noqa: F401 (registers both providers)
+from gtm_stack.crm_writeback import cleanup, hubspot, salesforce, twins, worklist  # noqa: F401 (registers both providers)
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 
@@ -53,6 +55,7 @@ class Confirmation:
     after: Path
     warning: Sequence[str]
     digest: str  # of all the above and the saved files: `apply` refuses when it no longer matches
+    pairs: Mapping[str, int] = field(default_factory=dict)  # how many of `merges` are of each kind of record
 
     def check_name(self, typed: str) -> None:
         if " ".join(typed.split()).casefold() != self.approver.casefold():
@@ -102,19 +105,23 @@ class Desk:
         wb.connection(self.conn, self.tenant, self.crm)
         people = tables["accounts"], tables["contacts"], tables["opportunities"]
         found = review_lists.duplicates(*people)
-        merges = review_lists.merge_rows(*people, found)
+        merges = worklist.companies(review_lists.merge_rows(*people, found))
         # A record that may be merged away is not worth correcting first, unless someone said it is no duplicate.
-        declined = cleanup.last_declined(self.conn, self.tenant, self.crm)
-        going = {m.duplicate_id for m in found.matches if frozenset(
-            i.split(":", 1)[-1] for i in (m.survivor_id, m.duplicate_id)) not in declined}  # fmt: skip
+        declined = worklist.said_no(self.folder, cleanup.last_declined(self.conn, self.tenant, self.crm))
+        one = {_bare(m.duplicate_id): _bare(m.survivor_id) for m in found.matches
+               if ("accounts", frozenset(map(_bare, (m.survivor_id, m.duplicate_id)))) not in declined}  # fmt: skip
+        going = {("accounts", i) for i in one}
         names = {str(a["account_id"]).split(":", 1)[-1]: str(a["name"] or "") for a in tables["accounts"]}
+        for obj, same in self._twins(tables, one, names, declined).items():
+            merges += worklist.twin_rows(obj, same, self.crm)
+            going |= {(obj, t.merge.id) for t in same if (obj, frozenset((t.keep.id, t.merge.id))) not in declined}
         fixes: list[tuple[object, ...]] = []
         for obj, listed in wb.allowed(self.connection.settings, self.crm).items():
             fields = self.adapter.schema(self.client, obj, listed)
             wb.check_schema(fields, listed, obj)
             # GTM Stack's own number, never a person's to type.
             fields.pop(self.connection.settings.get("score_field", ""), None)
-            rids = sorted(str(r[KEYS[obj]]).split(":", 1)[-1] for r in tables[obj] if r[KEYS[obj]] not in going)
+            rids = sorted(rid for r in tables[obj] if (obj, rid := _bare(r[KEYS[obj]])) not in going)
             rids = [r for r in rids if self.adapter.valid_id(r)]
             current: dict[str, Any] = {}
             for i in range(0, len(rids) if fields else 0, self.adapter.batch):
@@ -126,6 +133,37 @@ class Desk:
         worklist.save(self.folder, merges, fixes, declined)
         return len(merges), len(fixes)
 
+    def _twins(self, tables: Mapping[str, Sequence[Mapping[str, Any]]], one: Mapping[str, str],
+               names: Mapping[str, str],
+               declined: Collection[tuple[str, frozenset[str]]]) -> dict[str, list[twins.Twin]]:  # fmt: skip
+        """The people and deals that look like one, by kind, once merging is on. `one` is each company on this month's
+        list by the one it would go into."""
+
+        def at(i: str) -> tuple[str, str]:
+            i = _bare(i)
+            return one.get(i, i), names.get(i, "")
+
+        out = {}
+        for obj in self.merge_records if wb.max_merges(self.connection.settings) else ():
+            if obj != "accounts":
+                company = {i: str(r["account_id"] or "") for r in (*tables["leads"], *tables.get(obj, ()))
+                           if self._kind(r) == obj and self.adapter.valid_id(i := _bare(_id(r)))}  # fmt: skip
+                ones = twins.read(self.adapter, self.client, obj, sorted(company), company, at)
+                asked, no = (twins.deals if obj == "opportunities" else twins.people)(
+                    ones, partial(_settled, declined, obj))
+                out[obj] = [*asked, *(t for t, _ in no)]
+        return out
+
+    @property
+    def merge_records(self) -> tuple[str, ...]:
+        return wb.merge_records(self.connection.settings, self.adapter.merges)
+
+    def _kind(self, row: Mapping[str, Any]) -> str:
+        """What a row of the synced copy is in the CRM: its `leads` hold everyone, whichever kind they are."""
+        if "opp_id" in row:
+            return "opportunities"
+        return "leads" if _bare(_id(row)).startswith(salesforce.LEAD) and self.crm == salesforce.NAME else "contacts"
+
     def _tables(self) -> dict[str, list[dict[str, Any]]]:
         path = self.out / "crm" / self.crm / "warehouse.db"
         if not path.is_file():
@@ -133,9 +171,15 @@ class Desk:
         conn = warehouse.connect(path)
         try:
             warehouse.migrate(conn)
-            return {t: [r for r in warehouse.rows(conn, t) if r["deleted_in_crm_at"] is None] for t in KEYS}
+            return {t: [r for r in warehouse.rows(conn, t) if r["deleted_in_crm_at"] is None] for t in (*KEYS, "leads")}
         finally:
             conn.close()
+
+    def _company_names(self) -> dict[str, str]:
+        try:
+            return {_bare(a["account_id"]): str(a["name"] or "") for a in self._tables()["accounts"]}
+        except wb.WritebackError:  # the synced copy is gone: a company is shown by its id
+            return {}
 
     def proposals(self) -> list[worklist.Proposal]:
         return worklist.proposals(self.folder)
@@ -150,11 +194,12 @@ class Desk:
         yes, no, changes = worklist.read(self.folder, self.crm)
         # A list can be planned more than once: a pair merged since is one record now, and the rest follow the new id.
         now_id, own = cleanup.now_ids(self.conn, self.tenant, self.crm), f"{self.crm}:"
-        yes, no = ([cleanup.Pair(now_id(p.keep), now_id(p.merge), p.keep_name, p.merge_name, p.suggestion, p.why)
-                    for p in some if now_id(p.keep) != now_id(p.merge)] for some in (yes, no))  # fmt: skip
-        no = list({frozenset((p.keep, p.merge)): p for p in no}.values())  # two may have become one pair
-        changes = [wb.Change(x.object, own + now_id(x.record_id.removeprefix(own)), x.field, x.value, x.was, x.name)
-                   if x.object == "accounts" else x for x in changes]  # fmt: skip
+        yes, no = ([cleanup.Pair(keep, gone, p.keep_name, p.merge_name, p.suggestion, p.why, p.object) for p in some
+                    if (keep := now_id(p.object, p.keep)) != (gone := now_id(p.object, p.merge))]
+                   for some in (yes, no))  # fmt: skip
+        no = list({(p.object, frozenset((p.keep, p.merge))): p for p in no}.values())  # two may have become one pair
+        changes = [wb.Change(x.object, own + now_id(x.object, x.record_id.removeprefix(own)), x.field, x.value, x.was,
+                             x.name) for x in changes]  # fmt: skip
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,
                             runs=self.folder / "runs")  # fmt: skip
         self.touched.append(made.run_id)
@@ -164,52 +209,63 @@ class Desk:
         """What the approver reads and types. Refused when the plan may not be applied now."""
         run = self.run_folder(run_id)
         r, fixes, todo = cleanup.check_apply(self.conn, self.tenant, self.adapter, run_id, run)
-        self._still_yes((m["keep_id"], m["merge_id"]) for m in todo)
+        self._still_yes((m["object"], m["keep_id"], m["merge_id"]) for m in todo)
         who = cleanup.approver(self.connection.settings)
         before, data = cleanup.load(run)
         names = cleanup.names_in(data)
         fixes = [{**x, "name": names[x["object"], x["record_id"]]} for x in fixes]
-        dropped = Counter((x["record_id"], x["from_record_id"]) for x in self.after(run_id)
-                          if x["record"] == "company" and x["what"] == "field")  # fmt: skip
-        merges = [_question(before, dropped[p["keep"], p["merge"]], cleanup.Pair(**p)) for p in data["merges"]]
+        dropped = defaultdict(list)
+        for x in self.after(run_id):
+            if x["what"] == "field":
+                dropped[x["record"], x["record_id"], x["from_record_id"]].append(
+                    (str(x["field"]), str(x["value_replaced"]), str(x["value_after"])))  # fmt: skip
+        at = self._company_names()
+        merges = [_question(before[p.object], dropped[cleanup.RECORD[p.object], p.keep, p.merge], p, at)
+                  for p in (cleanup.Pair(**p) for p in data["merges"])]  # fmt: skip
         saved = run / cleanup.BEFORE_CSV
         warning = ["You are about to change your live CRM."]
+        pairs = Counter(m["object"] for m in todo)
         if todo:
-            unread = ", ".join(data["links_not_read"])
+            parts = data["parts"]
             warning += [
-                f"{len(todo)} pair(s) of companies become one record each. MERGES ARE PERMANENT: {self.crm} can't "
-                "separate them again, and neither can we.",
+                f"{listed([f'{n} pair(s) of {cleanup.PLURAL[o]}' for o, n in pairs.items()])} become one record each. "
+                f"MERGES ARE PERMANENT: {self.crm} can't separate them again, and neither can we.",
                 "Where the two records disagree, your CRM keeps the value in the after file and drops the other for "
                 "good. For some fields the CRM has its own rule or works the value out, and the after file says so.",
-                "What is linked to either company moves to the one that stays. We read it back after each merge, and "
-                "stop if anything we know of is missing. "
-                + cleanup.MERGERS[self.crm].also_lost]  # fmt: skip
+                "What is linked to either record moves to the one that stays. We read it back after each merge, and "
+                "stop if anything we know of is missing.",
+                *dict.fromkeys(x for o in pairs for x in cleanup.MERGERS[self.crm].also_lost[o])]  # fmt: skip
         if fixes:
             warning.append(f"{len(fixes)} field(s) are written over with the new value. These can be undone, except on "
-                           "a company that is then merged.")  # fmt: skip
+                           "a record that is then merged.")  # fmt: skip
         warning.append(f"The old values stay saved in {saved}. Keep that file.")
         if todo:
-            warning.append("For each company it holds every field and the id of each record linked to it. It doesn't "
-                           "hold the text of notes and emails, and it can't undo a merge.")  # fmt: skip
-            if unread:
-                warning.append(f"We don't read links to {unread}, so the file doesn't list any, and we can't tell "
-                               "whether they all move.")  # fmt: skip
+            warning.append("For each record it holds every field, and the id of each record linked to it of the kinds "
+                           "we know. A link of a kind we don't know is not in it. It doesn't hold the text of notes "
+                           "and emails, and it can't undo a merge.")  # fmt: skip
+            unread: dict[str, list[str]] = {}
+            for o in pairs:
+                if parts[o]["links_not_read"]:
+                    unread.setdefault(", ".join(parts[o]["links_not_read"]), []).append(cleanup.PLURAL[o])
+            warning += [f"We don't read links from {listed(which)} to {kinds}, so the file doesn't list any, and we "
+                        "can't tell whether they all move." for kinds, which in unread.items()]  # fmt: skip
         phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + [f"CHANGE {len(fixes)}"] * bool(fixes))
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
         shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)
         return Confirmation(run_id, r["account"], who, phrase, fixes, merges, saved, run / cleanup.AFTER_CSV, warning,
-                            hashlib.sha256(shown.encode()).hexdigest())  # fmt: skip
+                            hashlib.sha256(shown.encode()).hexdigest(), pairs)  # fmt: skip
 
-    def _still_yes(self, todo: Iterable[tuple[str, str]]) -> None:
+    def _still_yes(self, todo: Iterable[tuple[str, str, str]]) -> None:
         """A pair answered no after the plan was made is never merged: the last answer is the one that counts."""
         try:
             asked = worklist.proposals(self.folder)
         except wb.WritebackError:  # no list to say otherwise; the plan itself is checked whole
             return
         now_id = cleanup.now_ids(self.conn, self.tenant, self.crm)
-        no = {frozenset(now_id(i.split(":", 1)[-1]) for i in (p.record_id, p.merge_record_id))
+        no = {(obj := worklist.OBJECT[p.record],
+               frozenset(now_id(obj, _bare(i)) for i in (p.record_id, p.merge_record_id)))
               for p in asked if p.kind == "merge" and p.decision == "no"}  # fmt: skip
-        if any(frozenset(pair) in no for pair in todo):
+        if any((obj, frozenset(pair)) in no for obj, *pair in todo):
             raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
 
     def after(self, run_id: str) -> list[dict[str, object]]:
@@ -231,8 +287,8 @@ class Desk:
         calls = len(wb.batches(self.adapter, asked.corrections))
         return cleanup.apply(self.conn, self.tenant, self.adapter, run_id, folder=self.run_folder(run_id),
                              who=f"{asked.approver} ({user})", client=self.approved(updates, calls),
-                             once=self.approved({"merge_companies"}, len(asked.merges), attempts=1,
-                                                timeout=self.merge_seconds),
+                             once=self.approved({self.adapter.merges[obj] for obj in asked.pairs}, len(asked.merges),
+                                                attempts=1, timeout=self.merge_seconds),
                              **self.waits)  # fmt: skip
 
     def check(self, run_id: str, *, now: datetime | None = None) -> cleanup.Outcome:
@@ -250,18 +306,63 @@ class Desk:
         return run / cleanup.RESULT_CSV, run / cleanup.LIVE_CSV, True
 
 
-def _question(before: Mapping[str, cleanup.Snapshot], dropped: int, p: cleanup.Pair) -> str:
+def _bare(record_id: object) -> str:
+    return str(record_id).split(":", 1)[-1]
+
+
+def _settled(declined: Collection[tuple[str, frozenset[str]]], obj: str, t: twins.Twin) -> str | None:
+    return "no" if (obj, frozenset((t.keep.id, t.merge.id))) in declined else None
+
+
+def _id(row: Mapping[str, Any]) -> object:
+    return row.get("lead_id") or row.get("contact_id") or row.get("opp_id")
+
+
+def listed(parts: Sequence[str]) -> str:
+    return " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
+
+
+# What a person looks at first when two records disagree.
+TELLS = re.compile(r"amount|stage|status|close|name|mail|phone|title|domain|website|owner|currency", re.IGNORECASE)
+SHOWN = 6
+
+
+def disagree(lost: Sequence[tuple[str, str, str]]) -> str:
+    """What a merge leaves out, for the last question: each field, the value that goes and the one that stays."""
+    if not lost:
+        return "They disagree on nothing"
+    first = sorted(lost, key=lambda x: not (cleanup.asks(x[0], x[1]) or TELLS.search(x[0])))
+    some = "; ".join(f"{field} {_short(gone)!r} (stays {_short(stays)!r})" for field, gone, stays in first[:SHOWN])
+    more = f"; and {len(lost) - SHOWN} more in {cleanup.AFTER_CSV}" if len(lost) > SHOWN else ""
+    return f"{len(lost)} value(s) are left out: {some}{more}"
+
+
+def _short(value: str) -> str:
+    value = " ".join(value.split())
+    return value if len(value) <= 60 else f"{value[:57]}..."
+
+
+def _question(before: Mapping[str, cleanup.Snapshot], dropped: Sequence[tuple[str, str, str]], p: cleanup.Pair,
+              names: Mapping[str, str]) -> str:  # fmt: skip
     doubt = f" CHECK FIRST: {p.why}." if p.suggestion == "check first" else ""
-    return (f"merge {_label(before, p.merge)} into {_label(before, p.keep)}; {dropped} value(s) differ and only one "
-            f"of each is kept.{doubt}")  # fmt: skip
+    return (f"merge {cleanup.RECORD[p.object]} {_label(before[p.merge], p.object, p.merge, names)} into "
+            f"{_label(before[p.keep], p.object, p.keep, names)}. {disagree(dropped)}.{doubt}")  # fmt: skip
 
 
-def _label(before: Mapping[str, cleanup.Snapshot], rid: str) -> str:
-    s = before[rid]
+def _label(s: cleanup.Snapshot, obj: str, rid: str, names: Mapping[str, str]) -> str:
     linked = ", ".join(f"{len(ids)} {kind}" for kind, ids in sorted(s.links.items())
                        if cleanup.LABELLED not in kind) or "nothing linked"
-    site = s.values.get("domain") or s.values.get("Website", "no domain")
-    return f"{cleanup.title(s) or '(no name)'!r} ({site}, id {rid}, {linked})"
+    v = s.values
+    if obj == "opportunities":
+        known = (f"amount {v.get('amount', 'not set')}, stage {v.get('dealstage', 'not set')}, closes "
+                 f"{v.get('closedate', 'not set')[:10]}")  # fmt: skip
+    else:
+        known = v.get("domain") or v.get("Website", "no domain") if obj == "accounts" else (
+            v.get("email") or v.get("Email", "no email"))  # fmt: skip
+    where = [names.get(i) or f"company {i}" for i in twins.companies(s, obj)] or list(filter(None, [v.get("Company")]))
+    if obj != "accounts" and where:
+        known = f"at {listed(where)}, {known}"
+    return f"{cleanup.title(s, obj) or '(no name)'!r} ({known}, id {rid}, {linked})"
 
 
 def progress(db: Path, tenant: str, run_id: str) -> tuple[str, Mapping[str, int], Mapping[str, int]]:
