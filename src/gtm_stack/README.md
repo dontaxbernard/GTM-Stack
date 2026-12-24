@@ -44,7 +44,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
 | `revenue` | Deals gone quiet, lost deals worth another try and leads nobody followed up with, as one call list; `listed` keeps the first time each was listed | [missed revenue](../../docs/missed-revenue.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `crm_cleanup`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `missed_revenue`, `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `crm_cleanup`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `missed_revenue`, `page` (the buttons over the commands, in the browser: [page](../../docs/page.md)), `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 

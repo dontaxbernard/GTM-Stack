@@ -1,0 +1,60 @@
+# The page: review, approve and clean with buttons
+
+GTM Stack as a page in the browser, for a team that doesn't use a terminal. It runs on the business's own computer and
+answers only that computer. Each button does what its command does, with the same checks.
+
+## Set it up once
+
+On a Mac or Linux computer with GTM Stack installed ([how](runbook.md#get-python-git-and-make-on-a-mac)), write a file to double-click:
+
+```
+make page-launcher TENANT=acme TO=$HOME/Desktop/GTM-Stack.command
+```
+
+Double-click it and the page opens. A small window opens too: leave it open while you work. From a terminal,
+`make page TENANT=acme` does the same. For a business with its own folder, field mapping or both, add
+`PAGE_ARGS="--out out/acme --db out/acme/warehouse.db --mapping crm-mapping.toml"` to either command.
+
+Cleaning needs CRM write-back connected, tested and turned on first, with the approver's name in its settings. Until then
+the page reads, shows and saves answers, and changes nothing.
+
+## Use it
+
+1. **Bring in your customers.** Pick HubSpot, Salesforce or a file. For a CRM, paste its key; for files, choose one or more
+   CSV exports.
+2. **What we found.** How many records, possible duplicates, and records with something missing.
+3. **Check the duplicates.** The two companies side by side, and what is left after merging. Say *Same company*,
+   *Different* or *Not sure*, or keep the other one instead. Each answer is saved as you click.
+4. **Fill in details.** Empty or oddly spelled values, with a box for the right one. This step appears where cleaning is
+   turned on.
+5. **Clean.** *Get it ready* saves a copy of every record that would change. Then the approver reads every change and types
+   their full name, reads what is permanent, and types the words on the screen. Only then does the CRM change.
+
+If a cleanup is cut off, the page says so and offers *Check what happened* before anything else. If the CRM never
+answered, wait ten minutes first. The next month, read your customers in again: answers to pairs that haven't changed
+are kept.
+
+Press *Close* when done. The page also closes after an hour with nobody using it, but never in the middle of a cleanup.
+
+## Keys
+
+A pasted key is held in memory and never written to disk. A key that only reads is used for that one read. Where
+cleaning is turned on, the key is held until the page closes. You paste it again next time.
+
+## Who can open it
+
+The page listens on this computer only (`127.0.0.1`), not the network. Its address works once, for the browser it
+opened in. Another web site can't press its buttons or read it. It runs no JavaScript and loads nothing from the
+internet. Anyone who can use your computer account while the page is open can use the page: lock the screen when you
+step away.
+
+## Known limits
+
+- The approver's typed name records who said yes. It doesn't prove who is typing.
+- It cleans HubSpot companies. In Salesforce it changes values, and merges are done by hand for now. A cleaned file from
+  CSV isn't made yet; the answers can be downloaded.
+- It has not been run against a live CRM yet, only made-up ones.
+- One person at a time on one computer. The answers are files on that computer.
+- Mac and Linux only. The file to double-click has been tried on Linux, not yet on a Mac.
+- Files chosen on the page are copied to `out/page-files/`, so today's outreach can read them again. `make data` erase
+  and offboard delete those copies.
