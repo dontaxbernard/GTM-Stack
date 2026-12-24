@@ -96,7 +96,8 @@ a clean file in the place of its own; the last question says so, and that `befor
   file with a record id on every row, both rows stay unless they differ only in columns a CRM keeps about a company
   (`csv_clean.DETAIL`: phone, revenue, owner, life cycle stage and the like). A header not on that list keeps both, so an
   order, a person or a note is never dropped. In any other list only the name, website, address, industry, size and owner
-  may differ. A "do not contact" or "do not call" in any words, with no column of its own, keeps both too. Rows that stay
+  may differ. A "do not contact" or "do not call" in any words, with no column of its own, keeps both too.
+  Under a header about consent, `unknown` or `none` counts as a no, as it does when emails are sent. Rows that stay
   keep their own record id and are named in the last question. A row taken out is kept whole in `taken-out/`. A person's
   or a deal's row never leaves.
 - **Filling empty cells** goes by column header, within one file. Cells that belong together (an address, a person and their

@@ -38,8 +38,8 @@ SITES = ("acme.example", "www.acme.example", "https://acme.example/about", "acme
 WORDS = ("", "", "Software", "software", " Software", "Retail", "USA", "United States", "Austin", "Boston", "78701", "x;y",
          "=1+1", "+1 212-555-0101", "'quoted", "a\r\nb", "tab\there", "pipe|bar", "N/A", "0", "$1,200", "EUR", "yes", "no",
          "2026-01-02", "unknown", "Łódź", "Köln", "Ромашка", "Do not contact - legal",
-         "Do not call", "DNC")  # fmt: skip
-SAID = ("yes", "no", "", "TRUE", "x", "false", "asked by phone")
+         "Do not call", "DNC", "Asked us to stop")  # fmt: skip
+SAID = ("yes", "no", "", "TRUE", "x", "false", "asked by phone", "unknown", "none", "-")
 COMPANY = ("Industry", "Country", "Company Country", "Number of Employees", "Company Owner", "Phone", "Billing Street",
            "Billing City", "Annual Revenue", "Currency", "Do Not Contact", "Unsubscribed", "Email Opt In", "Notes",
            "Parent Company ID", "Parent Company", "Funding Date", "Signal Source", "", "Notes", "Main Contact",
@@ -226,8 +226,8 @@ def _no(header: str, value: str) -> bool:
     if "\udcf6" in said:  # in a column that says who said no, a word nobody can read is a no
         return header in ("Do Not Contact", "Unsubscribed", "Email Opt In")
     if header in ("Do Not Contact", "Unsubscribed"):
-        return said not in ("", "no", "n", "false", "0", "n/a", "none", "unknown", "-")
-    return header == "Email Opt In" and said in ("no", "false", "asked by phone")
+        return said not in ("", "no", "n", "false", "0", "n/a", "none", "-")
+    return header == "Email Opt In" and said in ("no", "false", "asked by phone", "unknown", "none", "n/a", "-")
 
 
 @dataclass
@@ -295,7 +295,7 @@ def _said(cell: str) -> str:
 
 
 def _marked(h: str, v: str) -> bool:
-    return bool(_said(v)) and (_no(h, v) or v.lower().startswith("do not c") or v == "DNC")
+    return _no(h, v) or "asked us to" in v.lower() or v.lower().startswith("do not c") or v == "DNC"
 
 
 def lost(made: Made, x: Left) -> Iterator[str]:

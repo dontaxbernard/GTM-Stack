@@ -73,7 +73,12 @@ DETAIL = re.compile(
 # Other ways a cell says to leave them alone, beside `csv_send.SAYS_SO`: with letters and spaces only.
 LEAVE = re.compile(r"\b(do no?t|don ?t|never|stop( all)?|no( more| further)) ?(please )?(ever )?(e ?mail|call|"
                    r"contact|phone|ring|text|solicit|sms|disturb|market)(?!ed)|\bno (calls|calling|contacting|texts)|"
-                   r"\bdn[ce]\b|\bopt(ed|ing)? ?out|\bunsubscribe|\bremove from")
+                   r"\bdn[ce]\b|\bopt(ed|ing)? ?out|\bunsubscribe|\bremove (from|me|us|them)\b|\btake (me|us|them) off|"
+                   r"\b(ask(ed|s)?|want(ed|s)?|wish(ed|es)?|request(ed|s)?|told)( (me|us))?( (to|not|be))* "
+                   r"(stop|removed?|removal|left alone|no contact|erased?|erasure|deleted?|deletion|forgotten)|"
+                   r"\bno longer wants?\b|\bleave (me|us|them|him|her) alone|\bgdpr\b|\bdo not pursue|\bdeceased\b")
+# Headers where a yes says so: the import's own, and the ones about calls.
+NO_HEADER = re.compile(rf"{csv_send.OPT_OUT.pattern}|donotc|dontc|donotphone")
 PARENT = re.compile(r"parent")
 SHARED = ("its record id is on rows with different company names, or with and without one, so nobody can tell which is "
           "meant: fix the ids first")  # fmt: skip
@@ -421,7 +426,7 @@ class Cleaner:
         for r, stay in self.out.values():
             for i, said in enumerate(r.file.table[r.number - 1]):
                 has = "".join(stay.cells[i : i + 1])
-                if not _empty(said) and _tidy(said) != _tidy(has):
+                if _says(r.file.header[i], said) and _tidy(said) != _tidy(has):
                     yield Change(r.file.name, r.number, i, r.file.header[i], said, has,
                                  f"row taken out: merged into row {stay.number} of {stay.file.name}",
                                  kept=False)  # fmt: skip
@@ -566,8 +571,13 @@ def _empty(cell: str) -> bool:
 
 
 def _cell(r: Row, i: int) -> str:
-    """What a cell says, "" when that is nothing."""
-    return "" if i >= len(r.cells) or _empty(r.cells[i]) else r.cells[i]
+    """What a cell says, "" when that is nothing. `unknown` is something under a header about consent: nobody may be
+    contacted on it."""
+    return "" if i >= len(r.cells) or not _says(r.file.header[i], r.cells[i]) else r.cells[i]
+
+
+def _says(header: str, cell: str) -> bool:
+    return not _empty(cell) or _refuses(squash(header), cell, "")
 
 
 def _several(r: Row, cell: str) -> bool:
@@ -625,7 +635,7 @@ def _says_no(value: str) -> bool:
 
 def _no(r: Row, i: int, value: str) -> bool:
     """Whether this cell says not to contact them."""
-    return not _empty(value) and (_refuses(squash(r.file.header[i]), value, "") or _says_no(value))
+    return _refuses(squash(r.file.header[i]), value, "") or _says_no(value)
 
 
 def _names_differ(rows: Sequence[Row]) -> bool:
@@ -636,12 +646,9 @@ def _names_differ(rows: Sequence[Row]) -> bool:
 
 def _refuses(key: str, theirs: str, mine: str) -> bool:
     """Whether this column says who may not be contacted, theirs says so, and mine does not."""
-    if csv_send.OPT_OUT.search(key) or re.search(r"donotc|dontc|^dn[ce]$|donotphone", key):
-        return crm.refused(theirs) and not crm.refused(mine)
-    if csv_send.OPT_IN.search(key):
-        return not csv_send.YES.fullmatch(theirs.strip().lower()) and bool(
-            not mine or csv_send.YES.fullmatch(mine.strip().lower()))  # fmt: skip
-    return False
+    if not (NO_HEADER.search(key) or csv_send.OPT_IN.search(key)):
+        return False
+    return csv_send.holds(key, theirs, NO_HEADER) and not csv_send.holds(key, mine, NO_HEADER)
 
 
 def _raw_id(r: Row, clean: str) -> str:

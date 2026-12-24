@@ -219,6 +219,8 @@ def test_two_files_that_number_their_rows_alike_are_never_mixed_up(tmp_path: Pat
     ("Do Not Contact,Unsubscribed", "no,", "yes,2026-01-02", "yes,2026-01-02"),
     ("Do Not Contact,Unsubscribed", "yes,TRUE", "no,", "yes,TRUE"),
     ("Email Opt In,Phone", "yes,", "no,", "no,"), ("Email Opt In,Phone", ",", "asked by phone,", "asked by phone,"),
+    ("Email Opt In,Phone", "yes,", "none,", "none,"), ("Email Opt In,Phone", ",", "n/a,", "n/a,"),
+    ("Do Not Contact,Phone", "no,", "unknown,", "unknown,"), ("Do Not Contact,Phone", "unknown,", "no,", "unknown,"),
     ("Email Opt In,Phone", "no,", "yes,", "no,"), ("Email Opt In,Phone", ",", "yes,", "yes,"),
     ("Phone,Rating", "N/A,x", "212-555-0101,y", "212-555-0101,x"),
 ])  # fmt: skip
@@ -471,7 +473,9 @@ def test_a_value_the_first_row_is_too_short_for_is_not_passed_over(tmp_path: Pat
 
 
 @pytest.mark.parametrize("said", ["Do not call - legal", "DNC", "Don't call", "Don\u2019t phone", "No calls please",
-                                  "Never contact again", "Stop emailing", "Customer - do not disturb", "Opted out 3/4"])
+                                  "Never contact again", "Stop emailing", "Customer - do not disturb", "Opted out 3/4",
+                                  "Asked us to stop", "Asked to be removed", "No longer wants emails", "GDPR erased",
+                                  "Please remove me", "Wants to be left alone", "Do not pursue", "Deceased"])
 def test_a_no_in_any_words_is_never_left_out(tmp_path: Path, said: str) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Website,Lead Status\n1,Acme,acme.example,Open\n"
                                     f"2,Acme Inc,acme.example,{said}\n")  # fmt: skip
@@ -479,7 +483,8 @@ def test_a_no_in_any_words_is_never_left_out(tmp_path: Path, said: str) -> None:
     assert [r[3] for r in of(c)] == ["Open", said] and c.unsaid == ["Acme (row 2 of companies.csv)"]
 
 
-@pytest.mark.parametrize("said", ["Never contacted", "No contact yet", "Not called", "Dance studio", "Called no answer"])
+@pytest.mark.parametrize("said", ["Never contacted", "No contact yet", "Not called", "Dance studio", "Called no answer",
+                                  "Asked for a quote", "Wants a demo", "Told us to call"])
 def test_words_that_are_no_no(tmp_path: Path, said: str) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Website,Lead Status\n1,Acme,acme.example,Open\n"
                                     f"2,Acme Inc,acme.example,{said}\n")  # fmt: skip

@@ -132,16 +132,17 @@ def naming(say: Callable[[str], None], tables: Tables) -> Callable[[str], None]:
 
 def opted_out(header: Sequence[str], cells: Sequence[str]) -> bool:
     """Whether a row says its person may not be emailed."""
-    for h, cell in zip(header, cells, strict=False):
-        name, value = csv_files.squash(h), cell.strip().lower()
-        if not value:
-            continue
-        if OPT_OUT.search(name):
-            if value not in NO:
-                return True
-        elif (OPT_IN.search(name) and not YES.fullmatch(value)) or SAYS_SO.match(csv_files.squash(value)):
-            return True
-    return False
+    return any(holds(csv_files.squash(h), cell) for h, cell in zip(header, cells, strict=False))
+
+
+def holds(name: str, cell: str, no: re.Pattern[str] = OPT_OUT) -> bool:
+    """Whether one cell, under this squashed header, says not to contact them. `no`: the headers where a yes does."""
+    value = cell.strip().lower()
+    if not value:
+        return False
+    if no.search(name):
+        return value not in NO
+    return bool((OPT_IN.search(name) and not YES.fullmatch(value)) or SAYS_SO.match(csv_files.squash(value)))
 
 
 def _hashes(texts: Sequence[str]) -> set[str]:
