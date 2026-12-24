@@ -67,7 +67,7 @@ def test_leads_from_a_file_and_the_engines_tests(tmp_path: Path, monkeypatch: py
     engine_folder.run_test(engine, "win", (1200, 12), (1200, 30), start=start)
     code, said = run(out, "--engine", str(engine), crm="csv")
     assert code == 0 and "  winning messages: 1\n" in said
-    assert "records fixed: Not measured (CSV files are read, never changed)" in said
+    assert "records fixed: Not measured (no cleanup has been applied to the files yet)" in said
     assert "Winner: “Question subject”" in page(out) and "The CRM was last read on" in page(out)
     code, said = run(out, "--engine", str(engine), "--engine-id", "birch", crm="csv")
     assert code == 1 and "results: refused: " in said and "belongs to 'acme', not 'birch'" in said

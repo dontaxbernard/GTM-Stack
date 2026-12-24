@@ -148,14 +148,14 @@ def approver(settings: Mapping[str, str]) -> str:
     return name
 
 
-def check_pairs(pairs: Sequence[Pair], declined: Sequence[Pair], changes: Iterable[wb.Change], adapter: wb.Adapter,
-                limit: int) -> None:  # fmt: skip
+def check_pairs(pairs: Sequence[Pair], declined: Sequence[Pair], changes: Iterable[wb.Change], crm: str,
+                limit: int, valid: Callable[[str], bool]) -> None:  # fmt: skip
     """Refuse a set of yeses that can't be carried out one pair at a time, in any order."""
     if pairs and not limit:
         raise wb.WritebackError("merging is off for this business: set max_merges to how many pairs one cleanup may "
                                 "merge")  # fmt: skip
-    if not all(adapter.valid_id(i) for p in pairs for i in (p.keep, p.merge)):
-        raise wb.WritebackError(f"a merge names a record id that is not one of {adapter.crm}'s")
+    if not all(valid(i) for p in pairs for i in (p.keep, p.merge)):
+        raise wb.WritebackError(f"a merge names a record id that is not one of {crm}'s")
     gone = Counter(p.merge for p in pairs)
     if twice := sorted(i for i, n in gone.items() if n > 1):
         raise wb.WritebackError(f"company {twice[0]} would be merged into two others: say yes to one")
@@ -167,7 +167,7 @@ def check_pairs(pairs: Sequence[Pair], declined: Sequence[Pair], changes: Iterab
         raise wb.WritebackError(f"companies {odd[0].keep} and {odd[0].merge} got a no, but the yeses would make them "
                                 f"one record, {into[odd[0].keep]}: change one of the answers")  # fmt: skip
     if lost := sorted({c.record_id for c in changes if c.object == "accounts"
-                       and c.record_id.removeprefix(f"{adapter.crm}:") in gone}):  # fmt: skip
+                       and c.record_id.removeprefix(f"{crm}:") in gone}):  # fmt: skip
         raise wb.WritebackError(f"{lost[0]} would be corrected and then merged away: correct the record that is kept")
 
 
@@ -268,7 +268,7 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
         raise wb.WritebackError("a cleanup never empties a field")
     merger = MERGERS[adapter.crm] if pairs else None
     limit = wb.max_merges(c.settings)
-    check_pairs(pairs, declined, changes, adapter, limit)
+    check_pairs(pairs, declined, changes, adapter.crm, limit, adapter.valid_id)
     editable = merger.fields(client) if merger else {}
     refuses = merger.refuses(client) if merger else None
     rules = merger.rules(client) if merger else {}
@@ -310,7 +310,7 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
             "decides": dict(merger.decides) if merger else {}}  # fmt: skip
     with (folder / BEFORE).open("w", encoding="utf-8") as f:
         f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
-        _to_disk(f)
+        to_disk(f)
     if load(folder) != (_snapshots(records), data):  # read back from the disk, not trusted from memory
         raise wb.WritebackError("the before file could not be read back as it was saved: nothing was stored")
     saved = [("accounts", i, found[i]) for i in records]
@@ -349,7 +349,7 @@ def _left_out(made: wb.Preview, names: Mapping[tuple[str, str], str]) -> list[st
     return [f"{RECORD[obj]} {names[obj, rid]} (id {rid}), {name}: {why}" for obj, rid, name, why in made.named]
 
 
-def _to_disk(f: IO[str]) -> None:
+def to_disk(f: IO[Any]) -> None:
     """Past the system's own cache too, so a power cut can't take it."""
     f.flush()
     os.fsync(f.fileno())
@@ -638,7 +638,7 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
         with (folder / LAST_LOOK).open("a", encoding="utf-8") as f:
             f.write(json.dumps({"keep": keep, "merge": gone, "records": {i: asdict(found[i]) for i in (keep, gone)}})
                     + "\n")  # fmt: skip
-            _to_disk(f)
+            to_disk(f)
         _set(conn, m, "sending")
         try:
             result = merger.merge(once, keep, gone, _only_in(found[gone], found[keep], editable, data))

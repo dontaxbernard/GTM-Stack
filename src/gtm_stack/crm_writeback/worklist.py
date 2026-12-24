@@ -109,14 +109,15 @@ def fix_rows(obj: str, fields: Mapping[str, wb.Field], current: Mapping[str, Map
 
 
 def save(folder: Path, merge_rows: Sequence[tuple[object, ...]], fixes: Sequence[tuple[object, ...]],
-         declined: Collection[frozenset[str]] = ()) -> None:  # fmt: skip
-    """Write both lists. An earlier list is moved to `earlier/`, never written over: it may hold someone's answers."""
+         declined: Collection[frozenset[str]] = (), *, ids_last: bool = True) -> None:  # fmt: skip
+    """Write both lists. An earlier list is moved to `earlier/`, never written over: it may hold someone's answers.
+    `ids_last`: a record keeps its id from one list to the next, so an earlier no is found by it."""
     folder.mkdir(parents=True, exist_ok=True)
     declined = set(declined)
     if (folder / MADE).exists():
         try:  # the latest answers win over what earlier runs recorded, even when they were never planned
             last = {frozenset((_bare(p.record_id), _bare(p.merge_record_id))): p.decision
-                    for p in proposals(folder) if p.kind == "merge"}  # fmt: skip
+                    for p in proposals(folder) if p.kind == "merge" and ids_last}  # fmt: skip
         except wb.WritebackError:  # a list too broken to read is still kept below
             last = {}
         declined = (declined - set(last)) | {pair for pair, said in last.items() if said == "no"}

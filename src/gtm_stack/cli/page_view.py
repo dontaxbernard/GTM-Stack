@@ -6,10 +6,11 @@ import html
 import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlencode
 
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import page_work as work
-from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
 
 LONGEST = 300
 FIELDS = (("Name", "name"), ("Website", "domain"), ("Industry", "segment_id"), ("Country", "region"),
@@ -266,6 +267,8 @@ def result(crm: str, last: work.Last, *, key: bool) -> str:
 
 def doing(crm: str, merges: int, changes: int) -> str:
     """What the last button says it does, in full."""
+    if crm == csv_desk.CRM:
+        return "Make these my clean files"
     parts = [f"merge {merges} pair{'s' * (merges != 1)} of companies"] * bool(merges)
     parts += [f"change {changes} value{'s' * (changes != 1)}"] * bool(changes)
     return f"Permanently {' and '.join(parts)} in {work.NAMES[crm]}"
@@ -274,14 +277,34 @@ def doing(crm: str, merges: int, changes: int) -> str:
 STOP = '<p><a class="button" href="/">Stop, change nothing</a></p>'
 
 
-def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, object]]) -> str:
+def copies(names: Sequence[str], folder: str) -> str:
+    links = ((html.escape(urlencode({"in": folder, "name": n}, errors="replace")), text(n)) for n in names)
+    return "<ul>" + "".join(f'<li><a href="/copy?{where}">{n}</a></li>' for where, n in links) + "</ul>"
+
+
+def clean_files(names: Mapping[str, Sequence[str]]) -> str:
+    """What a cleanup of CSV files left: the clean copies first, then everything the originals held."""
+    gone = names[csv_desk.TAKEN]
+    out = (f"<h3>Your clean files</h3>{copies(names[csv_desk.CLEAN], csv_desk.CLEAN)}<p>Your own files were not "
+           "changed. Use the clean ones from now on, and bring them in above next month.</p><h3>Nothing was thrown "
+           f'away</h3><p><a href="/file/{cleanup.AFTER_CSV}">Every value that changed</a> and '
+           f'<a href="/file/{cleanup.RESULT_CSV}">what happened to each answer</a>. Your files as they were:</p>'
+           f"{copies(names[csv_desk.BEFORE], csv_desk.BEFORE)}")  # fmt: skip
+    return out + (f"<p>The rows left out, because another row holds the same company:</p>"
+                  f"{copies(gone, csv_desk.TAKEN)}" if gone else "")  # fmt: skip
+
+
+def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, object]],
+            names: Mapping[str, Sequence[str]]) -> str:  # fmt: skip
     """The first of the approver's two screens: everything that will change."""
     fixes = "".join(f"<tr><td>{text(x['name'] or x['record_id'])}</td><td>{text(x['field'])}</td>"
                     f"<td>{text(x['before'])}</td><td>{text(x['after'])}</td></tr>" for x in c.corrections)  # fmt: skip
     lost = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_after'])}</td>"
                    f"<td>{text(x['value_replaced'])}</td></tr>" for x in after
                    if x["value_replaced"] and x["from_record_id"] != x["record_id"])  # fmt: skip
-    body = f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>"
+    body = (f"<p>These are the clean copies. Your own files are not changed.</p>"
+            f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
+            f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
     if c.merges:
         body += "<h3>Companies that become one</h3><ul>" + "".join(f"<li>{text(m)}</li>" for m in c.merges) + "</ul>"
     if lost:
@@ -299,12 +322,15 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
     if r.waiting:
         body += (f'<p class="note">{r.waiting} more merge(s) with a yes are over the limit for one cleanup. After this '
                  "one, read your CRM in again and clean once more: your answers are kept.</p>")  # fmt: skip
-    return (f'<div class="step"><h2>Look over every change</h2>{body}<p>Both copies are saved on this computer: '
-            f'<a href="/file/{cleanup.BEFORE_CSV}">the records before</a> and '
-            f'<a href="/file/{cleanup.AFTER_CSV}">the records after</a>.</p>'
+    saved = (f'<p>Your files as they are now are saved too. <a href="/file/{cleanup.AFTER_CSV}">Every value that '
+             "differs</a> is in one list, with the old and the new.</p>" if names else
+             f'<p>Both copies are saved on this computer: <a href="/file/{cleanup.BEFORE_CSV}">the records before</a> '
+             f'and <a href="/file/{cleanup.AFTER_CSV}">the records after</a>.</p>')  # fmt: skip
+    who = "" if names else "Only the person your business named can go on. "
+    return (f'<div class="step"><h2>Look over every change</h2>{body}{saved}'
             f'<form method="post" action="/approve" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{_field("name", "If you have read this and may approve it, type your full name")}'
-            '<p class="soft">Only the person your business named can go on. This records who said yes. It does not '
+            f'<p class="soft">{who}This records who said yes. It does not '
             f'prove who is typing.</p><button class="go">Go on</button></form>{STOP}</div>')  # fmt: skip
 
 

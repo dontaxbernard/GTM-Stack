@@ -1,4 +1,4 @@
-"""`make crm-cleanup TENANT=<t> CRM=hubspot|salesforce ARGS="..."`: clean the CRM with a person's yes on every change.
+"""`make crm-cleanup TENANT=<t> CRM=hubspot|salesforce|csv ARGS="..."`: clean the CRM, with a yes on every change.
 
     --list                  make the two lists to work through, `merges.csv` and `fixes.csv`, from the last sync
     --plan                  read the answers (only yes counts), save every affected record to a before file, and work
@@ -11,6 +11,9 @@ Run it once a month, after a full `make crm-sync`. Write-back must be connected,
 `approver` and, to merge, `max_merges` set (docs/runbook.md, "Monthly CRM cleanup"). A merge can't be undone. A
 correction can: `make crm-writeback ... ARGS='--undo RUN'`. Files go to `out/cleanup/<tenant>/<crm>/`. They hold the
 business's own CRM data, so they stay on this machine. Exits 1 when a step is refused or a run stops early.
+
+With `CRM=csv` it cleans the files of the last `make csv-import`: `--plan` makes a clean copy of each, and `--apply`
+hands them over once someone confirms. The business's own files are never changed, so there is nothing to `--check`.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport
-from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
 
 ROOT = Path(__file__).resolve().parents[3]
 SHOWN = 20
@@ -39,7 +42,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
          sleep: Callable[[float], None] = time.sleep) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tenant", required=True)
-    ap.add_argument("--crm", required=True, choices=sorted(wb.ADAPTERS))
+    ap.add_argument("--crm", required=True, choices=(*sorted(wb.ADAPTERS), csv_desk.CRM))
     ap.add_argument("--db", type=Path, default=ROOT / "out" / "warehouse.db")
     ap.add_argument("--out", type=Path, default=ROOT / "out")
     how = ap.add_mutually_exclusive_group(required=True)
@@ -54,6 +57,9 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         return f"make crm-cleanup TENANT={args.tenant} CRM={args.crm} ARGS='{step}'"
 
     try:
+        if args.crm == csv_desk.CRM:
+            ok = _files(args, say, ask, interactive, command)
+            return 0 if ok else 1
         with desk.opened(args.tenant, args.crm, db=args.db, out=args.out, env=env, transport=transport, sleep=sleep,
                          audit=audit, monitor=monitor) as d:  # fmt: skip
             if args.list:
@@ -72,9 +78,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     return 0 if ok else 1
 
 
-def _list(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
+def _list(d: desk.Desk | csv_desk.CsvDesk, say: Say, command: Callable[[str], str]) -> bool:
     merges, fixes = d.make_lists()
-    say(f"crm-cleanup: {merges} possible merge(s) and {fixes} field(s) to look at; the CRM was only read")
+    say(f"crm-cleanup: {merges} possible merge(s) and {fixes} field(s) to look at; "
+        f"{'your files were' if isinstance(d, csv_desk.CsvDesk) else 'the CRM was'} only read")  # fmt: skip
     say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column. The keep_ company stays and its "
         "values win; the merge_ company stops being a record of its own, for good. To keep the other one, swap every "
         "keep_ cell with its merge_ cell")  # fmt: skip
@@ -83,6 +90,38 @@ def _list(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
         "ask again next time")  # fmt: skip
     say(f"  then: {command('--plan')}")
     return True
+
+
+def _files(args: argparse.Namespace, say: Say, ask: Callable[[str], str], interactive: Callable[[], bool],
+           command: Callable[[str], str]) -> bool:  # fmt: skip
+    """The same steps for CSV files, which end in a clean copy of each."""
+    if args.check:
+        raise wb.WritebackError("clean files are made whole or not at all, so there is nothing to check")
+    with csv_desk.opened(args.tenant, db=args.db, out=args.out) as d:
+        if args.list:
+            return _list(d, say, command)
+        if args.plan:
+            p = d.plan()
+            say(f"crm-cleanup: plan {p.run_id}: {len(p.fixes)} correction(s) and {len(p.pairs)} merge(s); your files "
+                "were only read")  # fmt: skip
+            for line in p.left_out:
+                say(f"  not correcting {line}")
+            for pair, why in p.blocked:
+                say(f"  not merging {pair.merge_name or pair.merge} into {pair.keep_name or pair.keep}: {why}")
+            folder = d.run_folder(p.run_id)
+            say(f"  your files as they are: {folder / csv_desk.BEFORE}")
+            say(f"  the clean copies:       {folder / csv_desk.DRAFT}")
+            say(f"  every change:           {folder / cleanup.AFTER_CSV}")
+            if p.fixes or p.pairs:
+                say(f"  when they look right, within {wb.PREVIEW_HOURS} hours: {command(f'--apply {p.run_id}')}")
+            return True
+        name, phrase, c = _asked(d.confirmation(args.apply), args.tenant, "your files", say, ask, interactive)
+        d.apply(c.run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser())
+        folder = d.run_folder(c.run_id)
+        say(f"crm-cleanup: done. The clean files are in {folder / csv_desk.CLEAN}")
+        say(f"  what happened to each answer: {folder / cleanup.RESULT_CSV}")
+        say("  use the clean files from now on, or load them where the old ones were used. Next month, start from them")
+        return True
 
 
 def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
@@ -110,10 +149,16 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
 def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], interactive: Callable[[], bool],
            command: Callable[[str], str]) -> bool:  # fmt: skip
     c = d.confirmation(run_id)
+    name, phrase, c = _asked(c, d.tenant, f"{d.crm} account {c.account}", say, ask, interactive)
+    return _report(d, d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser()), say, command)
+
+
+def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callable[[str], str],
+           interactive: Callable[[], bool]) -> tuple[str, str, desk.Confirmation]:  # fmt: skip
+    """Both questions, and what a person typed for each."""
     if not interactive():
         raise wb.WritebackError("a person must confirm at a terminal; this input is not one")
-    say(f"crm-cleanup: {run_id}: {len(c.corrections)} correction(s) and {len(c.merges)} merge(s) in {d.crm} account "
-        f"{c.account}")  # fmt: skip
+    say(f"crm-cleanup: {c.run_id}: {len(c.corrections)} correction(s) and {len(c.merges)} merge(s) in {where}")
     for x in c.corrections[:SHOWN]:
         say(f"  correct {cleanup.RECORD[x['object']]} {x['name']} (id {x['record_id']}), {x['field']}: "
             f"{x['before']!r} -> {x['after']!r}")  # fmt: skip
@@ -123,15 +168,14 @@ def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], inter
         say(f"  {line}")
     say(f"  before: {c.before}")
     say(f"  after:  {c.after}")
-    name = ask(f"Step 1 of 2. If you have read both files and may approve this for {d.tenant}, type your full name: ")
+    name = ask(f"Step 1 of 2. If you have read both files and may approve this for {tenant}, type your full name: ")
     c.check_name(name)
     say("")
     say("ARE YOU SURE?")
     for line in c.warning:
         say(f"  {line}")
     say("  Nothing has changed yet. To stop, press Enter.")
-    phrase = ask(f"Step 2 of 2. To go ahead, type {c.phrase}: ")
-    return _report(d, d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser()), say, command)
+    return name, ask(f"Step 2 of 2. To go ahead, type {c.phrase}: "), c
 
 
 def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[str], str]) -> bool:

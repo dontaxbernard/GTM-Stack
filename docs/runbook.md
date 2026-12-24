@@ -585,6 +585,34 @@ also take the deleted account out of the recycle bin while it is there, but its 
 them private. Erasing one person (section 9) says how many cleanups may name them and leaves them to you. Offboarding
 (section 10) deletes them, so hand the business its copy first.
 
+## 3f. Clean CSV files
+
+For a business that works from files. It gets a clean copy of each file, and its own files are never changed. Nothing has
+to be connected or turned on.
+
+1. `make csv-import FILES=...` with this month's files (section 2c), all of them together.
+2. `make crm-cleanup TENANT=acme CRM=csv ARGS=--list`. Answer the two lists in `out/cleanup/acme/csv/` as in section 3e.
+   A record with no id of its own is named by its file and row, such as `leads-row-12`.
+3. `ARGS=--plan` makes the clean copies and prints where everything is. Read `after.csv`: it has every cell that differs.
+4. `ARGS="--apply <run>"` within 24 hours. The person who may approve it types their full name, reads what it does, and
+   types the phrase it shows. The clean files are then in the run's `clean/` folder.
+5. Use the clean files from now on, and start from them next month.
+
+In the run's folder, `before/` has the files as they were, and `taken-out/` has each row that was left out because another
+row holds the same company. Give the business the whole folder: if a clean file replaces its own, `before/` is the only
+copy of what that said.
+
+What a merge does in files: the rows of the company merged away take the kept company's name, website and record id. If a
+companies file lists both, one row stays, and its empty cells are filled from the other. Its own values win, but a "do not
+contact" on either row is kept. A row about a person or a deal is never left out.
+
+| It says | Do this |
+|---|---|
+| `changed or moved since the CSV import`, `the files were imported again` | Import again, then make the list again. Answers about the same records carry over on the page, and a `no` to a pair does here too |
+| `not merging ...: one says not to contact them` | The file of the row that would stay has no column for that. Add the column to it, or keep the other company |
+| `would not all read as one` (last question) | The file has no website or company id column. The rows have one name now, but the next import may still ask about them |
+| `would be read differently from now on` (last question) | Two companies look alike now. Check the ones it names in the clean files before you say yes |
+
 ## Your data on disk
 
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that

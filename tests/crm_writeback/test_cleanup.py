@@ -776,7 +776,7 @@ def test_a_new_note_does_not_hold_a_merge_back_and_is_saved_before_it(desk: Desk
 def test_both_records_are_on_the_disk_before_each_merge(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
     run = desk.planned()
     synced: list[int] = []
-    monkeypatch.setattr(cleanup, "_to_disk", lambda f: synced.append(desk.fake.merges))
+    monkeypatch.setattr(cleanup, "to_disk", lambda f: synced.append(desk.fake.merges))
     assert desk.go("--apply", run, answers=CONFIRM) == 0
     assert synced[:2] == [0, 1]
 

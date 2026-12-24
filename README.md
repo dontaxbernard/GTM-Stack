@@ -156,7 +156,7 @@ What catching bad rows in files costs in rows that are right:
 - CRM write-back (scores, owners and enrichment, into HubSpot or Salesforce) is built and off by default. It has not
   written to a live CRM yet.
 - The monthly CRM cleanup (`make crm-cleanup`, runbook section 3e) corrects fields and merges duplicate companies in HubSpot
-  and Salesforce after a named person confirms. A merge can't be undone, so everything is saved first. It has run only on made-up
+  and Salesforce after a named person confirms. For CSV files it makes a clean copy of each and never changes the originals. A merge can't be undone, so everything is saved first. It has run only on made-up
   records, never on a live CRM. Duplicate contacts and deals aren't covered yet.
 - Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
   with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
@@ -241,7 +241,8 @@ Nothing leaves your machine, and the same scorecard and lists land in `out/crm/c
 make csv-import FILES="companies.csv contacts.csv deals.csv"
 ```
 
-`FILES` can also be one lead list, or a folder of files.
+`FILES` can also be one lead list, or a folder of files. `make crm-cleanup TENANT=acme CRM=csv ARGS=--list` then starts
+a cleanup of them: you get a clean copy of each file, and your own files are never changed (runbook, section 3f).
 
 `out/` holds your real data and is never committed. Step-by-step token setup is in the runbook.
 

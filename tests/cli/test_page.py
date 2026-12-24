@@ -192,7 +192,7 @@ def test_overlapping_pairs_are_one_card_that_says_so(tmp_path: Path) -> None:
             "3,Birch Labs,birch.example,x,5,US,\n4,Dune,dune.test,,,,\n5,Dune,dune.test,,,,\n").encode()  # fmt: skip
     seen = read_in(tmp_path, data).see()
     assert len(seen.questions()) == 3
-    assert [a.get("class") for t, a in seen.tags if t == "div"].count("card") == 2
+    assert [a.get("class") for t, a in seen.tags if t == "div"].count("card") == 2 + len(seen.details())
     assert seen.text.count("These records overlap") == 1
 
 
@@ -250,7 +250,6 @@ def test_an_answer_waits_for_a_command_that_is_writing_the_list(tmp_path: Path) 
     p = read_in(tmp_path)
     form = p.see().questions()[0][1]
     lock = tmp_path / "out" / "writeback" / "acme" / "csv" / "writeback.lock"
-    lock.parent.mkdir(parents=True)
     with sync.lock(lock):
         assert p.press(form, "yes").status == 409
     assert decisions(merges(tmp_path)) == {"csv:2": ""}

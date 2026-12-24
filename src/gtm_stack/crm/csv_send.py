@@ -172,7 +172,7 @@ def unchanged(file: Path, sha256: str) -> bool:
         return False
 
 
-def _imported(folder: Path) -> Iterator[csv_files.File]:
+def imported(folder: Path) -> Iterator[csv_files.File]:
     """The files of the last import, read again; refused when one, or the mapping, is not what was imported."""
     record = last(folder)
     if record is None:
@@ -193,7 +193,7 @@ def off_site(folder: Path) -> set[str]:
     """The people, by their address's hash, whose work address is not on their own row's website and whose row doesn't
     confirm it. Webmail says nothing either way, so it isn't here."""
     fits: dict[str, set[str]] = defaultdict(set)
-    for f in _imported(folder):
+    for f in imported(folder):
         for number, cells in f.rows:
             row = csv_files.Row(f, number, cells)
             if (email := csv_files.first_email(row)) and dedupe.base_domain(email):
@@ -208,7 +208,7 @@ def cells(folder: Path, columns: Sequence[str], together: Sequence[str] = ()) ->
     unsaid, and says under `SITE` whether the person's address is on its own website's domain."""
     out: dict[str, dict[str, set[str]]] = defaultdict(lambda: {c: set() for c in columns})
     missing = set(columns) - {CHECKED}
-    for f in _imported(folder):
+    for f in imported(folder):
         keys = [csv_files.squash(h) for h in f.header]
         at = {c: keys.index(k) for c in columns if (k := csv_files.squash(c)) in keys}
         if twice := [c for c in at if keys.count(csv_files.squash(c)) > 1]:
@@ -241,7 +241,7 @@ def ids(folder: Path, numbers: Sequence[str] = ()) -> dict[str, set[person_ids.I
     """The phone numbers and LinkedIn pages beside each address in the last import's files (`person_ids`).
     `numbers`: columns that hold one whatever they are called."""
     out: dict[str, set[person_ids.Id]] = defaultdict(set)
-    for f in _imported(folder):
+    for f in imported(folder):
         for number, row in f.rows:
             if (email := csv_files.first_email(csv_files.Row(f, number, row))) is not None:
                 out[email] |= _ids(f, row, numbers)
@@ -259,7 +259,7 @@ def names(folder: Path) -> dict[str, set[str]]:
     """Each person's name in the last import's files, by their address's hash, to check that a text or a LinkedIn page
     is theirs (`outbound.names`). Read when it is needed and never kept: the warehouse holds no names of people."""
     out: dict[str, set[str]] = defaultdict(set)
-    for f in _imported(folder):
+    for f in imported(folder):
         keys = [csv_files.squash(h) for h in f.header]
         whole = [i for n in NAMES for i, k in enumerate(keys) if k == n and i not in f.columns.get("name", ())]
         parts = [keys.index(k) for k in ("firstname", "lastname") if k in keys]
@@ -283,7 +283,7 @@ def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequ
     out, asked, silent = set[str](), set[str](), dict[str, str]()
     theirs, stopped = defaultdict[str, set[person_ids.Id]](set), set[person_ids.Id]()
     companies = set[str]()  # names and websites that opted out as a company
-    for f in _imported(folder):
+    for f in imported(folder):
         out |= _hashes([c for cells in f.left for c in cells])
         has_column = any(OPT_OUT.search(csv_files.squash(h)) for h in f.header)
         for number, cells in f.rows:
