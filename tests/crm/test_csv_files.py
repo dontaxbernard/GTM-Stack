@@ -66,7 +66,8 @@ def test_hubspot_exports_link_by_id_and_keep_every_listed_company(tmp_path: Path
     assert accounts["9001"] | {"source_ids": ""} == {
         "account_id": "csv:9001", "domain": "birch.example", "name": "Birch Labs",
         "segment_id": "industry=computer_software", "employees": 120, "region": "United States",
-        "owner_id": "csv:owner:jo-rep", "source_ids": "", "merged_into": None, "deleted_in_crm_at": None}  # fmt: skip
+        "owner_id": "csv:owner:jo-rep", "source_ids": "", "merged_into": None, "deleted_in_crm_at": None,
+        "last_activity_at": None}  # fmt: skip
     contacts = by_id(imp, "contacts")
     assert contacts["51"]["account_id"] == "csv:9001" and contacts["51"]["role"] == "CFO"
     assert contacts["51"]["email_hash"] == email_hash("ana@birch.example") and contacts["53"]["account_id"] == "csv:777"
@@ -442,3 +443,21 @@ def test_a_refused_import_keeps_the_last_one_and_says_why(tmp_path: Path) -> Non
 def test_files_go_only_with_csv(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         crm_import.main(["--crm", "hubspot", "--out", str(tmp_path), "--files", "a.csv"])
+
+
+def test_a_contacts_files_unclear_dates_never_stop_the_import_and_never_read_as_no_activity(tmp_path: Path) -> None:
+    people = ("Record ID - Contact,Email,Create Date,Last Contacted\n1,ana@birch.example,2026-11-01,03/04/2026\n"
+              "2,ben@birch.example,2026-11-01,04/03/2026\n3,cy@birch.example,03/04/2026,\n")  # fmt: skip
+    imp, notes = pull(tmp_path, contacts=people)
+    assert [(r["last_activity_at"], r["is_lead"]) for r in imp.tables["leads"]] == [
+        (crm.UNREADABLE, 1), (crm.UNREADABLE, 1), (None, 0)]
+    assert any(n.startswith("  1 people have no create date that can be read") for n in notes)
+    imp, _ = pull(tmp_path, dates="dmy", contacts=people)
+    assert [r["last_activity_at"] for r in imp.tables["leads"]] == ["2026-04-03T00:00:00Z", "2026-03-04T00:00:00Z", None]
+
+
+def test_a_companys_last_activity_comes_only_from_its_own_row(tmp_path: Path) -> None:
+    imp, _ = pull(tmp_path, companies="Company Name,Website,Last Activity\nBirch,birch.example,2026-11-01\n",
+                  people="Email,Company,Last Activity\nana@birch.example,Birch,2026-11-20\ncy@cobalt.example,Cobalt,2026-11-20\n")
+    assert {a["name"]: a["last_activity_at"] for a in imp.tables["accounts"]} == {"Birch": "2026-11-01T00:00:00Z",
+                                                                                "Cobalt": None}  # fmt: skip

@@ -14,9 +14,6 @@ from gtm_stack.outbound import by_hand, monthly
 
 MONTH = monthly.Month(date(2026, 12, 1))
 NOW = datetime(2027, 1, 2, 18, tzinfo=UTC)
-LISTED = """CREATE TABLE IF NOT EXISTS revenue_listed (tenant TEXT, crm TEXT, record_id TEXT, account_id TEXT,
-    kind TEXT, listed_at TEXT, stage TEXT, outcome TEXT, amount INTEGER, currency TEXT, person_sha256 TEXT,
-    PRIMARY KEY (tenant, crm, record_id, kind))"""  # planned by the missed-revenue list
 MERGES = """CREATE TABLE IF NOT EXISTS crm_merges (tenant TEXT, run_id TEXT, crm TEXT, position INTEGER, keep_id TEXT,
     merge_id TEXT, result_id TEXT, status TEXT, detail TEXT, at TEXT, PRIMARY KEY (tenant, run_id, merge_id, keep_id))"""
 
@@ -100,7 +97,6 @@ class World:
 
     def listed(self, deal: str, when: str, *, kind: str = "quiet", stage: str = "demo", outcome: str | None = None,
                tenant: str = "", crm: str = "") -> None:  # fmt: skip
-        self.conn.execute(LISTED)
         self.conn.execute("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, "
                           "outcome) VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", (tenant or self.tenant, crm or self.crm, deal, kind, when, stage,
                                                     outcome))  # fmt: skip

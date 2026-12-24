@@ -422,10 +422,8 @@ def _listed(conn: sqlite3.Connection, tenant: str, crm: str) -> Rows | str:
     """The quiet and lost deals the missed-revenue list has named, as they were when it first did."""
     if crm == "csv":
         return "a deal in a file has no lasting id to follow"
-    rows: Rows = []
-    if _has(conn, "revenue_listed"):
-        rows = conn.execute("SELECT * FROM revenue_listed WHERE tenant = ? AND crm = ? AND kind IN ('quiet', 'lost')",
-                            (tenant, crm)).fetchall()  # fmt: skip
+    rows = conn.execute("SELECT * FROM revenue_listed WHERE tenant = ? AND crm = ? AND kind IN ('quiet', 'lost')",
+                        (tenant, crm)).fetchall()  # fmt: skip
     return rows or "no list of quiet and lost deals has been made yet"
 
 

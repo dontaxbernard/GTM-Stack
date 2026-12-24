@@ -33,6 +33,7 @@ from typing import Any
 
 from gtm_stack import crm
 from gtm_stack.crm import mapping as fieldmap
+from gtm_stack.crm import person_ids
 from gtm_stack.quality import dedupe
 
 ORDERS = ("mdy", "dmy")
@@ -45,6 +46,8 @@ DEAL = frozenset({"deal", "dealname", "dealstage", "opportunity", "opportunityna
                   "isclosed", "iswon", "isclosedwon", "isdealclosed", *OWN_ID["deals"]})  # fmt: skip
 DEAL_FIELDS = ("stage", "amount", "created_at", "closed_at", "is_closed", "is_won", "loss_reason")
 TABLE = {"companies": "accounts", "contacts": "contacts", "deals": "opportunities"}
+# Dates only the missed revenue list reads. When month and day can't be told apart, the import goes on without them.
+FOLLOW_UP = ("created_at", "last_activity", "next_activity")
 DATES = ("created_at", "closed_at", "verified_at", *fieldmap.SIGNALS.values())
 HEADER_ROWS = 10  # a spreadsheet may have a title above its header
 MAX_CELL = 1_000_000  # characters: a long note or an AI column fits; a whole file inside one quote doesn't
@@ -78,6 +81,7 @@ class File:
     skipped: list[int]  # rows that are no record: a footer, or more cells than the header
     guessed_text: bool  # not UTF-8, so read as Windows text
     order: str | None = None  # how its dates like 03/04/2026 read
+    follow_order: str | None = None  # the same for FOLLOW_UP dates; None when they can't be told
     header: tuple[str, ...] = ()
     left: tuple[list[str], ...] = ()  # the skipped rows' cells
 
@@ -99,6 +103,10 @@ class Row:
     def get(self, name: str) -> str | None:
         return self._first(self.file.columns.get(name, ()))
 
+    def said_no(self, name: str) -> bool:
+        """Whether any of a "do not call" field's columns holds a yes."""
+        return any(crm.refused(self._first([i])) for i in self.file.columns.get(name, ()))
+
     def _first(self, columns: Iterable[int]) -> str | None:
         return next((v for i in columns if i < len(self.cells) and (v := self.cells[i].strip())
                      and v.lower() not in EMPTY), None)  # fmt: skip
@@ -118,6 +126,13 @@ class Row:
         """ISO text, or the value as written when it can't be read (counted as unreadable when it is loaded)."""
         raw = self.get(name)
         return raw and (read_date(raw, self.file.order) or raw)
+
+    def follow_up(self, name: str) -> str | None:
+        """A FOLLOW_UP date, like `date`: left as written when its order can't be told, so it reads as unreadable."""
+        raw = self.get(name)
+        if raw is None or (self.file.follow_order is None and NUMERIC_DATE.fullmatch(raw)):
+            return raw
+        return read_date(raw, self.file.follow_order) or raw
 
     @property
     def here(self) -> str:
@@ -188,15 +203,21 @@ def date_order(file: File, given: str | None) -> str | None:
     """Month or day first, from the file's own dates: a number over 12 settles it. If none does, or they disagree,
     the person must say (`given`), because 03/04 read the wrong way is a wrong date nobody would notice."""
     names = [n for n in DATES if n not in ("created_at", "closed_at") or "deals" in file.has]
+    order = _order(file, names)
+    if order is None and given is None:
+        raise crm.ImportFailed("bad_file", f"{file.name}: its dates (like 03/04/2026) could be month first or day "
+                               "first; add --dates mdy or --dates dmy")  # fmt: skip
+    return order or given
+
+
+def _order(file: File, names: Iterable[str]) -> str | None:
+    """`mdy` or `dmy` as the file's own dates in these fields show; `mdy` when none needs it, None when unclear."""
     pairs = {(int(m[1]) > 12, int(m[3]) > 12) for number, cells in file.rows for name in names
              if (raw := Row(file, number, cells).get(name)) and (m := NUMERIC_DATE.fullmatch(raw))
              and m[1] != m[3]}  # fmt: skip
     day_first, month_first = any(a and not b for a, b in pairs), any(b and not a for a, b in pairs)
     if pairs and day_first == month_first:
-        if given is not None:
-            return given
-        raise crm.ImportFailed("bad_file", f"{file.name}: its dates (like 03/04/2026) could be month first or day "
-                               "first; add --dates mdy or --dates dmy")  # fmt: skip
+        return None
     return "dmy" if day_first else "mdy"
 
 
@@ -379,6 +400,8 @@ class Book:
     def fill(self, key: str, row: Row) -> None:
         """Take the row's values for fields the company still lacks, and index it by any new name or domain."""
         c = self.companies[key]
+        if not c.made and (talked := row.follow_up("last_activity")):  # on other rows it is the person's or the deal's
+            c.values.setdefault("last_activity", talked)
         for name in ("name", "domain", "industry", "employees", "region", "owner", *fieldmap.SIGNALS.values()):
             value = row.date(name) if name in DATES else row.company() if name == "name" and c.made else row.get(name)
             if name == "domain" and not row.site():
@@ -521,6 +544,7 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
             raise crm.ImportFailed("bad_file", f"no file has a column the mapping file names for {name}")
     for f in files:
         f.order = date_order(f, dates)
+        f.follow_order = _order(f, (*DATES, *FOLLOW_UP)) or dates
         imp.counts[f"{TABLE[f.kind]}:skipped:not_a_record"] += len(f.skipped)
     book, ids = Book(), Ids()
     rows = [Row(f, number, cells) for f in files for number, cells in f.rows]
@@ -544,6 +568,9 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
     # People with an id first, so a lead list's copy of someone in a CRM export is the one left out.
     _contacts(imp, sorted((r for r in rest if "contacts" in r.file.has),
                           key=lambda r: r.file.kind != "contacts" or r.record_id() is None))  # fmt: skip
+    _leads(imp, [r for r in rest if "contacts" in r.file.has])
+    people = [f for f in files if "contacts" in f.has]
+    imp.no_calls_read = bool(people) and all("do_not_call" in f.columns for f in people)
     ids, unsaid = Ids(), 0
     for row in rest:
         # In a list of people, a row with no stage or amount is a lead with no deal, not an open one.
@@ -555,7 +582,10 @@ def pull(paths: Sequence[Path], *, mapping: fieldmap.Mapping_ | None = None,
         left.append(f"  {shared} company ids are on people at different domains: they were kept together, because no "
                     "companies file lists those ids; add one to check")  # fmt: skip
     left += [f"  {t} left out: {n} ({why.replace('_', ' ')})" for k, n in sorted(imp.counts.items())
-            if n and ":skipped:" in k for t, _, why in [k.split(":")]]  # fmt: skip
+            if n and ":skipped:" in k for t, _, why in [k.split(":")] if t != "leads"]  # fmt: skip
+    if n := imp.counts["leads:skipped:no_create_date"]:
+        left.append(f"  {n} people have no create date that can be read, so the missed revenue list can't say whether "
+                    "anyone followed up with them (a Create Date column; add --dates mdy or dmy if it is there)")
     return imp, _notes(files, book, from_mail) + left
 
 
@@ -574,6 +604,7 @@ def _accounts(imp: crm.Import, book: Book) -> int:
         crm.add_account(imp, key, name=v.get("name"), website=c.mail if borrowed else v.get("domain"),
                         industry=v.get("industry"), employees=headcount(v["employees"]) if "employees" in v else None,
                         region=v.get("region"), owner=owner_key(v.get("owner")),
+                        activity=v.get("last_activity"),
                         signals={kind: v.get(name) for kind, name in fieldmap.SIGNALS.items()},
                         unproven_kinds=[kind for kind, name in fieldmap.SIGNALS.items() if name in c.sources
                                         and crm.unproven([crm.own_site(v.get("domain")), c.mail], *c.sources[name])])
@@ -611,6 +642,25 @@ def _contacts(imp: crm.Import, rows: Iterable[Row]) -> None:
                         role=row.get("role"), verified=row.date("verified_at"))  # fmt: skip
 
 
+def _leads(imp: crm.Import, rows: Iterable[Row]) -> None:
+    """The people in the files as possible leads. Someone with only a phone number counts too, and someone listed twice
+    is kept twice, because only one of the rows may say they were followed up with."""
+    ids = Ids()
+    for row in rows:
+        cells = zip((squash(h) for h in row.file.header), row.cells, strict=False)
+        found = person_ids.of(cells)
+        deals = "deals" in row.file.has and bool(row.get("stage") or row.get("amount"))
+        own = row.file.kind == "contacts" and row.record_id()
+        crm.add_lead(imp, ids.key(row, row.here) if own else row.here, account=row.account, email=first_email(row),
+                     phones=[v for kind, v in found if kind == "phone"],
+                     pages=[v for kind, v in found if kind == "linkedin"], created=row.follow_up("created_at"),
+                     role=row.get("role"), status=row.get("lead_status"), owner=owner_key(row.get("owner")),
+                     activity=row.follow_up("last_activity"), next_activity=row.follow_up("next_activity"),
+                     do_not_call=row.said_no("do_not_call"), email_opt_out=row.said_no("email_opt_out"),
+                     moved_on=deals or _yes(row.get("converted")) or (crm.whole(row.get("deal_count")) or 0) > 0
+                     or (row.get("lifecycle") or "").lower() in crm.PAST_LEAD)  # fmt: skip
+
+
 def _deal(imp: crm.Import, row: Row, ids: Ids) -> bool:
     """Load one deal; returns whether its file calls it closed without saying won or lost."""
     amount, stages = row.get("amount"), imp.fields.stages
@@ -629,7 +679,8 @@ def _deal(imp: crm.Import, row: Row, ids: Ids) -> bool:
     crm.add_deal(imp, key, account=row.account, stage=named,
                  amount=money(amount) if amount else None, created=row.date("created_at"),
                  closed=row.date("closed_at"), is_closed=closed, is_won=won, loss_reason=row.get("loss_reason"),
-                 undated=True)  # fmt: skip
+                 undated=True, owner=owner_key(row.get("deal_owner")), activity=row.follow_up("last_activity"),
+                 next_activity=row.follow_up("next_activity"), currency=row.get("currency"))  # fmt: skip
     return said and not closed
 
 

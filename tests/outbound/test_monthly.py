@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from gtm_stack import crm_writeback as wb
+from gtm_stack import revenue
 from gtm_stack.crm_writeback import hubspot
 from gtm_stack.data import engine_link
 from gtm_stack.outbound import by_hand, monthly
@@ -336,9 +337,9 @@ def test_interest_in_a_deal_that_has_not_moved_is_said() -> None:
 
 
 def test_a_stage_the_list_hid_is_never_taken_for_a_move() -> None:
-    """HubSpot's custom stages are long numbers, which the list hides like phone numbers."""
+    """The list hides a stage that looks like a phone number or an address (`revenue.plain`)."""
     w = quiet()
-    w.conn.execute("UPDATE revenue_listed SET stage = 'see the record'")
+    w.conn.execute("UPDATE revenue_listed SET stage = ?", (revenue.plain("call 212-555-0142"),))
     r = w.report()
     assert (str(r.revived), r.revived_deals) == ("Not measured", [])
     assert r.revived.why == "1 more may have moved: the list didn't keep the stage"

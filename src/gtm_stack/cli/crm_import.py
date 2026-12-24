@@ -48,7 +48,7 @@ CRM_FIELDS = ("domain", "name", "segment_id", "region", "employees", "owner_id")
 ACCOUNT_SCHEMA: dq.Schema = {
     "account_id": str, "domain": str, "name": str, "segment_id": (str, type(None)), "employees": (int, type(None)),
     "region": (str, type(None)), "owner_id": (str, type(None)), "source_ids": str, "merged_into": (str, type(None)),
-    "deleted_in_crm_at": (str, type(None)),
+    "deleted_in_crm_at": (str, type(None)), "last_activity_at": (str, type(None)),
 }  # fmt: skip
 OBJECTS = ("accounts", "contacts", "opportunities")
 NAMED = 10  # people a message names before "and N more"
@@ -154,6 +154,14 @@ def unproven_lines(imp: crm.Import) -> list[str]:
     return [f"  signals: {n} left out until a person checks them: their source is not on the company's own website, so "
             "it may be about another company with the same name. Open it; if it is right, type its site in Confirmed "
             f"Source Domain (signal_confirmed). First: {', '.join(ids)}"] if n else []  # fmt: skip
+
+
+def unread_lines(imp: crm.Import) -> list[str]:
+    return [f"  {table}: not read ({why}); the missed revenue list leaves out leads until the user may read them "
+            "(runbook section 1)" for table, why in imp.unread.items()] + [
+            f"  {table}: the user may not see {', '.join(names)}, so the missed revenue list knows less (runbook "
+            "section 1)"
+            for table, names in imp.partly.items()]  # fmt: skip
 
 
 def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:
@@ -269,6 +277,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             conn = warehouse.connect(db)
             warehouse.migrate(conn)
             crm.load(conn, imp)
+            with conn:
+                crm.mark_read(conn, imp, datetime.now(UTC))
             tables = {t: warehouse.rows(conn, t) for t in OBJECTS}
             conn.close()
             # Written last: without it, a reader knows the import didn't finish (`cli.crm_watch`).
@@ -300,7 +310,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(line)
     for o in OBJECTS:
         say(f"  {o}: {imp.counts[o + ':loaded']} loaded of {imp.returned(o)} returned")
-    for line in blanked_lines(imp) + unproven_lines(imp):
+    for line in blanked_lines(imp) + unproven_lines(imp) + unread_lines(imp):
         say(line)
     for r in report.results:
         say(f"  {'pass' if r.passed else 'FAIL'}  {r.name}: {r.detail}")

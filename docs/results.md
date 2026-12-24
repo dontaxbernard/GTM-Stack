@@ -63,8 +63,8 @@ The page names these under "Seen, but not counted as ours", with the reason.
 - A page is worked out from today's records each time it is made. Making an old month again can change it, if a deal
   was lost, merged or deleted since. Keep the copy you sent.
 - An amount is shown with a dollar sign when the CRM copy holds no currency for it.
-- Merged duplicates are counted once the monthly cleanup is installed, and revived deals once the missed-revenue list is
-  and has run. Until then neither is claimed.
+- Merged duplicates are counted once the monthly cleanup is installed, and revived deals once `make missed-revenue` has
+  run. Until then neither is claimed.
 - It is made to print on one sheet. A very full month, with long names in every list, can run a few lines onto a second.
 - The missed-revenue list hides a stage that looks like a phone number or address. Whether such a deal moved can't be told, so
   it isn't counted unless it was won, and the number says so.

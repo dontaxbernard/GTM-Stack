@@ -25,6 +25,7 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.quality import review_lists
+from gtm_stack.revenue import listed
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -146,13 +148,15 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
                               "tenant": args.tenant, "person_sha256": h, **packets})  # fmt: skip
         say(f"data: rep packets: {packets['entries_removed']} entries removed from {packets['files_changed']} "
             f"file(s); receipt {_save(out, rec)}")
+        _stop(out / "warehouse.db", args.tenant, h, dbs)
         for db in dbs:
             rec = _erase(db, args.tenant, h)
             rec["database"] = str(db)
             rows = sum(rec["deleted"].values())
             say(f"data: {db}: {rows} rows erased, 0 remain; receipt {_save(out, lifecycle.seal(rec))}")
         # Lists contact ids, which can't be traced to a hash: drop the list, and the next import writes it again.
-        for stale in sorted({db.parent / review_lists.FIXES for db in dbs}):
+        lists = (review_lists.FIXES, *listed.FILES, *listed.HALVES)
+        for stale in sorted({db.parent / name for db in dbs for name in lists}):
             if stale.is_file():
                 stale.unlink()
                 say(f"data: removed {stale}; delete the person in the CRM too, or the next import brings them back")
@@ -212,6 +216,19 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     say("data: also revoke the CRM token (HUBSPOT_TOKEN or the Salesforce integration user) and delete backups "
         f"in {out / 'backups'}")
     return 0
+
+
+def _stop(own: Path, tenant: str, digest: str, dbs: Sequence[Path]) -> None:
+    """Before anything is erased, note this person's numbers and pages from every CRM copy in the business's own
+    database, so a later import that finds them on another record still leaves the person alone."""
+    ids = set()
+    for db in dbs:
+        with closing(warehouse.connect(db)) as conn:
+            ids |= lifecycle.person_ids(conn, digest)
+    if ids:
+        with closing(warehouse.connect(own)) as conn:
+            warehouse.migrate(conn)
+            lifecycle.stop_ids(conn, tenant, ids)
 
 
 def _erase(db: Path, tenant: str, digest: str) -> dict[str, Any]:

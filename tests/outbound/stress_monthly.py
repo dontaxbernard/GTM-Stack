@@ -30,7 +30,7 @@ if __name__ == "__main__":  # run as a script: the same folders pytest puts on t
 
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.outbound import monthly
-from tests.outbound.monthly_world import LISTED, MERGES, World
+from tests.outbound.monthly_world import MERGES, World
 
 ZONES = ("UTC", "America/Los_Angeles", "Asia/Kolkata", "Pacific/Auckland", "America/St_Johns", "Pacific/Kiritimati")
 MONTHS = (date(2026, 12, 1), date(2026, 3, 1), date(2024, 2, 1), date(2026, 11, 1), date(2026, 9, 1))
@@ -205,7 +205,7 @@ def make(seed: int) -> Case:
             "contacts": contacts, "deals": deals, "sends": sends, "log": list(log.values()),
             "again": sorted(again), "reported": reported, "marks": marks,
             "runs": runs, "writes": list(writes.values()), "merges": list(merges.values()) if r.random() < 0.7 else None,
-            "listed": list(listed.values()) if r.random() < 0.8 else None, "connected": r.random() < 0.85,
+            "listed": list(listed.values()) if r.random() < 0.8 else [], "connected": r.random() < 0.85,
             "read": (now - timedelta(days=r.choice((0, 0, 0, 1, 6, 7, 8, 40)))).isoformat(),
             "copy": r.random() < 0.93, "tests": tests if r.random() < 0.8 else None}  # fmt: skip
 
@@ -318,7 +318,7 @@ def expected(c: Case) -> dict[str, Any]:
                 loose |= x["outcome"] == "won" and closed is None
     for x in c["deals"]:
         closed = crm_day(x["closed_at"])
-        rows = [(day(at), stage, outcome) for t, crm, key, kind, at, stage, outcome in c["listed"] or ()
+        rows = [(day(at), stage, outcome) for t, crm, key, kind, at, stage, outcome in c["listed"]
                 if (t, crm, key) == ("acme", c["crm"], x["opp_id"]) and kind != "new_lead"]  # fmt: skip
         tied, moved, masked = False, False, False
         for firm, d, noes in yes:
@@ -341,7 +341,7 @@ def expected(c: Case) -> dict[str, Any]:
     counted = anyone and c["copy"]
     out |= {"new": show(len(new), fresh) if counted else "?", "won": show(len(won), fresh and not loose) if counted else "?"}
     can = counted and c["crm"] != "csv" and any(
-        row[:2] == ("acme", c["crm"]) and row[3] != "new_lead" for row in c["listed"] or ())  # fmt: skip
+        row[:2] == ("acme", c["crm"]) and row[3] != "new_lead" for row in c["listed"])  # fmt: skip
     out["revived"] = show(len(back), fresh and not blind) if can else "?"
     amounts = [(x.get("currency") or "USD", x["amount"] or 0) for x in c["deals"] if x["opp_id"] in new and counted]
     out["new_money"] = [sum(a for code, a in amounts if code == each and a > 0) for each in ("USD", "CAD")]
@@ -393,7 +393,7 @@ def _total(said: str, sign: str) -> int:
 def load(w: World, c: Case) -> None:
     db = w.conn
     for t in TABLES:
-        db.execute(f"DELETE FROM {t}" if t not in ("crm_merges", "revenue_listed") else f"DROP TABLE IF EXISTS {t}")
+        db.execute(f"DELETE FROM {t}" if t != "crm_merges" else f"DROP TABLE IF EXISTS {t}")
     db.executemany("INSERT INTO email_sends (tenant, message_id, provider, at, mode, to_sha256, status) VALUES "
                    "(?, ?, ?, ?, 'live', ?, ?)", c["sends"])  # fmt: skip
     db.executemany("INSERT INTO outreach_log (tenant, to_sha256, channel, event, day, at, logged_at) VALUES "
@@ -413,10 +413,8 @@ def load(w: World, c: Case) -> None:
         db.execute(MERGES)
         db.executemany("INSERT INTO crm_merges (tenant, run_id, crm, position, keep_id, merge_id, status, at) VALUES "
                        "(?, ?, ?, ?, ?, ?, ?, ?)", c["merges"])  # fmt: skip
-    if c["listed"] is not None:
-        db.execute(LISTED)
-        db.executemany("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, "
-                       "outcome) VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", c["listed"])  # fmt: skip
+    db.executemany("INSERT INTO revenue_listed (tenant, crm, record_id, account_id, kind, listed_at, stage, outcome) "
+                   "VALUES (?, ?, ?, 'x', ?, ?, ?, ?)", c["listed"])  # fmt: skip
     w.crm = c["crm"]
     if c["connected"]:
         w.writeback()
