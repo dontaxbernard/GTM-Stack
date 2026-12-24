@@ -14,6 +14,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from urllib.parse import unquote
 
 Words = tuple[str, ...]
@@ -23,6 +24,7 @@ TITLES = frozenset({"mr", "mrs", "ms", "dr", "jr", "sr", "phd", "mba", "ii", "ii
 OTHER_TEXT = "its text greets another person on the list"
 OTHER_PAGE = "its LinkedIn address has another person's name from the list"
 SLID = 3  # rows with another listed person's text or page: that many is a column that slid, not a slip on one row
+SLID_SHARE = 50  # but on a long list, one row in this many: among 40,000 people every nickname is someone's first name
 SHORT = 3  # letters: a shorter piece of a name turns up in too many addresses by chance
 
 
@@ -41,8 +43,17 @@ class Names:
     def of(self, person: str) -> set[Words]:
         return {w for n in self.by_person.get(person, ()) if (w := words(n))}
 
-    def _others(self, own: set[Words]) -> set[Words]:
-        return {w for p in self.by_person for w in self.of(p)} - own
+    @cached_property
+    def _by_first(self) -> dict[str, set[Words]]:
+        """Every listed name by its first word: worked out once, since each row is held against everyone's."""
+        out: dict[str, set[Words]] = {}
+        for person in self.by_person:
+            for w in self.of(person):
+                out.setdefault(w[0], set()).add(w)
+        return out
+
+    def _others(self, first: str, own: set[Words]) -> set[Words]:
+        return self._by_first.get(first, set()) - own
 
     def greeting(self, person: str, text: str) -> tuple[str | None, str | None]:
         """(why the text is someone else's, or None; what to check about it, or None)."""
@@ -50,7 +61,7 @@ class Names:
         name = words(found[1])[:1] if found else ()
         if not name or name[0] in NOBODY or not own or any(same(name[0], w) for ws in own for w in ws):
             return None, None
-        if any(ws[0] == name[0] for ws in self._others(own)):
+        if self._others(name[0], own):
             return OTHER_TEXT, None
         return None, "the text greets a name that isn't this contact's"
 
@@ -59,12 +70,17 @@ class Names:
         page, own = "".join(words(unquote(key))), self.of(person)
         if not own or any(ws[0] in page and ws[-1] in page for ws in own):
             return None, None
-        if any(len(ws) > 1 and len(ws[-1]) >= SHORT and page.startswith(ws[0]) and ws[-1] in page[len(ws[0]) :]
-               for ws in self._others(own)):  # fmt: skip
+        if any(len(ws) > 1 and len(ws[-1]) >= SHORT and ws[-1] in page[n:]
+               for n in range(1, len(page)) for ws in self._others(page[:n], own)):  # fmt: skip
             return OTHER_PAGE, None
         if any(len(w) >= SHORT and w in page for ws in own for w in ws):
             return None, None
         return None, "the LinkedIn address doesn't hold this contact's name: open it and check it is them"
+
+
+def slid(strangers: int, rows: int) -> bool:
+    """Whether this many rows with another person's text, of the rows that have one, mean the whole column moved."""
+    return strangers >= max(SLID, rows / SLID_SHARE)
 
 
 def same(greeted: str, own: str) -> bool:

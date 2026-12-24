@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 
 from gtm_stack.outbound.own_copy import CHECKED, Copy
 
 NO_QUESTION = "no question"
+NAMED = 20  # people named for one reason: past that a count, so a long list never buries the rest
 MEET = r"(?:calls?|meetings?|demos?|chats?|zoom|coffee|walk-?through|conversation|invite|appointment)"
 GAP = r"(?:[\w'-]+ ){0,4}?"  # a few words between
 MINUTES = r"(?:\d+|ten|fifteen|twenty|thirty|a few|a couple of)(?:\s*(?:-|–|to)\s*\d+)?[ -]?min(?:ute)?s?\b"
@@ -131,10 +133,17 @@ def held(copy: Copy, cells: Mapping[str, set[str]]) -> dict[str, str]:
 
 def report(copy: Copy, cells: Mapping[str, Mapping[str, set[str]]], contacts: Mapping[str, str],
            say: Callable[[str], None]) -> None:  # fmt: skip
-    """Say which people's LinkedIn texts are held. `contacts`: id by address hash."""
+    """Say which people's LinkedIn texts are held, the first `NAMED` for each reason and then how many more.
+    `contacts`: id by address hash."""
+    counts = Counter[tuple[str, str]]()
     for person, contact_id in contacts.items():
         for column, why in held(copy, cells.get(person, {})).items():
-            say(f"  contact {contact_id}: {column}: {why}")
+            counts[column, why] += 1
+            if counts[column, why] <= NAMED:
+                say(f"  contact {contact_id}: {column}: {why}")
+    for (column, why), n in counts.items():
+        if n > NAMED:
+            say(f"  {n - NAMED} more contacts: {column}: {why}")
     if copy.linkedin and not copy.products:
         say("  check: [linkedin] has no products list, so a note that names what you sell isn't noticed. Add products "
             '= ["Your Product"]')

@@ -83,6 +83,7 @@ OFF_SITE = {
              f"{csv_send.CONFIRMED} column)",
 }  # fmt: skip
 VERSIONS = ("A", "B")
+WORD, LETTER = re.compile(r"\w+|\W"), re.compile(r"\w")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,59}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,54}")  # with ":linkedin" it is a campaign_ref (`metrics`)
 MAX_WAIT = 365  # days; an [after] date older than this is no real one (1900-01-01 is an empty cell in some exports)
@@ -170,12 +171,29 @@ class Copy:
                        f"{self.after_days} days have not passed since its {what}" if early else None, early)
 
 
-def other_company(texts: Iterable[str], own: str, names: Iterable[str]) -> bool:
-    """Whether any text names, in whole words, a company on the list that isn't the lead's own. The longest name wins,
-    so "Birch Building Society" is not a mention of "Birch"."""
-    every = sorted({n for n in (own, *names) if n}, key=len, reverse=True)
-    found = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, every))})(?!\w)").findall("\n".join(texts))
-    return any(n != own and not dedupe.same_name(n, own) for n in found)
+class Companies:
+    """The names of the companies on the list, by their first word, so a text is held against all of them at once."""
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self.by_first: dict[str, list[str]] = {}
+        for name in sorted(set(filter(None, names)), key=len, reverse=True):
+            self.by_first.setdefault(WORD.findall(name)[0], []).append(name)
+
+    def other(self, texts: Iterable[str], own: str) -> bool:
+        """Whether any text names, in whole words, a company on the list that isn't the lead's own. The longest name
+        wins, so "Birch Building Society" is not a mention of "Birch"."""
+        text, end = "\n".join(texts), 0
+        for word in WORD.finditer(text):
+            at = word.start()
+            if at < end or (at and not LETTER.match(word[0]) and LETTER.match(text, at - 1)):
+                continue
+            for name in self.by_first.get(word[0], ()):
+                if text.startswith(name, at) and not LETTER.match(text, at + len(name)):
+                    if name != own and not dedupe.same_name(name, own):
+                        return True
+                    end = at + len(name)
+                    break
+        return False
 
 
 def _day(raw: str) -> datetime | None:

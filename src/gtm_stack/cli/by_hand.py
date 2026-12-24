@@ -13,9 +13,11 @@ most 24 hours old, from the same files) and leaves out anyone who opted out in t
 answered on any channel, has the same phone number or LinkedIn page as someone who asked to stop, or whose company
 became a customer; anyone whose test version changed after the first contact;
 and any row whose LinkedIn address is missing, isn't a person's profile, or is on two people's rows, or whose text or
-LinkedIn address has another listed person's name. Three rows like that mean a column slid, so then none are listed.
+LinkedIn address has another listed person's name. Three rows like that, or one in 50 on a
+long list, mean a column slid, so then none are listed.
 Text and addresses are shown only at a terminal. At most `--limit` LinkedIn notes in 24 hours (default 20), because
-LinkedIn restricts accounts that send too many.
+LinkedIn restricts accounts that send too many. At most `--calls` calls are listed at once (default 50), best leads
+first.
 
 LinkedIn opens with value, not a pitch (`outbound.pitch`): a note or first message that sells or asks for a meeting is
 held. With a `message` column, someone who accepted is listed again with the message to send. Then nothing more is
@@ -55,6 +57,7 @@ from gtm_stack.outbound import names as people
 
 ROOT = Path(__file__).resolve().parents[3]
 DAILY_NOTES = 20
+CALLS_LISTED = 50  # about a day of calling for one person; a big list holds thousands
 SHORT_NOTE = 200  # what a free LinkedIn account can put in a connection note; paid ones take about 300
 CALLS_OFF = "calls are off (GTM_CALLS_MODE is not live): turn them on once you know the calling rules that apply to you"
 
@@ -137,12 +140,12 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     if not any(wanted.values()):
         raise Refused(f"{args.copy.name} has no [linkedin] or [phone] table, so there is nothing to do by hand")
     folder, show = args.out / "crm" / "csv", say
-    tables = outbound_run.live_tables(folder / "warehouse.db", "csv", (), now=now, max_age=outbound_send.MAX_AGE)
+    tables = outbound_run.live_tables(folder / "warehouse.db", "csv", ("leads",), now=now,
+                                      max_age=outbound_send.MAX_AGE)  # fmt: skip
     say = csv_send.naming(say, tables)
 
-    def skip(lead: outbound.Lead, why: str) -> None:
-        why = why.replace("in the CRM", "in the files")
-        say(f"  left out: account {lead.account_id}, contact {lead.contact_id}: {why}")
+    skip = outbound_run.LeftOut(lambda line: say(line.replace("in the CRM", "in the files")),
+                                 lambda lead: outbound_run.who(lead, "csv"))  # fmt: skip
 
     leads, _ = outbound_send.read_plan(args.out / "outbound" / "csv" / "plan.json", "csv", args.tenant, now,
                                        lambda: csv_send.fingerprint(folder), key="by_hand")  # fmt: skip
@@ -154,6 +157,7 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     cells = csv_send.cells(folder, copy.columns, copy.text_columns)
     known = people.Names(csv_send.names(folder))
     names = {a["account_id"]: a["name"] for a in tables["accounts"]}
+    companies = own_copy.Companies(names.values())
     owners: dict[str, set[str]] = defaultdict(set)  # profile -> people, over everyone in the files
     for person, held in cells.items():
         for url in held[copy.linkedin[1]] if copy.linkedin else ():
@@ -162,7 +166,7 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     day = by_hand.local_day(now)
     due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "message": [], "second": [],
                                                                   "phone": []}
-    strangers = dict.fromkeys(due, 0)  # rows with another listed person's text or page
+    strangers, looked = dict.fromkeys(due, 0), dict.fromkeys(due, 0)  # rows with another listed person's text or page
     yours: list[tuple[outbound.Lead, str, str]] = []  # replied on LinkedIn: a person answers, in their own words
     for contact_id, lead in good.items():
         who = found[contact_id]
@@ -187,16 +191,21 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
                 continue
             text, where = (next(iter(cells[person][c]), "") for c in columns)
             why = _problem(channel, text, where, owners, person, known)
-            if why is None and own_copy.other_company([text], names[lead.account_id], names.values()):
+            if why is None and companies.other([text], names[lead.account_id]):
                 why = "its text names another company on the list"
             why = why or pitch.held(copy, cells[person]).get(columns[0])
+            looked[channel] += bool(text)
             strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
             if why:
                 skip(lead, f"{WHAT[channel] if channel in LATER else channel}: {why}")
             else:
                 due[channel].append((lead, who.email, where, text))
-    strangers["linkedin"] += sum(strangers.pop(c) for c in LATER)  # one page column serves all three
-    slid = [c for c, n in strangers.items() if n >= people.SLID]
+    # Each channel is held against its own rows: twenty messages that slid must not get lost among 40,000 notes. One
+    # page column serves all three LinkedIn steps, so they also count together.
+    page = ("linkedin", *LATER)
+    slid = [c for c in due if c not in LATER and any(
+        people.slid(sum(strangers[x] for x in some), sum(looked[x] for x in some))
+        for some in ([[x] for x in page] + [page] if c == "linkedin" else [[c]]))]  # fmt: skip
     for channel in slid:
         due[channel].clear()
         if channel == "linkedin":
@@ -205,6 +214,9 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
     room = max(0, args.limit - by_hand.sent_since(conn, args.tenant, now - timedelta(days=1)))
     held_back = len(due["linkedin"]) - room
     due["linkedin"] = due["linkedin"][:room]
+    more_calls = len(due["phone"]) - args.calls
+    due["phone"] = due["phone"][:args.calls]
+    skip.rest()
     say(f"by-hand: {len(due['linkedin'])} LinkedIn notes to send, "
         + (f"{len(due['message'])} messages to people who accepted, " if copy.message else "")
         + (f"{len(due['second'])} second messages, " if copy.second_message else "")
@@ -219,6 +231,8 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
         say(f"  {len(yours)} replied on LinkedIn: answer them yourself, then log interested, not-interested or stop")
     if held_back > 0:
         say(f"  {held_back} more notes wait: at most {args.limit} in 24 hours (--limit)")
+    if more_calls > 0:
+        say(f"  {more_calls} more calls wait: the best {args.calls} are listed (--calls)")
     if copy.phone and not calls_on(env):
         say(f"  {CALLS_OFF}")
     if not interactive():  # names and addresses belong on a person's screen, not in a scheduler's log
@@ -291,6 +305,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ls = sub.add_parser("list")
     ls.add_argument("--copy", type=Path, required=True, help="the emails file the plan was made with")
     ls.add_argument("--limit", type=int, default=DAILY_NOTES, help="most LinkedIn notes in 24 hours")
+    ls.add_argument("--calls", type=int, default=CALLS_LISTED, help="most calls to list at once, best leads first")
     ls.add_argument("--no-opt-out-column", action="store_true",
                     help="nobody in the files that lack an opt-out column ever asked not to be contacted")
     events = sorted({e.replace("_", "-") for known in by_hand.EVENTS.values() for e in known})

@@ -1,6 +1,7 @@
 """Emailing people from CSV files, end to end: csv-import, outbound-run, outbound-send, with Gmail faked."""
 
 import json
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -104,7 +105,7 @@ def test_a_lead_list_is_emailed_in_the_businesss_own_words_after_a_yes(tmp_path:
     assert sorted(sent_to(fake)) == ["ana@birch.example", "ben@birch.example", "di@dune.example"]
     assert "Subject: A question for Birch Labs\n\nHi, do you still run the Birch Labs vans yourselves?\n\nAs CTO," in text
     assert "As a leader there, you would know." in text
-    assert "contact csv:" in text and "(leads-row-4): the contact opted out of email in the files" in text
+    assert "contact csv:" in text and "(leads-row-4): they opted out in the files, on one of their records" in text
     assert all(r.url.startswith("https://") and "hubapi" not in r.url for r in fake.sent)
     kept = next((tmp_path / "outbound" / "csv" / "sends").glob("*.json")).read_text(encoding="utf-8")
     assert "@birch" not in kept
@@ -385,3 +386,13 @@ def test_peoples_names_are_read_only_from_their_own_columns(tmp_path: Path, head
                                                             want: set[str] | None) -> None:  # fmt: skip
     load(tmp_path, f"{header}\n{cells}\n")
     assert list(csv_send.names(tmp_path / "crm" / "csv").values()) == ([want] if want else [])
+
+
+def test_a_long_note_without_a_space_is_read_at_once_and_hides_no_address() -> None:
+    note = "x" * 200_000
+    start = time.monotonic()
+    assert csv_send.IN_TEXT.findall(note) == []
+    assert csv_send.IN_TEXT.findall(f"{note} ana@birch.example|bo@cedar.example.") == ["ana@birch.example", "bo@cedar.example"]
+    assert time.monotonic() - start < 5  # before, one such cell took minutes
+    longest = f"{'a' * 64}@birch.example"
+    assert csv_send.IN_TEXT.findall(longest) == [longest]

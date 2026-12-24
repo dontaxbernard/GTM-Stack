@@ -381,3 +381,11 @@ def test_a_run_where_a_sign_up_failed_exits_1_and_says_it_will_be_retried(tmp_pa
     assert plan(tmp_path)["counts"]["failed"] == 3
     health = json.loads((tmp_path / "health" / "inbound-run-hubspot-latest.json").read_text(encoding="utf-8"))
     assert health["ok"] is False
+
+
+@pytest.mark.parametrize("written, reason", [
+    ("price", "price"), ("no_decision", "no_decision"), ("Went over budget", "price"), ("Bad timing", "timing"),
+    ("went dark", "no_decision"), ("Went with a competitor", None), ("Bo left", None), ("", None), (None, None),
+])  # fmt: skip
+def test_a_crms_own_words_for_a_loss_are_sorted_or_left_out(written: str | None, reason: str | None) -> None:
+    assert inbound_run.loss_reason(written) == reason

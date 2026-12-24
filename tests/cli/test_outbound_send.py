@@ -19,7 +19,7 @@ from gtm_stack.core.client import Request, Response, TransientError
 from gtm_stack.crm import sync
 from gtm_stack.data import warehouse
 from gtm_stack.email_sending import health
-from gtm_stack.outbound import by_hand
+from gtm_stack.outbound import by_hand, pitch
 from tests.email_sending import test_mail as tm
 
 NOW = datetime.now(UTC).replace(microsecond=0)  # the limits count from the real clock
@@ -233,7 +233,64 @@ def test_the_senders_own_lists_and_limits_apply_across_the_batch(tmp_path: Path)
     code, text, asked = run(tmp_path, fake, answer="yes 1")
     assert code == 0 and len(asked) == 1 and sent_to(fake) == ["rep@birch.example"]
     assert "account hubspot:1: the recipient is on the do-not-email list" in text
-    assert "account hubspot:3: today's sending limit is spent" in text
+    assert "  1 more not looked at: today's sending limit leaves no room for them" in text and "hubspot:3" not in text
+
+
+@pytest.mark.parametrize("deleted", [None, "2026-12-01T00:00:00Z"])
+def test_an_opt_out_on_any_record_of_theirs_counts(tmp_path: Path, deleted: str | None) -> None:
+    """The CRM answers for the planned record that nobody opted out there. Another record says they did."""
+    world(tmp_path)
+    conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")
+    imp = crm.Import("hubspot")
+    crm.add_lead(imp, "99", account="1", email="REP@acme.example", phones=(), created=None, email_opt_out=True)
+    crm.add_lead(imp, "98", account="1", email="rep@birch.example", phones=(), created=None)
+    crm.add_lead(imp, "97", account="1", email=None, phones=("(555) 555-0101",), created=None, email_opt_out=True)
+    with conn:
+        warehouse.load(conn, "leads", [r | {"deleted_in_crm_at": deleted} for r in imp.tables["leads"]])
+    conn.close()
+    fake = Fake()
+    code, text, _ = run(tmp_path, fake, answer="yes 2")
+    assert code == 0 and sent_to(fake) == ["rep@birch.example", "rep@cedar.example"]
+    assert "left out: account hubspot:1: they opted out in the CRM, on one of their records" in text
+
+
+def test_a_long_list_reads_only_the_addresses_a_day_needs_and_names_only_some(tmp_path: Path) -> None:
+    n = 4 * outbound_send.AT_ONCE
+    people = {f"{k}": f"firm{k}" for k in range(1000, 1000 + n)}
+    world(tmp_path, people={"11": "acme"}, daily_limit="5")
+    imp = crm.Import("hubspot")
+    lead = read_plan(tmp_path)["leads"][0]
+    leads = []
+    for i, name in people.items():
+        crm.add_account(imp, i, name=name, website=f"{name}.example", industry=None, employees=None, region=None, owner="7")
+        crm.add_contact(imp, i, account=i, email=f"rep@{name}.example", role="VP Sales")
+        steps = outbound.write_sequence({"account": name, "kind": "funding", "role": "VP Sales"})["steps"]
+        leads.append(lead | {"account_id": f"hubspot:{i}", "contact_id": f"hubspot:{i}", "steps": steps})
+    conn = warehouse.connect(tmp_path / "crm" / "hubspot" / "warehouse.db")
+    sync.run(conn, "hubspot", lambda since, sink: imp, clock=lambda: NOW)
+    conn.close()
+    write_plan(tmp_path, read_plan(tmp_path) | {"leads": leads})
+    none = pitch.NAMED + 3  # the first ones have no address any more
+    fake = Fake({f"{CONTACTS}{i}": contact(None if k < none else f"rep@{name}.example")
+                 for k, (i, name) in enumerate(people.items())})  # fmt: skip
+    code, text, _ = run(tmp_path, fake, answer="yes 5")
+    assert code == 0 and len(sent_to(fake)) == 5
+    assert sum(CONTACTS in r.url for r in fake.sent) == outbound_send.AT_ONCE
+    assert text.count("has no email address in the CRM") == pitch.NAMED + 1
+    assert "  left out: 3 more: the contact has no email address in the CRM" in text
+    assert f"  {n - none - 5} more not looked at: today's sending limit leaves no room for them" in text
+
+
+def test_a_sender_that_may_send_nothing_reads_nobody(tmp_path: Path) -> None:
+    world(tmp_path)
+    conn = db(tmp_path)
+    with conn:
+        conn.execute("INSERT INTO email_pauses (tenant, provider, at, reason) VALUES ('acme', 'gmail', "
+                     "'2026-12-01T00:00:00Z', 'too many bounces')")
+    conn.close()
+    fake = Fake()
+    code, text, asked = run(tmp_path, fake, answer="yes 3")
+    assert code == 0 and asked == [] and fake.sent == [] and text.count("sending is paused: too many bounces") == 3
 
 
 def test_one_person_with_two_contact_records_gets_one_email(tmp_path: Path) -> None:

@@ -59,7 +59,7 @@ out events dated before the last resume, events cleared by it, and list entries 
 | SendGrid | `bounces`, `complaints` (`/v3/suppression/spam_reports`), `unsubscribes`, each under `/v3/suppression/` | hard bounce, complaint, opt-out | `created` (Unix seconds) | `offset`, 500 a page |
 | Mailgun | `/v3/{domain}/bounces`, `/complaints`, `/unsubscribes` | the same | `created_at` (RFC 2822) | `paging.next`, which must stay on the same path |
 
-Each list is read up to 20 pages (10,000 entries); a longer one is reported as cut short. The guard allows each
+Each list is read up to 1,000 pages (500,000 entries); a longer one turns live sending off. The guard allows each
 operation its own path only; `Provider.policy` fills `{domain}` from the connection's validated settings. A
 finished read logs `email synced`.
 
@@ -110,7 +110,7 @@ not bumped automatically, so tags sort by date, not by SemVer. The job alone get
 
 - Two concurrent runs can both pass a limit once (as `daily_limit` already can).
 - SendGrid blocks, invalid emails and group unsubscribes aren't read; Mailgun bounces all count as hard.
-- Each sync re-reads lists from the start; paging by date comes when a list nears 10,000 entries.
+- Each sync re-reads lists from the start; paging by date comes when a daily read takes more than a few minutes.
 - Events are matched to sends by address, and count in the week they arrived.
 - Rolling back to an older tag drops the pause and block checks.
 - A cancelled ci run on main (a newer merge replaced it) means that commit gets no release.

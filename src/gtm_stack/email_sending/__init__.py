@@ -377,18 +377,9 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Seque
         rfc822(m, c.settings)
     except ValueError:  # such as a line separator (U+2028) in the subject
         return "the message can't be built: a character in it isn't allowed in email"
-    paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ?", (c.tenant,)).fetchone()
-    if paused:  # for the whole business: switching provider doesn't get around it, the domain is the same
-        return f"sending is paused: {paused['reason']}"
-    if mode(c) == "live" and c.provider.name in LISTS and not _fresh(conn, c):
-        return "the bounce lists are not read in the last 24 hours: run email-sync first"
-    if mode(c) == "live" and c.provider.name not in LISTS and not _fresh(conn, c, OPT_OUTS_CHECKED):
-        return ("the opt-out mailbox is not checked in the last 24 hours: record each opt-out (email-event "
-                "unsubscribe), then run opt-outs-checked")
-    day = datetime.now(UTC).strftime("%Y-%m-%d")
-    used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
-                        "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
-    if used["n"] + len(batch) >= int(c.settings.get("daily_limit", DAILY_LIMIT)):
+    if why := _stopped(conn, c):
+        return why
+    if len(batch) >= _room(conn, c):
         return "today's sending limit is spent"
     company = company_hash(m.to)
     if company is None:
@@ -402,6 +393,27 @@ def _checks(conn: sqlite3.Connection, c: ig.Connection, m: Message, batch: Seque
     return None
 
 
+def _stopped(conn: sqlite3.Connection, c: ig.Connection) -> str | None:
+    """Why this sender may send nothing at all right now, whoever it is to, or None."""
+    paused = conn.execute("SELECT reason FROM email_pauses WHERE tenant = ?", (c.tenant,)).fetchone()
+    if paused:  # for the whole business: switching provider doesn't get around it, the domain is the same
+        return f"sending is paused: {paused['reason']}"
+    if mode(c) == "live" and c.provider.name in LISTS and not _fresh(conn, c):
+        return "the bounce lists are not read in the last 24 hours: run email-sync first"
+    if mode(c) == "live" and c.provider.name not in LISTS and not _fresh(conn, c, OPT_OUTS_CHECKED):
+        return ("the opt-out mailbox is not checked in the last 24 hours: record each opt-out (email-event "
+                "unsubscribe), then run opt-outs-checked")
+    return None
+
+
+def _room(conn: sqlite3.Connection, c: ig.Connection) -> int:
+    """How many more messages this sender may send today; below zero when the limit was lowered after they went."""
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    used = conn.execute("SELECT COUNT(*) AS n FROM email_sends WHERE tenant = ? AND provider = ? AND status IN "
+                        "(?, ?, ?, ?) AND at >= ?", (c.tenant, c.provider.name, *SPENT, day)).fetchone()  # fmt: skip
+    return int(c.settings.get("daily_limit", DAILY_LIMIT)) - int(used["n"])
+
+
 LISTS = ("sendgrid", "mailgun")  # providers that keep bounce, complaint and opt-out lists GTM Stack can read
 
 
@@ -412,18 +424,22 @@ OPT_OUTS_CHECKED = "opt-outs checked"
 REPLIES_CHECKED = "replies checked"  # the same for replies, which no provider reports: follow-ups need it
 BOUNCES_CHECKED = "bounces checked"  # and for Gmail and Outlook bounces: only the results per version need it
 SYNCED = "email synced"
+CUT_SHORT = "email lists cut short"  # a read that didn't reach the end of a list: no earlier read counts after it
 
 
 def _fresh(conn: sqlite3.Connection, c: ig.Connection, event: str = SYNCED) -> bool:
     since = (datetime.now(UTC) - LISTS_FRESH).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return conn.execute("SELECT 1 FROM integration_events WHERE tenant = ? AND provider = ? AND event = ? AND at >= ?",
-                        (c.tenant, c.provider.name, event, since)).fetchone() is not None  # fmt: skip
+    last = conn.execute("SELECT event FROM integration_events WHERE tenant = ? AND provider = ? AND event IN (?, ?) "
+                        "AND at >= ? ORDER BY rowid DESC LIMIT 1",
+                        (c.tenant, c.provider.name, event, CUT_SHORT if event == SYNCED else event, since)).fetchone()
+    return last is not None and last["event"] == event
 
 
 # A message id is spent once it may have reached the provider. A preview, a "no" from the approver, or a call the
 # provider clearly turned down (a 4xx other than a timeout) frees it, so the same message can go out later.
 SPENT = ("sending", "unknown", "drafted", "sent")
 FREE = ("previewed", "refused", "failed")
+HANDLED = "this message was already handled"
 
 
 class _Skipped(Exception):
@@ -506,10 +522,21 @@ class Mailer:
 
     def check(self, m: Message, batch: Sequence[Message] = ()) -> str | None:
         """Why this message would not go out, or None; nothing is claimed or sent. `send` checks again."""
-        ids = (self.connection.tenant, m.message_id, *SPENT)
-        spent = self.conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN "
-                                  "(?, ?, ?, ?)", ids).fetchone()  # fmt: skip
-        return "this message was already handled" if spent else _checks(self.conn, self.connection, m, batch)
+        return HANDLED if self.handled(m.message_id) else _checks(self.conn, self.connection, m, batch)
+
+    def handled(self, message_id: str) -> bool:
+        """Whether this message went out, or may have."""
+        ids = (self.connection.tenant, message_id, *SPENT)
+        return self.conn.execute("SELECT 1 FROM email_sends WHERE tenant = ? AND message_id = ? AND status IN "
+                                 "(?, ?, ?, ?)", ids).fetchone() is not None  # fmt: skip
+
+    def stopped(self) -> str | None:
+        """Why nothing at all may go out right now, whoever it is to, or None."""
+        return _stopped(self.conn, self.connection)
+
+    def room(self) -> int:
+        """How many more messages may go out today."""
+        return _room(self.conn, self.connection)
 
     def send(self, m: Message) -> Outcome:
         c = self.connection

@@ -22,7 +22,7 @@ from gtm_stack.crm import person_ids, sync
 from gtm_stack.data import lifecycle
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.email_sending import health
-from gtm_stack.outbound import by_hand, metrics, own_copy
+from gtm_stack.outbound import by_hand, metrics, own_copy, pitch
 from tests.cli.test_csv_outreach import ALLOW, leads, load, plan, send, world
 from tests.cli.test_outbound_send import ENV, NOW, Fake, db, later, sent_to
 from tests.cli.test_per_lead_copy import EMAILS, HEADER, Row
@@ -338,6 +338,36 @@ def test_a_column_that_slid_lists_no_one(tmp_path: Path, column: str, by: int) -
     plan(tmp_path, *ALLOW)
     code, text = show(tmp_path)
     assert code == 0 and "0 LinkedIn notes to send" in text and "a column probably slid" in text and "@" not in text
+
+
+def test_a_few_texts_that_slid_are_not_lost_in_a_long_list(tmp_path: Path) -> None:
+    """Eight notes one row down, on a list of 408 leads with no other note: judged against the notes, not the list."""
+    few = [person(name, n) for n, name in enumerate(PEOPLE)]
+    moved = [r | {"LinkedIn Note": few[n - 1]["LinkedIn Note"]} for n, r in enumerate(few)]
+    rest = [lead(f"quiet{a}{b}") | {"LinkedIn Note": ""} for a in "abcdefghijklmnopqrst" for b in "abcdefghijklmnopqrst"]
+    ready(tmp_path, *moved, *rest)
+    text = show(tmp_path, "--limit", "100")[1]
+    assert "0 LinkedIn notes to send" in text and "slid" in text
+
+
+def test_a_long_list_shows_a_day_of_calls_and_counts_what_it_does_not_name(tmp_path: Path) -> None:
+    rows = [person(name, n) for n, name in enumerate(PEOPLE)]
+    ready(tmp_path, *rows)
+    text = show(tmp_path, "--calls", "3", env=CALLS)[1]
+    assert "3 calls to make" in text and "  5 more calls wait: the best 3 are listed (--calls)" in text
+    assert text.count("Ask Firm") == 3
+    assert "more calls wait" not in show(tmp_path, env=CALLS)[1]
+
+
+def test_held_notes_are_named_up_to_a_point(tmp_path: Path) -> None:
+    n = pitch.NAMED + 2
+    (tmp_path / "emails.toml").write_text(COPY, encoding="utf-8")
+    copy = own_copy.load(tmp_path / "emails.toml")
+    cells = {f"p{i}": {"LinkedIn Note": {"Can we book a call this week?"}} for i in range(n)}
+    said: list[str] = []
+    pitch.report(copy, cells, {p: f"id-{p}" for p in cells}, said.append)
+    named = [x for x in said if x.startswith("  contact id-p")]
+    assert len(named) == pitch.NAMED and "  2 more contacts: LinkedIn Note: " in "\n".join(said)
 
 
 def test_one_or_two_wrong_rows_do_not_hold_the_rest(tmp_path: Path) -> None:

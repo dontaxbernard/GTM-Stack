@@ -103,6 +103,28 @@ def tables(path: Path, crm: str, *, now: datetime, max_age: timedelta,
     return out
 
 
+def who(lead: outbound.Lead, crm: str) -> str:
+    """A CSV list can hold several people at one company, so there the contact is named too."""
+    return f"account {lead.account_id}" + (f", contact {lead.contact_id}" if crm == "csv" else "")
+
+
+class LeftOut:
+    """Says who is left out and why: the first `pitch.NAMED` for each reason, then how many more."""
+
+    def __init__(self, say: Callable[[str], None], name: Callable[[outbound.Lead], str]) -> None:
+        self.say, self.name, self.counts = say, name, Counter[str]()
+
+    def __call__(self, lead: outbound.Lead, why: str) -> None:
+        self.counts[why] += 1
+        if self.counts[why] <= pitch.NAMED:
+            self.say(f"  left out: {self.name(lead)}: {why}")
+
+    def rest(self) -> None:
+        for why, n in self.counts.items():
+            if n > pitch.NAMED:
+                self.say(f"  left out: {n - pitch.NAMED} more: {why}")
+
+
 def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str, Mapping[str, set[str]]],
                data: Mapping[str, list[dict[str, Any]]], conn: sqlite3.Connection, tenant: str,
                now: datetime, known: people.Names) -> tuple[outbound.Result, dict[str, str], set[str]]:  # fmt: skip
@@ -112,6 +134,7 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
     names = {a["account_id"]: a["name"] for a in data["accounts"]}
     hashes = {c["contact_id"]: c["email_hash"] for c in data["contacts"]}
     leads, why, waiting = [], dict[str, str](), set[str]()
+    companies = own_copy.Companies(names.values())
     for lead in result.leads:
         person = hashes[lead.contact_id]
         w = copy.write(cells.get(person, {}), names[lead.account_id], lead.role, now,
@@ -122,7 +145,7 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
         leads.append(lead)
         texts = [s[k] for s in w.steps for k in ("subject", "body")] if copy.per_lead else []
         reason = w.why
-        if own_copy.other_company(texts, names[lead.account_id], names.values()):
+        if companies.other(texts, names[lead.account_id]):
             reason = "its emails name another company on the list"
         elif any(known.greeting(person, t)[0] for t in texts):
             reason = "its emails greet another person on the list"
@@ -271,9 +294,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         say(f"  test {copy.test}: " + ", ".join(f"{v} {split[v]}" for v in own_copy.VERSIONS))
     if due := sum(r == own_copy.NOTE_DUE for r in why.values()):
         say(f"  waiting for their LinkedIn note: {due} (make by-hand shows who to write to)")
+    left = LeftOut(say, lambda x: who(x, args.crm))
     for x in (lead for lead in result.leads if why.get(lead.contact_id, own_copy.NOTE_DUE) != own_copy.NOTE_DUE):
-        who = f"account {x.account_id}" + (f", contact {x.contact_id}" if args.crm == "csv" else "")
-        say(f"  left out: {who}: {why[x.contact_id]}")
+        left(x, why[x.contact_id])
+    left.rest()
     run_health.record(args.out, job, ok=True, monitor=monitor)
     if copy:
         pitch.report(copy, cells, {hashes[x.contact_id]: x.contact_id for x in result.leads}, say)

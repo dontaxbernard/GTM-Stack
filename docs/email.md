@@ -166,7 +166,8 @@ nothing.
 The plan and the sync must both be under 24 hours old. A lead is left out, with the reason, when:
 
 - its contact or account is gone from the CRM, or the account now has an open or won deal;
-- the contact opted out of email in the CRM (HubSpot's "Unsubscribed from all email", Salesforce's "Email Opt Out");
+- the contact opted out of email in the CRM, on that record or any other with their address (HubSpot's
+  "Unsubscribed from all email", Salesforce's "Email Opt Out"). Their other records are as fresh as the last sync;
 - the contact's address changed since the sync, or was emailed in the last 30 days;
 - it fails any check below.
 
@@ -357,8 +358,8 @@ suppresses the address at once; three soft bounces (a full mailbox, a server dow
 
   Add it to the scheduler, before each sending run. **Live sending through SendGrid or Mailgun refuses to start
   unless the lists were read in the last 24 hours.** SendGrid's key also needs **Suppressions: Read Access**
-  (Settings > API Keys > edit the key); an existing key needs this added. Each list is read up to 10,000 entries a
-  run, and `email-sync` warns when a list is longer.
+  (Settings > API Keys > edit the key); an existing key needs this added. Each list is read whole, up to
+  500,000 entries. A longer one turns live sending off at once, because the people past the end asked to stop too.
 - Gmail and Outlook have no such list: bounces arrive as emails in the sending mailbox. Someone checks the sending
   mailbox at least weekly, saves each bounce (and any spam-complaint report a mailbox provider forwards) as an
   .eml file (Gmail: open it, More > Download message; Outlook: drag it to a folder), and records them all:

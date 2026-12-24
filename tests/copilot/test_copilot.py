@@ -255,3 +255,28 @@ def test_drift_fails_closed_when_the_reference_week_lacks_a_metric() -> None:
     rows: list[dict[str, Any]] = [{"week": "w1", "length": 1.0}, {"week": "w2", "length": 1.0}]
     ((week, report),) = cp.weekly_drift(rows)
     assert week == "w2" and not report.passed
+
+
+def test_what_a_real_crm_leaves_empty_is_left_unsaid_not_a_crash() -> None:
+    account = DATA.tables["accounts"][0]
+    i = account["account_id"]
+    deal = {"account_id": i, "stage": None, "amount": None, "created_at": "2026-05-01T00:00:00Z", "closed_at": None,
+            "outcome": None, "loss_reason": None}  # fmt: skip
+    deals = [deal | {"opp_id": "open"}, deal | {"opp_id": "won", "outcome": "won"},
+             deal | {"opp_id": "lost", "outcome": "lost", "amount": 1200, "closed_at": "2026-06-01T00:00:00Z"},
+             deal | {"opp_id": "own words", "outcome": "lost", "loss_reason": "ask Bo, 555-0101"},
+             deal | {"opp_id": "known", "outcome": "lost", "loss_reason": "price"}]  # fmt: skip
+    person = {"contact_id": "c1", "account_id": i, "role": None, "seniority": None}
+    touch = {"touch_id": "t1", "contact_id": "c1", "account_id": i, "sequence_step": 0, "at": "2026-05-02T00:00:00Z"}
+    built = cp.build_corpus({"accounts": [account], "contacts": [person], "signals": [], "touches": [touch],
+                             "opportunities": deals}, [], now=sample_data.AS_OF)  # fmt: skip
+    said = {d.id: d.text.removeprefix(f"{account['name']} ") for d in built.docs}
+    assert said == {
+        "c1": "contact: job title not recorded.",
+        "t1": "was emailed: the contact, step 0, on 2026-05-02.",
+        "open": "has an open deal, created 2026-05-01.",
+        "won": "won a deal.",
+        "lost": "lost a $1,200 deal on 2026-06-01.",
+        "own words": "lost a deal.",
+        "known": f"lost a deal. Loss reason {cp.REASONS['price']}.",
+    }

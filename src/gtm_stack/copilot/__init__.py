@@ -144,7 +144,8 @@ def build_corpus(tables: Mapping[str, Sequence[Mapping[str, Any]]], lessons: Seq
         docs.append(Doc(id_, kind, str(acc["account_id"]), (str(acc["segment_id"]),), at, f"{acc['name']} {text}"))
 
     for c in tables["contacts"]:
-        add(str(c["contact_id"]), "contact", c, "", f"contact: {c['role']} ({c['seniority']}).")
+        level = f" ({c['seniority']})" if c["seniority"] else ""
+        add(str(c["contact_id"]), "contact", c, "", f"contact: {c['role'] or 'job title not recorded'}{level}.")
     for s in tables["signals"]:
         seen = datetime.fromisoformat(str(s["seen_at"]).replace("Z", "+00:00"))
         if now - seen > sample_data.STALE_AFTER:
@@ -153,18 +154,21 @@ def build_corpus(tables: Mapping[str, Sequence[Mapping[str, Any]]], lessons: Seq
         add(str(s["signal_id"]), "signal", s, str(s["seen_at"]),
             f"showed a {s['kind']} signal (strength {s['strength']}) on {str(s['seen_at'])[:10]}.")  # fmt: skip
     for t in tables["touches"]:
-        role = contacts.get(str(t["contact_id"]), {}).get("role", "a contact")
+        role = contacts.get(str(t["contact_id"]), {}).get("role") or "contact"
         add(str(t["touch_id"]), "touch", t, str(t["at"]),
             f"was emailed: the {role}, step {t['sequence_step']}, on {str(t['at'])[:10]}.")  # fmt: skip
     for o in tables["opportunities"]:
+        # A real CRM leaves any of these empty: what isn't there isn't said.
+        deal = "deal" if o["amount"] is None else f"${o['amount']:,} deal"
+        on = f" on {str(o['closed_at'])[:10]}" if o["closed_at"] else ""
         if o["outcome"] == "won":
-            kind, text = "won", f"won a ${o['amount']:,} deal on {str(o['closed_at'])[:10]}."
+            kind, text = "won", f"won a {deal}{on}."
         elif o["outcome"] == "lost":
-            kind, text = "lost", (f"lost a ${o['amount']:,} deal on {str(o['closed_at'])[:10]}. "
-                                  f"Loss reason {REASONS[str(o['loss_reason'])]}.")  # fmt: skip
+            why = REASONS.get(str(o["loss_reason"]))
+            kind, text = "lost", f"lost a {deal}{on}." + (f" Loss reason {why}." if why else "")
         else:
-            created = str(o["created_at"])[:10]
-            kind, text = "open", f"has an open ${o['amount']:,} deal in {o['stage']}, created {created}."
+            stage = f" in {o['stage']}" if o["stage"] else ""
+            kind, text = "open", f"has an open {deal}{stage}, created {str(o['created_at'])[:10]}."
         add(str(o["opp_id"]), kind, o, str(o["closed_at"] or o["created_at"]), text)
     for les in lessons:
         verticals = tuple(sample_data.segment_id(v) for v in (les.get("applies_to") or {}).get("verticals") or ())

@@ -8,7 +8,7 @@ ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results stress-lists
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -39,6 +39,11 @@ deps-audit:
 
 test: lint
 	$(PY) -m pytest --cov --cov-report=term-missing --cov-fail-under=100
+
+# The commands that read a whole lead list, against made-up CRMs of 40,000 leads, about 6 minutes for each seed: make stress-lists SEEDS="4 5 6"
+SEEDS ?= 1
+stress-lists:
+	$(PY) -m tests.scale.run --seeds $(SEEDS)
 
 demo:
 	$(PY) -m gtm_stack.cli.demo --out out

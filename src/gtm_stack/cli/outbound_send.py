@@ -4,7 +4,8 @@
 Reads the latest plan `make outbound-run` made (`out/outbound/<crm>/plan.json`, at most 24 hours old) and checks
 each lead against the latest sync (24 hours too): the contact is still on the account, the account has no open or
 won deal, and the copy passes its checks. Then it reads each contact's address from the CRM (read-only), leaving out
-anyone who opted out of email there, whose address changed since the sync, or who was emailed in the last 30 days.
+anyone who opted out of email there (on any record with their address), whose address changed since the sync, or who
+was emailed in the last 30 days.
 What is left passes every check in `gtm_stack.email_sending` (do-not-email list, pause, daily and per-company limits).
 
 At a terminal it shows each email in full with its recipient, then asks for the number of emails: `yes 3` sends
@@ -60,6 +61,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MAX_AGE = timedelta(hours=24)  # for the plan and the sync
 ANSWER_WITHIN = timedelta(hours=1)  # an approval left open longer is refused: opt-outs may have come in
 ANSWERED = "the contact replied, or an email to them bounced"
+AT_ONCE = 50  # people whose address is read from the CRM at a time: a day's limit comes long before a big list ends
 ONE_MESSAGE = ("HTTP 400", "HTTP 422")  # the provider refused this message, not the account: go on with the next
 
 
@@ -116,11 +118,16 @@ def still_good(leads: Sequence[outbound.Lead], tables: Mapping[str, list[dict[st
     accounts = {a["account_id"]: a for a in tables["accounts"] if not a["merged_into"]}
     contacts = {c["contact_id"]: c for c in tables["contacts"]}
     deals = outbound.in_a_deal(tables["opportunities"])
+    # An old CRM holds one person several times, and only the record they answered from says they opted out. One since
+    # deleted still counts: deleting a record is not a yes.
+    no_mail = {r["email_hash"] for r in tables["leads"] if r["email_opt_out"] and r["email_hash"]}
     out: dict[str, outbound.Lead] = {}
     for lead in leads:
         account, contact = accounts.get(lead.account_id), contacts.get(lead.contact_id)
         if account is None or contact is None or contact["account_id"] != lead.account_id:
             skip(lead, "the account or contact is no longer in the CRM")
+        elif contact["email_hash"] in no_mail:
+            skip(lead, "they opted out in the CRM, on one of their records")
         elif lead.account_id in deals:
             skip(lead, "the account has an open or won deal")
         elif not all(c.passed for c in outbound.check_copy(lead, account["name"])):
@@ -135,16 +142,33 @@ def _answered(mailer: mail.Mailer, address: str, d: sequences.Due) -> bool:
 
 
 def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapping[str, str],
-           found: Mapping[str, crm.Recipient], follow: Mapping[str, sequences.Due], now: datetime,
+           read: Callable[[list[str]], Mapping[str, crm.Recipient]], follow: Mapping[str, sequences.Due], now: datetime,
            skip: Callable[[outbound.Lead, str], None], *,
-           rest: timedelta | None = outbound.TOUCH_COOLDOWN) -> list[Email]:  # fmt: skip
+           rest: timedelta | None = outbound.TOUCH_COOLDOWN) -> tuple[list[Email], int]:  # fmt: skip
     """The emails to put in front of a person: each lead's first step, or the one due in `follow` (by contact
-    id), to the address the CRM holds now. `rest`: how long an address gets no new first email; None is for good."""
+    id), to the address the CRM holds now, which `read` gives for some contact ids. It stops once today's limit is
+    reached, and also returns how many leads were left for another day, unread. `rest`: how long an address gets no new
+    first email; None is for good."""
     since = now - rest if rest else datetime(2000, 1, 1, tzinfo=UTC)
     before = "in the last 30 days" if rest else "before"
     out: list[Email] = []
-    for contact_id, lead in leads.items():
-        who = found.get(contact_id)
+    room, todo = mailer.room(), list[str]()
+    for contact_id, lead in leads.items():  # before anyone's address is read: weeks of a list may be behind us
+        if mailer.handled(sequences.message_id(lead, follow[contact_id].step if contact_id in follow else 0)):
+            skip(lead, mail.HANDLED)
+        else:
+            todo.append(contact_id)
+    if why := mailer.stopped():  # it holds for everyone, so nobody's address is read
+        for contact_id in todo:
+            skip(leads[contact_id], why)
+        return [], 0
+    found: dict[str, crm.Recipient] = {}
+    for n, contact_id in enumerate(todo):
+        if len(out) >= room:
+            return out, len(todo) - n
+        if n % AT_ONCE == 0:
+            found |= read(todo[n:n + AT_ONCE])
+        lead, who = leads[contact_id], found.get(contact_id)
         if who is None:
             skip(lead, "the contact has no email address in the CRM")
             continue
@@ -172,7 +196,7 @@ def choose(mailer: mail.Mailer, leads: Mapping[str, outbound.Lead], hashes: Mapp
             skip(lead, f"this address was emailed {before}, or is already in this batch")
         else:
             out.append(Email(lead.account_id, contact_id, m, lead, next_up))
-    return out
+    return out, 0
 
 
 def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
@@ -201,15 +225,14 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     folder = args.out / "outbound" / args.crm
     conn = warehouse.connect(args.db or args.out / "warehouse.db")
 
-    def skip(lead: outbound.Lead, why: str) -> None:
-        who = f"account {lead.account_id}"
-        if args.crm == "csv":  # a list can hold several people at one company
-            who, why = f"{who}, contact {lead.contact_id}", why.replace("in the CRM", "in the files")
-        say(f"  left out: {who}: {why}")
+    def left_out(line: str) -> None:
+        say(line.replace("in the CRM", "in the files") if args.crm == "csv" else line)
+
+    left = outbound_run.LeftOut(left_out, lambda lead: outbound_run.who(lead, args.crm))
 
     try:
         warehouse.migrate(conn)
-        tables = outbound_run.live_tables(args.out / "crm" / args.crm / "warehouse.db", args.crm, (), now=now,
+        tables = outbound_run.live_tables(args.out / "crm" / args.crm / "warehouse.db", args.crm, ("leads",), now=now,
                                           max_age=MAX_AGE)  # fmt: skip
         if args.crm == "csv":
             say = csv_send.naming(say, tables)
@@ -222,7 +245,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 if mailer.mode != "preview" and not mailer.replies_checked():
                     raise Refused("record each reply (`make integrations`, email-event reply), then run "
                                   "replies-checked: a follow-up never goes to someone who answered")
-                follow = {d.lead.contact_id: d for d in sequences.due(conn, args.tenant, args.crm, now, skip)}
+                follow = {d.lead.contact_id: d for d in sequences.due(conn, args.tenant, args.crm, now, left)}
                 leads = [d.lead for d in follow.values()]
             else:
                 leads, made_at = read_plan(folder / "plan.json", args.crm, args.tenant, now,
@@ -230,7 +253,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             # An account that is no longer due (it replied, say) is as good as skipped.
             without = [a for a in args.skip if not args.follow_ups or a in {x.account_id for x in leads}]
             leads = keep(leads, args.only, without)
-            good = still_good(leads, tables, skip)
+            good = still_good(leads, tables, left)
             hashes = {c["contact_id"]: c["email_hash"] for c in tables["contacts"]}
             if mailer.mode != "preview" and by_hand.must_check(conn, args.tenant, [hashes[i] for i in good], now):
                 raise Refused("some of these people got a LinkedIn note: record who answered there, then run make "
@@ -242,11 +265,20 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                     args.out / "crm" / "csv", [c for c in tables["contacts"] if c["contact_id"] in good],
                     tables["accounts"], no_column=args.no_opt_out_column)  # fmt: skip
             else:
-                read = crm_import.recipients(args.crm, env, [i.removeprefix(prefix) for i in good], transport, audit,
-                                             monitor, mapping=fieldmap.load(args.mapping, args.crm)) if good else {}
-                found = {prefix + i: r for i, r in read.items()}
-            batch = choose(mailer, good, hashes, found, follow, now, skip,
-                           rest=None if args.crm == "csv" else outbound.TOUCH_COOLDOWN)  # fmt: skip
+                fields = fieldmap.load(args.mapping, args.crm)
+
+            def read(some: list[str]) -> Mapping[str, crm.Recipient]:
+                if args.crm == "csv":
+                    return found
+                return {prefix + i: r for i, r in crm_import.recipients(
+                    args.crm, env, [i.removeprefix(prefix) for i in some], transport, audit, monitor,
+                    mapping=fields).items()}  # fmt: skip
+
+            batch, wait = choose(mailer, good, hashes, read, follow, now, left,
+                                 rest=None if args.crm == "csv" else outbound.TOUCH_COOLDOWN)  # fmt: skip
+            left.rest()
+            if wait:
+                say(f"  {wait} more not looked at: today's sending limit leaves no room for them")
             due = "due" if args.follow_ups else "planned"
             say(f"outbound-send: {args.crm}: {len(leads)} {due}, {len(batch)} ready")
             ok = _send(mailer, batch, args.crm, folder / "sends", made_at, audit, now, say, show, ask,

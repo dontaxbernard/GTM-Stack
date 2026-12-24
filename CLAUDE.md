@@ -4,6 +4,11 @@ Read this before changing code. Each standard below is enforced by a test in `te
 pull request. **The tests are the source of truth.** When this file and a test differ, the test wins, and this file
 is fixed in the same pull request (`test_c8_pr_style.py` fails when the two drift).
 
+Every stress test uses lead lists of **40,000 leads**, like the CRM of a company 7 to 15 years old: every job level,
+many duplicates, junk rows, opt-outs on one copy of a person but not the other (the owner's rule, 24 December 2026).
+Use `tests/scale/old_crm.py` for the list, take the right answers from what was planted, and add each new command that
+reads a whole list to `tests/scale/run.py`. `make stress-lists` runs them; CI runs one list on every pull request (job `big lists`).
+
 Project rules that sit outside the tests: ask the owner before adding any tool, library, service or GitHub App; the
 owner merges, one pull request at a time; no live email send, CRM write or paid lookup without a person's yes. Every
 review is a one-page verdict that lists only blockers and their evidence. Test each check by planting known errors

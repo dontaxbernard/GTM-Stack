@@ -82,6 +82,25 @@ jobs:
       - name: Demo runs cold and gives the expected answers
         run: make demo PY=python
 
+  # The commands that read a whole lead list, against a made-up CRM of 40,000 leads: how long each part takes, and whether its answer is right.
+  big-lists:
+    name: big lists
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install pinned dependencies (hash-checked)
+        run: python -m pip install --require-hashes --no-deps -r requirements.txt
+      - name: One list of 40,000 leads
+        run: make stress-lists PY=python
+
   # Plants one real violation per criterion into fresh, git-ignored files in a copy of the repo, checks each one
   # landed, and passes only if the standards suite then fails on all 8 criteria. A green suite here is a broken check.
   canary:

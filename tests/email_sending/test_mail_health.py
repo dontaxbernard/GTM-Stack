@@ -367,7 +367,7 @@ def test_sendgrid_lists_are_read_page_by_page_and_only_once(conn: sqlite3.Connec
         "/v3/suppression/unsubscribes": [(200, [{"email": "c@x.example", "created": "?"}])],
     })  # fmt: skip
     out = health.sync(conn, "acme", factory(fake))
-    assert out == {"bounce_hard": 2, "complaint": 0, "unsubscribe": 1, "cut_short": 0}
+    assert out == {"bounce_hard": 2, "complaint": 0, "unsubscribe": 1}
     assert [q["offset"] for q in fake.gets("/v3/suppression/bounces")] == [["0"], ["2"], ["4"]]  # a full page: again
     assert all(r.method == "GET" for r in fake.sent if "/suppression/" in r.url)
     rows = {r["to_sha256"]: dict(r) for r in conn.execute("SELECT * FROM email_events")}
@@ -412,23 +412,34 @@ def test_the_guard_lets_the_list_reads_reach_only_their_own_paths(conn: sqlite3.
         "https://api.sendgrid.com/v3/suppression/spam_reports"
 
 
-def test_each_list_stops_at_the_page_cap_and_says_so(conn: sqlite3.Connection, monkeypatch: Any) -> None:
+def test_a_list_too_long_to_read_keeps_live_sending_off(conn: sqlite3.Connection, monkeypatch: Any) -> None:
+    """Whoever is past the end asked to stop too, so a list read in part is not a list read."""
     monkeypatch.setattr(health, "PAGE", 1)
     monkeypatch.setattr(health, "MAX_PAGES", 1)
-    on(conn, "sendgrid", **LIVE)
-    fake = Fake({p: [(200, [{"email": "a@x.example", "created": 1}])] for p in EMPTY})
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 1, "complaint": 1, "unsubscribe": 1,
-                                                        "cut_short": 3}  # fmt: skip
+    on(conn, "sendgrid", **LIVE)  # and read whole earlier today: that no longer counts
+    fake = Fake({p: [(200, [{"email": f"a{n}@x.example", "created": 1}])] for n, p in enumerate(EMPTY)})
+    with pytest.raises(mail.MailError, match="bounces and complaints and unsubscribes list has over 1 entries and was not read"):
+        health.sync(conn, "acme", factory(fake))
+    assert "do-not-email" in mailer(conn, fake).send(mail.Message("m0", "a2@x.example", "s", "b")).detail  # taken anyway
+    out = mailer(conn, fake).send(mail.Message("m1", "b@example.com", "s", "b"))
+    assert "bounce lists are not read" in out.detail
     ig.disable(conn, "acme", "sendgrid")
     on(conn, "mailgun", **LIVE)
+    fake = Fake({f"/v3/mg.acme.example/{n}": [(200, {
+        "items": [{"address": "c@x.example", "created_at": ""}],
+        "paging": {"next": f"https://api.mailgun.net/v3/mg.acme.example/{n}?page=next"}})] for _, n in health.LISTS})
+    with pytest.raises(mail.MailError, match="not read to its end"):
+        health.sync(conn, "acme", factory(fake))
+    assert len(fake.sent) == 3  # every list is read, one page of each
 
-    def page(n: str) -> tuple[int, Any]:
-        return 200, {"items": [{"address": "c@x.example", "created_at": ""}],
-                     "paging": {"next": f"https://api.mailgun.net/v3/mg.acme.example/{n}?page=next"}}
 
-    fake = Fake({f"/v3/mg.acme.example/{n}": [page(n), page(n)] for _, n in health.LISTS})
-    assert health.sync(conn, "acme", factory(fake))["cut_short"] == 3
-    assert len(fake.sent) == 3  # one page per list, though each said there was more
+def test_a_list_read_whole_again_turns_sending_back_on(conn: sqlite3.Connection, monkeypatch: Any) -> None:
+    on(conn, "sendgrid", **LIVE)
+    with conn:
+        ig.log_event(conn, "acme", "sendgrid", mail.CUT_SHORT)
+    assert "bounce lists are not read" in str(mailer(conn, Fake({})).stopped())
+    health.sync(conn, "acme", factory(Fake({p: [] for p in EMPTY})))
+    assert mailer(conn, Fake({})).stopped() is None
 
 
 def test_odd_mailgun_pages_end_the_list(conn: sqlite3.Connection, monkeypatch: Any) -> None:
@@ -436,8 +447,7 @@ def test_odd_mailgun_pages_end_the_list(conn: sqlite3.Connection, monkeypatch: A
     on(conn, "mailgun", **LIVE)
     fake = Fake({"/v3/mg.acme.example/bounces": [(200, {"items": ["junk", {"address": 5}], "paging": "odd"})],
                  "/v3/mg.acme.example/complaints": [], "/v3/mg.acme.example/unsubscribes": []})
-    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0,
-                                                        "cut_short": 0}  # fmt: skip
+    assert health.sync(conn, "acme", factory(fake)) == {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0}
 
 
 @pytest.mark.parametrize("status, hint", [(403, "needs read access to suppressions"), (500, "")])
@@ -503,15 +513,3 @@ def test_command_line_protection(tmp_path: Any) -> None:
     assert out[-1] == "sendgrid: opt-out mailbox marked checked; live sending may run for the next 24 hours"
     with pytest.raises(SystemExit):
         run("email-event", "opened", "a@example.com")
-
-
-def test_the_command_line_warns_when_a_list_is_cut_short(tmp_path: Any, monkeypatch: Any) -> None:
-    db, out = str(tmp_path / "w.db"), list[str]()
-    c = warehouse.connect(db)
-    warehouse.migrate(c)
-    on(c, "sendgrid")
-    c.close()
-    monkeypatch.setattr(health, "sync", lambda *a: {"bounce_hard": 0, "complaint": 0, "unsubscribe": 0,
-                                                    "cut_short": 1})  # fmt: skip
-    assert cli.run(["--db", db, "--tenant", "acme", "email-sync"], say=out.append) == 0
-    assert out[-1] == "warning: 1 list(s) over 10,000 entries; only the first 10,000 were read"
