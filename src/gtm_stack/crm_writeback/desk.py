@@ -299,17 +299,23 @@ class Desk:
                             hashlib.sha256(shown.encode()).hexdigest(), pairs)  # fmt: skip
 
     def _still_yes(self, todo: Iterable[tuple[str, str, str]]) -> None:
-        """A pair answered no after the plan was made is never merged: the last answer is the one that counts."""
+        """A pair answered no or not sure after the plan was made is never merged, nor one whose two sides were swapped
+        since: the last answer is the one that counts. A pair with no answer is on a newer list, which says nothing."""
         try:
-            asked = worklist.proposals(self.folder)
+            asked = [p for p in worklist.proposals(self.folder) if p.kind == "merge"]
         except wb.WritebackError:  # no list to say otherwise; the plan itself is checked whole
             return
         now_id = cleanup.now_ids(self.conn, self.tenant, self.crm)
-        no = {(obj := worklist.OBJECT[p.record],
-               frozenset(now_id(obj, _bare(i)) for i in (p.record_id, p.merge_record_id)))
-              for p in asked if p.kind == "merge" and p.decision == "no"}  # fmt: skip
-        if any((obj, frozenset(pair)) in no for obj, *pair in todo):
-            raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
+        last: dict[tuple[str, str, str], set[str]] = defaultdict(set)  # two rows can be one pair by now
+        for p in asked:
+            obj = worklist.OBJECT[p.record]
+            last[obj, now_id(obj, _bare(p.record_id)), now_id(obj, _bare(p.merge_record_id))].add(p.decision)
+        for obj, keep, gone in todo:
+            here, there = last[obj, keep, gone], last[obj, gone, keep]
+            if (here | there) & {"no", "not sure"}:
+                raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
+            if "yes" in there:
+                raise wb.WritebackError("a pair in this plan now keeps the other record: plan the cleanup again")
 
     def after(self, run_id: str) -> list[dict[str, object]]:
         """The after file's rows as data (`cleanup.AFTER_HEADER`): each value a record ends up with, and in

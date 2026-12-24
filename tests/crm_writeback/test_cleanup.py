@@ -1274,19 +1274,30 @@ def test_no_change_to_the_records_shown_can_slip_under_the_confirmation(desk: De
             d.apply(b, name=one.approver, phrase=two.phrase, digest=one.digest, user="page")
 
 
-def test_a_no_after_the_plan_stops_it(desk: Desk) -> None:
+@pytest.mark.parametrize(("last", "why"), [
+    (worklist.Answer("no"), "answered no after it was made"), (worklist.Answer("not sure"), "answered no after it was made"),
+    (worklist.Answer("yes", swap=True), "now keeps the other record")])  # fmt: skip
+def test_an_answer_changed_after_the_plan_stops_it(desk: Desk, last: worklist.Answer, why: str) -> None:
     """The last answer is the one that counts, and a list that is gone says nothing either way."""
     run = desk.planned()
     with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
         c = d.confirmation(run)
-        d.answer({"merge company hubspot:1 hubspot:2": worklist.Answer("no")})
+        d.answer({"merge company hubspot:1 hubspot:2": last})
         for step in (lambda: d.confirmation(run),
                      lambda: d.apply(run, name=c.approver, phrase=c.phrase, digest=c.digest, user="page")):  # fmt: skip
-            with pytest.raises(wb.WritebackError, match="answered no after it was made"):
+            with pytest.raises(wb.WritebackError, match=why):
                 step()
         assert desk.fake.writes() == 0
         (d.folder / worklist.MERGES).unlink()
         assert d.confirmation(run).digest == c.digest
+
+
+def test_a_new_list_with_no_answers_yet_leaves_the_plan_as_it_was(desk: Desk) -> None:
+    run = desk.planned()
+    with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
+        digest = d.confirmation(run).digest
+        d.answer({"merge company hubspot:1 hubspot:2": worklist.Answer("", swap=True)})
+        assert d.confirmation(run).digest == digest
 
 
 # --- HubSpot's replies ------------------------------------------------------------------------------------------------

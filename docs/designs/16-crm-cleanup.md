@@ -27,7 +27,8 @@ disk before the merge is sent, and the approver was told it would go.
 3. **Are you sure.** The approver named in the connection types their name, reads what becomes permanent, each merge with
    how many values it drops and any doubt, where the old values are saved, and what the files don't hold. Then they type
    the exact change, such as `MERGE 2 AND CHANGE 40`. A before or after file that is missing or changed by one byte
-   refuses the run. A plan is good for 24 hours.
+   refuses the run. A plan is good for 24 hours. It
+   stops working sooner if a pair in it is answered no or not sure, or its two sides are swapped, after it was made.
 4. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
    new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left
    alone. Then one merge at a time: read both records again; skip the pair if anything a person can change did, except
