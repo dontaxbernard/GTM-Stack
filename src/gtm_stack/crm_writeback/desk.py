@@ -33,6 +33,7 @@ from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport, UrllibTransport
+from gtm_stack.crm import salesforce as sf_reader
 from gtm_stack.crm import sync
 from gtm_stack.crm_writeback import cleanup, hubspot, salesforce, twins, worklist  # noqa: F401 (registers both providers)
 from gtm_stack.data import warehouse
@@ -136,8 +137,29 @@ class Desk:
                 str(r[KEYS[obj]]).split(":", 1)[-1]: f"at {names.get(str(r['account_id']).split(':', 1)[-1], '')}"
                 for r in tables[obj]}  # fmt: skip
             fixes += worklist.fix_rows(obj, fields, current, whose, self.crm, twin)
-        worklist.save(self.folder, merges, fixes, declined)
+        worklist.save(self.folder, merges, fixes, declined, self._left_out())
         return len(merges), len(fixes)
+
+    def _left_out(self) -> list[str]:
+        """What the lists can't cover because the CRM's user may not see it. Only Salesforce is read with parts missing:
+        elsewhere that stops the sync."""
+        looked_for = self.merge_records if wb.max_merges(self.connection.settings) else ()
+        if self.crm != salesforce.NAME or not {"contacts", "leads"} & set(looked_for):
+            return []
+        gaps = self._not_read()
+        then = "then sync with --mode full and list again (runbook section 1)"
+        if gaps is None:
+            return ["We can't tell whether every contact and lead was read: sync with --mode full and list again"]
+        out = []
+        for obj, fields in gaps.items():
+            hidden = [f for f in fields if f in sf_reader.ASKED]
+            if obj in looked_for and not fields:
+                out.append(f"The {obj} were NOT looked at, so duplicates among them are missing here: Salesforce "
+                           f"doesn't let the sync's user read them. Allow that, {then}")  # fmt: skip
+            elif obj in looked_for and hidden:
+                out.append(f"No {obj} can be merged yet: Salesforce hides {listed(hidden)}, so we can't see who asked "
+                           f"to be left alone. Let the user see them, {then}")  # fmt: skip
+        return out
 
     def _twins(self, tables: Mapping[str, Sequence[Mapping[str, Any]]], one: Mapping[str, str],
                names: Mapping[str, str],
@@ -180,6 +202,15 @@ class Desk:
             return {t: [r for r in warehouse.rows(conn, t) if r["deleted_in_crm_at"] is None] for t in (*KEYS, "leads")}
         finally:
             conn.close()
+
+    def _not_read(self) -> dict[str, list[str]] | None:
+        """What the last sync could not read (`crm.mark_read`), or None when the copy doesn't say."""
+        conn = warehouse.connect(self.out / "crm" / self.crm / "warehouse.db")
+        try:
+            row = conn.execute("SELECT not_read FROM crm_reads WHERE crm = ?", (self.crm,)).fetchone()
+        finally:
+            conn.close()
+        return dict(json.loads(row[0])) if row and row[0] else None
 
     def _company_names(self) -> dict[str, str]:
         try:

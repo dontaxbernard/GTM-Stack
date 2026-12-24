@@ -258,7 +258,12 @@ class Salesforce:
         locked = {str(f.get("name")) for f in fields if not _editable(f) and f.get("calculated") is not True
                   and f.get("autoNumber") is not True} - ITS_OWN  # fmt: skip
 
+        unseen = sorted({*reader.ASKED} - {str(f.get("name")) for f in fields}) if obj != "accounts" else []
+
         def why(keep: cleanup.Snapshot, merge: cleanup.Snapshot) -> str | None:
+            if unseen:  # Salesforce keeps the kept record's value, and the other's may be a "leave me alone"
+                return (f"Salesforce hides {' and '.join(unseen)} from this connection's user, so a merge could "
+                        "lose a request to be left alone: let the user see and edit both first (runbook 1)")
             if "true" in (keep.values.get("IsPersonAccount"), merge.values.get("IsPersonAccount")):
                 return "one of them is a person account, not a company" if obj == "accounts" else (
                     "one of them is a person account, which this can't merge")  # fmt: skip

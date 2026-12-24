@@ -90,6 +90,7 @@ def _list(d: desk.Desk | csv_desk.CsvDesk, say: Say, command: Callable[[str], st
     say(f"  {d.folder / worklist.FIXES}: type yes, and the right value in change_to")
     say("  type no when two records are really separate: we remember it. An empty decision changes nothing, and we "
         "ask again next time")  # fmt: skip
+    _say_left_out(d, say)
     if d.crm == salesforce.NAME:
         say(f"  {salesforce.NO_DEALS}")
     if isinstance(d, csv_desk.CsvDesk) and (n := csv_desk.look_alikes(d.folder)):
@@ -97,6 +98,11 @@ def _list(d: desk.Desk | csv_desk.CsvDesk, say: Say, command: Callable[[str], st
             "can't hold what both say, so both stay. It says why for each")  # fmt: skip
     say(f"  then: {command('--plan')}")
     return True
+
+
+def _say_left_out(d: desk.Desk | csv_desk.CsvDesk, say: Say) -> None:
+    for line in worklist.left_out(d.folder):
+        say(f"  WARNING: {line}")
 
 
 def _files(args: argparse.Namespace, say: Say, ask: Callable[[str], str], interactive: Callable[[], bool],
@@ -137,6 +143,7 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
         "changed")  # fmt: skip
     if other := ", ".join(f"{k} {v}" for k, v in sorted(p.counts.items()) if v and k != "planned"):
         say(f"  corrections not needed or not possible: {other}")
+    _say_left_out(d, say)
     for line in p.left_out:
         say(f"  not correcting {line}")
     if p.waiting:

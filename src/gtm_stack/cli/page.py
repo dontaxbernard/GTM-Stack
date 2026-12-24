@@ -203,7 +203,7 @@ class App:
             fixes = list(csv.DictReader(f))
         made = datetime.fromtimestamp((w.folder(crm) / worklist.MADE).stat().st_mtime)
         found = view.found(crm, made.strftime("%B %d, %Y at %I:%M %p"), {t: len(x) for t, x in tables.items()},
-                           len(pairs), fixes)  # fmt: skip
+                           len(pairs), fixes, worklist.left_out(w.folder(crm)))  # fmt: skip
         if files and (alike := csv_desk.look_alikes(w.folder(crm))):
             found += view.look_alikes(alike)
         still = any(not p.decision for p in pairs)  # the first step with something left to do is the open one

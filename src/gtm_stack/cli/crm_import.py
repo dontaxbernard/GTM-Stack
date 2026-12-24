@@ -155,11 +155,16 @@ def unproven_lines(imp: crm.Import) -> list[str]:
 
 
 def unread_lines(imp: crm.Import) -> list[str]:
-    return [f"  {table}: not read ({why}); the missed revenue list leaves out leads until the user may read them "
-            "(runbook section 1)" for table, why in imp.unread.items()] + [
-            f"  {table}: the user may not see {', '.join(names)}, so the missed revenue list knows less (runbook "
-            "section 1)"
-            for table, names in imp.partly.items()]  # fmt: skip
+    """What the integration user may not see, and what that costs."""
+    out = [f"  {table}: not read ({why}); the missed revenue list and the cleanup leave them out until the user may "
+           "read them (runbook section 1)" for table, why in imp.unread.items()]  # fmt: skip
+    for table, names in imp.partly.items():
+        cost = ("the missed revenue list leaves them out" if table == "leads" else
+                "the missed revenue list knows less")  # fmt: skip
+        if set(names) & set(salesforce.ASKED):
+            cost += f", and the cleanup won't merge {table}: we can't see who asked to be left alone"
+        out.append(f"  {table}: the user may not see {', '.join(names)}, so {cost} (runbook section 1)")
+    return out
 
 
 def unreadable(imp: crm.Import) -> dict[str, dict[str, Any]]:

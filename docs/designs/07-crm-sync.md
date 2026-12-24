@@ -118,7 +118,8 @@ an unexpected error is named by its type, never its text.
   again.
 - Mapped fields take the first non-empty value, so a Clay text value such as `51-200` wins over an empty standard
   field and then reads as no number.
-- Salesforce fields hidden by field-level security, or misspelled, fail the query (`INVALID_FIELD`).
+- Salesforce fields hidden by field-level security, or misspelled, fail the query (`INVALID_FIELD`). The ones an
+  import can do without are then left out and named (`crm_reads.not_read`); any other stops it.
 - Amounts stay in each deal's own currency. `crm_sync_runs` keeps every run (about 9,000 rows a year hourly).
 - The scheduler, its alerting, and where `out/` lives are the company's choice; the runbook shows cron, launchd
   and a monitor check.

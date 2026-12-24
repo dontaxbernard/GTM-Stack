@@ -894,3 +894,115 @@ def test_a_zero_is_a_value_not_a_blank() -> None:
     imp = crm.Import("hubspot")
     crm.add_account(imp, "1", name="X", website="x.test", industry=None, employees="0", region=None, owner=None)
     assert imp.blanked == {} and imp.tables["accounts"][0]["employees"] == 0
+
+
+# --- fields the integration user may not see ---
+
+
+def org_that_hides(hidden: set[str], code: str = "INVALID_FIELD", seen: list[str] | None = None) -> Fake:
+    """An org with one of each record. It refuses a query for a field in `hidden` ("Lead.DoNotCall"), naming none."""
+    rows: dict[str, dict[str, Any]] = {
+            "Account": {"Id": "001A", "Name": "Birch"}, "Opportunity": {"Id": "006A", "StageName": "Open"},
+            "Contact": {"Id": "003A", "AccountId": "001A", "Phone": "+1 415 555 0101"},
+            "Lead": {"Id": "00QA", "Company": "Fern", "Email": "bo@fern.example", "CreatedDate": "2026-11-01T00:00:00Z",
+                     "DoNotCall": False, "HasOptedOutOfEmail": False}}  # fmt: skip
+
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        fields, rest = q["q"].removeprefix("SELECT ").split(" FROM ")
+        obj = rest.split()[0]
+        if seen is not None:
+            seen.append(q["q"])
+        if any(f"{obj}.{f}" in hidden for f in fields.split(", ")):
+            return reply(400, [{"errorCode": code if rest.endswith("LIMIT 1") else "INVALID_FIELD"}])
+        return reply(200, {"totalSize": 1, "done": True, "records": [
+            {f: rows[obj].get(f) for f in fields.split(", ")}]})  # fmt: skip
+
+    return Fake(route)
+
+
+def pull_sf(fake: Fake) -> crm.Import:
+    return salesforce.pull(SF, TOKEN, transport=fake, audit=g.ListAudit(), monitor=c.Monitor(), sleep=lambda _: None)
+
+
+def test_only_the_fields_that_are_hidden_are_left_out_and_named() -> None:
+    seen: list[str] = []
+    imp = pull_sf(org_that_hides({"Contact.DoNotCall", "Contact.HasOptedOutOfEmail"}, seen=seen))
+    assert imp.partly == {"contacts": ["DoNotCall", "HasOptedOutOfEmail"]} and not imp.no_calls_read
+    asked = [q for q in seen if " FROM Contact" in q]
+    assert asked[1] == "SELECT Id, DoNotCall FROM Contact LIMIT 1" and len(asked) == 6
+    assert "Phone, MobilePhone" in asked[-1] and "DoNotCall" not in asked[-1]
+    assert next(p for p in imp.tables["leads"] if not p["is_lead"])["phone_ids"] != "[]"
+
+
+@pytest.mark.parametrize("field", ["DoNotCall", "HasOptedOutOfEmail"])
+def test_leads_are_read_without_a_hidden_opt_out_and_count_as_having_said_no(field: str) -> None:
+    def lead(imp: crm.Import) -> tuple[int, int]:
+        row = next(p for p in imp.tables["leads"] if p["is_lead"])
+        return row["do_not_call"], row["email_opt_out"]
+
+    imp = pull_sf(org_that_hides({f"Lead.{field}"}))
+    assert imp.unread == {} and imp.partly == {"leads": [field]} and lead(imp) == (1, 1)
+    assert lead(pull_sf(org_that_hides(set()))) == (0, 0)
+
+
+def test_leads_with_a_hidden_field_they_need_are_not_read() -> None:
+    imp = pull_sf(org_that_hides({"Lead.Company", "Lead.DoNotCall"}))
+    assert list(imp.unread) == ["leads"] and imp.partly == {} and not any(p["is_lead"] for p in imp.tables["leads"])
+
+
+def test_a_failure_while_looking_for_the_hidden_field_stops_the_import() -> None:
+    with pytest.raises(crm.ImportFailed, match="contacts page 1"):
+        pull_sf(org_that_hides({"Contact.DoNotCall"}, code="REQUEST_LIMIT_EXCEEDED"))
+
+
+def test_what_a_sync_could_not_read_stays_noted_until_a_full_one_reads_it() -> None:
+    conn = warehouse.connect(":memory:")
+    warehouse.migrate(conn)
+
+    def note(*, whole: bool, calls: bool = True, unread: tuple[str, ...] = (), **partly: list[str]) -> tuple[Any, ...]:
+        imp = crm.Import("salesforce", no_calls_read=calls, partly=partly, unread=dict.fromkeys(unread, "why"))
+        crm.mark_read(conn, imp, T0, whole=whole)
+        calls_read, gaps = conn.execute("SELECT no_calls_read, not_read FROM crm_reads").fetchone()
+        return calls_read, gaps and json.loads(gaps)
+
+    assert note(whole=False) == (1, {})  # the first run, with nothing to go by
+    assert note(whole=True, calls=False, unread=("leads",), contacts=["DoNotCall"]) == (
+        0, {"leads": [], "contacts": ["DoNotCall"]})  # fmt: skip
+    # The user may see it all now, but only what changed was read.
+    assert note(whole=False) == (0, {"leads": [], "contacts": ["DoNotCall"]})
+    assert note(whole=False, leads=["DoNotCall"], contacts=["Phone"]) == (
+        0, {"leads": [], "contacts": ["DoNotCall", "Phone"]})  # fmt: skip
+    assert note(whole=False, unread=("contacts",)) == (0, {"leads": [], "contacts": []})
+    assert note(whole=True) == (1, {})
+    with conn:
+        conn.execute("UPDATE crm_reads SET not_read = NULL")  # a copy from before this was kept
+    assert note(whole=False, unread=("leads",)) == (1, None)
+    assert note(whole=True) == (1, {})
+
+
+def test_a_quick_sync_keeps_the_note_of_the_full_one(tmp_path: Path) -> None:
+    def sync_it(fake: Fake, *args: str) -> dict[str, list[str]]:
+        said: list[str] = []
+        assert crm_sync.main(["--crm", "salesforce", "--out", str(tmp_path), *args], transport=fake, say=said.append,
+                             env={"SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_ACCESS_TOKEN": TOKEN}) == 0, said  # fmt: skip
+        conn = warehouse.connect(tmp_path / "crm" / "salesforce" / "warehouse.db")
+        try:
+            return dict(json.loads(conn.execute("SELECT not_read FROM crm_reads").fetchone()[0]))
+        finally:
+            conn.close()
+
+    assert sync_it(org_that_hides({"Lead.Company"})) == {"leads": []}
+    assert sync_it(org_that_hides(set()), "--mode", "incremental") == {"leads": []}
+    assert sync_it(org_that_hides(set()), "--mode", "full") == {}
+
+
+def test_a_field_hidden_part_way_through_stops_the_import_instead_of_reading_twice() -> None:
+    def route(method: str, path: str, q: dict[str, str], body: Any) -> c.Response:
+        if " FROM Contact" in q.get("q", "FROM Contact") and "Phone" not in q.get("q", ""):
+            return reply(400, [{"errorCode": "INVALID_FIELD"}])  # from the second page on, and when asked for alone
+        obj = {"Contact": [{"Id": "003A"}]} if " FROM Contact" in q["q"] else {}
+        return reply(200, {"totalSize": 2 if obj else 0, "done": not obj, "records": obj.get("Contact", []),
+                           "nextRecordsUrl": "/services/data/v61.0/query/01g-1"})  # fmt: skip
+
+    with pytest.raises(crm.ImportFailed, match="contacts page 2"):
+        pull_sf(Fake(route))

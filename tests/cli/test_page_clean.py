@@ -21,6 +21,7 @@ from gtm_stack.cli import crm_import, page, page_view, page_work
 from gtm_stack.cli.page_work import Work
 from gtm_stack.core.client import Monitor, Response
 from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.data import warehouse
 from tests.cli.page_browser import Person, Seen
 from tests.crm_writeback.people_world import Force, Hub, sf
 from tests.crm_writeback.stress import ENV as ORG_ENV
@@ -528,7 +529,7 @@ def test_the_answers_in_the_file_are_the_ones_on_the_page(biz: Business) -> None
 # --- people and deals -----------------------------------------------------------------------------------------------
 
 
-def _people(tmp: Path, crm: str) -> tuple[Office[Any], Person, Work]:
+def _people(tmp: Path, crm: str, not_read: str | None = None) -> tuple[Office[Any], Person, Work]:
     """The page on a CRM where one person is twice, in HubSpot beside one deal twice and in Salesforce one lead."""
     world = Hub() if crm == "hubspot" else Force()
     office = Office[Any](world, tmp)
@@ -544,10 +545,20 @@ def _people(tmp: Path, crm: str) -> tuple[Office[Any], Person, Work]:
             world.recs["contacts"][sf("contacts", n)] = human()
             world.recs["leads"][sf("leads", n)] = human(at="", Company="Birch", IsConverted="false")
     office.sync()
+    if not_read is not None:
+        conn = warehouse.connect(office.out / "crm" / crm / "warehouse.db")
+        with conn:
+            conn.execute("INSERT INTO crm_reads (crm, at, no_calls_read, not_read) VALUES (?, 'x', 1, ?)", (crm, not_read))
+        conn.close()
     work = Work("acme", office.out, office.db, ORG_ENV, transport=world, sleep=lambda s: None)
     (office.out / "crm" / crm / "records_to_fix.csv").write_text("record,record_id,name,problem\n", encoding="utf-8")
     work._lists(crm)
     return office, Person(page.App(work)), work
+
+
+def test_the_page_says_when_the_leads_were_not_read(tmp_path: Path) -> None:
+    _, who, _ = _people(tmp_path, "salesforce", '{"leads": []}')
+    assert "The leads were NOT looked at, so duplicates among them are missing here" in who.see().text
 
 
 @pytest.mark.parametrize(("crm", "kinds", "button", "told"), [

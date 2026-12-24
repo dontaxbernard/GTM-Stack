@@ -384,12 +384,13 @@ class Force(World):
         super().__init__(r, attack)
         # Each row belongs to one record. A tie also has what it ties the record to, and how.
         self.rows: dict[str, dict[str, dict[str, str]]] = {k: {} for some in self.lists.values() for k in some}
+        self.hides: frozenset[str] = frozenset()  # fields this user may not see
         self.users: dict[str, str] = {}  # a portal user's id -> the contact it signs in as
         self.next = 0
         self.pages: dict[str, Any] = {}
 
     def fields(self, obj: str) -> dict[str, dict[str, Any]]:
-        return dict(self.known[obj])
+        return {n: f for n, f in self.known[obj].items() if n not in self.hides}
 
     def plain(self, obj: str) -> set[str]:
         return {"Description", "BillingCity"} if obj == "accounts" else {"Description", "Title"}

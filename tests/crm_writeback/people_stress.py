@@ -32,7 +32,7 @@ from gtm_stack.data import warehouse
 from tests.crm_writeback.people_world import WORLDS, Force, Hub, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, Died, need
 
-ATTACKS = ("calm", "faults", "crash", "edits", "loses", "slow", "tamper", "answers", "everything")
+ATTACKS = ("calm", "faults", "crash", "edits", "loses", "slow", "tamper", "answers", "everything", "hides")
 SETTINGS = {
     "hubspot": {"fields": "accounts:city;contacts:jobtitle", "max_merges": "100", "approver": "Ana Ruiz"},
     "salesforce": {"fields": "accounts:BillingCity;contacts:Title", "max_merges": "100", "approver": "Ana Ruiz",
@@ -152,6 +152,9 @@ class Quick(desk.Desk):
     def _tables(self) -> dict[str, list[dict[str, Any]]]:
         return self.synced
 
+    def _not_read(self) -> dict[str, list[str]]:
+        return {}
+
 
 def sync(w: World) -> dict[str, list[dict[str, Any]]]:
     own, gone = f"{w.crm}:", {"deleted_in_crm_at": None}
@@ -203,6 +206,8 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         hub(r, w)
     elif isinstance(w, Force):
         force(r, w)
+        if attack == "hides":
+            w.hides = frozenset(r.sample(("HasOptedOutOfEmail", "DoNotCall"), r.choice((1, 2))))
     shutil.rmtree(folder := home / "work", ignore_errors=True)
     limit = r.choice((1, 2, 100, 100))
     conn.execute("UPDATE integrations SET settings = ? WHERE provider = ?",
@@ -249,10 +254,11 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     before, data = cleanup.load(where)
     for x in plan.pairs:
         need((x.object, x.keep, x.merge) in yes, "only a typed yes is planned", x)
+        need(attack != "hides" or crm == "hubspot" or x.object == "accounts", "nobody merges with their opt-out hidden", x)
     for obj, rows in before.items() if attack != "everything" else ():
         for i, s in rows.items():
             own = w.recs[obj][i]
-            need(dict(s.values) == {n: v for n, v in own.items() if v}, "the before file holds every field", obj, i)
+            need(dict(s.values) == {n: v for n, v in own.items() if v and n in w.fields(obj)}, "the before file holds every field", obj, i)
             unread = data["parts"][obj]["links_not_read"]  # the approver is told of these by name
             need(attack in ("faults", "everything") or not set(w.links(obj, i)) & set(unread), "nothing is skipped", unread)
             need({k: set(v) for k, v in s.links.items() if cleanup.LABELLED not in k} ==

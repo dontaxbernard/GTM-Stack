@@ -151,7 +151,8 @@ def source(chosen: str, ready: Mapping[str, bool], *, cleaning: bool = False, en
     return ask
 
 
-def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Sequence[Mapping[str, str]]) -> str:
+def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Sequence[Mapping[str, str]],
+          left_out: Sequence[str] = ()) -> str:  # fmt: skip
     """Step 2: what the read found."""
     rows = "".join(f"<tr><td>{text(r['record'])}</td><td>{cell(r['name']) if r['name'] else cell(r['record_id'])}</td>"
                    f"<td>{cell(r['problem'])}</td></tr>" for r in fixes[:10])  # fmt: skip
@@ -161,6 +162,7 @@ def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Seq
     more = "" if crm == csv_desk.CRM else (
         '<p class="soft">Duplicate contacts and deals are looked for once cleaning is turned on for this CRM.'
         + f" {salesforce.NO_DEALS}." * (crm == salesforce.NAME) + "</p>")  # fmt: skip
+    more = "".join(f'<p class="note"><b>{html.escape(x)}.</b></p>' for x in left_out) + more
     return (f"<p>Read from {work.NAMES[crm]} on {html.escape(when)}: {counts['accounts']} companies, "
             f"{counts['contacts']} contacts and {counts['opportunities']} deals.</p>"
             f"<p><b>{pairs}</b> possible duplicates. "

@@ -34,11 +34,13 @@ access token works the same way.
    - Opportunity: AccountId, StageName, Amount, CreatedDate, CloseDate, IsClosed, IsWon, OwnerId, LastActivityDate,
      HasOpenActivity, HasOverdueTask, SystemModstamp
    - Lead: Company, Title, Email, Phone, MobilePhone, Status, OwnerId, IsConverted, DoNotCall, HasOptedOutOfEmail,
-     LastActivityDate, CreatedDate, SystemModstamp. Used only for the [missed revenue list](missed-revenue.md). Without
-     them the import works and says that leads were not read
+     LastActivityDate, CreatedDate, SystemModstamp. Used for the [missed revenue list](missed-revenue.md) and the monthly
+     cleanup (section 3e). Without them the import works and says that leads were not read
 
-   An integration user made before the missed revenue list keeps working: a field it may not see is left out, and the
-   import names it. Add DoNotCall on Contact and the activity fields to get the full list.
+   **A new Salesforce org hides DoNotCall and HasOptedOutOfEmail from everyone, admins too**, so give Read on both, for
+   Contact and Lead. A field the user may not see is left out, and the import names it. While either of the two is hidden, a lead
+   counts as having asked to be left alone, and the cleanup merges no contacts or no leads. After you allow more, sync with
+   `SYNC_ARGS="--mode full"`: a quick sync reads only what changed.
 2. Let GTM Stack sign in as that user (for scheduled syncs; it signs in again on its own when a token expires):
    1. **Setup**, search **External Client App Manager**, click **New External Client App**. Name it
       `GTM Stack (read-only)`, Distribution State **Local**.
@@ -558,7 +560,8 @@ make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:G
 For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
 (`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, contacts and leads, and must be able to
 **see every field and every linked record of all three** (the permissions **View All Fields** on each and **View All
-Data**): a merge drops what the user can't see, and we can't warn about it. In the steps below, use `CRM=salesforce`.
+Data**): a merge drops what the user can't see, and we can't warn about it. The one thing we check for is DoNotCall and
+HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads are merged. In the steps below, use `CRM=salesforce`.
 
 **Each month:**
 
@@ -580,6 +583,7 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
 | `need a look` | Open `result.csv` in the run's folder and compare the record in the CRM with `before.csv` |
 | `what the list said of them no longer holds` | Something they were matched by changed, or their companies were not merged. List again and answer again |
+| `WARNING: The leads were NOT looked at`, `can be merged yet: Salesforce hides ...` | Let the user read what it names (section 1), sync with `--mode full`, and list again |
 | `products listed (line items)` | Both deals have products. Remove one deal's list in HubSpot if they are the same order, then list again |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
 | `what this connection may see or edit ... changed` | Nothing was sent. Plan again, so the files hold the new fields too |

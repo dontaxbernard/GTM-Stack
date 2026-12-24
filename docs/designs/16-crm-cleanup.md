@@ -108,9 +108,14 @@ Salesforce merges only through its SOAP API or its own Apex code, so that one ca
 - A refusal of one merge names its code. A refusal of the whole call comes as an HTTP 500, which is treated as "unknown"
   and settled by reading.
 
-Four more kinds of pair are never merged there: one of the two is a person account, or people sign in to a portal through
+The lists say in plain words when they can't cover everything: leads the sync's user may not read, or contacts and leads
+whose opt-out is hidden (`crm_reads.not_read`, `not_looked_at.txt`). The note stays until a full sync has read them.
+
+Five more kinds of pair are never merged there: one of the two is a person account, or people sign in to a portal through
 the one merged away; another system finds the one merged away by an external id; the connection's user may not edit a
-field that holds a value only the other account has (it would be lost), or can only see it as asterisks; the merge would
+field that holds a value only the other account has (it would be lost), or can only see it as asterisks; Salesforce hides
+DoNotCall or HasOptedOutOfEmail from that user, as it does from everyone in a new org, so nobody could tell that a merge
+loses a "leave me alone" (contacts and leads); the merge would
 break a Salesforce rule we can see coming (a contact related to both, or a loop of parents, even one that
 an earlier merge of the same run would cause). Source:
 [Salesforce, merge()](https://developer.salesforce.com/docs/platform/api/guide/sforce-api-calls-merge.html).
