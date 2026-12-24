@@ -449,6 +449,23 @@ def test_apply_journals_partial_failures_and_unknown_outcomes(conn: sqlite3.Conn
     assert details <= {"VALIDATION_ERROR", "error"}
 
 
+def test_a_refusal_after_a_retry_is_not_called_failed(conn: sqlite3.Connection) -> None:
+    """The first try landed and its answer was lost, so the refusal of the second says nothing about it."""
+    fake = FakeHubSpot()
+    turn_on(conn, "hubspot", fake)
+    p = _preview(conn, fake)
+    real, tries = fake._update, list[str]()
+
+    def update(obj: str, body: dict[str, Any]) -> Response:
+        tries.append(obj)
+        real(obj, body)
+        return _json(503 if len(tries) == 1 else 400, {"category": "VALIDATION_ERROR"})
+
+    fake._update = update  # type: ignore[method-assign]
+    done = wb.apply(conn, "acme", HSA, p.run_id, client=yes(conn, "hubspot", fake), who="ana")
+    assert len(tries) == 2 and done.counts == {"sending": 3} and "whether the batch landed is unknown" in done.reason
+
+
 def test_a_dropped_connection_leaves_rows_sending(conn: sqlite3.Connection) -> None:
     fake = FakeHubSpot()
     turn_on(conn, "hubspot", fake)

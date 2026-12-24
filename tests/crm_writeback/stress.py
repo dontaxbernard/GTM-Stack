@@ -276,7 +276,7 @@ class Account:
                 k = self.r.choice(sorted(some))
                 was = {self.now(x) for x in self.links[new][k]}
                 self.links[new][k].pop()  # two links to one company, by its old id and its new one, are one link
-                lost = was != {self.now(x) for x in self.links[new][k]}
+                lost = was != {self.now(x) for x in self.links[new][k]} and not self.unseen() & {(keep, k), (gone, k)}
             elif full:
                 self.co[new][self.r.choice(sorted(full))] = ""
                 lost = True

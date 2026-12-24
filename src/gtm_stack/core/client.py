@@ -55,10 +55,13 @@ class TransientError(Exception):
 
 
 class CallFailed(RuntimeError):
-    """`body` is the error reply, for a caller to read a vendor's error code from; it is never in the message."""
+    """`body` is the error reply, for a caller to read a vendor's error code from; it is never in the message. `tries`
+    is how many times it was sent: after a retry, a refusal says nothing about whether an earlier try landed."""
 
-    def __init__(self, system: str, operation: str, status: int, reason: str, body: bytes = b"") -> None:
+    def __init__(self, system: str, operation: str, status: int, reason: str, body: bytes = b"",
+                 tries: int = 1) -> None:  # fmt: skip
         super().__init__(f"{system}.{operation} failed: {reason}")
+        self.tries = tries
         self.system, self.operation, self.status, self.reason, self.body = system, operation, status, reason, body
 
 
@@ -226,12 +229,12 @@ class Client:
             raise
         except TransientError as err:
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
-            raise CallFailed(self.system, operation, err.status, str(err)) from err
+            raise CallFailed(self.system, operation, err.status, str(err), tries=tries) from err
         except Exception:  # anything else (a refused URL, an oversized body) is loud, and still counted
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
             raise
         if not 200 <= resp.status < 300:
             self.monitor.record(self.system, operation, attempts=tries, outcome="failed")
-            raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}", resp.body)
+            raise CallFailed(self.system, operation, resp.status, f"HTTP {resp.status}", resp.body, tries)
         self.monitor.record(self.system, operation, attempts=tries, outcome="ok")
         return resp
