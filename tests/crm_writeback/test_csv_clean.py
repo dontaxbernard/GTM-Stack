@@ -443,6 +443,26 @@ def test_a_parent_a_row_takes_from_a_merged_one_is_followed_too(tmp_path: Path) 
     assert of(c)[0] == ["1", "Acme", "acme.example", "3", "Birch"]
 
 
+def test_an_id_that_gives_way_twice_is_followed_to_the_end(tmp_path: Path) -> None:
+    """In one file 3 gives way to 2, and in the other 2 to 1. A person at 3 is at 1, not at a 2 nobody has."""
+    c = cleaner(tmp_path, a="Record ID,Company,Website\n1,Acme,acme.example\n2,Acme Inc,acme.example\n",
+                b="Record ID,Company,Website\n2,Acme Inc,acme.example\n3,Acme Co,acme.example\n",
+                people="Email,Company ID,Company\na@acme.example,3,Acme Co\nb@acme.example,2,Acme Inc\n")  # fmt: skip
+    c.merge("1", ["2", "3"])
+    assert [r[1] for r in of(c, "people.csv")] == ["1", "1"]
+    assert [r[0] for name in ("a.csv", "b.csv") for r in of(c, name)] == ["1", "1"]
+
+
+def test_two_files_that_number_the_companies_the_other_way_round_agree_in_the_end(tmp_path: Path) -> None:
+    """7 is Birch in one file and Acme in the other, so one file says 5 gives way to 7 and the other 7 to 5."""
+    c = cleaner(tmp_path, a="Record ID,Company,Website\n7,Acme,acme.example\n5,Cedar,cedar.example\n",
+                b="Record ID,Company,Website\n7,Birch,birch.example\n5,Cedar,cedar.example\n",
+                people="Email,Company ID,Company\na@acme.example,7,Acme\nc@cedar.example,5,Cedar\n")  # fmt: skip
+    c.merge("b-row-2", ["5", "7"])
+    assert [r[1] for r in of(c, "people.csv")] == ["5", "5"]
+    assert "5" in {r[0] for name in ("a.csv", "b.csv") for r in of(c, name)}
+
+
 def test_a_value_the_first_row_is_too_short_for_is_not_passed_over(tmp_path: Path) -> None:
     c = cleaner(tmp_path, companies="Record ID,Company,Website,Main Contact,Email Opt In\n1,Acme,acme.example,Ana\n"
                                     "2,Acme Inc,acme.example,,yes\n")  # fmt: skip

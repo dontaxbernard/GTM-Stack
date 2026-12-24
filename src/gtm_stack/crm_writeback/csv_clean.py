@@ -301,6 +301,12 @@ class Cleaner:
             ids = dict.fromkeys(has[1:], next(
                 (v for r in self.by[has[0]] if csv_files.company_id(r) == has[0]
                  and (v := (r.get("company_id") or "").split(";")[0].strip())), "")) if has else {}  # fmt: skip
+        for old, new in ids.items():  # in another file that one gave way too: each id goes to where it ends, always
+            seen = {old}
+            while (into := csv_files.clean_id(new, "")) in ids and into not in seen:  # two files can disagree
+                seen.add(into)
+                new = ids[into]
+            ids[old] = new
         stays = [r for r in listed if (r.file.name, r.number) not in self.out]
         for key in group:
             for r in self.by[key]:
