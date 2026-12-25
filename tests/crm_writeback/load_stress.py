@@ -233,7 +233,11 @@ def held(o: Office, rows: Sequence[dict[str, str]], was: dict[str, Any], new: se
             twins = [j for j, w in now["contacts"].items() if j != i and str(w.get(mail, "")).lower() == v[mail].lower()]
             who = {f"{w.get(words['first'], '')} {w.get(words['last'], '')}".strip()
                    for w in (v, *(now["contacts"][j] for j in twins))}  # fmt: skip
-            need(not twins or who & new, "nobody is added twice", v, twins)
+            # one address the file gives to people of different names, once a person said which record each row is
+            shared = any(k.startswith("+") for k in same) and len(who) == len(twins) + 1 and not {*twins} & {
+                *was["contacts"]} and who <= {f"{r['First Name']} {r['Last Name']}".strip() for r in rows
+                                              if r["Email"].lower() == v[mail].lower()}  # fmt: skip
+            need(not twins or who & new or shared, "nobody is added twice", v, twins)
             need(any(v[mail].lower() == r["Email"].lower() for r in rows if o.crm == "salesforce" or same or
                      (v.get(words["last"]) or "") == r["Last Name"]), "a person's address is their own", v)  # fmt: skip
             at = o.w.at["contacts"][i]
