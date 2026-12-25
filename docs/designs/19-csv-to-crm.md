@@ -92,7 +92,7 @@ without the approver seeing the old value beside the new one.
   count as two sales, because a customer who orders every month is not a duplicate.
 - Planning another file drops the unfinished answers about the first one. Rows already loaded are still known.
 - A lost record that a workflow renamed, with no email, website, amount or date to know it by, reads as never landed.
-- On messy lists about one row in twenty waits for a person. Until it is answered it is not loaded.
+- On messy lists about one row in eighteen waits for a person. Until it is answered it is not loaded.
 - Salesforce leads are never changed or added. Someone who is a lead is reported as already there.
 - The CRM's own workflows run on new records. The last question says so.
 
