@@ -677,6 +677,7 @@ def database() -> sqlite3.Connection:
         conn.commit()
         _CONN = conn
     _CONN.rollback()
+    _CONN.execute("DELETE FROM reviews")
     _CONN.execute("DELETE FROM crm_merges")
     _CONN.execute("DELETE FROM crm_cleanups")
     _CONN.execute("DELETE FROM crm_writes")

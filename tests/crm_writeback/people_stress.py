@@ -198,7 +198,7 @@ def database() -> sqlite3.Connection:
             assert ok, why
             ig.enable(_CONN, "acme", f"{crm}-write")
     _CONN.rollback()
-    for table in ("crm_merges", "crm_cleanups", "crm_writes", "crm_write_runs"):
+    for table in ("reviews", "crm_merges", "crm_cleanups", "crm_writes", "crm_write_runs"):
         _CONN.execute(f"DELETE FROM {table}")
     _CONN.commit()
     return _CONN
