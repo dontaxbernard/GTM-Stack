@@ -37,7 +37,7 @@ def test_planted_second_pragma_in_a_file_that_already_has_one(copy: Path) -> Non
 def test_planted_weaker_coverage_gate(copy: Path) -> None:
     edit(copy, ".github/workflows/ci.yml", "--cov-fail-under=100", "--cov-fail-under=95")
     edit(copy, "pyproject.toml", "branch = true", "branch = false")
-    edit(copy, "pyproject.toml", 'source = ["src", "scripts"]', 'source = ["src"]')
+    edit(copy, "pyproject.toml", 'source = ["src", "scripts", "tools"]', 'source = ["src"]')
     assert len(s.check_coverage_gate(copy)) == 3
 
 

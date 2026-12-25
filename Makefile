@@ -23,13 +23,14 @@ setup: setup-crm
 # Bandit scans shipped code only; tests use assert by design.
 # shortcut: Bandit 1.9.4 prints 9 harmless "nosec encountered" warnings on the f-string SQL lines (each nosec is still
 # needed: removing one fails the scan); re-check when Bandit is upgraded past 1.9.4.
-# shortcut: the scan list (src scripts) is fixed; add any new top-level code folder to it when one is created.
+# shortcut: the scan list (src scripts tools) is fixed; add any new top-level code folder to it when one is created.
 # pip-audit checks requirements.txt against PyPI's advisories (needs network); triaged false positives go in
 # security/pip-audit-allowlist.toml with a reason and an expiry. The daily audit runs it too, for new disclosures.
 lint:
 	$(PY) -m ruff check .
 	$(PY) -m mypy src scripts tests
-	$(PY) -m bandit -q -r src scripts
+	$(PY) -m mypy tools/buy-gate/gate.py
+	$(PY) -m bandit -q -r src scripts tools
 	$(PY) scripts/dep_audit.py
 	$(PY) scripts/lint_workflows.py
 	$(PY) scripts/lint_readme.py

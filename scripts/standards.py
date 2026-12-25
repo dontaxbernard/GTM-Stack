@@ -114,8 +114,8 @@ def check_coverage_gate(root: Path) -> list[str]:
         run = tomllib.load(f).get("tool", {}).get("coverage", {}).get("run", {})
     if run.get("branch") is not True:
         out.append("pyproject.toml: coverage must keep branch = true")
-    if sorted(run.get("source", [])) != ["scripts", "src"]:
-        out.append('pyproject.toml: coverage source must be ["src", "scripts"]')
+    if sorted(run.get("source", [])) != ["scripts", "src", "tools"]:
+        out.append('pyproject.toml: coverage source must be ["src", "scripts", "tools"]')
     return out
 
 
