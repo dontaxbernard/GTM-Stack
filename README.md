@@ -132,6 +132,13 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
 - Others by the same author, written afterwards and scored once: 45 of 70 fresh bad leads kept off. Missed: two outdated
   databases that agree, a last day, "open to work" or "in memoriam" added to a title, and two people in one name.
 
+**On who to contact first** (`make triggers`, our own internal tool, not in the customer package;
+`tests/outbound/test_triggers.py`; made-up companies, 5 of each kind):
+
+- Rows that look like a second change and aren't, such as an old purchase, a sales job open for months or one rep leaving:
+  75 of 75 planted traps kept off the contact list, and 40 of 40 real changes put on it. The
+  rules and the traps have one author, so this shows the rules work as written, not that the points are right.
+
 **On the missed revenue list** (`make missed-revenue`, `tests/revenue/`; made-up records, no live CRM yet):
 
 - 365 of 365 planted wrong rows kept off the list or marked to check first (73 kinds, 5 of each: a deal someone is talking
@@ -206,6 +213,9 @@ What catching bad rows in files costs in rows that are right:
   rather than guess when a read failed or too much changed at once ([docs/crm-watch.md](docs/crm-watch.md)).
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
+- `make triggers` (internal, not part of what customers buy) ranks what a person wrote down; it doesn't open the
+  pages, find changes by itself or know who you emailed or called, so say so with `--contacted`. The points are our judgment: no customer's results stand behind them yet
+  ([docs/triggers.md](docs/triggers.md)).
 - `make missed-revenue` knows only what was logged in the CRM or file: a call nobody wrote down looks like silence, so a deal with
   no activity date is marked to check first. HubSpot has no standard "do not call" field: map yours, or it warns. Lost
   reasons and lead statuses are read as common English words. It hasn't run on a live CRM yet

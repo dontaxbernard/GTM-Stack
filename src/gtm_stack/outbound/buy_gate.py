@@ -136,7 +136,7 @@ class Evidence:
         return bool(self.own) or (len(self.other) >= ENOUGH and self.placed and not self.not_on_site)
 
 
-def read(path: Path, fields: Mapping[str, Sequence[str]]) -> list[Line]:
+def read(path: Path, fields: Mapping[str, Sequence[str]], *, optional: Collection[str] = OPTIONAL) -> list[Line]:
     """A CSV file's rows. One that can't be read for sure is refused whole; the message never holds a value from it."""
     try:
         text, _ = csv_files.decode(path.read_bytes(), path.name)
@@ -156,7 +156,7 @@ def read(path: Path, fields: Mapping[str, Sequence[str]]) -> list[Line]:
         at[name] = [header.index(w) for w in wanted if w in header]
         if any(header.count(w) > 1 for w in wanted):
             raise crm.ImportFailed("bad_file", f"{path.name} has two columns with the same name for {name}; rename one")
-    if missing := [fields[n][0] for n in fields if not at[n] and n not in OPTIONAL]:
+    if missing := [fields[n][0] for n in fields if not at[n] and n not in optional]:
         raise crm.ImportFailed("bad_file", f"{path.name} is missing column(s): {', '.join(missing)} (spaces and "
                                "capitals don't matter)")  # fmt: skip
     if long := [n for n, r in rows if any(c.strip() for c in r[len(header) :])]:

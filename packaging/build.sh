@@ -25,9 +25,10 @@ trap 'rm -rf "${work:?}"' EXIT
 box="$work/GTM Stack setup"
 mkdir -p "$box/files" "$work/stack/engine" "$work/engine" "$out"
 
-# What the customer runs, not how it is made: no tests, design notes or CI.
+# What the customer runs, not how it is made: no tests, design notes or CI. Nor our own list of who to
+# contact first (docs/triggers.md); its rules in outbound/triggers.py stay, since erase and offboard read them.
 git -C "$root" archive HEAD LICENSE README.md SECURITY.md Makefile pyproject.toml requirements.txt docs fixtures scripts src \
-  ':(exclude)docs/designs' | tar -x -C "$work/stack"
+  ':(exclude)docs/designs' ':(exclude)docs/triggers.md' ':(exclude)src/gtm_stack/cli/triggers.py' | tar -x -C "$work/stack"
 git -C "$engine" archive "$pin" | tar -x -C "$work/engine"
 # shortcut: pip fetches the newest setuptools to build the engine's wheel, here and never at the customer; pin it when
 # the engine repository pins its own build tools.

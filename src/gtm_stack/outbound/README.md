@@ -56,7 +56,8 @@ That is the sample run: the enrichment vendor and CRM are mocks, and no keys are
 (`own_copy.py`: one text for all, or each lead's own, with an A/B version), and `make outbound-send` sends their first emails after a typed
 yes ([docs/email.md](../../../docs/email.md)). `make by-hand` lists the LinkedIn notes and calls a person does, and records
 the answers ([docs/by-hand.md](../../../docs/by-hand.md)). `make lead-check` says which leads are real enough to pay for an email
-or phone lookup ([docs/lead-check.md](../../../docs/lead-check.md)).
+or phone lookup ([docs/lead-check.md](../../../docs/lead-check.md)), and `make triggers` says which companies to contact first,
+from what changed there lately ([docs/triggers.md](../../../docs/triggers.md)).
 
 ## Why this and not X
 

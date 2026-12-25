@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from gtm_stack.cli import data_ops
+from gtm_stack.crm import person_ids
 from gtm_stack.data import lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
 
@@ -133,6 +135,28 @@ def test_files_whose_import_failed_can_still_be_erased(tmp_path: Path, command: 
     (given / "contacts.csv").write_text("Email\nann@acme.test\n")
     code, _ = _run(tmp_path / "out", command, "--tenant", "acme", answers=(typed,))
     assert code == 0 and not given.exists()
+
+
+def test_the_trigger_list_goes_too(tmp_path: Path) -> None:
+    out, page = _out(tmp_path), "https://www.linkedin.com/in/ann-alder-1"
+    with closing(warehouse.connect(out / "warehouse.db")) as conn, conn:
+        conn.execute("INSERT INTO stopped_ids (tenant, kind, id_sha256, at) VALUES ('acme', 'linkedin', ?, 'x')",
+                     (person_ids.digest(("linkedin", "ann-alder-1")),))
+        conn.executemany("INSERT INTO trigger_sightings VALUES ('acme', 'firm.example', 'rep left', ?, 'mesa', 'Mesa', 'Firm', "
+                         "'2026-10-01', '2026-12-01', 'Left.', '', '', '2026-12-01T00:00:00Z')",
+                         [(page,), ("https://news.example/1",)])  # fmt: skip
+
+    def left() -> list[str]:
+        with closing(warehouse.connect(out / "warehouse.db")) as conn:
+            return [r[0] for r in conn.execute("SELECT source_url FROM trigger_sightings")]
+
+    for command, typed, kept in (("erase", "ann@acme.test", ["https://news.example/1"]), ("offboard", "acme", [])):
+        (out / "triggers").mkdir()
+        (out / "triggers" / "contact-first.csv").write_text("list")
+        code, said = _run(out, command, "--tenant", "acme", answers=(typed,))
+        assert code == 0 and not (out / "triggers").exists() and left() == kept
+        assert any(str(out / "triggers") in s for s in said)
+        assert any("1 page(s) about this person removed" in s for s in said) == (command == "erase")
 
 
 def test_erase_says_a_crm_cleanup_is_kept_and_may_name_the_person(tmp_path: Path) -> None:

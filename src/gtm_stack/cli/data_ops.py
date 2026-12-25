@@ -5,11 +5,12 @@
     restore BACKUP [--db PATH]                    check the backup's SHA-256 and integrity, then put it back where it
                                                   came from, which the backup records
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
-                                                  rep packets), the lead-check lists and the files given
-                                                  to the page (`make page`); their hash
+                                                  rep packets), the lead-check and trigger lists and the
+                                                  files given to the page (`make page`); their hash
                                                   stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
-                                                  folders and their inbound and outbound runs, the lead-check lists,
+                                                  folders and their inbound and outbound runs, the lead-check and
+                                                  trigger lists,
                                                   monthly results, saved write-back and cleanup files,
                                                   files given to the page, and write a receipt
 
@@ -36,6 +37,7 @@ from gtm_stack.cli import crm_watch
 from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
+from gtm_stack.outbound import triggers
 from gtm_stack.quality import review_lists
 from gtm_stack.revenue import listed
 
@@ -131,9 +133,10 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         return 0
     dbs = _dbs(out, args.db, with_bak=args.cmd == "erase")
     leads = out / "lead-check"  # names of people looked into before buying (`make lead-check`)
+    seen = out / "triggers"  # what changed at each company, maybe with the page of someone who left (`make triggers`)
     uploads = out / "page-files" / args.tenant  # the CSV files given to the page, with the addresses in them
     slips = out / "slipping"  # customers' names, from the business's invoices (`make slipping`)
-    if not dbs and not any(p.is_dir() for p in (leads, uploads, slips)):
+    if not dbs and not any(p.is_dir() for p in (leads, uploads, slips, seen)):
         raise lifecycle.LifecycleError("no warehouse found")
     if args.cmd == "erase":
         address = ask("Address of the person to erase (not stored, not printed): ")
@@ -169,6 +172,12 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if leads.is_dir():  # names with no address to match, so all of it goes; the next check writes it again
             lifecycle.delete_folder(leads)
             say(f"data: removed {leads}; delete the person from your lead and proof files too")
+        if gone := _forget_changes(out / "warehouse.db", args.tenant):
+            say(f"data: {gone} page(s) about this person removed from the trigger database; take them out of your own "
+                "files too")
+        if seen.is_dir():
+            lifecycle.delete_folder(seen)
+            say(f"data: removed {seen}; the next make triggers writes it again")
         if slips.is_dir():  # a customer can be a person, and the list has no address to match
             lifecycle.delete_folder(slips)
             say(f"data: removed {slips}; if this person is a customer, take them out of your invoice files too")
@@ -205,7 +214,7 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
                               out / "load" / args.tenant, uploads) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
-        crm_dirs += [p for p in (leads, slips, out / "results") if p.is_dir()]
+        crm_dirs += [p for p in (leads, slips, seen, out / "results") if p.is_dir()]
     say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} folder(s) of CRM "
         "data and runs")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes
@@ -250,6 +259,14 @@ def _stop(own: Path, tenant: str, digest: str, dbs: Sequence[Path]) -> None:
         with closing(warehouse.connect(own)) as conn:
             warehouse.migrate(conn)
             lifecycle.stop_ids(conn, tenant, ids)
+
+
+def _forget_changes(own: Path, tenant: str) -> int:
+    if not own.is_file():
+        return 0
+    with closing(warehouse.connect(own)) as conn:
+        warehouse.migrate(conn)
+        return triggers.forget(conn, tenant)
 
 
 def _erase(db: Path, tenant: str, digest: str) -> dict[str, Any]:
