@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import json
 import re
 import resource
@@ -212,6 +213,28 @@ class Trial:
         worth = {d["opp_id"]: d["amount"] for d in self.rows(db, "opportunities")}
         off = [r for r in rows if r["Value"] and str(worth.get(r["Record"])) != r["Value"]]
         self.need(not off, f"{crm}: each deal is worth what its record says", off[:1])
+        self.results_screen(crm, [r for r in rows if not r["Check First"]])
+
+    def results_screen(self, crm: str, ready: Sequence[dict[str, str]]) -> None:
+        """What the page says was found is what is on the call list."""
+        me = Browser(page.App(page_work.Work("acme", self.out, self.out / "warehouse.db", {})))
+        got = b""
+
+        def show(_: Say) -> None:
+            nonlocal got
+            got = me.get("/results").body
+
+        self.step(f"{crm}: results screen", show, code=None)
+        text = html.unescape(got.decode()).split(f"Results: {page_work.NAMES[crm]}")[-1].split("Month by month")[0]
+        for label, why in (("Lost deals worth another try", "Lost, worth another try"), ("Open deals gone quiet",
+                           "Deal gone quiet"), ("Leads nobody followed up with", "Lead nobody followed up with")):  # fmt: skip
+            on = [r for r in ready if r["Why It Is Here"] == why]
+            sums = Counter[str]()
+            for r in on:
+                sums[r["Currency"] or "USD"] += int(r["Value"] or 0)
+            tile = text.split(f"{label}<b>")[-1].split("</div>")[0]
+            self.need(tile.startswith(f"{len(on):,}</b>") and all(f"{n:,}" in tile for n in sums.values() if n),
+                      f"{crm}: the results screen says what the call list says", label, len(on), sums, tile)
 
     def cleanup(self) -> None:
         """Every duplicate in the files found, and clean copies that lose nobody."""

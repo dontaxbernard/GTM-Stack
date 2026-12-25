@@ -9,7 +9,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
 | 4 | `outbound`, `reliability`, `inbound`, `revenue` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing, the missed revenue list |
-| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make crm-watch`, `make crm-writeback`, `make outbound-run`, `make outbound-send`, `make by-hand`, `make lead-check`, `make triggers`, `make results`, `make missed-revenue`, `make inbound-run`, `make data` |
+| 5 | `cli` | The commands a person runs, listed under [Commands](#commands) |
 
 ## The rules
 
@@ -44,7 +44,33 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
 | `revenue` | Deals gone quiet, lost deals worth another try and leads nobody followed up with, as one call list; `listed` keeps the first time each was listed | [missed revenue](../../docs/missed-revenue.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `crm_cleanup`, `crm_load`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `triggers`, `results`, `missed_revenue`, `page` (the buttons over the commands, in the browser: [page](../../docs/page.md)), `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `cli` | One command per file, all listed under [Commands](#commands) | [runbook](../../docs/runbook.md) |
+
+### Commands
+
+In `cli`, one line each, in alphabetical order. Add a new one in its place.
+
+- `by_hand`: `make by-hand`
+- `campaign_metrics`: a local program that serves counts per test version
+- `connect`: `make integrations`
+- `crm_cleanup`: `make crm-cleanup`
+- `crm_import`: `make crm-import`
+- `crm_load`: `make crm-load`
+- `crm_sync`: `make crm-sync`
+- `crm_watch`: `make crm-watch`
+- `crm_writeback`: `make crm-writeback`
+- `data_ops`: `make data`
+- `demo`: `make demo` and its steps
+- `inbound_run`: `make inbound-run`
+- `lead_check`: `make lead-check`
+- `missed_revenue`: `make missed-revenue`
+- `outbound_run`: `make outbound-run`
+- `outbound_send`: `make outbound-send`
+- `page`: the buttons over the commands, in the browser: [page](../../docs/page.md)
+- `results`: `make results`
+- `run_health`: a health record after each run
+- `totals`: the results screen's counts since the start
+- `triggers`: `make triggers`
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 
