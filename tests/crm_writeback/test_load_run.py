@@ -744,14 +744,13 @@ def test_a_lost_record_the_crm_changed_on_arrival_is_found(o: Office, kind: str,
 
 
 def test_a_stranger_who_came_in_meanwhile_is_not_taken_for_the_lost_one(o: Office) -> None:
-    p = o.plan(csv_text(ANA))
-    at = [o.firm()]
+    more = {"Industry": "Steel", "Country": "Peru", "Employees": "50"}
+    p = o.plan(csv_text(ANA | more))
     o.w.trouble = lambda what, rows: "lost" if what == "create" else None
-    del o.w.recs["accounts"][at[0]]
     o.go(p)
-    o.person("Zoe", "Fox", "zoe@cedar.example")
+    o.firm("Cedar Meals", "cedar.example", trade="Steel", country="Peru", staff="50")
     with o.desk() as d:
-        assert load_run.check(d, p.run_id, now=LATER).adds["added_check"] == 0
+        assert dict(load_run.check(d, p.run_id, now=LATER).adds) == {"failed": 1, "planned": 1}
 
 
 def test_never_landed_is_counted_from_the_last_call(o: Office) -> None:

@@ -365,3 +365,20 @@ def test_the_last_load_s_files_are_there_after_the_page_is_reopened(tmp_path: Pa
     assert again.get(link.replace("&amp;", "&")).status == 200
     assert again.get(f"/load/file?crm=salesforce&name={load_run.RESULT_CSV}").status == 404  # not turned on
     assert "Use another key" in seen.text  # a mistyped one is no dead end
+
+
+def test_a_load_cut_off_on_another_account_is_no_dead_end(tmp_path: Path) -> None:
+    o = Office("hubspot", tmp_path)
+    p = open_page(o)
+    read(p, csv_text(ANA), "hubspot")
+    o.w.trouble = lambda what, rows: "lost" if what == "create" else None
+    sign(p)
+    after(p)
+    o.w.trouble = lambda what, rows: None
+    with o.desk() as d, d.conn:
+        d.conn.execute("UPDATE crm_loads SET status = 'applying'")
+        d.conn.execute("UPDATE crm_write_runs SET account = '41'")
+    assert "Choose your files, if you connected another account since" in p.see("/load?crm=hubspot").text
+    assert "Look over every change" in read(p, csv_text(ANA), "hubspot").text
+    sign(p)
+    assert "Your files are in HubSpot" in after(p).text

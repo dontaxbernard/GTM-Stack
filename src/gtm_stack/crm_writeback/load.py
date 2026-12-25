@@ -192,6 +192,11 @@ class Known:
         self.one[f.id] = self.one[same[0].id] if same and not unsure else f.id
         if f.base:
             self.bases[f.base].append(f)
+            word = dedupe.split_name(f.name)[0]
+            kin = [(dedupe.split_name(k.name)[1], k.id) for k in self.bases[f.base]
+                   if word and dedupe.split_name(k.name)[0] == word]  # fmt: skip
+            if len({form for form, _ in kin} - {""}) > 1:  # Inc and LLC: only those of one form are copies
+                self.one |= {i: next(j for other, j in kin if other == form) for form, i in kin}
             self.labels[f.base.split(".")[0]].append(f)
         if key := dedupe.split_name(f.name)[0]:
             self.names[key].append(f)
@@ -281,15 +286,20 @@ def _person(there: twins.One, x: twins.One) -> str | None:
 def _deal(there: twins.One, x: twins.One) -> str | None:
     if there.company and x.company and there.company != x.company:
         return None  # two customers can buy the same thing on the same day
+    quiet = bool(x.terms[0] and x.terms[1] and not there.terms[1])
     if not (there.terms[1] and x.terms[1]):  # one says no currency
         there, x = (_with(o, terms=(o.terms[0], "", o.terms[2])) for o in (there, x))
     exact = (there.state, there.terms, twins.plain(there.stage)) == (x.state, x.terms, twins.plain(x.stage))
+    if exact and quiet:
+        return "same name, amount and close date, but your CRM doesn't say which currency it is in"
     if exact and x.company and there.company and x.terms[0] and x.terms[2] and not there.id.startswith(NEW):
         return ""  # a won deal too: a file loaded twice is not two sales
     found = twins._deal(there, x)
     if found is None and "open" not in (there.state, x.state) and _close(there.terms[2], x.terms[2]) and (
             not there.id.startswith(NEW)):  # fmt: skip
         return "same name at one company, and both closed in one week: may be one deal, corrected in the file"
+    if found and bool(there.company) != bool(x.company):
+        return "same name, amount and close date, but one is at no company" if exact else found.why
     return None if found is None else "" if found.safe else found.why
 
 
@@ -696,6 +706,7 @@ class Sorter:
     def _sort(self, x: Item, one: twins.One, r: Row) -> None:
         self._mark(x, r)
         if self._loaded(x):
+            self.known.add(x.object, _with(one, id=x.id))
             return
         if not Known._keys(x.object, one):  # it would be added again by every load of this file
             x.why = "nothing to find them by later: give an email address, or a full name and a company or phone number"
@@ -882,6 +893,7 @@ def differences(w: World, items: Iterable[Item], replace_: Collection[str], deta
             continue
         there = w.found[x.object][x.id].values
         columns = {c.fields[w.crm]: c for c in COLUMNS[x.object]}
+        field_of = {c.name: n for n, c in columns.items()}
         ticked = {n for n, c in columns.items() if f"{x.object}.{c.name}" in replace_}
         so_far = {**there, **{n: taken[k][1] for n in columns if (k := (x.object, x.id, n)) in taken}}
         other = _other_name(w.crm, x, so_far, ticked)
@@ -904,6 +916,8 @@ def differences(w: World, items: Iterable[Item], replace_: Collection[str], deta
                 pass
             elif was and (c is None or c.detail or n not in ticked or n in other):
                 why = "your CRM has a value"
+            elif c and c.name == "currency" and there.get(field_of["amount"]):
+                why = "your CRM has an amount and doesn't say in which currency"
             elif c and c.detail and not details:
                 why = "a contact detail: tick that these may be filled"
             out.append(Diff(x, word, n, was, new, not why, why))

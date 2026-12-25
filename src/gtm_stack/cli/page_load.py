@@ -152,7 +152,8 @@ class Loads:
         if not here:
             return [("Your key", view.key_box(crm, names, load=True), True)]
         last = self.last(crm)
-        if last and (last[3] or last[1].get("sending")):
+        planned = self.ready is not None and self.crm == crm  # on another account: this one has nothing to check
+        if last and not planned and (last[3] or last[1].get("sending")):
             return [("Check the last load", outcome(crm, *last), True),
                     ("Choose your files, if you connected another account since", chooser(crm), False)]
         if self.ready is None or self.crm != crm:

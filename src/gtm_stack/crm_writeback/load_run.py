@@ -734,8 +734,9 @@ def _likeness(words: Mapping[str, str], sent: Mapping[str, str], company: str, r
     said = {word: v for f, word in words.items() if (v := sent.get(f))}
     same = {word for f, word in words.items() if word in said and load.alike(word, r.values.get(f, ""), said[word])}
     named = {word for word in said if word.endswith("name")}
+    # An industry or a job title says nothing about who it is; a deal's amount and day together do.
     fits = same & {"email", "website"} or (r.company == company and (
-        (named and named <= same) or len(same) * 2 > len(said)))  # fmt: skip
+        (named and named <= same) or {"amount", "close date"} <= same))  # fmt: skip
     return len(same) if fits else 0
 
 

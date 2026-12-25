@@ -803,3 +803,47 @@ def test_an_accent_typed_on_its_own_is_the_same_name(hub: Office) -> None:
     hub.firm("Café Olé", "")
     row = {"Company": "Cafe\u0301 Ole\u0301", "Website": "", "First Name": "", "Last Name": "", "Email": ""}
     assert hub.answers(csv_text(ANA | row), "company")[0][0] == "check"
+
+
+@BOTH
+def test_a_row_with_one_legal_form_goes_to_that_company_alone(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    o.firm("Birch Labs", staff="9", country="Peru")
+    mine = o.firm("Birch Labs Inc")
+    o.firm("Birch Labs LLC")
+    o.load(csv_text(ANA | {"Company": "Birch Labs Inc", "Industry": "Steel"}))
+    assert [x["name"] for x in o.all("accounts") if x.get("trade")] == ["Birch Labs Inc"]
+    assert list(o.w.at["contacts"].values()) == [mine]
+
+
+@BOTH
+def test_a_second_row_goes_where_an_earlier_load_put_the_first(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    alone = without(ANA, "Company", "Website")
+    o.load(csv_text(alone))
+    ((rid, there),) = o.w.recs["contacts"].items()
+    there["email" if crm == "hubspot" else "Email"] = "ana.new@birch.example"  # a rep corrected it
+    p = o.plan(csv_text(alone, alone | {"Job Title": "CEO"}))
+    assert [r["record_id"] for r in o.table(p, load_run.ROWS_CSV) if r["record"] == "contact"] == [rid, rid]
+
+
+@BOTH
+def test_a_deal_at_no_company_is_not_taken_for_one_at_a_company(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    o.load(csv_text(without(DEAL, "Company", "Website")))
+    text = csv_text(DEAL)
+    assert o.answers(text, "deal") == [("check", "same name, amount and close date, but one is at no company")]
+
+
+def test_an_amount_never_gets_a_currency_it_was_not_in(hub: Office) -> None:
+    at = hub.firm()
+    rid = hub.put("opportunities", at, deal=DEAL["Deal Name"], amount="1200", day="2026-03-31T00:00:00Z", stage="12")
+    text = csv_text(DEAL | {"Amount": "€1,200", "Close Date": "2026-03-31"})
+    ((answer, why),) = hub.answers(text, "deal")
+    assert (answer, why.endswith("doesn't say which currency it is in")) == ("check", True)
+    said(hub, "same")
+    p = hub.plan(text)
+    assert "deal_currency_code" not in {r["field"] for r in hub.table(p, load_run.AFTER_CSV)}
+    (kept,) = [r for r in hub.table(p, load_run.DIFFERENT_CSV) if r["field"] == "currency"]
+    assert (kept["record_id"], kept["why_not_loaded"]) == (
+        rid, "your CRM has an amount and doesn't say in which currency")  # fmt: skip
