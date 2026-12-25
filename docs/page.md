@@ -33,7 +33,11 @@ the page reads, shows and saves answers, and changes nothing.
    For files, *Make clean copies* makes a clean copy of each one. After the same two screens you download them, with a
    list of every cell that changed and every row left out. Your own files are never changed.
 
-If a cleanup is cut off, the page says so and offers *Check what happened* before anything else. If the CRM never
+**Put a file in your CRM.** Where loading is turned on, the first page offers this too. Choose the files, answer the rows
+that may be someone your CRM has, read what is added and what changes, and confirm on the same two screens. The last page
+gives you a list of every row with its record id, or why it was left out ([how](runbook.md#3g-load-a-file-into-the-crm)).
+
+If a cleanup or a load is cut off, the page says so and offers *Check what happened* before anything else. If the CRM never
 answered, wait ten minutes first. The next month, read your customers in again: answers to pairs that haven't changed
 are kept.
 

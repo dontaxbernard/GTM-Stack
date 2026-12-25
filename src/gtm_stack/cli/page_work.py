@@ -46,7 +46,8 @@ UNSETTLED = ("sending", "merged_check")
 PLAIN = (("; add --dates mdy or --dates dmy", ". Choose what such a date means, then read the files again"),
          (" or add IMPORT_ARGS=--end-follow-ups to contact them no further",
           " or tick the box that stops contacting them"), (" (runbook section 2c)", ""),
-         (" (setting max_merges)", ""),
+         (" (setting max_merges)", ""), (" (setting max_adds)", ""), (" (--currency USD)", " under More choices"),
+         (": plan the load again", ": choose the files again"),
          (": plan again", ": get it ready again"),
          (": plan the cleanup again", ": get it ready again"))  # fmt: skip
 
@@ -58,6 +59,7 @@ class Job:
     doing: str
     started: float
     run_id: str = ""  # the cleanup it carries out, for its progress
+    far: Callable[[Path, str, str], tuple[str, Mapping[str, int], Mapping[str, int]]] = desk.progress
     over: bool = False
 
 
@@ -184,9 +186,9 @@ class Work:
 
     # --- in the background ---
 
-    def _go(self, doing: str, run: Callable[[], str], *, run_id: str = "") -> None:
+    def _go(self, doing: str, run: Callable[[], str], *, run_id: str = "", far: Any = desk.progress) -> None:
         """Start `run`, which returns what to tell the person, or raises `WritebackError` with why not."""
-        job = self.job = Job(doing, self.clock(), run_id)
+        job = self.job = Job(doing, self.clock(), run_id, far)
         self.said = ""
 
         def work() -> None:
@@ -370,7 +372,7 @@ class Work:
         if self.job is None or not self.job.run_id:
             return None
         try:
-            _, fixes, merges = desk.progress(self.db, self.tenant, self.job.run_id)
+            _, fixes, merges = self.job.far(self.db, self.tenant, self.job.run_id)
         except (sqlite3.Error, wb.WritebackError):
             return None
         todo = [Counter(fixes), Counter({k: n for k, n in merges.items() if k not in ("declined", "blocked")})]

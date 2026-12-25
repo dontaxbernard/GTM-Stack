@@ -272,12 +272,14 @@ def button(action: str, label: str, **fields: str) -> str:
 KEY_NAMES = dict((("token", "Cleaning key"), ("client_id", "Consumer key"), ("client_secret", "Consumer secret")))
 
 
-def key_box(crm: str, asked: Iterable[str]) -> str:
-    """A box for each thing that signs in to clean, by its name in `KEY_NAMES`."""
-    boxes = "".join(_field(k, KEY_NAMES[k], secret=True) for k in asked)
-    return (f'<form method="post" action="/key" autocomplete="off">{boxes}'
-            f'<p class="soft">Cleaning needs the {work.NAMES[crm]} key that may make changes. It is held until you '
-            "close this page, and never saved.</p><button>Use this key</button></form>")  # fmt: skip
+def key_box(crm: str, asked: Iterable[str], *, load: bool = False) -> str:
+    """A box for each thing that signs in to clean (or to load files), by its name in `KEY_NAMES`."""
+    boxes = "".join(_field(k, "Key that may make changes" if load and k == "token" else KEY_NAMES[k], secret=True)
+                    for k in asked)  # fmt: skip
+    where = f'<input type="hidden" name="load" value="{crm}">' if load else ""
+    return (f'<form method="post" action="/key" autocomplete="off">{where}{boxes}'
+            f'<p class="soft">{"Loading files" if load else "Cleaning"} needs the {work.NAMES[crm]} key that may make '
+            "changes. It is held until you close this page, and never saved.</p><button>Use this key</button></form>")
 
 
 def result(crm: str, last: work.Last, *, key: bool, asked: Iterable[str] = ()) -> str:

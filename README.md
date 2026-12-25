@@ -160,6 +160,9 @@ What catching bad rows in files costs in rows that are right:
   live only on a HubSpot test account (22 merges) and a Salesforce test org (32), both with made-up records.
 - Salesforce import and cleanup have run live only on one free test org with made-up records; the rest only against
   made-up replies in its API's format. It needs an edition
+- Loading a file into HubSpot or Salesforce (`make crm-load`, runbook section 3g) has run only on simulated CRMs, up to
+  40,000 leads. On a messy list about one row in eighteen waits for a person to say whether it is someone the CRM has.
+- Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
   with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
 - `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
   tested against each provider's published API and has sent one live email, through Gmail. Follow-ups
@@ -234,6 +237,9 @@ It writes these to `out/crm/<crm>/`:
 - `warehouse.db`: the copy of the CRM the other commands read
 
 This list is for companies only. The monthly cleanup (runbook, section 3e) also covers contacts, leads and deals.
+
+`make crm-load TENANT=acme CRM=hubspot ARGS='--plan leads.csv'` loads a file into HubSpot or Salesforce: it leaves out
+whoever is there already, shows every change, and adds the rest once a named person confirms (runbook, section 3g).
 
 No CRM connection? Drop in CSV files instead: exports from HubSpot, Salesforce or Clay, or a spreadsheet of leads.
 Nothing leaves your machine, and the same scorecard and lists land in `out/crm/csv/` (runbook, section 2c).

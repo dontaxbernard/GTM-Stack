@@ -655,6 +655,54 @@ A `no` is kept in `out/cleanup/acme/csv/said-no.json` and filled in for you next
 | `would not all read as one` (last question) | The file has no website or company id column. The rows have one name now, but the next import may still ask about them |
 | `would be read differently from now on` (last question) | Two companies look alike now. Check the ones it names in the clean files before you say yes |
 
+## 3g. Load a file into the CRM
+
+Puts the companies, people and deals of your CSV files into HubSpot or Salesforce, and leaves out whoever is there
+already. Nothing is ever deleted or merged. It has run only on made-up CRMs, so try it on a test account first. How it
+works: [design](designs/19-csv-to-crm.md).
+
+**Set up once**, on the write-back connection of section 3d:
+
+1. HubSpot: give its key `.read` and `.write` for `crm.objects.companies`, `.contacts` and `.deals`, and
+   `crm.schemas` read for the three. Salesforce: its user needs create and edit access to accounts, contacts and
+   opportunities, read access to leads, and must see and edit **Do Not Call** and **Email Opt Out**. Otherwise people
+   who asked to be left alone can't be marked, and are not loaded.
+2. Connect again with every setting, and add `--setting approver='Ana Ruiz' --setting max_adds=5000`, then test and
+   enable as before. `max_adds` is how many records one load may add or change. Loading is off without it.
+
+**Each time** (or on [the page](page.md), with buttons):
+
+1. `make crm-load TENANT=acme CRM=hubspot ARGS='--plan leads.csv'` reads the CRM and says what each row is. Nothing is sent.
+2. Rows that may be someone the CRM has are in `out/load/acme/hubspot/check.csv`. Type `same` beside the record it is, or
+   `new`, save as CSV UTF-8, and run step 1 again. Rows you leave empty are not loaded.
+3. Read `to-add.csv`, `after.csv` (fields that change) and `differences.csv` (values that differ and stay) in the run's folder.
+4. `ARGS='--apply <run>'` within 24 hours, with the approver at the terminal. They type their name, read what will
+   happen, and type the phrase it shows, such as `ADD 1200 AND CHANGE 85`.
+5. `result.csv` gives every row its record id, or why it was not loaded. `added.csv` lists the new records.
+
+| Add to `--plan` | It does |
+|---|---|
+| `--replace accounts.industry` | The file's value replaces the CRM's in that column. Without it only empty fields are filled |
+| `--fill-details` | Also fills empty emails and phone numbers of people the CRM has |
+| `--dates mdy` or `dmy` | How dates like 03/04/2026 read, when the file doesn't show it |
+| `--currency USD` | What your CRM counts in, when it has no currency field |
+| `--mapping FILE` | Names your own columns and deal stages, as for the CSV import |
+
+| It says | Do this |
+|---|---|
+| `whether the last records landed is unknown`, `was cut off` | Wait 10 minutes, then `ARGS='--check <run>'`. It only reads. Then plan the same files again: it goes on with the rest |
+| `can't be told: several fit` | Two companies have that name. Put the right website on that row |
+| `clean those up first` | The CRM has that record twice. Run the cleanup (section 3e), then load again |
+| `your CRM has no deal stage` | Name it under `[csv.stages]` in a mapping file |
+| `HubSpot holds each email address once` | Someone else in your CRM has that address. Correct the row or the record |
+| `asked to be erased` | Take them out of your file too |
+| `need a look` | Your CRM changed something as it was added. Compare the record with `to-add.csv` |
+
+**Undo.** Changed fields: `make crm-writeback TENANT=acme CRM=hubspot ARGS="--undo <run>"`. New records stay: we never
+delete one. `added.csv` lists them, so you can.
+
+Workflows in your CRM run on new records too, such as a welcome email. Turn them off first if you don't want that.
+
 ## Your data on disk
 
 `out/crm/<crm>/` holds the company's accounts and deals (contact emails only as hashes), on the machine that
@@ -787,7 +835,8 @@ lists them first. Check the list is this business's before you confirm.
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
 imported CRM folders, the files given to the page, the `lead-check` lists and the monthly results pages, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
 If you cleaned this business's CRM, give it a copy of `out/cleanup/<business>/` before you confirm: it
-holds the only record of the companies that were merged, and offboarding deletes it.
+holds the only record of the companies that were merged, and offboarding deletes it. The same goes for
+`out/load/<business>/`, which lists what was added from its files.
 
 Then revoke the listed keys and the CRM token at each provider, and delete the `backups` folder in the
 same place.

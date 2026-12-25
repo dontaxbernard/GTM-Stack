@@ -174,6 +174,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if held := len(list((out / "cleanup").glob("*/*/runs/*"))):
             say(f"data: {held} CRM cleanup(s) in {out / 'cleanup'} are the only record of what was changed, so they "
                 "are kept; their files may still name this person until you delete them")
+        if held := len(list((out / "load").glob("*/*/runs/*"))):
+            say(f"data: {held} file load(s) in {out / 'load'} are the only record of what was added to the CRM, so "
+                "they are kept; their files may still name this person until you delete them")
         if held := len(list((out / "backups").rglob("*.db"))):
             say(f"data: {held} backup(s) in {out / 'backups'} are sealed and unchanged; they may still hold this "
                 "person until they are pruned (see --keep) or deleted")
@@ -194,15 +197,17 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     crm_dirs += [p for d in list(crm_dirs) for p in (out / "inbound" / d.name, out / "outbound" / d.name)
                  if p.exists()]  # fmt: skip
     # What write-back and cleanups saved, which holds the CRM's own values.
-    crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant, uploads) if p.is_dir()]
+    crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant,
+                              out / "load" / args.tenant, uploads) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
         crm_dirs += [p for p in (leads, out / "results") if p.is_dir()]
     say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} folder(s) of CRM "
         "data and runs")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes
-        only = "; it is the only record of companies we merged, so give the business its copy first"
-        say(f"  deletes {d}{only if d.parent.name == 'cleanup' else ''}")
+        what = {"cleanup": "companies we merged", "load": "what we added from its files"}.get(d.parent.name)
+        only = f"; it is the only record of {what}, so give the business its copy first" if what else ""
+        say(f"  deletes {d}{only}")
     if ask(f"Type the business name ({args.tenant}) to delete its data for good: ").strip() != args.tenant:
         say("data: offboarding cancelled; nothing changed")
         return 1

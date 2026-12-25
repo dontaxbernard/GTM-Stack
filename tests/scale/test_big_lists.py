@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from gtm_stack.cli.outbound_send import still_good
+from gtm_stack.crm_writeback import load
 from gtm_stack.crm_writeback.twins import Twin
 from gtm_stack.outbound import in_a_deal
 from tests.scale import old_crm, run
@@ -17,6 +18,13 @@ SMALL = 1500
 def test_every_part_gets_a_small_old_crm_right() -> None:
     t = run.trial(5, SMALL)
     assert t.wrong == [] and len(t.times) > 30
+
+
+def _written_over(w: load.World, items: Any, *_: Any) -> list[load.Diff]:
+    """Every value of the file goes into the CRM."""
+    out = {(x.object, x.id, n): load.Diff(x, n, n, w.found[x.object][x.id].values.get(n, ""), v, True) for x in items
+           if x.answer == "fill" for n, v in x.values.items()}  # fmt: skip
+    return list(out.values())
 
 
 @pytest.mark.parametrize("at, bad, parts, seen", [
@@ -37,6 +45,11 @@ def test_every_part_gets_a_small_old_crm_right() -> None:
     ("revenue._Finder.no_call", lambda self, person: False, [], "nobody is to be reached the way they said no to"),
     ("cli.crm_sync.sync.sweep", lambda *a, **k: Counter(), ["salesforce"], "deleted people are gone"),
     ("crm.refused", lambda v: False, ["hubspot"], "nobody is to be reached the way they said no to"),
+    ("crm_writeback.load.refusals", lambda r: set(), ["load"], "load: everyone who said no is marked"),
+    ("crm_writeback.load.Sorter._company_of", lambda self, x, r: next((i for i in self.known.firms), ""), ["load"],
+     "load: everyone is at their own company"),
+    ("crm_writeback.load.Known.near", lambda *a: [], ["load"], "load: nobody is added twice"),
+    ("crm_writeback.load.differences", _written_over, ["load"], "load: what the CRM had stays as it was"),
     ("cli.data_ops._erase", lambda *a: {"action": "erase", "deleted": {}}, ["hubspot", "erase"], "the person is gone"),
 ])  # fmt: skip
 def test_a_planted_mistake_is_noticed(at: str, bad: Any, parts: list[str], seen: str,

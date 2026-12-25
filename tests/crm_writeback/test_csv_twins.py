@@ -516,7 +516,8 @@ def test_a_no_is_remembered_next_month(tmp_path: Path, ids: bool) -> None:
 def test_the_command_line_says_what_looks_alike(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     s = Shop(tmp_path, people=people("91,Ana,Ruiz,ana@acme.example,,,x", "92,Ana,Ruiz,ana@acme.example,,,y", head=HEAD + ",Notes"))
     said: list[str] = []
-    assert crm_cleanup.main(["--crm", "csv", "--tenant", "acme", "--out", str(s.out), "--list"], say=said.append) == 0
+    assert crm_cleanup.main(["--crm", "csv", "--tenant", "acme", "--out", str(s.out), "--db",
+                             str(tmp_path / "warehouse.db"), "--list"], say=said.append) == 0
     assert any("look-alikes.csv: 1 more pair(s) of rows look alike" in x for x in said)
     assert csv_desk.look_alikes(tmp_path) == 0
 

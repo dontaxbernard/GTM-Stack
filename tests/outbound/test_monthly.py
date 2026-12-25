@@ -454,6 +454,21 @@ def test_fixes_follow_the_real_write_back_through_undo_and_undo_again() -> None:
     fake.fail = None
 
 
+def test_what_a_file_brought_in_is_not_a_fix_and_neither_is_taking_it_back() -> None:
+    w = World()
+    w.writeback()
+    w.run()
+    w.run("r2", undo_of="r1")
+    for run in ("r1", "r2"):
+        w.wrote(run, at("12-05"), run=run)
+    w.conn.execute("INSERT INTO crm_loads (tenant, run_id, crm, status, files) VALUES "
+                   "('acme', 'r1', 'hubspot', 'applied', '{}')")  # fmt: skip
+    assert str(w.report().fixed) == "0"
+    w.conn.execute("DELETE FROM crm_writes WHERE run_id = 'r2'")
+    w.conn.execute("DELETE FROM crm_write_runs WHERE run_id = 'r2'")
+    assert w.report().fixed.why == "no cleanup has been applied to the CRM yet"
+
+
 def test_a_fix_belongs_to_the_month_it_was_made_in() -> None:
     w = World()
     w.writeback()

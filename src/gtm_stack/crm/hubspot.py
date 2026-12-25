@@ -51,6 +51,11 @@ def _company(record: Mapping[str, Any], primary: str) -> str | None:
     return _lowest(str(crm.dig(x, "id")) for x in best)
 
 
+def company_of(record: Mapping[str, Any], obj: str) -> str | None:
+    """The company a listed contact or deal is at."""
+    return _company(record, "contact_to_company" if obj == "contacts" else "deal_to_company")
+
+
 def _lowest(ids: Any) -> str | None:
     found = sorted({i.strip() for i in ids if i and i.strip()}, key=lambda i: (len(i), i))  # numeric order
     return found[0] if found else None
@@ -76,7 +81,7 @@ def _list(client: Client, obj: str, properties: list[str], max_pages: int) -> It
         results = _results(body, where)
         for r in results:
             if obj != "companies":
-                r["_company"] = _company(r, "contact_to_company" if obj == "contacts" else "deal_to_company")
+                r["_company"] = company_of(r, obj)
         return results, crm.text(crm.dig(body, "paging", "next", "after"))
 
     return crm.pages(fetch, f"hubspot {obj}", max_pages)

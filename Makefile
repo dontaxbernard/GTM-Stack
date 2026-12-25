@@ -8,7 +8,7 @@ ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results stress-lists stress-merges customer-package
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup crm-load outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results stress-lists stress-merges customer-package
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -113,6 +113,11 @@ crm-writeback:
 # the last csv-import instead, and never changes the files themselves. See src/gtm_stack/cli/crm_cleanup.py.
 crm-cleanup:
 	$(PY) -m gtm_stack.cli.crm_cleanup --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
+# Load CSV files into the CRM: ARGS='--plan leads.csv' matches every row and shows what would change (nothing sent), then
+# ARGS='--apply <run>' with two typed confirmations. Off until `max_adds` is set. See src/gtm_stack/cli/crm_load.py.
+crm-load:
+	$(PY) -m gtm_stack.cli.crm_load --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
 # Today's outbound leads from the synced CRM, as a plan in out/outbound/<crm>/ (nothing sent or written). See
 # src/gtm_stack/cli/outbound_run.py. Example: make outbound-run CRM=hubspot ARGS=--paid-lookups

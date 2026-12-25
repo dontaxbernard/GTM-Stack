@@ -2,7 +2,7 @@
 
 The key needs, per object written, `crm.objects.<obj>.read` and `.write` and `crm.schemas.<obj>.read`, and
 `crm.objects.owners.read` when an owner is written. Batch reads are POSTs that change nothing (declared POST reads);
-batch update and the merges are the only writes, and the guard asks a person for each call.
+batch create, batch update and the merges are the only writes, and the guard asks a person for each call.
 
 A cleanup (`crm_writeback.cleanup`) also reads whole companies, contacts and deals and what is linked to them, and
 merges two of a kind. The merge call is HubSpot's dated API, because the v3 one is deprecated. Until March 1, 2027 the
@@ -13,6 +13,7 @@ handled: the id is read from the answer.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
@@ -20,7 +21,8 @@ from gtm_stack import connections as ig
 from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client
-from gtm_stack.crm_writeback import cleanup
+from gtm_stack.crm import hubspot as reader
+from gtm_stack.crm_writeback import cleanup, load
 
 NAME = "hubspot"
 OBJECT = {"accounts": "companies", "contacts": "contacts", "opportunities": "deals"}
@@ -55,6 +57,10 @@ ID_TOLD = ("HubSpot may give each merged record a new id. Both old ids still lea
            "that keeps HubSpot ids still holds the old ones. A person's main company may show its new id "
            "too.")  # fmt: skip
 FURTHEST = "the stage furthest along"
+ADD = {"accounts": "/crm/objects/2026-09/companies/batch/create",
+       "contacts": "/crm/objects/2026-09/contacts/batch/create",
+       "opportunities": "/crm/objects/2026-09/0-3/batch/create"}  # fmt: skip
+MAX_LISTED = 10_000  # pages of 100 records: a million of one kind
 KIND = {"string": "text", "number": "number", "bool": "bool", "enumeration": "option",
         "date": "date", "datetime": "date"}
 
@@ -64,6 +70,8 @@ class HubSpot:
     batch = 100
     owner_fields = frozenset({"hubspot_owner_id"})
     merge_seconds: float = MERGE_SECONDS
+    adds: Mapping[str, str] = {
+        "accounts": "create_companies", "contacts": "create_contacts", "opportunities": "create_deals"}
     merges: Mapping[str, str] = {
         "accounts": "merge_companies", "contacts": "merge_contacts", "opportunities": "merge_deals"}
     behind: re.Pattern[str] = re.compile("(?!)")  # none: each kind this key can't read is one a business uses
@@ -295,6 +303,76 @@ class HubSpot:
                                              params={"limit": "1"})), "results")  # fmt: skip
         self.snapshot(client, obj, [str(crm.dig(c, "id")) for c in first or []], sorted(self.fields(client, obj)))
 
+    # --- loading a file (`load.Loader`) ---
+
+    def everyone(self, client: Client, obj: str, names: Sequence[str]) -> dict[str, load.Record]:
+        kind = OBJECT[obj]
+        params = {"limit": "100", "properties": ",".join(names), "archived": "false"}
+        if obj != "accounts":
+            params["associations"] = "companies"
+
+        def fetch(cursor: str | None, page: int) -> tuple[list[Any], str | None]:
+            reply = wb.reply(client.call(f"one_{kind}", "GET", f"/crm/v3/objects/{kind}",
+                                         params=params | ({"after": cursor} if cursor else {})))  # fmt: skip
+            some = crm.dig(reply, "results")
+            if not isinstance(some, list) or not all(DIGITS.fullmatch(str(crm.dig(r, "id"))) for r in some):
+                raise wb.WritebackError(f"hubspot: the list of {kind} could not be read")
+            return some, crm.text(crm.dig(reply, "paging", "next", "after"))
+
+        out = {}
+        for r in crm.pages(fetch, f"hubspot {kind}", MAX_LISTED):
+            values = crm.obj(crm.dig(r, "properties"))
+            at = "" if obj == "accounts" else reader.company_of(r, kind) or ""
+            out[str(r["id"])] = load.Record({n: str(v) for n in names if (v := values.get(n)) not in (None, "")}, at)
+        return out
+
+    def stages(self, client: Client) -> list[load.Stage]:
+        found = crm.dig(wb.reply(client.call("pipelines", "GET", "/crm/v3/pipelines/deals")), "results")
+        if not isinstance(found, list) or not found:
+            raise wb.WritebackError("hubspot: the deal stages could not be read")
+        out = []
+        for p in found:
+            for s in crm.dig(p, "stages") or []:
+                data = crm.obj(crm.dig(s, "metadata"))
+                closed = str(data.get("isClosed")).lower() == "true"
+                won = closed and wb.number(data.get("probability")) == "1"
+                out.append(load.Stage((str(crm.dig(s, "label")), str(crm.dig(s, "id"))), str(crm.dig(p, "label")),
+                                      {"dealstage": str(crm.dig(s, "id")), "pipeline": str(crm.dig(p, "id"))},
+                                      "won" if won else "lost" if closed else "open"))  # fmt: skip
+        return out
+
+    def create(self, client: Client, obj: str, rows: Sequence[load.New],
+               fields: Mapping[str, wb.Field]) -> dict[str, load.Told]:  # fmt: skip
+        """A trace id on each row makes HubSpot answer for each (207) when some fail. Its docs don't promise the id on
+        a record that was added, so one without it is told by its name, website or address."""
+        kind = OBJECT[obj]
+        inputs = [{"objectWriteTraceId": x.item, "properties": dict(x.values), "associations": [
+            {"to": {"id": x.company}, "types": [{"associationCategory": "HUBSPOT_DEFINED",
+                                                 "associationTypeId": reader.PRIMARY[kind]}]}] if x.company else []}
+                  for x in rows]  # fmt: skip
+        try:
+            reply = client.call(f"create_{kind}", "POST", ADD[obj], body={"inputs": inputs}).json()
+        except ValueError:
+            raise wb.Unknown() from None
+        if not isinstance(reply, dict):
+            raise wb.Unknown()
+        sent, out = {x.item for x in rows}, dict[str, load.Told]()
+        for e in reply.get("errors") or []:
+            code = str(crm.dig(e, "category"))
+            for item in crm.dig(e, "context", "objectWriteTraceId") or [] if isinstance(e, dict) else []:
+                out[str(item)] = load.Told(None, code if wb.CODE.fullmatch(code) else "error")
+        by_name: dict[tuple[str, ...], list[str]] = defaultdict(list)
+        for x in rows:
+            by_name[_named(x.values)].append(x.item)
+        for r in reply.get("results") or []:
+            rid, item = str(crm.dig(r, "id")), str(crm.dig(r, "objectWriteTraceId") or "")
+            if item not in sent:
+                same = by_name[_named(crm.obj(crm.dig(r, "properties")))]
+                item = same[0] if len(same) == 1 else ""  # two alike stay unanswered, and are settled by reading
+            if DIGITS.fullmatch(rid):
+                out[item] = load.Told(rid)
+        return {item: told for item, told in out.items() if item in sent}
+
     def now_at(self, client: Client, obj: str, rid: str) -> str | None:
         try:
             result = str(crm.dig(wb.reply(client.call(f"one_{OBJECT[obj]}", "GET",
@@ -318,15 +396,21 @@ def _add(found: dict[str, set[str]] | None, kind: str, to: Any, to_what: str) ->
             found.setdefault(k, set()).add(i)
 
 
+def _named(values: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(str(values.get(n) or "").strip().casefold() for n in
+                 ("name", "domain", "firstname", "lastname", "email", "dealname"))  # fmt: skip
+
+
 ADAPTER = HubSpot()
 wb.ADAPTERS[NAME] = ADAPTER
 cleanup.MERGERS[NAME] = ADAPTER
+load.LOADERS[NAME] = ADAPTER
 ig.register(ig.Provider(
     "hubspot-write", "crm_write", "HubSpot write-back", "https://api.hubapi.com", ("token",),
     reads={"account": "/account-info/v3/details", "properties": "/crm/v3/properties/", "owners": "/crm/v3/owners/",
            "read_companies": "/crm/v3/objects/companies/batch/read",
            "read_contacts": "/crm/v3/objects/contacts/batch/read", "read_deals": "/crm/v3/objects/deals/batch/read",
-           "schemas": "/crm/v3/schemas",
+           "schemas": "/crm/v3/schemas", "pipelines": "/crm/v3/pipelines/deals",
            "one_companies": "/crm/v3/objects/companies", "one_contacts": "/crm/v3/objects/contacts",
            "one_deals": "/crm/v3/objects/deals", "linked_companies": "/crm/v4/objects/companies",
            "linked_contacts": "/crm/v4/objects/contacts", "linked_deals": "/crm/v4/objects/deals",
@@ -342,12 +426,16 @@ ig.register(ig.Provider(
     writes={"update_companies": "/crm/v3/objects/companies/batch/update",
             "update_contacts": "/crm/v3/objects/contacts/batch/update",
             "update_deals": "/crm/v3/objects/deals/batch/update",
+            "create_companies": "/crm/objects/2026-09/companies/batch/create",
+            "create_contacts": "/crm/objects/2026-09/contacts/batch/create",
+            "create_deals": "/crm/objects/2026-09/0-3/batch/create",
             "merge_companies": "/crm/objects/2026-09/companies/merge",
             "merge_contacts": "/crm/objects/2026-09/contacts/merge", "merge_deals": "/crm/objects/2026-09/0-3/merge"},
     post_reads=frozenset({"read_companies", "read_contacts", "read_deals", "links_contacts", "links_deals",
                           "links_tickets", "links_companies", "links_notes", "links_calls", "links_emails",
                           "links_meetings", "links_tasks"}),
     test=cleanup.tested(ADAPTER, ADAPTER.check_links), headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
-    settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "merge_records", "approver"),
+    settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "merge_records", "max_adds",
+              "approver"),
     check_settings=wb.check_settings(NAME),
 ))  # fmt: skip

@@ -46,12 +46,14 @@ from gtm_stack.cli import (
 )
 from gtm_stack.cli import connect as integrations
 from gtm_stack.core.client import Monitor
-from gtm_stack.crm_writeback import csv_desk, worklist
+from gtm_stack.crm_writeback import csv_desk, load_run, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
 from gtm_stack.email_sending import REPLIES_CHECKED, health
+from gtm_stack.quality import dedupe
 from tests.cli.page_browser import Person as Browser
 from tests.cli.test_outbound_send import CONTACTS, ENV, Fake, sent_to
+from tests.crm_writeback.load_desk import NAMES, Office
 from tests.email_sending import test_mail as tm
 from tests.scale import fake_crm, old_crm
 
@@ -110,6 +112,7 @@ class Trial:
     def __init__(self, seed: int, leads: int, out: Path) -> None:
         self.made, self.out, self.seed = old_crm.make(seed, leads), out, seed
         self.wrong: list[str] = []
+        self.asked: dict[str, tuple[int, int]] = {}  # rows of a load a person has to answer, and all of them
         self.later = 0  # duplicates that only the next cleanup would list
         self.times: list[tuple[str, float]] = []
         self.made.write(out / "in")
@@ -531,6 +534,95 @@ class Trial:
         self.step("page: get ready", done, code=None)
         show("page: last question", "/confirm")
 
+    def loads(self) -> None:
+        """The same files loaded into a HubSpot and a Salesforce that hold half of what is in them."""
+        for crm in ("hubspot", "salesforce"):
+            home = self.out / f"load-{crm}"
+            home.mkdir()
+            self.load(Office(crm, home), self.fill_half(crm))
+
+    def fill_half(self, crm: str) -> Callable[[Office], None]:
+        """Every other company, person and deal of the files, as the CRM would hold it: some with a rep's own title."""
+        t = self.made.tables
+
+        def fill(o: Office) -> None:
+            at: dict[str, str] = {}
+            for i, name, site, trade, *_ in t["companies.csv"][1::2]:
+                at[i] = o.put("accounts", name=name.strip(), site=site, trade=trade)
+            for n, r in enumerate(self.contacts[::2]):
+                no = ("do_not_contact", "do_not_call") if crm == "hubspot" else ("HasOptedOutOfEmail", "DoNotCall")
+                marks = {no[0]: r["Unsubscribed from all email"] == "true", no[1]: r["Do Not Call"] == "Yes"}
+                o.put("contacts", at.get(r["Associated Company IDs (Primary)"], ""), first=r["First Name"],
+                      last=r["Last Name"], title="Kept by a rep" if n % 5 == 0 else r["Job Title"], phone=r["Phone Number"],
+                      email=fake_crm.address(r["Email"]).lower(),
+                      **{k: str(v).lower() if crm == "hubspot" else v for k, v in marks.items() if v})  # fmt: skip
+
+        return fill
+
+    def load(self, o: Office, fill: Callable[[Office], None]) -> None:
+        crm, plans = o.crm, list[load_run.Plan]()
+        fill(o)
+        before = {k: {i: dict(v) for i, v in some.items()} for k, some in o.w.recs.items()}
+        files = [self.out / "in" / n for n in self.made.tables]
+
+        def plan(_: Say) -> None:
+            with o.desk() as d:
+                plans.append(load_run.plan(d, files, load_run.Options(currency="USD")))
+
+        def apply(_: Say) -> None:
+            done = o.go(plans[0])
+            self.need((done.status, done.reason) == ("applied", ""), f"{crm} load: it finishes", done)
+            self.need(set(done.adds) == {"checked"}, f"{crm} load: every new record is there and whole", done.adds)
+
+        self.step(f"{crm}: match the files", plan, code=None)
+        p = plans[0]
+        rows = o.table(p, load_run.ROWS_CSV)
+        self.step(f"{crm}: load the files", apply, code=None)
+        self.loaded(o, before, rows)
+        self.step(f"{crm}: match them again", plan, code=None)
+        # One that waited for its company's answer may go in now, when that company is known from the first load.
+        waited = {(r["row"], r["record"]) for r in rows if r["answer"] == "check"}
+        twice = [r for r in o.table(plans[1], load_run.ROWS_CSV)
+                 if r["answer"] == "add" and (r["row"], r["record"]) not in waited]  # fmt: skip
+        self.need(not twice, f"{crm} load: nothing is added twice", len(twice), twice[:2])
+
+    def loaded(self, o: Office, before: dict[str, Any], rows: Sequence[dict[str, str]]) -> None:
+        crm, field = o.crm, NAMES[o.crm]
+        mail = field["email"]
+        for kind, some in before.items():
+            for i, was in some.items():
+                now = o.w.recs[kind].get(i, {})
+                self.need(all(now.get(n) == v for n, v in was.items() if str(v) != "False"),
+                          f"{crm} load: what the CRM had stays as it was", i, was, now)  # fmt: skip
+        new = [v for i, v in o.w.recs["contacts"].items() if i not in before["contacts"]]
+        had = {v.get(mail) for v in before["contacts"].values()}
+        twice = [a for a, n in Counter(v[mail].lower() for v in new if v.get(mail)).items() if n > 1 or a in had]
+        self.need(not twice, f"{crm} load: nobody is added twice", len(twice), twice[:2])
+        there = {str(v.get(mail, "")).lower() for v in o.w.recs["contacts"].values()}
+        listed = {r["row"] for r in rows if r["record"] == "contact" and r["answer"] in ("check", "skip")}
+        flat = self.made.tables["expo-leads.csv"]
+        address = {f"contacts-row-{n}": r["Email"].strip().lower() for n, r in enumerate(self.contacts, 2)}
+        address |= {f"expo-leads-row-{n}": r[4] for n, r in enumerate(flat[1:], 2)}
+        gone = self.made.addresses - there
+        lost = [a for row, a in address.items() if a in gone and row not in listed]
+        self.need(not lost, f"{crm} load: everyone is in, or on the list with why not", len(lost), lost[:2])
+        no = "do_not_contact" if crm == "hubspot" else "HasOptedOutOfEmail"
+        heard = {str(v[mail]).lower() for v in o.w.recs["contacts"].values() if v.get(mail) and v.get(no) in (True, "true")}
+        ours = {a for row, a in address.items() if row not in listed}
+        self.need(self.stopped & ours <= heard, f"{crm} load: everyone who said no is marked", len(self.stopped & ours - heard))
+        ask = sum(r["answer"] == "check" for r in rows)
+        self.asked[crm] = ask, len(rows)
+        firm = {i: v[field["name"]] for i, v in o.w.recs["accounts"].items() if field["name"] in v}
+        by_mail = {p.email: p for p in self.made.people if p.email}
+        astray = [(v[mail], firm.get(at)) for i, v in o.w.recs["contacts"].items() if i not in before["contacts"]
+                  and (at := o.w.at["contacts"][i]) and (who := by_mail.get(str(v.get(mail, "")).lower()))
+                  and dedupe.split_name(firm.get(at, ""))[0] != dedupe.split_name(who.company.name)[0]]  # fmt: skip
+        sites = {i: dedupe.base_domain(v[field["site"]]) for i, v in o.w.recs["accounts"].items() if v.get(field["site"])}
+        astray += [(v[mail], sites[at]) for i, v in o.w.recs["contacts"].items() if i not in before["contacts"]
+                   and (at := o.w.at["contacts"][i]) in sites and (who := by_mail.get(str(v.get(mail, "")).lower()))
+                   and who.company.site and sites[at] != dedupe.base_domain(who.company.site)]  # fmt: skip
+        self.need(not astray, f"{crm} load: everyone is at their own company", len(astray), astray[:2])
+
     def people_erased(self) -> None:
         """Backed up, one person erased, and the whole business offboarded."""
         base, one = ["--out", str(self.out)], next(iter(self.by_address))
@@ -553,7 +645,7 @@ class Trial:
 PARTS: dict[str, Callable[[Trial], None]] = {
     "files": Trial.files, "cleanup": Trial.cleanup, "outreach": Trial.outreach, "hand": Trial.hand, "paid": Trial.paid,
     "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
-    "page": Trial.page, "erase": Trial.people_erased}  # fmt: skip
+    "page": Trial.page, "load": Trial.loads, "erase": Trial.people_erased}  # fmt: skip
 
 
 def yes(question: str) -> str:
@@ -587,6 +679,8 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"{p['company copy']:,} copies, {p['people']:,} people with {p['contact copy']:,} copies")  # fmt: skip
         for name, seconds in t.times:
             print(f"  {seconds:6.1f} s  {name}")
+        for crm, (ask, rows) in t.asked.items():
+            print(f"  {crm}: {ask:,} of {rows:,} rows of the load wait for a person's answer")
         print(f"  {t.later} duplicate(s) wait for the next cleanup")
         wrong += t.wrong
     print(f"{len(args.seeds)} run(s) of {args.leads:,} leads, {len(wrong)} thing(s) wrong; peak memory "

@@ -35,10 +35,11 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import campaign_metrics
+from gtm_stack.cli import campaign_metrics, page_load
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
+from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -79,7 +80,7 @@ class App:
     """The page's answer to each request (`handle`), apart from the sockets, so tests can drive it."""
 
     def __init__(self, work: Work) -> None:
-        self.work, self.clock = work, work.clock
+        self.work, self.clock, self.loads = work, work.clock, page_load.Loads(work)
         self.origin = ""  # http://127.0.0.1:<port>, once it listens
         self.link, self.cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.lock = threading.Lock()
@@ -88,10 +89,14 @@ class App:
         self.get: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/start": self._start, "/": self._home, "/confirm": self._confirm, "/sure": self._sure,
             "/style.css": lambda _: Reply(200, view.CSS.encode(), {"Content-Type": "text/css; charset=utf-8"}),
-            "/copy": self._copy, **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
+            "/load": self._load, "/load/confirm": self._load_confirm, "/load/sure": self._load_sure,
+            "/load/file": self._load_file, "/copy": self._copy,
+            **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
-            "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close}  # fmt: skip
+            "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close,
+            "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
+            "/load/go": self._load_go, "/load/check": self._load_check}  # fmt: skip
 
     def done(self) -> bool:
         """Whether to stop: closed, or idle for an hour, but never while something is going on."""
@@ -113,6 +118,9 @@ class App:
             return _page(409, "Not done", view.message(said, bad=True) + back, close=False)
         except (OSError, sqlite3.Error, csv.Error) as err:
             said = f"A file could not be read or saved ({type(err).__name__}). Your saved answers were not changed."
+            return _page(500, "Problem", view.message(said, bad=True) + back, close=False)
+        except warehouse.MigrationError:
+            said = "Your saved data was made by another version of GTM Stack. Nothing changed: open it with that one."
             return _page(500, "Problem", view.message(said, bad=True) + back, close=False)
 
     def check(self, method: str, target: str, headers: Mapping[str, str]) -> tuple[str, dict[str, str]]:
@@ -141,12 +149,13 @@ class App:
         self.used = self.clock()
         if method == "GET" and path in self.get:
             return self.get[path](query)
-        if method != "POST" or path not in (*self.post, "/files"):
+        if method != "POST" or path not in (*self.post, *UPLOADS):
             raise Refused(404, "There is no such page.")
         if self.work.running():
             raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
-        if path == "/files":
-            return self._files(headers.get("content-type", ""), body)
+        if path in UPLOADS:
+            fields, folder = self._saved(headers.get("content-type", ""), body)
+            return (self._files if path == "/files" else self._load_files)(fields, folder)
         return self.post[path](_form(headers.get("content-type", ""), body))
 
     def _start(self, query: Mapping[str, str]) -> Reply:
@@ -158,16 +167,27 @@ class App:
 
     # --- what it shows ---
 
-    def _home(self, query: Mapping[str, str]) -> Reply:
+    def _working(self) -> Reply | None:
+        """What is going on, while something is."""
         w = self.work
-        if w.job is not None and w.running():
-            at = w.progress()
-            far = f" {at[0]} of {at[1]} changes done." if at else ""
-            return _page(200, "Working", f'<div class="step"><h2>{w.job.doing}</h2><p>This can take a few minutes.'
-                         f"{far} {int(self.clock() - w.job.started)} seconds so far. Keep this computer awake."
-                         "</p></div>",
-                         refresh=True, close=False)  # fmt: skip
-        said, w.said = view.message(w.said, bad=w.bad), ""
+        if w.job is None or not w.running():
+            return None
+        at = w.progress()
+        far = f" {at[0]} of {at[1]} changes done." if at else ""
+        return _page(200, "Working", f'<div class="step"><h2>{w.job.doing}</h2><p>This can take a few minutes.'
+                     f"{far} {int(self.clock() - w.job.started)} seconds so far. Keep this computer awake."
+                     "</p></div>",
+                     refresh=True, close=False)  # fmt: skip
+
+    def _said(self) -> str:
+        """What the last thing had to say, once."""
+        said, self.work.said = view.message(self.work.said, bad=self.work.bad), ""
+        return said
+
+    def _home(self, query: Mapping[str, str]) -> Reply:
+        if busy := self._working():
+            return busy
+        w, said = self.work, self._said()
         crm, chosen = w.current(), query.get("from", w.retry)
         source = view.source(chosen, {c: all(w.env.get(k) for k in names) for c, names in KEYS.items()},
                              cleaning=bool(w.keys(chosen)[0]), end_follow_ups=w.leaves_out)  # fmt: skip
@@ -180,8 +200,10 @@ class App:
                 spoiled = view.message(f"The last lists can't be read{why}. Bring your customers in again to make new "
                                        "ones. The old lists are kept.", bad=True)  # fmt: skip
         steps = [("Bring in your customers", source, not more or bool(chosen)), *more]
-        return _page(200, "GTM Stack", said + spoiled + "".join(view.step(n, title, body, opened=opened)
-                                                      for n, (title, body, opened) in enumerate(steps, 1)))  # fmt: skip
+        into = "".join(f'<a class="button" href="/load?crm={c}">Load files into {NAMES[c]}</a>'
+                       for c in self.loads.choices())  # fmt: skip
+        return _page(200, "GTM Stack", said + spoiled + _numbered(steps)
+                     + (f'<div class="step"><p>Have a list that belongs in your CRM?</p>{into}</div>' if into else ""))
 
     def _steps(self, crm: str, query: Mapping[str, str]) -> list[tuple[str, str, bool]]:
         w, last, (names, key) = self.work, self.work.last(crm), self.work.keys(crm)
@@ -339,13 +361,14 @@ class App:
         return Reply(303, b"", {"Location": f"/?{kind}={at}#{view.anchor(on)}"})
 
     def _key(self, form: Mapping[str, str]) -> Reply:
-        names, _ = self.work.keys(self._crm())
+        crm = form.get("load", "")  # the CRM files are loaded into, else the one being cleaned
+        names, _ = self.work.keys(crm or self._crm())
         given = {name: form.get(k, "").strip() for k, name in names.items()}
         if not given or not all(given.values()):
             raise Refused(400, "Paste the key first.")
         self.work.env.update(given)
         self.work.said, self.work.bad = "The key is held until you close this page.", False
-        return HOME
+        return Reply(303, b"", {"Location": f"/load?crm={crm}"}) if crm else HOME
 
     def _read(self, form: Mapping[str, str]) -> Reply:
         if form.get("crm") not in KEYS:
@@ -384,7 +407,8 @@ class App:
         self.work.settle(crm, last.run_id)
         return HOME
 
-    def _files(self, content_type: str, body: bytes) -> Reply:
+    def _saved(self, content_type: str, body: bytes) -> tuple[dict[str, str], Path]:
+        """What was typed beside the files, and the folder they are saved in."""
         fields, files = parts(content_type, body)
         if not files:
             raise Refused(400, "Choose at least one CSV file.")
@@ -396,13 +420,106 @@ class App:
         folder.mkdir(parents=True)
         for name, data in files.items():
             (folder / name).write_bytes(data)
+        return fields, folder
+
+    def _files(self, fields: Mapping[str, str], folder: Path) -> Reply:
         dates = fields.get("dates", "")
         self.work.read_files(folder, dates=dates if dates in ("mdy", "dmy") else "",
                              end_follow_ups=fields.get("end_follow_ups") == "yes")  # fmt: skip
         return HOME
 
 
-HOME = Reply(303, b"", {"Location": "/"})
+    # --- loading files into the CRM ---
+
+    def _into(self, crm: str) -> str:
+        if crm not in self.loads.choices():
+            raise Refused(400, "Loading files into that CRM is not turned on. Ask the person who set up GTM Stack.")
+        return crm
+
+    def _load(self, query: Mapping[str, str]) -> Reply:
+        if busy := self._working():
+            return busy
+        crm = self._into(query.get("crm") or self.loads.crm)
+        steps = self.loads.screen(crm, lambda done: _at(query.get("page", ""), done),
+                                  lambda at, pages: _turn("page", at, pages, f"/load?crm={crm}&amp;"), PER_PAGE)
+        return _page(200, f"Load files into {NAMES[crm]}", f'<p><a href="/">Back to the first page</a></p>'
+                     f"<h2>Load files into {NAMES[crm]}</h2>{self._said()}{_numbered(steps)}")  # fmt: skip
+
+    def _load_confirm(self, query: Mapping[str, str]) -> Reply:
+        if self.loads.ready is None:  # carried out or given up: the first screen says which
+            return LOADS
+        return _page(200, "Look over every change", page_load.confirm(self.loads.crm, self._load_question()))
+
+    def _load_sure(self, query: Mapping[str, str]) -> Reply:
+        if self.loads.ready is None:
+            return LOADS
+        c = self._load_question()
+        if self.approved is None or self.approved[:2] != (c.run_id, c.digest):
+            return Reply(303, b"", {"Location": "/load/confirm"})
+        return _page(200, "Are you sure?", page_load.sure(self.loads.crm, c))
+
+    def _load_question(self) -> load_run.Confirmation:
+        if self.loads.ready is None:  # the same button twice
+            raise Refused(409, "That load was started already, or given up. Open Load files to see what happened.")
+        return self.loads.question(self.loads.ready)
+
+    def _load_file(self, query: Mapping[str, str]) -> Reply:
+        path = self.loads.file(query.get("crm", ""), query.get("name", ""))
+        if path is None:
+            raise Refused(404, "That file is not there yet.")
+        return _file(path.read_bytes(), path.name)
+
+    def _load_files(self, fields: Mapping[str, str], folder: Path) -> Reply:
+        self.loads.choose(self._into(fields.get("crm", "")), folder, fields)
+        return LOADS
+
+    def _load_answer(self, form: Mapping[str, str]) -> Reply:
+        folder = self.loads.home(self._into(self.loads.crm))
+        which = form.get("id", "")
+        load_run.answer(folder, which, form.get("answer", "?"), form.get("crm_id", ""))
+        asked = load_run.questions(folder)
+        here = next(i for i, q in enumerate(asked) if q.id == which)
+        order = [*range(here, len(asked)), *range(here)]
+        on = next((i for i in order if not asked[i].said), here) if form["answer"] else here
+        return Reply(303, b"", {"Location": f"/load?crm={self.loads.crm}&page={on // PER_PAGE + 1}"
+                                            f"#q-{asked[on].id}"})  # fmt: skip
+
+    def _load_again(self, form: Mapping[str, str]) -> Reply:
+        self.loads.get_ready()
+        return LOADS
+
+    def _load_approve(self, form: Mapping[str, str]) -> Reply:
+        c = self._load_question()
+        if not _same(form.get("digest", ""), c.digest):
+            raise Refused(409, "This is not the list you were shown. Look it over again.")
+        c.check_name(form.get("name", ""))
+        self.approved = c.run_id, c.digest, form["name"]
+        return Reply(303, b"", {"Location": "/load/sure"})
+
+    def _load_go(self, form: Mapping[str, str]) -> Reply:
+        c = self._load_question()
+        if self.approved is None or self.approved[:2] != (c.run_id, form.get("digest")) or c.digest != form["digest"]:
+            raise Refused(409, "This is not what the approver was shown. Nothing changed. Look it over again.")
+        c.check_phrase(form.get("phrase", ""))
+        (_, digest, name), self.approved = self.approved, None
+        self.loads.go(c.run_id, name=name, phrase=form["phrase"], digest=digest)
+        return LOADS
+
+    def _load_check(self, form: Mapping[str, str]) -> Reply:
+        crm = self._into(form.get("crm", ""))
+        last = self.loads.last(crm)
+        if last is None or form.get("run") != last[0]:
+            raise Refused(400, "There is no such load to check.")
+        self.loads.settle(crm, last[0])
+        return LOADS
+
+
+HOME, LOADS = Reply(303, b"", {"Location": "/"}), Reply(303, b"", {"Location": "/load"})
+UPLOADS = ("/files", "/load/files")
+
+
+def _numbered(steps: Sequence[tuple[str, str, bool]]) -> str:
+    return "".join(view.step(n, title, body, opened=opened) for n, (title, body, opened) in enumerate(steps, 1))
 
 
 def _file(raw: bytes, name: str) -> Reply:
@@ -429,8 +546,8 @@ def _at(asked: str, done: Sequence[bool]) -> tuple[int, int]:
     return min(int(asked) if re.fullmatch(r"[1-9][0-9]{0,6}", asked) else first, pages), pages
 
 
-def _turn(kind: str, at: int, pages: int) -> str:
-    links = "".join(f'<a class="button" href="/?{kind}={n}">{label}</a>' for n, label in
+def _turn(kind: str, at: int, pages: int, where: str = "/?") -> str:
+    links = "".join(f'<a class="button" href="{where}{kind}={n}">{label}</a>' for n, label in
                     ((at - 1, "Back"), (at + 1, "More")) if 1 <= n <= pages)  # fmt: skip
     return f"<p>Page {at} of {pages}</p><p>{links}</p>"
 
@@ -512,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         size = self.headers.get("Content-Length", "")
-        most = FILES_BYTES if self.path == "/files" else FORM_BYTES
+        most = FILES_BYTES if self.path in UPLOADS else FORM_BYTES
         if not re.fullmatch(r"[0-9]{1,12}", size) or int(size) > most:
             self.close_connection = True
             return self._send(Reply(413, b"That is too large to read. Choose fewer or smaller files.",

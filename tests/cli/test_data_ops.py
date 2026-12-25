@@ -143,6 +143,17 @@ def test_erase_says_a_crm_cleanup_is_kept_and_may_name_the_person(tmp_path: Path
     assert code == 0 and run.is_dir() and any("1 CRM cleanup(s)" in s and "may still name" in s for s in said)
 
 
+def test_file_loads_are_kept_by_erase_and_deleted_by_offboard(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    run = out / "load" / "acme" / "hubspot" / "runs" / "20261224T000000Z-abc123"
+    run.mkdir(parents=True)
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 0 and run.is_dir() and any("1 file load(s)" in s and "may still name" in s for s in said)
+    code, said = _run(out, "offboard", "--tenant", "acme", answers=("acme",))
+    assert code == 0 and not (out / "load" / "acme").exists()
+    assert any("only record of what we added from its files" in s for s in said)
+
+
 def test_offboard_lists_keys_to_revoke_deletes_everything_and_writes_a_receipt(tmp_path: Path) -> None:
     out = _out(tmp_path)
     code, said = _run(out, "offboard", "--tenant", "acme", answers=("acm",))

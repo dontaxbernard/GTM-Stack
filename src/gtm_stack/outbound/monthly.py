@@ -171,7 +171,9 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
     """How many records were fixed, and what was done to them."""
     runs = {r["run_id"]: r for r in conn.execute("SELECT * FROM crm_write_runs WHERE tenant = ? AND crm = ? AND status "
                                                  "!= 'previewed'", (tenant, crm))}  # fmt: skip
-    if not runs:
+    # What a file brought in is new to the CRM, not something in it that was put right.
+    loads = {r[0] for r in conn.execute("SELECT run_id FROM crm_loads WHERE tenant = ?", (tenant,))}
+    if not runs.keys() - loads:
         return Figure(None, f"no cleanup has been applied to the {'files' if crm == 'csv' else 'CRM'} yet"), ""
     why = []
     saved = crm != "csv" and conn.execute("SELECT settings FROM integrations WHERE tenant = ? AND provider = ?",
@@ -196,6 +198,8 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
                           (tenant, crm)):  # fmt: skip
         if saved and r["run_id"] in runs and r["field"] not in routine:
             first, n = undos(r["run_id"])
+            if first in loads:
+                continue
             sent[first, r["object"], r["record_id"], r["field"]].append((r["at"], n, r))
     fixed: set[tuple[str, str]] = set()
     did: Counter[str] = Counter()
