@@ -235,12 +235,24 @@ class Desk:
                     if (keep := now_id(p.object, p.keep)) != (gone := now_id(p.object, p.merge))]
                    for some in (yes, no))  # fmt: skip
         no = list({(p.object, frozenset((p.keep, p.merge))): p for p in no}.values())  # two may have become one pair
+        no += self._older_noes(yes, now_id)
         changes = [wb.Change(x.object, own + now_id(x.object, x.record_id.removeprefix(own)), x.field, x.value, x.was,
                              x.name) for x in changes]  # fmt: skip
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,
                             runs=self.folder / "runs")  # fmt: skip
         self.touched.append(made.run_id)
         return made
+
+    def _older_noes(self, yes: Sequence[cleanup.Pair], now_id: cleanup.NowId) -> list[cleanup.Pair]:
+        """The noes of earlier months between two records that both have a yes now. The list may offer each of them
+        with a third record only, and the yeses would then join the two."""
+        listed = {(obj, frozenset(now_id(obj, _bare(i)) for i in (p.record_id, p.merge_record_id)))
+                  for p in worklist.proposals(self.folder) if p.kind == "merge" for obj in [worklist.OBJECT[p.record]]}
+        going = {(p.object, i) for p in yes for i in (p.keep, p.merge)}
+        older = cleanup.last_declined(self.conn, self.tenant, self.crm) - listed
+        both = sorted((obj, *sorted(pair)) for obj, pair in older
+                      if len(pair) == 2 and {(obj, i) for i in pair} <= going)  # fmt: skip
+        return [cleanup.Pair(a, b, object=obj) for obj, a, b in both]
 
     def confirmation(self, run_id: str) -> Confirmation:
         """What the approver reads and types. Refused when the plan may not be applied now."""

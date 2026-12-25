@@ -147,7 +147,7 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
     for line in p.left_out:
         say(f"  not correcting {line}")
     if p.waiting:
-        say(f"  {p.waiting} more merge(s) with a yes are over the limit for one cleanup: plan again after this one")
+        say(f"  {p.waiting} more merge(s) with a yes wait for the next cleanup: plan again after this one")
     for pair, why in p.blocked:
         say(f"  not merging {pair.merge} into {pair.keep}: {why}")
     say(f"  before: {d.folder / 'runs' / p.run_id / cleanup.BEFORE_CSV}")

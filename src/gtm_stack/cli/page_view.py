@@ -373,7 +373,7 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
         body += ("<h3>Not changed, although you said yes</h3><ul>"
                  + "".join(f"<li>{text(x, WARNING)}</li>" for x in r.left_out) + "</ul>")  # fmt: skip
     if r.waiting:
-        body += (f'<p class="note">{r.waiting} more merge(s) with a yes are over the limit for one cleanup. After this '
+        body += (f'<p class="note">{r.waiting} more merge(s) with a yes wait for the next cleanup. After this '
                  "one, read your CRM in again and clean once more: your answers are kept.</p>")  # fmt: skip
     saved = (f'<p>Your files as they are now are saved too. <a href="/file/{cleanup.AFTER_CSV}">Every value that '
              "differs</a> is in one list, with the old and the new.</p>" if names else

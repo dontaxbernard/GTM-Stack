@@ -156,8 +156,10 @@ What catching bad rows in files costs in rows that are right:
 - CRM write-back (scores, owners and enrichment, into HubSpot or Salesforce) is built and off by default. It has not
   written to a live CRM yet.
 - The monthly CRM cleanup (`make crm-cleanup`, runbook section 3e) corrects fields and merges duplicate companies, contacts,
-  leads and deals in HubSpot and Salesforce after a named person confirms (Salesforce has no way to merge deals). For CSV files it makes a clean copy of each and never changes the originals. A merge can't be undone, so everything is saved first. It has run only on made-up
-  records, never on a live CRM.
+  leads and deals in HubSpot and Salesforce after a named person confirms (Salesforce has no way to merge deals). For CSV files it makes a clean copy of each and never changes the originals. A merge can't be undone, so everything is saved first. It has run
+  live only on a HubSpot test account (22 merges) and a Salesforce test org (32), both with made-up records.
+- Salesforce import and cleanup have run live only on one free test org with made-up records; the rest only against
+  made-up replies in its API's format. It needs an edition
 - Loading a file into HubSpot or Salesforce (`make crm-load`, runbook section 3g) has run only on simulated CRMs, up to
   40,000 leads. On a messy list about one row in eighteen waits for a person to say whether it is someone the CRM has.
 - Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition

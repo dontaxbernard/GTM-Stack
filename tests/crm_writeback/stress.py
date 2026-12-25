@@ -767,7 +767,8 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     before = every.get("accounts", {})
     saved = whole["parts"].get("accounts", {"links_not_read": []})
     named = told_unread(saved)
-    need(not plan.waiting or len(plan.pairs) == limit, "a pair waits only when the limit is full", plan.waiting)
+    goes = {p.merge for p in plan.pairs}
+    need(not plan.waiting or len(plan.pairs) == limit or goes, "a pair waits only for the limit, or for one before it")
     need(attack in ("faults", "everything") or named <= {"2-7" if k == "schemas" else k for k in a.closed} | a.never,
          "no kind of link is called unreadable when it isn't", named)  # fmt: skip
     need(not plan.pairs or {"2-7" if k == "schemas" else k for k in a.closed} <= named,

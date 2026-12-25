@@ -8,7 +8,7 @@ ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup crm-load outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results stress-lists customer-package
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup crm-load outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results stress-lists stress-merges customer-package
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -44,6 +44,10 @@ test: lint
 SEEDS ?= 1
 stress-lists:
 	$(PY) -m tests.scale.run --seeds $(SEEDS)
+
+# Every duplicate in a made-up CRM of 40,000 leads merged by the monthly cleanup, and every record checked afterwards: make stress-merges SEEDS="4 5 6" CRM=salesforce
+stress-merges:
+	$(PY) -m tests.scale.merges --seeds $(SEEDS) $(if $(CRM),--crm $(CRM))
 
 demo:
 	$(PY) -m gtm_stack.cli.demo --out out
