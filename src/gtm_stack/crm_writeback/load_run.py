@@ -696,20 +696,11 @@ def _verify(d: desk.Desk, run_id: str, data: Mapping[str, Any], now: datetime | 
         lost = [a["item"] for a in mine if ids[obj, a["item"]] is None]
         known = {*ids.values(), *before.get(obj, ())}
         fresh = [i for i in there if i not in known] if lost else []
-        by_value: dict[tuple[str, ...], list[str]] = defaultdict(list)
-        for i in fresh:
-            by_value[_name(words, there[i].values)].append(i)
         found: dict[str, str] = {}
-        for item in lost:
-            sent = plan[obj, item]["values"]
-            whole = (i for i in by_value[_name(words, sent)] if i not in found.values()
-                     and not _off(words, sent, companies[item], there[i]))  # fmt: skip
-            if rid := next(whole, None):
-                found[item] = rid
-        left = sorted(((n, item, i) for item in lost if item not in found for i in fresh if i not in found.values()
-                       and (n := _likeness(words, plan[obj, item]["values"], companies[item], there[i]))),
-                      key=lambda f: -f[0])  # fmt: skip
-        for _, item, i in left:  # the closest pair first
+        pairs = sorted(((fit, item, i) for item in lost for i in fresh
+                        if (fit := _fit(words, plan[obj, item]["values"], companies[item], there[i]))),
+                       key=lambda f: f[0], reverse=True)  # fmt: skip
+        for _, item, i in pairs:  # the closest pair of all first, so no row takes the record of another
             if item not in found and i not in found.values():
                 found[item] = i
         marks = list[Mark]()
@@ -763,8 +754,14 @@ def _reread(d: desk.Desk, run_id: str, now: datetime) -> str:
     return ""
 
 
-def _name(words: Mapping[str, str], values: Mapping[str, str]) -> tuple[str, ...]:
-    return tuple(" ".join(values.get(f, "").split()).casefold() for f, word in words.items() if word.endswith("name"))
+def _fit(words: Mapping[str, str], sent: Mapping[str, str], company: str, r: load.Record) -> tuple[bool, int] | None:
+    """How well a record nobody had seen fits one we sent, higher is closer, or None when it is another one."""
+    whole, like = not _off(words, sent, company, r), _likeness(words, sent, company, r)
+    if not whole and not like:
+        return None
+    # A row that says less than the record holds may be the row of somebody else with that name.
+    exact = whole and r.company == company and not any(r.values.get(f) for f in words if not sent.get(f))
+    return exact, max(like, len(sent) * whole) + (r.company == company)
 
 
 def _off(words: Mapping[str, str], sent: Mapping[str, str], company: str, r: load.Record) -> list[str]:

@@ -753,6 +753,30 @@ def test_a_stranger_who_came_in_meanwhile_is_not_taken_for_the_lost_one(o: Offic
         assert dict(load_run.check(d, p.run_id, now=LATER).adds) == {"failed": 1, "planned": 1}
 
 
+@pytest.mark.parametrize("sparse_first", [True, False])
+def test_two_lost_people_of_one_name_each_get_their_own_record(o: Office, sparse_first: bool) -> None:
+    """The row that says less must not take the record of the one that says more: that one would read as never added."""
+    phone = {"First Name": "Ana", "Last Name": "Ruiz", "Phone": "(415) 555-0102"}
+    rows = [phone, {"Company": "Birch Labs", "Website": "birch.example", "Job Title": "CEO"} | phone]
+    text = csv_text(*(rows if sparse_first else rows[::-1]))
+    o.plan(text)
+    (q,) = load_run.questions(o.checks.parent)
+    load_run.answer(o.checks.parent, q.id, "new")
+    p = o.plan(text)
+    real, title = o.w.put, NAMES[o.crm]["title"]
+    o.w.put = lambda kind, v, company="", i="": real(  # type: ignore[method-assign, assignment]
+        kind, v | {title: "Chief Executive"} if title in v else v, company, i)  # fmt: skip
+    o.w.trouble = lambda what, rows: "landed" if what == "create" and o.w.added else None
+    o.go(p)
+    assert len(o.w.recs["contacts"]) == 2
+    o.w.trouble = lambda what, rows: None
+    with o.desk() as d:
+        assert dict(load_run.check(d, p.run_id, now=LATER).adds) == {"checked": 2, "added_check": 1}
+        ids = {a["item"]: a["record_id"] for a in load_run.adds_of(d.conn, "acme", p.run_id)}
+    sparse, full = ("leads-row-2", "leads-row-3")[:: 1 if sparse_first else -1]
+    assert not o.w.at["contacts"][ids[sparse]] and o.w.at["contacts"][ids[full]]
+
+
 def test_never_landed_is_counted_from_the_last_call(o: Office) -> None:
     """Fifteen minutes of "not now" and then no answer: it may still land in the next ten."""
     p = o.plan(csv_text(ANA))
