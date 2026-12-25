@@ -192,8 +192,20 @@ def test_overlapping_pairs_are_one_card_that_says_so(tmp_path: Path) -> None:
             "3,Birch Labs,birch.example,x,5,US,\n4,Dune,dune.test,,,,\n5,Dune,dune.test,,,,\n").encode()  # fmt: skip
     seen = read_in(tmp_path, data).see()
     assert len(seen.questions()) == 3
-    assert [a.get("class") for t, a in seen.tags if t == "div"].count("card") == 2 + len(seen.details())
+    assert [a.get("class") for t, a in seen.tags if t == "div"].count("card g0") == 1
+    assert [a.get("class") for t, a in seen.tags if t == "div" and "card" in (a.get("class") or "")] == [
+        "card g0", "card g1"] + ["card"] * len(seen.details())  # one color for all of a group, another for the next
+    assert [a.get("class") for t, a in seen.tags if t == "table"].count("pairs") == 3
     assert seen.text.count("These records overlap") == 1
+
+
+def test_the_colors_go_on_over_the_next_page(tmp_path: Path) -> None:
+    rows = "".join(f"{2 * i + k},Firm {i},firm{i}.test,,,,\n" for i in range(1, 25) for k in (0, 1))
+    p = read_in(tmp_path, (HEAD + rows).encode())
+    seen = [a["class"] for n in (1, 2) for t, a in p.see(f"/?page={n}").tags
+            if t == "div" and (a.get("class") or "").startswith("card g")]  # fmt: skip
+    assert seen == [f"card g{i % 6}" for i in range(24)]
+    assert ".pairs :is(td, th):is(:nth-child(2), :nth-child(3)) { background: var(--same); }" in view.CSS
 
 
 def test_any_chain_of_overlapping_pairs_is_one_card() -> None:

@@ -647,9 +647,28 @@ def test_a_long_list_is_cut_on_the_screen_and_whole_in_a_file(
                 c93=("Yew Europe", "yew.example"))  # fmt: skip
     seen = biz.p.see("/confirm")
     assert seen.text.count("merge company '") == 5 and "CHECK FIRST" in seen.text and "And 3 more. " in seen.text
+    assert re.findall(r"Group (\d+)\.", seen.text) == ["7", "8", "1", "2", "3"]  # the doubtful first, by their numbers
+    assert [a["class"] for t, a in seen.tags if t == "li" and "class" in a] == [
+        "same g0", "same g1", "same g0", "same g1", "same g2"]
     (lost,) = [t for t in seen.tables if t[0] == ["Record", "Detail", "Stays", "Not kept"]]
     assert len(lost) == 2 and "And 1 more, all in the records after" in seen.text
-    assert biz.p.get(f"/file/{desk.PLANNED}").body.count(b"\r\n") == 9  # a line for each, and the names on top
+    lines = biz.p.get(f"/file/{desk.PLANNED}").body.decode().splitlines()
+    assert len(lines) == 9 and sum("Zed Europe" in x and "Zed," in x.replace("Zed Europe", "") for x in lines) == 1
+
+
+def test_every_line_about_one_company_has_its_color_and_stays_together(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """Three records of one company, one of them in doubt: with too many merges to show, both of its lines come first."""
+    monkeypatch.setattr(page_view, "LISTED", 3)
+    lines = [f"merge {x}" for x in ("a", "b", "c", "d")] + [f"merge e. {desk.DOUBT}why."]
+    c = desk.Confirmation("r", "4242", "Ana Ruiz", "MERGE 5", [], lines, tmp_path, tmp_path, [], "0" * 64,
+                          groups=[1, 9, 2, 3, 9])  # fmt: skip
+    html = page_view.confirm(page_work.Ready("hubspot", "r", "", []), c, [], {})
+    assert re.findall(r'<li class="(.*?)"><b>Group (\d)\.</b> <bdi>merge (\w)', html) == [
+        ("same g2", "9", "b"), ("same g2", "9", "e"), ("same g0", "1", "a")]
+    monkeypatch.setattr(page_view, "LISTED", 5)
+    html = page_view.confirm(page_work.Ready("hubspot", "r", "", []), c, [], {})
+    assert re.findall(r"<b>Group (\d)", html) == ["1", "2", "3", "9", "9"]  # all on the screen: in the plan's order
 
 
 def test_the_page_says_why_it_waits(biz: Business) -> None:

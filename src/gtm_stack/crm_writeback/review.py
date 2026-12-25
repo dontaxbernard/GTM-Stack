@@ -48,6 +48,7 @@ class Item:
     stays: str
     doubt: str = ""
     lost: Sequence[tuple[str, str, str]] = ()  # field, the value that goes, the one that stays
+    group: int = 0  # the same number for changes about the same few records, which the page gives one color; 0 is none
 
 
 @dataclass(frozen=True)

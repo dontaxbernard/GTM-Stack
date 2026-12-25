@@ -22,7 +22,7 @@ import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -70,6 +70,7 @@ class Confirmation:
     trial: str = ""  # typed instead of `phrase` to merge a few first; the number in it may be any smaller one
     reviewed: bool = False  # `approver` has said yes to it already, on a page of their own
     listed: Path | None = None  # every merge on a line of its own, for a spreadsheet
+    groups: Sequence[int] = ()  # for each of `merges`, the number of its group of duplicates, as the manager saw it
 
     def check_name(self, typed: str) -> None:
         review.full_name(typed)
@@ -298,7 +299,9 @@ class Desk:
             return f"{_named(found, i, p)} ({_about(found[i], p.object, i, at)})"
 
         items = [review.Item((p.object, p.merge), cleanup.RECORD[p.object], side(p, p.merge), side(p, p.keep),
-                             _doubt(before[p.object], p), x) for p, x in zip(going, lost, strict=True)]  # fmt: skip
+                             _doubt(before[p.object], p), x, g)
+                 for p, x, g in zip(going, lost, _groups(data, going), strict=True)]  # fmt: skip
+        items.sort(key=lambda i: i.group)  # one group's merges are read together
         asked = review.ask(
             self.conn, self.tenant, KIND, self.crm, run_id, seal=self.seal(run_id), lists=self._lists(),
             manager=cleanup.approver(self.connection.settings), asked_by=by, items=items,
@@ -400,7 +403,8 @@ class Desk:
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
         shown = json.dumps([run_id, r["account"], who, phrase, trial, fixes, merges, warning, files], sort_keys=True)
         return Confirmation(run_id, r["account"], who, phrase, fixes, merges, saved, run / cleanup.AFTER_CSV, warning,
-                            hashlib.sha256(shown.encode()).hexdigest(), pairs, trial, True, run / PLANNED)  # fmt: skip
+                            hashlib.sha256(shown.encode()).hexdigest(), pairs, trial, True, run / PLANNED,
+                            _groups(data, going))  # fmt: skip
 
     def _skipped(self, run_id: str) -> int:
         """How many of a run's merges its manager left out."""
@@ -510,6 +514,14 @@ def disagree(lost: Sequence[tuple[str, str, str]]) -> str:
 def _short(value: str) -> str:
     value = " ".join(value.split())
     return value if len(value) <= 60 else f"{value[:57]}..."
+
+
+def _groups(data: Mapping[str, Any], going: Iterable[cleanup.Pair]) -> list[int]:
+    """The number of each pair's group of duplicates. Counted over the whole plan, so that a group keeps its number when
+    the manager skipped another one, and after a trial."""
+    every = [(p.object, p.keep, p.merge) for p in (cleanup.Pair(**p) for p in data["merges"])]
+    group = dict(zip(every, worklist.together(every), strict=True))
+    return [group[p.object, p.keep, p.merge] for p in going]
 
 
 def _question(before: Mapping[str, cleanup.Snapshot], dropped: Sequence[tuple[str, str, str]], p: cleanup.Pair,

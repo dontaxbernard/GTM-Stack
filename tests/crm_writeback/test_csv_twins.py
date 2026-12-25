@@ -66,6 +66,8 @@ def test_a_row_others_go_into_goes_on_with_them_in_one_run(tmp_path: Path) -> No
     assert [(p.keep, p.merge, p.via) for p in plan.pairs] == [
         ("2", "1", ""), ("2", "3", "1"), ("people-row-3", "people-row-2", ""),
         ("people-row-3", "people-row-4", "people-row-2")] and plan.blocked == []  # fmt: skip
+    with s.desk() as d:
+        assert d.confirmation(plan.run_id).groups == [1, 1, 2, 2]  # one color for the company, one for the person
     s.finish(plan.run_id)
     assert [r[0] for r in s.table(plan.run_id, where=csv_desk.CLEAN)[1:]] == ["2"] and [r[0] for r in s.table(plan.run_id, "people", csv_desk.CLEAN)[1:]] == ["92"]
 

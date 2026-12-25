@@ -21,6 +21,7 @@ import tempfile
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import totals
 from gtm_stack.core.client import Client, Monitor, Request, Response, TransientError
-from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback import cleanup, desk, review, review_page, worklist
 from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
 from tests.crm_writeback import manager
@@ -545,12 +546,25 @@ class Cleanup:
     def manager(self, d: ps.Quick, plan: cleanup.Plan) -> set[Key]:
         """They skip 1 in 50. The list still has a yes for each, so the next plan asks them again."""
         with manager.quick():
-            _, page = self.timed("write the manager's page", d.ask, plan.run_id, "Ray Pike")
+            asked, page = self.timed("write the manager's page", d.ask, plan.run_id, "Ray Pike")
         self.count["bytes of the biggest page"] = max(self.count["bytes of the biggest page"], page.stat().st_size)
         no = {i for i in range(len(plan.pairs)) if self.r.random() < 0.02}
         self.timed("read the manager's answer", d.hear, plan.run_id, manager.answer(page.read_text(encoding="ascii"), skip=no))
         self.count["merges the manager skipped"] += len(no)
-        return {(p.object, p.merge) for i, p in enumerate(plan.pairs) if i in no}
+        self.colors(plan, asked, manager.shown(page.read_text(encoding="ascii"))["items"])
+        return {(asked.items[i][0], asked.items[i][1]) for i in no}
+
+    def colors(self, plan: cleanup.Plan, asked: review.Review, items: Sequence[Mapping[str, Any]]) -> None:
+        """On the manager's page, the records that end up as one have one number and one color, and nothing else has."""
+        ends = {(p.object, p.merge): (p.object, p.keep) for p in plan.pairs}
+        groups = [x["group"] for x in items]
+        both = set(zip((ends[i[0], i[1]] for i in asked.items), groups, strict=True))
+        self.need(len(both) == len(set(ends.values())) == len(set(groups)), "duplicates of each other share one number",
+                  len(both), len(set(groups)))  # fmt: skip
+        color = review_page.colors(groups)
+        self.need(all(color[a] != color[b] for a, b in pairwise(groups) if a != b), "neighboring groups differ in color")
+        self.need(groups == sorted(groups), "a group's merges are shown together")
+        self.count["groups of duplicates, each in one color"] += len(color)
 
     def excused(self, m: Mapping[str, Any]) -> bool:
         """Whether a yes that "no longer holds" really doesn't: staff edited one of them, or their companies are two."""

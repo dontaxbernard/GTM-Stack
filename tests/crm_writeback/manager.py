@@ -72,8 +72,8 @@ def sometimes(r: random.Random, d: desk.Desk, plan: cleanup.Plan) -> set[tuple[s
     if not plan.pairs or r.random() < 0.4:
         return set()
     no = {i for i in range(len(plan.pairs)) if r.random() < 0.3}
-    approves(d, plan.run_id, skip=no)
-    out = {(p.object, p.merge) for i, p in enumerate(plan.pairs) if i in no}
+    asked = approves(d, plan.run_id, skip=no)
+    out = {(asked.items[i][0], asked.items[i][1]) for i in no}
     while more := {(p.object, p.merge) for p in plan.pairs if p.via and (p.object, p.via) in out} - out:
         out |= more
     return out

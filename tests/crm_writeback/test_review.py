@@ -6,14 +6,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import random
 import sqlite3
 from collections.abc import Callable, Iterator
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from gtm_stack import crm_writeback as wb
+from gtm_stack.cli import page_view
 from gtm_stack.crm_writeback import review, review_page
 from gtm_stack.data import warehouse
 from tests.crm_writeback import manager
@@ -278,6 +281,33 @@ def test_nothing_from_a_crm_becomes_part_of_the_page(office: Office) -> None:
     data = review_page.shown_in(page)
     assert "<" not in data and page.isascii() and page.count("<") == plain.count("<")
     assert manager.shown(page)["items"][0]["goes"] == bad  # and it is all there, as it was
+
+
+def test_neighboring_groups_never_share_a_highlight_and_a_group_keeps_its_own() -> None:
+    every = review_page.colors(range(1, 40))
+    assert [every[g] for g in range(1, 9)] == [0, 1, 2, 3, 4, 5, 0, 1]
+    r = random.Random(4)
+    for _ in range(500):
+        shown = sorted(r.choices(range(1, 60), k=r.randint(0, 40)))  # any filter, and groups of any size
+        got = review_page.colors(shown)
+        assert got.keys() == set(shown) and set(got.values()) <= set(range(len(review_page.COLORS)))
+        assert all(got[a] != got[b] for a, b in pairwise(shown) if a != b)
+    assert review_page.colors([1, 7, 13]) == {1: 0, 7: 1, 13: 0}
+
+
+def test_both_pages_have_the_same_highlights_and_text_can_be_read_on_them() -> None:
+    def light(color: str) -> float:
+        parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in parts)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    assert review_page.HIGHLIGHT in review_page.STYLE and review_page.HIGHLIGHT in page_view.CSS
+    assert f"const COLORS = {len(review_page.COLORS)}," in review_page.SCRIPT and len(set(review_page.COLORS)) == 6
+    for color in review_page.COLORS:
+        assert f"--same:{color}" in review_page.HIGHLIGHT
+        for ink in ("#141f3a", "#4a5570", "#1c2430", "#a3261d"):  # each color text has on a highlight
+            assert (light(color) + 0.05) / (light(ink) + 0.05) >= 4.5, (color, ink)
+        assert color not in ("#ffebb8", "#d5f0e2", "#ffdcd5")  # check first, approved, skipped
 
 
 def test_the_page_may_only_run_its_own_script_and_reach_nothing(office: Office) -> None:

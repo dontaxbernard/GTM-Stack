@@ -13,7 +13,7 @@ import io
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -318,3 +318,20 @@ def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change
 
 def _unquote(cell: str) -> str:
     return cell[1:] if cell[:1] == "'" and cell[1:].lstrip()[:1] in ("=", "+", "-", "@") else cell
+
+
+def together(pairs: Iterable[tuple[str, str, str]]) -> list[int]:
+    """For each pair (the kind of record, and the ids of the one that stays and the one that goes), the number of its
+    group: pairs that share a record are about one company, person or deal. Counted from 1, in the order they come."""
+    root: dict[tuple[str, str], tuple[str, str]] = {}  # HubSpot numbers each kind of record on its own
+
+    def top(key: tuple[str, str]) -> tuple[str, str]:
+        while root.setdefault(key, key) != key:
+            key = root[key]
+        return key
+
+    pairs = list(pairs)
+    for kind, keep, merge in pairs:
+        root[top((kind, merge))] = top((kind, keep))
+    number: dict[tuple[str, str], int] = {}
+    return [number.setdefault(top((kind, keep)), len(number) + 1) for kind, keep, _ in pairs]

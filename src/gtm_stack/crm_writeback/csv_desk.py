@@ -396,7 +396,8 @@ class CsvDesk:
         shown = json.dumps([run_id, phrase, data, warning, files], sort_keys=True)
         return Confirmation(run_id, "files", "", phrase, data["fixes"], merges, folder / BEFORE,
                             folder / cleanup.AFTER_CSV, warning,
-                            hashlib.sha256(shown.encode()).hexdigest(), dict(kinds))
+                            hashlib.sha256(shown.encode()).hexdigest(), dict(kinds),
+                            groups=worklist.together((p["object"], p["keep"], p["merge"]) for p in data["merges"]))
 
     def after(self, run_id: str) -> list[dict[str, object]]:
         """Every cell that changes, and each value of a row left out that the one that stays doesn't have, under

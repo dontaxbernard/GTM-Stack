@@ -49,6 +49,11 @@ customers' records.
 
 - One script, which the browser runs by its hash and no other. The page can load nothing and send nothing.
 - What a CRM holds is only ever set as text. Characters that hide or reorder text are spelled out.
+- Records that are duplicates of each other share one highlight and one group number, and a group's merges are shown
+  together. There are 6 colors, so they come back: two groups next to each other never have the same one, whatever filter is
+  on, and the number tells groups apart without the color. None is the yellow, green or red that means check first, approved
+  or skipped. The number is counted over the whole plan, so a skip or a trial doesn't change it. The rep's own list of
+  duplicates has the colors too, but no numbers: it also holds pairs the rep says no to.
 - Yes and no so far are kept in the manager's browser, so a closed page or a mistyped passcode costs no work.
 - 15,000 merges make a page of 5.5 MB, which opens and signs in under a second.
 

@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import page_work as work
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, salesforce, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, review_page, salesforce, worklist
 
 LONGEST = 300
 WARNING = 5_000  # our own lines, which quote a few names: a warning must be read to its end
@@ -55,7 +55,9 @@ bdi { white-space: pre-wrap; }
 @media print { body { background: #fff; } main { padding: 0; } form, .screen { display: none; }
   .wide table { min-width: 0; } .step { border: 0; padding: 0; }
   .tile { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
-""".lstrip()
+.pairs :is(td, th):is(:nth-child(2), :nth-child(3)) { background: var(--same); }
+li.same { border-radius: 8px; padding: .35rem .6rem; margin: .3rem 0; }
+""".lstrip() + review_page.HIGHLIGHT
 
 
 # Characters that show as nothing, or as a plain space, and that Unicode calls neither a control nor a format character.
@@ -223,9 +225,10 @@ def pair(p: worklist.Proposal, keep: Mapping[str, Any], gone: Mapping[str, Any])
         both = str(int(a) + int(b)) if a.isdecimal() and b.isdecimal() else ""
         lines.append(f"<tr><th>{label}</th><td>{text(a)}</td><td>{text(b)}</td><td>{text(both)}</td></tr>")
     hint = "Looks safe" if p.suggestion == "merge" else "Check first"
-    return (f'<p id="{anchor(p)}"><b>{hint}:</b> {text(p.why)}.</p><table><tr><td></td><th>This one stays</th><th>This '
-            f"one goes into it</th><th>After merging</th></tr>{''.join(lines)}<tr><th>Record number</th>"
-            f"<td>{text(p.record_id)}</td><td>{text(p.merge_record_id)}</td><td>{text(p.record_id)}</td></tr></table>"
+    return (f'<p id="{anchor(p)}"><b>{hint}:</b> {text(p.why)}.</p><table class="pairs"><tr><td></td>'
+            f"<th>This one stays</th><th>This one goes into it</th><th>After merging</th></tr>{''.join(lines)}<tr>"
+            f"<th>Record number</th><td>{text(p.record_id)}</td><td>{text(p.merge_record_id)}</td>"
+            f"<td>{text(p.record_id)}</td></tr></table>"
             + _form(p, "", (("yes", "Same company: merge"), ("no", "Different: keep both"), ("not sure", "Not sure"),
                             ("swap", "Keep the other one instead"))))  # fmt: skip
 
@@ -234,10 +237,11 @@ def _twin(p: worklist.Proposal) -> str:
     """The same for two people or two deals, by what tells them apart."""
     hint, d = "Looks safe" if p.suggestion == "merge" else "Check first", p.details
     who = "person" if p.record == "contact" else p.record
-    return (f'<p id="{anchor(p)}"><b>{hint}:</b> {text(p.why)}.</p><table><tr><td></td><th>This one stays</th><th>This '
-            f"one goes into it</th></tr><tr><th>Name</th><td>{text(p.name)}</td><td>{text(p.merge_name)}</td></tr><tr>"
-            f"<th>Known by</th><td>{text(d['keep_about'])}</td><td>{text(d['merge_about'])}</td></tr><tr><th>Record "
-            f"number</th><td>{text(p.record_id)}</td><td>{text(p.merge_record_id)}</td></tr></table>"
+    return (f'<p id="{anchor(p)}"><b>{hint}:</b> {text(p.why)}.</p><table class="pairs"><tr><td></td>'
+            f"<th>This one stays</th><th>This one goes into it</th></tr><tr><th>Name</th><td>{text(p.name)}</td>"
+            f"<td>{text(p.merge_name)}</td></tr><tr><th>Known by</th><td>{text(d['keep_about'])}</td>"
+            f"<td>{text(d['merge_about'])}</td></tr><tr><th>Record number</th><td>{text(p.record_id)}</td>"
+            f"<td>{text(p.merge_record_id)}</td></tr></table>"
             + _form(p, "", (("yes", f"Same {who}: merge"), ("no", "Different: keep both"), ("not sure", "Not sure"),
                             ("swap", "Keep the other one instead"))))  # fmt: skip
 
@@ -256,18 +260,10 @@ def detail(p: worklist.Proposal) -> str:
 def groups(pairs: Sequence[worklist.Proposal]) -> list[list[worklist.Proposal]]:
     """Pairs that share a record, together, in the list's order: they are one question about one company
     or person."""
-    root: dict[tuple[str, str], tuple[str, str]] = {}  # HubSpot numbers each kind of record on its own
-
-    def top(key: tuple[str, str]) -> tuple[str, str]:
-        while root.setdefault(key, key) != key:
-            key = root[key]
-        return key
-
-    for p in pairs:
-        root[top((p.record, p.merge_record_id))] = top((p.record, p.record_id))
-    out: dict[tuple[str, str], list[worklist.Proposal]] = {}
-    for p in pairs:
-        out.setdefault(top((p.record, p.record_id)), []).append(p)
+    out: dict[int, list[worklist.Proposal]] = {}
+    numbers = worklist.together((p.record, p.record_id, p.merge_record_id) for p in pairs)
+    for p, g in zip(pairs, numbers, strict=True):
+        out.setdefault(g, []).append(p)
     return list(out.values())
 
 
@@ -373,9 +369,14 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
             f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
             f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
     if c.merges:
-        first = c.merges if len(c.merges) <= LISTED else sorted(c.merges, key=lambda m: desk.DOUBT not in m)[:LISTED]
-        body += ("<h3>Records that become one</h3><ul>"
-                 + "".join(f"<li>{text(m, WARNING)}</li>" for m in first) + "</ul>")  # fmt: skip
+        both = list(zip(c.groups, c.merges, strict=True))
+        doubt = {g for g, m in both if desk.DOUBT in m} if len(both) > LISTED else set()
+        first = sorted(both, key=lambda x: (x[0] not in doubt, x[0]))[:LISTED]  # a group's lines stay together
+        color = review_page.colors(g for g, _ in first)
+        body += ("<h3>Records that become one</h3><p>Lines with the same number and color are about the same company, "
+                 "person or deal.</p><ul>"
+                 + "".join(f'<li class="same g{color[g]}"><b>Group {g}.</b> {text(m, WARNING)}</li>' for g, m in first)
+                 + "</ul>")  # fmt: skip
         if c.listed:
             more = f"And {len(c.merges) - LISTED} more. " if len(c.merges) > LISTED else ""
             body += f'<p>{more}<a href="/file/{desk.PLANNED}">Every merge in one list</a>, for a spreadsheet.</p>'

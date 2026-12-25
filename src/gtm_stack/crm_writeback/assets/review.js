@@ -57,12 +57,30 @@ function choice(i, value, label, cls) {
   });
   return b;
 }
-function card(i) {
-  const x = D.items[i], c = el("div", "card");
+// The changes about the same few records share a color, by the number of their group. When the group shown just before has
+// that color, it gets the next one: the filters can bring any two groups together.
+const COLORS = 6, SIZE = new Map();
+D.items.forEach((x) => SIZE.set(x.group, (SIZE.get(x.group) || 1) + 1));
+function colors(some) {
+  const out = new Map();
+  let last = -1;
+  for (const i of some) {
+    const g = D.items[i].group;
+    if (!out.has(g)) out.set(g, (g - 1 + (last === (g - 1) % COLORS ? 1 : 0)) % COLORS);
+    last = out.get(g);
+  }
+  return out;
+}
+function card(i, color) {
+  const x = D.items[i], c = el("div", "card"), same = x.group ? "same" : "";
+  if (x.group) {
+    c.classList.add("g" + color.get(x.group));
+    c.append(el("span", "group same", "Group " + x.group + ": " + SIZE.get(x.group) + " records"));
+  }
   c.append(el("span", x.doubt ? "pill y" : "pill", x.doubt ? "Check first" : "Looks safe"));
   if (x.doubt) c.append(el("p", "", text(x.doubt)));
-  c.append(el("div", "two", el("div", "", el("small", "", "This " + x.what + " " + D.words.goes), text(x.goes)),
-    el("div", "", el("small", "", D.words.stays), text(x.stays))));
+  c.append(el("div", "two", el("div", same, el("small", "", "This " + x.what + " " + D.words.goes), text(x.goes)),
+    el("div", same, el("small", "", D.words.stays), text(x.stays))));
   if (x.lost.length) {
     const d = el("details", "", el("summary", "", plural(x.lost.length, "value") + " not kept, because the two disagree"));
     d.append(table(["Detail", "Not kept", "Stays"], x.lost));
@@ -73,9 +91,9 @@ function card(i) {
   return c;
 }
 function list() {
-  const some = chosen(), pages = Math.max(1, Math.ceil(some.length / PER));
+  const some = chosen(), color = colors(some), pages = Math.max(1, Math.ceil(some.length / PER));
   at = Math.min(at, pages - 1);
-  $("list").replaceChildren(...some.slice(at * PER, (at + 1) * PER).map(card));
+  $("list").replaceChildren(...some.slice(at * PER, (at + 1) * PER).map((i) => card(i, color)));
   if (!some.length) $("list").append(el("p", "", "Nothing here."));
   $("where").textContent = "Page " + (at + 1) + " of " + pages;
   $("back").disabled = at === 0;
@@ -139,6 +157,7 @@ $("title").textContent = "Approve " + (D.items.length ? plural(D.items.length, W
 $("who").append(text(D.asked_by), " asked you, ", text(D.manager), ", on " + day(D.asked_at) + ". It is about ", text(D.where), ".");
 $("warning").textContent = D.words.warning;
 $("each").textContent = "Say yes or no to each " + W;
+$("same").hidden = !D.items.some((x) => x.group);
 $("signer").append("Signing as ", text(D.manager));
 $("pass-words").textContent = D.first ? "Choose a passcode (8 characters or more)" : "Your passcode";
 $("again-box").hidden = !D.first;

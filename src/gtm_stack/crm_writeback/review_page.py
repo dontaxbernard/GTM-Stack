@@ -10,13 +10,30 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 SELF, NONE = "'self'", "'none'"
 ASSETS = Path(__file__).resolve().parent / "assets"
+# One highlight for all the records that are duplicates of each other, so that a group stands out. None is the yellow,
+# green or red that means check first, approved or skipped. They come back every 6 groups, so a group has a number too.
+COLORS = ("#b9ceff", "#ffc791", "#d9c6ff", "#a6e6e2", "#ffbfe2", "#dfe98c")
+HIGHLIGHT = "".join(f".g{i}{{--same:{color}}}" for i, color in enumerate(COLORS)) + ".same{background:var(--same)}\n"
 STYLE, SCRIPT, BODY = ((ASSETS / f"review.{kind}").read_text(encoding="ascii") for kind in ("css", "js", "html"))
+STYLE += HIGHLIGHT
+
+
+def colors(groups: Iterable[int]) -> dict[int, int]:
+    """The highlight of each group of duplicates, for the groups in the order they are shown: its own by its number, or
+    the next one when the group shown just before it has that. The page's script picks them the same way."""
+    out: dict[int, int] = {}
+    last = -1
+    for g in groups:
+        if g not in out:
+            out[g] = (g - 1 + (last == (g - 1) % len(COLORS))) % len(COLORS)
+        last = out[g]
+    return out
 
 
 def data(shown: Mapping[str, Any]) -> str:

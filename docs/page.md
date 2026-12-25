@@ -24,8 +24,9 @@ the page reads, shows and saves answers, and changes nothing.
 1. **Bring in your customers.** Pick HubSpot, Salesforce or a file. For a CRM, paste its key; for files, choose one or more
    CSV exports.
 2. **What we found.** How many records, possible duplicates, and records with something missing.
-3. **Check the duplicates.** The two companies, people or deals side by side, and what is left after merging. Say *Same company*,
-   *Different* or *Not sure*, or keep the other one instead. Each answer is saved as you click.
+3. **Check the duplicates.** The two companies, people or deals side by side, and what is left after merging. Records that look
+   like duplicates of each other share one highlight color, and the next group has another. Say *Same company*, *Different*
+   or *Not sure*, or keep the other one instead. Each answer is saved as you click.
 4. **Fill in details.** Empty or oddly spelled values, with a box for the right one. For a CRM, this step appears where
    cleaning is turned on.
 5. **Clean.** *Get it ready* saves a copy of every record that would change. Then your manager approves it (below). Then
@@ -41,8 +42,10 @@ the page reads, shows and saves answers, and changes nothing.
 
 1. Type your full name and press *Make the request*. Download the page it makes.
 2. *Write the email* opens a message to them in your own mail program. Attach the page and send it. GTM Stack sends nothing.
-3. They save the page and open it on a computer. It works with no internet and nothing installed. They approve or skip each
-   merge, with buttons for all that look safe and all that are left. Their answers stay in that browser if they close it.
+3. They save the page and open it on a computer. It works with no internet and nothing installed. Each group of
+   duplicates has one color and one number, the same number you see when you look over every change. They approve or skip
+   each merge, with buttons for all that look safe and all that are left. Their answers stay in that browser if they
+   close it.
 4. They sign with a passcode, which their first answer sets, and send you back the code it gives them. They can also send it
    all back, with the reason.
 5. Paste their reply. What they skipped is left out, and asked about again next month.

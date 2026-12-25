@@ -131,7 +131,7 @@ def text(r: random.Random, home: Path) -> tuple[str, object]:
             return view.found("hubspot", "now", {"accounts": 1, "contacts": 0, "opportunities": 0}, 1, [
                 {"record": "company", "name": t[0], "record_id": t[1], "problem": t[2]}])  # fmt: skip
         c = desk.Confirmation("r", t[0], NAME, "MERGE 1", [{"record_id": "1", "name": t[11], "field": t[1], "before": t[2],
-                                                            "after": t[3]}], [t[4]], home, home, [t[5]], "0" * 64)  # fmt: skip
+                                                            "after": t[3]}], [t[4]], home, home, [t[5]], "0" * 64, groups=[1])  # fmt: skip
         after = [{"record_id": "1", "from_record_id": "2", "name": t[6], "what": what, "field": "f",
                   "value_after": t[7], "value_replaced": "z" + t[8]}]  # fmt: skip
         ready = page_work.Ready("hubspot", "r", "", [(t[9], t[10])])

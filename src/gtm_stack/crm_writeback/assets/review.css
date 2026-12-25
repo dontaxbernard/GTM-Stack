@@ -10,6 +10,7 @@ display:grid;gap:14px}
 padding:12px 14px;cursor:pointer;color:inherit}.tiles b{display:block;font-size:27px;line-height:1.1}
 .tiles [aria-pressed=true]{border-color:var(--blue);background:#fff}
 .card{border-top:1px solid var(--line);padding-top:14px;display:grid;gap:8px}
+.two>.same{background:var(--same)}.group{justify-self:start;border-radius:8px;padding:4px 12px;font-weight:700}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two>div{background:var(--pale);border-radius:12px;
 padding:10px 14px;overflow-wrap:anywhere}small{display:block;color:var(--soft);font-size:15px}
 table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:15px}

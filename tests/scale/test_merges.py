@@ -82,6 +82,8 @@ def circle(pairs: Any) -> Any:
     ("max_merges", lambda settings: 100, "one plan has every pair with a yes"),
     ("cleanup.a_few", lambda todo, found, n: todo, "a trial merges no more than it says"),
     ("twins._person", lambda a, b: Twin(a, b, True, "one name"), "a merge called safe joins one company, person or deal"),
+    ("worklist.together", lambda pairs: list(range(1, 1 + len(list(pairs)))), "duplicates of each other share one number"),
+    ("review_page.colors", lambda groups: dict.fromkeys(groups, 0), "neighboring groups differ in color"),
 ])  # fmt: skip
 def test_a_cleanup_that_misbehaves_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, bad: Any,
                                               seen: str) -> None:  # fmt: skip

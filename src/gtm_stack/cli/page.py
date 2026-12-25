@@ -39,7 +39,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import campaign_metrics, page_load, page_results, page_review
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, review_page, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 from gtm_stack.revenue import listed
@@ -260,13 +260,16 @@ class App:
             return "<p>No duplicates were found.</p>"
         at, pages = _at(query.get("page", ""), [all(p.decision for p in g) for g in every])
         cards = ""
-        for g in every[(at - 1) * PER_PAGE:at * PER_PAGE]:
+        first = (at - 1) * PER_PAGE
+        for n, g in enumerate(every[first:at * PER_PAGE], first):
             note = ('<p class="note">These records overlap. If you say yes to more than one, they all end up as one '
                     "record.</p>") if len(g) > 1 else ""  # fmt: skip
             inside = "".join(view.pair(p, accounts.get(p.record_id, {}), accounts.get(p.merge_record_id, {}))
                              for p in g)  # fmt: skip
-            cards += f'<div class="card"><h3>{view.text(g[0].name)}</h3>{note}{inside}</div>'
-        return ("<p>Each answer is saved as you click, so you can stop and come back. Nothing is changed "
+            color = n % len(review_page.COLORS)
+            cards += f'<div class="card g{color}"><h3>{view.text(g[0].name)}</h3>{note}{inside}</div>'
+        return ("<p>Records that look like duplicates of each other share one color. The next group has another.</p><p>"
+                "Each answer is saved as you click, so you can stop and come back. Nothing is changed "
                 f"yet. A pair with no answer, or Not sure, is never merged.</p>{cards}"
                 f"{_turn('page', at, pages)}")  # fmt: skip
 

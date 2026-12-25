@@ -199,6 +199,42 @@ def test_a_merge_that_was_to_go_with_a_skipped_one_is_skipped_too(hs: Office[Any
         assert rows[1]["detail"] == f"skipped by Ana Ruiz: it was to go with record {rows[0]['merge_id']}"
 
 
+def test_each_group_of_duplicates_has_one_number_on_every_screen(office: Desk) -> None:
+    """Records 1, 2 and 3 are one company, 4 and 5 another, 6 and 7 a third, and a contact has a company's number."""
+    run = office.planned()
+    with opened(office) as d, manager.quick():
+        real = json.loads((d.run_folder(run) / cleanup.BEFORE).read_text())["merges"]
+        pairs = [cleanup.Pair(a, b) for a, b in ("12", "45", "67", "13")] + [cleanup.Pair("1", "2", object="contacts")]
+        data = {"merges": [asdict(p) for p in pairs]}
+        assert api._groups(data, pairs) == [1, 2, 3, 1, 4]
+        assert api._groups(data, [pairs[2], pairs[3]]) == [3, 1]  # and it keeps it when others are skipped or made
+        _, page = d.ask(run, "Ray Pike")
+        assert [x["group"] for x in manager.shown(page.read_text())["items"]] == [1, 2] and len(real) == 2
+        d.hear(run, manager.answer(page.read_text(), skip=(0,)))
+        assert d.confirmation(run).groups == [2]
+
+
+def test_one_group_s_merges_are_shown_together(hs: Office[Any]) -> None:  # noqa: F811
+    hs.w.recs["contacts"]["3"] = person(phone="212-555-0102")
+    hs.w.tie(("contacts", "3"), ("accounts", "1"), "Primary")
+    found = hs.listed()
+    with hs.open() as d, manager.quick():
+        d.answer({p.id: worklist.Answer("yes") for p in found.values()})
+        plan = d.plan()
+        data = [asdict(p) for p in plan.pairs]
+        people = [m for m in data if m["object"] == "contacts"]
+        others = [m for m in data if m["object"] != "contacts"]
+        assert len(people) == 2 and others
+        _rewrite(d, plan.run_id, [people[0], *others, people[1]])
+        r, page = d.ask(plan.run_id, "Ray Pike")
+        items = manager.shown(page.read_text())["items"]
+        assert [x["group"] for x in items] == [1, 1, *range(2, 2 + len(others))]
+        assert [i[1] for i in r.items[:2]] == [m["merge"] for m in people]
+        d.hear(plan.run_id, manager.answer(page.read_text(), skip=(1,)))  # the answer is about what was shown there
+        assert {m["merge_id"]: m["status"] for m in cleanup.merges(d.conn, "acme", plan.run_id)
+                if m["object"] == "contacts"} == {people[0]["merge"]: "planned", people[1]["merge"]: "blocked"}  # fmt: skip
+
+
 def _rewrite(d: api.Desk, run: str, merges: list[dict[str, Any]]) -> None:
     """A before file with other merges in it, saved as the plan would have."""
     path = d.run_folder(run) / cleanup.BEFORE
