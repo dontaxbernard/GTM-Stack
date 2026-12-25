@@ -1,7 +1,8 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
 Status: built for companies, contacts, leads and deals in HubSpot, Salesforce and CSV files, run only on made-up records
-so far: 22 merges and one correction on a live HubSpot test account, the rest in a simulator. Salesforce has not run live. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
+so far: 22 merges and one correction on a live HubSpot test account, 32 merges and one correction on a live Salesforce
+test org, the rest in simulators. Not on a customer's CRM yet. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
 
@@ -46,7 +47,10 @@ disk before the merge is sent, and the approver was told it would go.
   a new id.
 - The one merged away syncs with Salesforce: a merge would stop its sync.
 - A typed `no` and the yeses would still make the two one company, through a third.
-- One company merged into two, or kept in one merge and merged away in another.
+- One company merged into two others, or yeses that go round in a circle.
+
+A company kept three or four times gives a chain of yeses: C into B, and B into A. C goes into B now, and B into A with the
+next cleanup, under the same answers. For CSV files the plan names the row that waits.
 
 ## Contacts, leads and deals
 
@@ -219,6 +223,11 @@ python -m tests.crm_writeback.people_stress --runs 40000 --workers 4 [--crm sale
 python -m tests.crm_writeback.csv_people_stress --runs 40000 [--seed 1000000]
 ```
 
+`tests/scale/merges.py` is the whole job at the size of a real customer: an old CRM of 40,000 leads, with the same record
+kept two, three, four and more times, is cleaned 100 merges at a time until nothing is left, while people edit and calls fail or crash.
+Then every record there ever was is looked up again: whole here or in a saved file, still linked to all it was linked to,
+never joined with a different one, and every "leave me alone" kept (`make stress-merges`; `test_merges.py` plants mistakes).
+
 ## Not covered
 
 - Links of a kind HubSpot doesn't tell us of. They move with the merge, but no file lists them; the last question says so.
@@ -226,7 +235,7 @@ python -m tests.crm_writeback.csv_people_stress --runs 40000 [--seed 1000000]
 - Salesforce fields and records the connection's user may not see. Nothing tells us they exist, so the last question asks
   that an admin gives the user sight of every account field and record first.
 - The merged-away Salesforce account's own field history and Chatter posts. The last question says so.
-- What only a live test org can settle: which kinds of link Salesforce really moves (one we read that doesn't move stops
+- What only a live org can settle: which kinds of link Salesforce really moves (one we read that doesn't move stops
   the run with "needs a look"), and whether each kind of access token works for the SOAP call (a refused one merges
   nothing, and `--check` says so). Test there a pair with over 2,000 links, archived tasks and two currencies too.
 - Duplicate deals in Salesforce, which has no way to merge them, and a lead that is also a contact.

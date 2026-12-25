@@ -153,7 +153,7 @@ class Plan:
     replaced: int  # values held only by a record merged away, that the merged record won't keep
     counts: Mapping[str, int]
     left_out: list[str]  # corrections not in the plan, by name, with why
-    waiting: int  # pairs with a yes over the limit for one run: the next plan takes them
+    waiting: int  # pairs with a yes for the next plan: over the limit for one run, or one side takes others in first
 
 
 @dataclass
@@ -194,15 +194,30 @@ def _check_kind(obj: str, pairs: Sequence[Pair], declined: Sequence[Pair], corre
     gone = Counter(p.merge for p in pairs)
     if twice := sorted(i for i, n in gone.items() if n > 1):
         raise wb.WritebackError(f"{RECORD[obj]} {twice[0]} would be merged into two others: say yes to one")
-    if both := sorted({p.keep for p in pairs} & set(gone)):
-        raise wb.WritebackError(f"{RECORD[obj]} {both[0]} would be kept in one merge and merged away in another: say "
-                                "yes to one, and to the other next time")  # fmt: skip
-    into = {p.keep: p.keep for p in pairs} | {p.merge: p.keep for p in pairs}  # each record -> the one it ends up in
+    into = {p.merge: p.keep for p in in_turn(pairs)}  # each record -> the one it ends up in
+    for i in (*into, *(p.keep for p in pairs)):
+        end = i
+        while into.get(end, end) != end:
+            end = into[end]
+        into[i] = end
     if odd := [p for p in declined if p.keep in into and into[p.keep] == into.get(p.merge)]:
         raise wb.WritebackError(f"{PLURAL[obj]} {odd[0].keep} and {odd[0].merge} got a no, but the yeses would make "
                                 f"them one record, {into[odd[0].keep]}: change one of the answers")  # fmt: skip
     if lost := sorted(corrected[i] for i in set(corrected) & set(gone)):
         raise wb.WritebackError(f"{lost[0]} would be corrected and then merged away: correct the record that is kept")
+
+
+def in_turn(pairs: Sequence[Pair]) -> list[Pair]:
+    """The pairs of one kind so that whatever goes into a record comes before that record goes into another. Someone who
+    says yes to every pair of a company kept three or four times says both."""
+    out, rest = list[Pair](), list(pairs)
+    while rest:
+        keeps = {p.keep for p in rest}
+        if not (first := [p for p in rest if p.merge not in keeps]):
+            raise wb.WritebackError(f"the yeses to {RECORD[rest[0].object]} {rest[0].keep} go round in a circle: swap "
+                                    "one of them back, or say no to it")  # fmt: skip
+        out, rest = out + first, [p for p in rest if p.merge in keeps]
+    return out
 
 
 def _same(a: str, b: str) -> bool:
@@ -441,9 +456,10 @@ class _Sight:
         return None if p.object == "accounts" else twins.no_longer(self.merger.crm, p, keep, merge)
 
     def sort(self, waiting: Sequence[Pair], room: int, now_id: NowId) -> tuple[list[Pair], list[tuple[Pair, str]], int]:
-        """The pairs to merge, those never to be, with why, and how many had no room left."""
+        """The pairs to merge, those never to be, with why, and how many are left for the next plan."""
         go: list[Pair] = []
         stop: list[tuple[Pair, str]] = []
+        later, waiting = 0, in_turn(waiting)
         while waiting and len(go) < room:
             # A blocked pair doesn't use up the limit: the next one takes its place.
             some, waiting = waiting[:room - len(go)], waiting[room - len(go):]
@@ -453,6 +469,9 @@ class _Sight:
             # A company's own parents are compared as they are now, since the CRM would refuse the merge as it is now.
             now = self.found if self.obj == "accounts" else seen
             for p in some:
+                if any(x.keep == p.merge for x in go):  # it takes another in now: its own turn comes with the next plan
+                    later += 1
+                    continue
                 group = [x.merge for x in go if x.keep == p.keep]
                 why = blocked(p, seen, group) or next(
                     (w for i in (p.keep, *group) if (w := self.why_not(now[i], now[p.merge]))), None,
@@ -461,7 +480,7 @@ class _Sight:
                     go.append(p)
                 else:
                     stop.append((p, why))
-        return go, stop, len(waiting)
+        return go, stop, later + len(waiting)
 
 
 def _kinds(merger: Merger, client: Client, obj: str, pairs: Sequence[Pair]) -> tuple[list[str], list[str]]:
@@ -796,6 +815,7 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
         if x["object"] in sights:
             ours.setdefault((x["object"], x["record_id"]), set()).add(
                 _spelled(x["field"], sights[x["object"]].editable))  # fmt: skip
+    now_id = now_ids(conn, tenant, adapter.crm)
     for n, m in enumerate(todo, 1):
         tell(n, len(todo))
         if not ig.get(conn, tenant, wb.provider_name(adapter.crm)).enabled:  # the kill switch
@@ -806,7 +826,6 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
             found = merger.snapshot(client, obj, [keep, gone], sorted(sight.editable), sight.more)
         except (CallFailed, wb.WritebackError) as err:
             return f"a record could not be read before its merge ({_why(err)}): it was not merged"
-        now_id = now_ids(conn, tenant, adapter.crm)
         if any(i not in found or changed(followed(state[obj][i], now_id), followed(found[i], now_id), sight.editable,
                                          ours.get((obj, i), ()), merged) for i in (keep, gone)):  # fmt: skip
             _set(conn, m, "skipped_changed", "a record changed after the before file was saved")
@@ -837,8 +856,9 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
         except wb.Unknown:
             return "the CRM's answer to a merge was unreadable: whether it landed is unknown"
         _set(conn, m, "merged_check", NOT_READ, result)  # "merged" only once it is read back whole
-        why, now = _verify(merger, client, obj, [found[keep], found[gone]], result, part,
-                           now_ids(conn, tenant, adapter.crm), sleep)  # fmt: skip
+        # shortcut: reads all merges ever made again after each one, 0.1 s at 12,000 of them; revisit past 100,000.
+        now_id = now_ids(conn, tenant, adapter.crm)
+        why, now = _verify(merger, client, obj, [found[keep], found[gone]], result, part, now_id, sleep)
         if now is None or why is not None:
             _set(conn, m, "merged_check", why)
             return f"two {PLURAL[obj]} were merged, but {why}"

@@ -53,6 +53,27 @@ def say_no(s: Shop, gone: str) -> None:
         s.plan({gone: "no"})
 
 
+CHAIN = """Record ID,Company name,Website
+1,Acme,acme.example
+2,Acme Inc,acme.example
+3,Acme Incorporated,acme.example
+"""
+
+
+def test_a_row_others_go_into_waits_for_the_next_cleanup(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies=CHAIN, people=people(*(f"9{n},Ana,Ruiz,ana@acme.example,," for n in "123")))
+    plan = s.plan({"2": "swap", "3": "yes", "people-row-3": "swap", "people-row-4": "yes"})
+    assert [(p.keep, p.merge) for p in plan.pairs] == [("1", "3"), ("people-row-2", "people-row-4")]
+    assert [(p.keep, p.merge, why) for p, why in plan.blocked] == [
+        ("2", "1", csv_desk.NEXT_TIME), ("people-row-3", "people-row-2", csv_desk.NEXT_TIME)]  # fmt: skip
+    s.finish(plan.run_id)
+    clean = {name: (s.folder(plan.run_id) / csv_desk.CLEAN / f"{name}.csv").read_bytes() for name in ("companies", "people")}
+    s.bring(**clean)
+    again = s.plan({"2": "swap", "people-row-3": "swap"})
+    assert (len(again.pairs), again.blocked) == (2, [])
+    assert [r[0] for r in s.table(again.run_id)[1:]] == ["2"] and [r[0] for r in s.table(again.run_id, "people")[1:]] == ["92"]
+
+
 # --- one row ---------------------------------------------------------------------------------------------------------
 
 

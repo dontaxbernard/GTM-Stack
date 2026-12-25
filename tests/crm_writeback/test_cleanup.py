@@ -483,7 +483,7 @@ def test_an_answer_that_is_not_the_crm_s_is_refused_without_a_traceback(desk: De
 
 @pytest.mark.parametrize(("pairs", "changes", "why"), [
     ([P("1", "2"), P("3", "2")], [], "merged into two others"),
-    ([P("1", "2"), P("2", "3")], [], "kept in one merge and merged away in another"),
+    ([P("1", "2"), P("2", "3"), P("3", "1")], [], "go round in a circle"),
     ([P("1", "x")], [], "not one of hubspot's"),
     ([P("1", "2")], [wb.Change("accounts", "hubspot:2", "city", "Reno")], "corrected and then merged away"),
     ([], [wb.Change("accounts", "hubspot:5", "city", None)], "never empties a field"),
@@ -495,6 +495,24 @@ def test_yeses_that_cannot_be_carried_out_refuse_the_plan(desk: Desk, pairs: lis
     with desk.conn() as conn, pytest.raises(wb.WritebackError, match=why):
         cleanup.plan(conn, "acme", HSA, pairs, [], changes, client=client_for(conn, "hubspot", desk.fake),
                      runs=desk.work / "runs")  # fmt: skip
+
+
+def test_a_company_kept_four_times_becomes_one_over_two_cleanups(desk: Desk) -> None:
+    """Yes to 4 into 3, 3 into 2 and 2 into 1: two at once, and the one between them with the next cleanup."""
+    desk.fake.records["companies"] |= {i: dict(desk.fake.records["companies"]["2"]) for i in "34"}
+    names = {i: str(c["name"]) for i, c in desk.fake.records["companies"].items()}
+    pairs = [P(a, b, names[a], names[b]) for a, b in ("12", "34", "23")]
+    with desk.conn() as conn:
+        plan = cleanup.plan(conn, "acme", HSA, pairs, [], [],
+                            client=client_for(conn, "hubspot", desk.fake), runs=desk.work / "runs")  # fmt: skip
+    assert ([(p.keep, p.merge) for p in plan.pairs], plan.waiting, plan.blocked) == (
+        [("3", "4"), ("1", "2")], 1, [])  # fmt: skip
+
+
+def test_a_no_holds_through_every_company_in_between(desk: Desk) -> None:
+    with desk.conn() as conn, pytest.raises(wb.WritebackError, match="would make them one record, 1"):
+        cleanup.plan(conn, "acme", HSA, [P("1", "2"), P("2", "3")], [P("1", "3")], [],
+                     client=client_for(conn, "hubspot", desk.fake), runs=desk.work / "runs")  # fmt: skip
 
 
 # --- people keep working while we do ----------------------------------------------------------------------------------

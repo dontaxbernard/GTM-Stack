@@ -56,6 +56,8 @@ Side = tuple[str, str, str, str]
 OWN_ID = re.compile(r"id ([^;]+)")  # how a row's own id starts what a person or a deal is known by
 ALIKE_HEADER = ("record", "one", "one_name", "one_known_by", "other", "other_name", "other_known_by", "why_two_rows")
 CHANGES_HEADER = ("file", "row", "column", "before", "after", "why")
+NEXT_TIME = ("another is merged into the one that goes first: put these clean files in the place of yours, then clean "
+             "once more")  # fmt: skip
 AGAIN = "the files were imported again after the list was made: make the list again"
 
 
@@ -197,12 +199,15 @@ class CsvDesk:
         cleanup.check_pairs(yes, no, changes, CRM, len(yes), bool)
         files = self._files()
         cleaner = csv_clean.Cleaner(files)
+        yes = [p for obj in cleanup.RECORD for p in cleanup.in_turn([p for p in yes if p.object == obj])]
         companies = [p for p in yes if p.object == "accounts"]
         stop: list[tuple[cleanup.Pair, str]] = []
         go: dict[str, list[cleanup.Pair]] = {}
         for p in companies:
             others = [x.merge for x in go.get(p.keep, [])]
-            if why := cleaner.cannot(p.keep, p.merge, others, (p.keep_name, p.merge_name)):
+            if p.merge in go:
+                stop.append((p, NEXT_TIME))
+            elif why := cleaner.cannot(p.keep, p.merge, others, (p.keep_name, p.merge_name)):
                 stop.append((p, why))
             else:
                 go.setdefault(p.keep, []).append(p)
@@ -224,7 +229,9 @@ class CsvDesk:
         for p in yes:
             if p.object != "accounts":
                 about |= {i: rows.about(i) for i in (p.keep, p.merge)}
-                if why := rows.join(p.object, p.keep, p.merge, (p.keep_name, p.merge_name)):
+                if any((x.object, x.keep) == (p.object, p.merge) for x in pairs):
+                    stop.append((p, NEXT_TIME))
+                elif why := rows.join(p.object, p.keep, p.merge, (p.keep_name, p.merge_name)):
                     stop.append((p, why))
                 else:
                     pairs.append(p)
