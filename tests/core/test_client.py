@@ -84,6 +84,13 @@ def test_write_needs_a_yes_and_keeps_one_idempotency_key_across_retries() -> Non
     assert audit.records[0]["decision"] == "allow"
 
 
+def test_an_api_that_refuses_the_key_never_gets_one() -> None:
+    t = Scripted(503, 200)
+    cl, _, _, _ = make(t, approve=lambda action: True, write_key=False)
+    cl.call("update_account", "PATCH", "/v1/accounts/acc-1", body={"a": 1})
+    assert len(t.sent) == 2 and not any("Idempotency-Key" in r.headers for r in t.sent)
+
+
 @pytest.mark.parametrize("status", sorted(c.RETRY_STATUSES))
 def test_each_transient_status_is_retried(status: int) -> None:
     cl, _, monitor, slept = make(Scripted(status, 200))

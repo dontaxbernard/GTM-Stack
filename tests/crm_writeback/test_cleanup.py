@@ -304,6 +304,9 @@ def test_three_of_one_company_merge_one_after_another(desk: Desk) -> None:
                                            "source_ids": '{"hubspot": "6"}', "merged_into": None,  "deleted_in_crm_at": None}])  # fmt: skip
     run = desk.planned()
     assert desk.go("--apply", run, answers=("ana  ruiz", "MERGE 3")) == 0, desk.lines
+    said = [x.strip() for x in desk.lines]
+    assert [x for x in said if x.startswith("merge ") and x.endswith("...")] == [f"merge {n} of 3 ..." for n in (1, 2, 3)]
+    assert next(i for i, x in enumerate(said) if x.startswith("Working on it.")) < said.index("merge 1 of 3 ...")
     whole = next(r for i, r in desk.fake.links.items() if "72" in r.get("deals", []))
     assert set(whole["contacts"]) == {"51", "52", "53"} and set(whole["deals"]) == {"71", "72"}
 
@@ -312,15 +315,23 @@ def test_three_of_one_company_merge_one_after_another(desk: Desk) -> None:
 
 
 @pytest.mark.parametrize(("answers", "why"), [
-    (("Someone Else",), "not the approver"), (("",), "not the approver"), (("Ana Ruiz", ""), "not confirmed"),
+    (("Someone Else", "Some One", "Else"), "not the approver"), (("Someone Else", " "), "not the approver"), (("",), "not the approver"), (("Ana Ruiz", ""), "not confirmed"),
     (("Ana Ruiz", "yes"), "not confirmed"), (("Ana Ruiz", "merge 2"), "not confirmed"),
     (("Ana Ruiz", "MERGE 1"), "not confirmed"),
 ])  # fmt: skip
 def test_a_wrong_name_or_phrase_changes_nothing(desk: Desk, answers: tuple[str, ...], why: str) -> None:
     run = desk.planned()
     assert desk.go("--apply", run, answers=answers) == 1 and desk.said(why)
-    assert desk.fake.writes() == 0
+    assert desk.lines[-1].endswith("The command has stopped. To start again: make crm-cleanup TENANT=acme CRM=hubspot "
+                                   f"ARGS='--apply {run}'")  # fmt: skip
+    assert sum("Step" in line for line in desk.lines) == len(answers) and desk.fake.writes() == 0
     assert desk.go("--apply", run, answers=CONFIRM) == 0  # and it can still be confirmed later
+
+
+def test_a_mistyped_name_can_be_typed_again(desk: Desk) -> None:
+    run = desk.planned()
+    assert desk.go("--apply", run, answers=("Ana Wade", "Ann Ruiz", *CONFIRM)) == 0, desk.lines
+    assert sum("nothing changed. Try again, or press Enter to stop." in line for line in desk.lines) == 2
 
 
 def test_a_pipe_cannot_confirm(desk: Desk) -> None:
@@ -547,9 +558,13 @@ def test_the_first_merge_that_goes_wrong_stops_the_run_and_is_sent_once(desk: De
     assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.fake.merges == merges
 
 
-def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk) -> None:
+@pytest.mark.parametrize(("times", "waited", "settled"), [
+    (3, [2.0, 5.0, 10.0], True), (6, [2.0, 5.0, 10.0, 20.0, 40.0, 60.0], True),
+    (99, [2.0, 5.0, 10.0, 20.0, 40.0, 60.0], False),
+])  # fmt: skip
+def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk, times: int, waited: list[float], settled: bool) -> None:
     run = desk.planned()
-    fake, slow, real = desk.fake, [3], desk.fake._links
+    fake, slow, real = desk.fake, [times], desk.fake._links
 
     def late(kind: str, body: dict[str, Any]) -> Response:
         if fake.merges and kind == "contacts" and slow[0]:
@@ -558,8 +573,8 @@ def test_a_merged_record_that_shows_up_late_is_waited_for(desk: Desk) -> None:
         return real(kind, body)
 
     fake._links = late  # type: ignore[method-assign]
-    assert desk.go("--apply", run, answers=CONFIRM) == 0, desk.lines
-    assert desk.waited[-3:] == [2.0, 5.0, 10.0]
+    assert (desk.go("--apply", run, answers=CONFIRM) == 0) is settled, desk.lines
+    assert desk.waited[-len(waited):] == waited and desk.said("need a look") is not settled
 
 
 def test_a_result_that_cannot_be_read_stops_the_run_and_check_settles_it(desk: Desk) -> None:
@@ -1259,19 +1274,30 @@ def test_no_change_to_the_records_shown_can_slip_under_the_confirmation(desk: De
             d.apply(b, name=one.approver, phrase=two.phrase, digest=one.digest, user="page")
 
 
-def test_a_no_after_the_plan_stops_it(desk: Desk) -> None:
+@pytest.mark.parametrize(("last", "why"), [
+    (worklist.Answer("no"), "answered no after it was made"), (worklist.Answer("not sure"), "answered no after it was made"),
+    (worklist.Answer("yes", swap=True), "now keeps the other record")])  # fmt: skip
+def test_an_answer_changed_after_the_plan_stops_it(desk: Desk, last: worklist.Answer, why: str) -> None:
     """The last answer is the one that counts, and a list that is gone says nothing either way."""
     run = desk.planned()
     with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
         c = d.confirmation(run)
-        d.answer({"merge company hubspot:1 hubspot:2": worklist.Answer("no")})
+        d.answer({"merge company hubspot:1 hubspot:2": last})
         for step in (lambda: d.confirmation(run),
                      lambda: d.apply(run, name=c.approver, phrase=c.phrase, digest=c.digest, user="page")):  # fmt: skip
-            with pytest.raises(wb.WritebackError, match="answered no after it was made"):
+            with pytest.raises(wb.WritebackError, match=why):
                 step()
         assert desk.fake.writes() == 0
         (d.folder / worklist.MERGES).unlink()
         assert d.confirmation(run).digest == c.digest
+
+
+def test_a_new_list_with_no_answers_yet_leaves_the_plan_as_it_was(desk: Desk) -> None:
+    run = desk.planned()
+    with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
+        digest = d.confirmation(run).digest
+        d.answer({"merge company hubspot:1 hubspot:2": worklist.Answer("", swap=True)})
+        assert d.confirmation(run).digest == digest
 
 
 # --- HubSpot's replies ------------------------------------------------------------------------------------------------

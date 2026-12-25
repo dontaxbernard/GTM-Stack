@@ -52,10 +52,16 @@ class IntegrationError(RuntimeError):
 class OAuth:
     """A provider signed in with OAuth: the business's own app (client id and secret) and a refresh token from its
     one-time consent. A short-lived access token is fetched with them when a run starts and kept only in memory.
-    `token_url` may name a setting in braces, such as Microsoft's `{tenant_id}`."""
+    `token_url` may name a setting in braces, such as Microsoft's `{tenant_id}`. With `grant` "client_credentials" the
+    app signs in as itself and there is no refresh token."""
 
     token_url: str
     scope: str = ""
+    grant: str = "refresh_token"
+
+    @property
+    def needs(self) -> tuple[str, ...]:
+        return APP_NEEDS if self.grant == "client_credentials" else OAUTH_NEEDS
 
 
 @dataclass(frozen=True)
@@ -78,10 +84,12 @@ class Provider:
     paid: bool = False  # each lookup costs the business a credit: never retried, and capped per day
     # The business gives its own endpoint (settings["base_url"], https only), as for a self-hosted model.
     custom_endpoint: bool = False
-    oauth: OAuth | None = None  # needs client_id, client_secret and refresh_token; headers get "access_token"
+    oauth: OAuth | None = None  # signs in with `oauth.needs`; headers get "access_token"
+    or_needs: tuple[str, ...] = ()  # another set of secrets it takes in place of `needs`
     check_settings: Callable[[Mapping[str, str]], None] | None = None  # raises IntegrationError on bad settings
 
     timeout: float = 10.0  # seconds per call; a model writing an answer needs longer
+    write_key: bool = True  # False for an API that refuses an Idempotency-Key; its writes must be safe to repeat
     base_for: Callable[[Mapping[str, str]], str] | None = None  # the API address from settings (Mailgun's region)
 
     def policy(self, base_url: str | None = None, settings: Mapping[str, str] | None = None) -> guard.Policy:
@@ -102,16 +110,22 @@ class Provider:
 
 
 REGISTRY: dict[str, Provider] = {}
-OAUTH_NEEDS = ("client_id", "client_secret", "refresh_token")
+APP_NEEDS = ("client_id", "client_secret")
+OAUTH_NEEDS = (*APP_NEEDS, "refresh_token")
 
 
 def register(provider: Provider) -> Provider:
     if provider.kind not in KINDS or not NAME.fullmatch(provider.name) or provider.name in REGISTRY:
         raise ValueError(f"bad or duplicate provider {provider.name!r}")
-    if provider.oauth is not None and not set(OAUTH_NEEDS) <= set(provider.needs):
-        raise ValueError(f"{provider.name}: an OAuth provider needs {', '.join(OAUTH_NEEDS)}")
+    if (oauth := provider.oauth) and not any(set(oauth.needs) <= set(n) for n in (provider.needs, provider.or_needs)):
+        raise ValueError(f"{provider.name}: an OAuth provider needs {', '.join(oauth.needs)}")
     REGISTRY[provider.name] = provider
     return provider
+
+
+def needed(p: Provider) -> str:
+    """The secrets a provider needs, in words."""
+    return " or ".join(", ".join(n) for n in (p.needs, p.or_needs) if n) or "none"
 
 
 def provider(name: str) -> Provider:
@@ -159,8 +173,8 @@ def connect(conn: sqlite3.Connection, tenant: str, name: str, secret_refs: Mappi
     """Store (or replace) a provider for this business, disabled and untested. Refs must be `env:NAME`. Connecting
     again with the same references and settings only changes the priority."""
     p, tenant, settings = provider(name), _tenant(tenant), dict(settings or {})
-    if set(secret_refs) != set(p.needs):
-        raise IntegrationError(f"{name}: needs secrets {', '.join(p.needs) or 'none'}")
+    if set(secret_refs) not in (set(p.needs), set(p.or_needs or p.needs)):
+        raise IntegrationError(f"{name}: needs secrets {needed(p)}")
     prefix = secret_prefix(tenant)
     if bad := [k for k, ref in secret_refs.items() if not SECRET_REF.fullmatch(ref)]:
         raise IntegrationError(f"{name}: {', '.join(sorted(bad))} must be a reference like env:{prefix}KEY, "
@@ -248,7 +262,7 @@ def client(c: Connection, *, transport: Transport, audit: guard.AuditSink, monit
     """A guarded Client for this connection, with the business's own credentials in its headers. For an OAuth
     provider this first fetches an access token, which lasts about an hour: build clients per run."""
     values, timeout = secrets(c, env), c.provider.timeout if timeout is None else timeout
-    if c.provider.oauth is not None:
+    if c.provider.oauth is not None and set(c.provider.oauth.needs) <= set(values):
         values["access_token"] = access_token(c, c.provider.oauth, values, transport=transport, audit=audit,
                                               monitor=monitor, sleep=sleep, timeout=timeout)  # fmt: skip
     headers = {"Accept": "application/json", **c.provider.headers(values)}
@@ -256,13 +270,13 @@ def client(c: Connection, *, transport: Transport, audit: guard.AuditSink, monit
     # A paid lookup is sent once: a timed-out call the provider did serve would be billed again on a retry.
     return Client(c.provider.name, base, c.provider.policy(base, c.settings), transport=transport, audit=audit,
                   monitor=monitor, approve=approve, attempts=1 if c.provider.paid else attempts, sleep=sleep,
-                  timeout=timeout, headers=headers)  # fmt: skip
+                  timeout=timeout, headers=headers, write_key=c.provider.write_key)  # fmt: skip
 
 
 def token_url(c: Connection, oauth: OAuth) -> str:
     url = oauth.token_url
     for key, value in c.settings.items():
-        url = url.replace("{" + key + "}", value)
+        url = url.replace("{" + key + "}", value.strip().rstrip("/"))
     parts = urlsplit(url)
     if "{" in url or parts.scheme != "https" or not parts.hostname:
         raise IntegrationError(f"{c.provider.name}: a setting the sign-in address needs is missing")
@@ -272,15 +286,14 @@ def token_url(c: Connection, oauth: OAuth) -> str:
 def access_token(c: Connection, oauth: OAuth, values: Mapping[str, str], *, transport: Transport,
                  audit: guard.AuditSink, monitor: Monitor, sleep: Callable[[float], None] = time.sleep,
                  timeout: float = 10.0) -> str:  # fmt: skip
-    """Trade the business's refresh token for an access token at the provider's sign-in endpoint (a read: it
-    changes nothing, and the token is never stored or logged)."""
+    """Trade the business's refresh token (or its app's own id and secret) for an access token at the provider's
+    sign-in endpoint (a read: it changes nothing, and the token is never stored or logged)."""
     url = token_url(c, oauth)
     parts = urlsplit(url)
     origin, system = f"{parts.scheme}://{parts.netloc}", f"{c.provider.name}-signin"
     policy = guard.Policy(reads={system: frozenset({"token"})}, targets={f"{system}.token": url},
                           post_reads={system: frozenset({"token"})})  # fmt: skip
-    form = {"grant_type": "refresh_token", "client_id": values["client_id"],
-            "client_secret": values["client_secret"], "refresh_token": values["refresh_token"]}  # fmt: skip
+    form = {"grant_type": oauth.grant, **{name: values[name] for name in oauth.needs}}
     if oauth.scope:
         form["scope"] = oauth.scope
     signin = Client(system, origin, policy, transport=transport, audit=audit, monitor=monitor, attempts=2,
@@ -288,7 +301,9 @@ def access_token(c: Connection, oauth: OAuth, values: Mapping[str, str], *, tran
     try:
         body = signin.call("token", "POST", parts.path, form=form).json()
     except CallFailed as err:
-        hint = " (sign in again: the refresh token was revoked or expired)" if err.status in (400, 401) else ""
+        why = ("sign in again: the refresh token was revoked or expired" if "refresh_token" in oauth.needs else
+               "the client id or secret was refused, or the client-credentials flow is off")  # fmt: skip
+        hint = f" ({why})" if err.status in (400, 401) else ""
         raise IntegrationError(f"{c.provider.name}: sign-in failed, HTTP {err.status}{hint}") from None
     except ValueError:  # a 200 that is not JSON (a proxy's page): a failed sign-in, so callers fall back as for one
         raise IntegrationError(f"{c.provider.name}: sign-in reply was not JSON") from None

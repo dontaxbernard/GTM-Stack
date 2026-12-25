@@ -17,14 +17,16 @@ import pytest
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import crm_import, page, page_work
+from gtm_stack.cli import crm_import, page, page_view, page_work
 from gtm_stack.cli.page_work import Work
 from gtm_stack.core.client import Monitor, Response
 from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.data import warehouse
 from tests.cli.page_browser import Person, Seen
 from tests.crm_writeback.people_world import Force, Hub, sf
 from tests.crm_writeback.stress import ENV as ORG_ENV
 from tests.crm_writeback.stress import SF_SETTINGS as ORG_SETTINGS
+from tests.crm_writeback.stress import _json
 from tests.crm_writeback.test_cleanup import Desk, seed
 from tests.crm_writeback.test_people import FIRM, Office, deal, human, person
 from tests.crm_writeback.test_salesforce_merge import A, B, Shop
@@ -304,7 +306,7 @@ def test_a_merge_with_no_clear_answer_is_checked_not_sent_again(
     assert run is not None
     assert refused(biz.p.post("/check", {"run": run.run_id}), 400, "needs the cleaning key")
     assert refused(biz.p.post("/check", {"run": "other"}), 400, "no such cleanup")
-    assert biz.p.press(check.form("/key"), key=f" {TOKEN} ").status == 303
+    assert biz.p.press(check.form("/key"), token=f" {TOKEN} ").status == 303
     biz.p.press(biz.p.see().form("/check"))
     seen = biz.p.wait()
     assert "still need a look" in seen.text and "wait 10 minutes" in seen.text  # it could still land
@@ -366,12 +368,12 @@ def test_the_cleaning_key_is_asked_for_held_and_never_saved(tmp_path: Path) -> N
     b.lists()  # no key yet: duplicates only
     seen = b.p.see()
     assert "Fill in details" not in seen.text and "never saved" in seen.text
-    assert refused(b.p.press(seen.form("/key"), key="  "), 400, "Paste the key first")
-    assert b.p.press(seen.form("/key"), key="wrong").status == 303
+    assert refused(b.p.press(seen.form("/key"), token="  "), 400, "Paste the key first")
+    assert b.p.press(seen.form("/key"), token="wrong").status == 303
     b.answer("yes")
     assert b.p.press(b.p.see().form("/plan")).status == 303
     b.p.wait()
-    assert b.p.press(b.p.see().form("/key"), key=TOKEN).status == 303
+    assert b.p.press(b.p.see().form("/key"), token=TOKEN).status == 303
     assert TOKEN not in b.p.see().text
     assert "Ready to look over" not in b.p.see().text
     b.ready()
@@ -391,7 +393,7 @@ def test_one_hubspot_key_reads_and_cleans(biz: Business, monkeypatch: pytest.Mon
     assert "held until you close this page" in biz.p.see("/?from=hubspot").text
     biz.p.post("/read", {"crm": "hubspot", "HUBSPOT_TOKEN": TOKEN})
     seen = biz.p.wait()
-    assert used[0][1]["HUBSPOT_TOKEN"] == TOKEN and biz.work.key("hubspot") == (KEY, True)
+    assert used[0][1]["HUBSPOT_TOKEN"] == TOKEN and biz.work.keys("hubspot") == ({"token": KEY}, True)
     assert "Fill in details" in seen.text and TOKEN not in seen.text
 
 
@@ -421,7 +423,7 @@ def test_a_business_without_cleaning_turned_on_is_told(tmp_path: Path) -> None:
         seen = b.p.see()
         assert "Cleaning HubSpot is not turned on yet" in seen.text
         assert not [f for f in seen.forms if f["action"] in ("/plan", "/key")]
-        assert refused(b.p.post("/key", {"key": "x"}), 400, "Paste the key")
+        assert refused(b.p.post("/key", {"token": "x"}), 400, "Paste the key")
     b.work.db = tmp_path / "none.db"
     assert "not turned on yet" in b.p.see().text and b.work.last("hubspot") is None
 
@@ -439,7 +441,7 @@ def test_salesforce_is_cleaned_from_the_page_too(tmp_path: Path) -> None:
     work = Work("acme", d.out, d.db, {}, transport=shop)
     p = Person(page.App(work))
     work._lists("salesforce")
-    p.press(p.see().form("/key"), key=ORG_ENV["GTM_ACME_HS"])
+    p.press(p.see().form("/key"), token=ORG_ENV["GTM_ACME_HS"])
     work._lists("salesforce")
     p.press(p.see().questions()[0][1], "yes")
     p.press(p.see().form("/plan"))
@@ -450,6 +452,59 @@ def test_salesforce_is_cleaned_from_the_page_too(tmp_path: Path) -> None:
     p.press(seen.form("/clean"), phrase="MERGE 1")
     assert "Salesforce is cleaned." in p.wait().text
     assert B not in shop.co and shop.co[A]["Score__c"] == "5.0"
+
+
+def app_desk(tmp_path: Path) -> tuple[Work, Person, Shop]:
+    """Salesforce, cleaned with the app's own id and secret."""
+    d, shop = Desk(tmp_path), Shop()
+    shop.answers["/services/oauth2/token"] = _json({"access_token": ORG_ENV["GTM_ACME_HS"]})
+    with d.conn() as conn:
+        ig.connect(conn, "acme", "salesforce-write", settings=ORG_SETTINGS,
+                   secret_refs={"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_PASS"})  # fmt: skip
+        assert ig.test(conn, "acme", "salesforce-write", transport=shop, audit=guard.ListAudit(), monitor=Monitor(),
+                       env={"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"})[0]  # fmt: skip
+        ig.enable(conn, "acme", "salesforce-write")
+    seed(d.out, "salesforce", {A: {"name": "Alder Labs", "domain": "alder.example"},
+                               B: {"name": "ALDER  LABS", "domain": "alder.example"}})  # fmt: skip
+    (d.out / "crm" / "salesforce" / "records_to_fix.csv").write_text("record,record_id,name,problem\n")
+    work = Work("acme", d.out, d.db, {}, transport=shop)
+    work._lists("salesforce")
+    return work, Person(page.App(work)), shop
+
+
+def test_an_app_that_signs_in_itself_is_asked_for_by_both_its_names(tmp_path: Path) -> None:
+    work, p, _ = app_desk(tmp_path)
+    form = p.see().form("/key")
+    assert "Consumer key" in p.see().text and "Consumer secret" in p.see().text and "Cleaning key" not in p.see().text
+    assert refused(p.press(form, client_id="app-id", client_secret=" "), 400, "Paste the key first")
+    assert not work.keys("salesforce")[1] and not work.env
+    assert not Work("acme", work.out, work.db, {"GTM_ACME_ID": "app-id"}).keys("salesforce")[1]  # one of the two
+    after = page_view.result("salesforce", page_work.Last("r1", {}, {}, open=True), key=False, asked=page_view.KEY_NAMES)
+    assert "Consumer key" in after and "Consumer secret" in after
+    p.press(form, client_id=" app-id ", client_secret="app-pass")
+    assert work.env == {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"} and work.keys("salesforce")[1]
+    p.press(p.see().questions()[0][1], "yes")
+    p.press(p.see().form("/plan"))
+    assert "Look over every change" in p.wait().text
+
+
+def test_the_app_pasted_to_read_salesforce_also_cleans_it(tmp_path: Path) -> None:
+    work, _, _ = app_desk(tmp_path)
+    work.env["GTM_ACME_ID"] = "app-id"
+    work._go = lambda *a, **k: None  # type: ignore[method-assign]  # what is held is the question here, not the read
+    work.read("salesforce", {"SALESFORCE_CLIENT_SECRET": " app-pass "})
+    assert work.env == {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"} and work.keys("salesforce")[1]
+
+
+def test_what_reads_salesforce_is_never_taken_for_an_access_token(tmp_path: Path) -> None:
+    d = Desk(tmp_path)
+    with d.conn() as conn:
+        ig.connect(conn, "acme", "salesforce-write", {"token": "env:GTM_ACME_HS"}, settings=ORG_SETTINGS)
+        conn.execute("UPDATE integrations SET enabled = 1, status = 'ok'")
+    work = Work("acme", d.out, d.db, {"GTM_ACME_HS": "held"}, transport=Shop())
+    work._go = lambda *a, **k: None  # type: ignore[method-assign]
+    work.read("salesforce", {"SALESFORCE_CLIENT_ID": "app-id", "SALESFORCE_CLIENT_SECRET": "app-pass"})
+    assert work.env == {"GTM_ACME_HS": "held"}
 
 
 def test_an_unlocked_file_error_is_told_without_the_path(biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -474,7 +529,7 @@ def test_the_answers_in_the_file_are_the_ones_on_the_page(biz: Business) -> None
 # --- people and deals -----------------------------------------------------------------------------------------------
 
 
-def _people(tmp: Path, crm: str) -> tuple[Office[Any], Person, Work]:
+def _people(tmp: Path, crm: str, not_read: str | None = None) -> tuple[Office[Any], Person, Work]:
     """The page on a CRM where one person is twice, in HubSpot beside one deal twice and in Salesforce one lead."""
     world = Hub() if crm == "hubspot" else Force()
     office = Office[Any](world, tmp)
@@ -490,10 +545,20 @@ def _people(tmp: Path, crm: str) -> tuple[Office[Any], Person, Work]:
             world.recs["contacts"][sf("contacts", n)] = human()
             world.recs["leads"][sf("leads", n)] = human(at="", Company="Birch", IsConverted="false")
     office.sync()
+    if not_read is not None:
+        conn = warehouse.connect(office.out / "crm" / crm / "warehouse.db")
+        with conn:
+            conn.execute("INSERT INTO crm_reads (crm, at, no_calls_read, not_read) VALUES (?, 'x', 1, ?)", (crm, not_read))
+        conn.close()
     work = Work("acme", office.out, office.db, ORG_ENV, transport=world, sleep=lambda s: None)
     (office.out / "crm" / crm / "records_to_fix.csv").write_text("record,record_id,name,problem\n", encoding="utf-8")
     work._lists(crm)
     return office, Person(page.App(work)), work
+
+
+def test_the_page_says_when_the_leads_were_not_read(tmp_path: Path) -> None:
+    _, who, _ = _people(tmp_path, "salesforce", '{"leads": []}')
+    assert "The leads were NOT looked at, so duplicates among them are missing here" in who.see().text
 
 
 @pytest.mark.parametrize(("crm", "kinds", "button", "told"), [

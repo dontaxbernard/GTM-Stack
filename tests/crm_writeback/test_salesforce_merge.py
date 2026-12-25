@@ -11,6 +11,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -48,11 +49,16 @@ class Shop(Org):
         self.links = {A: {"Contacts": {link("c1")}}, B: {"Contacts": {link("c2")}, "Tasks": {link("t1"), link("t2"),
                                                                                           link("t3")}}, C: {}, D: {}}  # fmt: skip
         self.people, self.closed, self.page, self.family, self.old = {}, {}, 2, set(), {link("t1")}
+        self.alone = {"PendingOrderSummaries"}
         self.answers: dict[str, Response] = {}
         self.sent: list[Request] = []
+        self.also: list[dict[str, Any]] = []  # more kinds of link this org describes
 
     def send(self, request: Request, timeout: float) -> Response:
         self.sent.append(request)
+        if self.also and request.url.endswith("/Account/describe"):
+            said = json.loads(super().send(request, timeout).body)
+            return _json(said | {"childRelationships": said["childRelationships"] + self.also})
         for part, reply in self.answers.items():
             if part in request.url:
                 return reply
@@ -94,7 +100,7 @@ def client(shop: Shop, *, approve: bool = False) -> Client:
     base = "https://acme.my.salesforce.com"
     return Client("salesforce-write", base, provider.policy(base, {}), transport=shop, audit=guard.ListAudit(),
                   monitor=Monitor(), approve=lambda a: approve, attempts=1, sleep=lambda s: None,
-                  headers={"Authorization": f"Bearer {ENV['GTM_ACME_HS']}"})  # fmt: skip
+                  headers={"Authorization": f"Bearer {ENV['GTM_ACME_HS']}"}, write_key=provider.write_key)  # fmt: skip
 
 
 def merged(d: desk.Desk) -> cleanup.Outcome:
@@ -376,6 +382,26 @@ def test_text_xml_cannot_hold_is_not_sent(shop: Shop) -> None:
     assert err.value.status == 400 and not shop.sent
 
 
+def test_what_salesforce_keeps_for_itself_is_counted_and_named_in_the_file(shop: Shop, work: Any) -> None:
+    """On a live org the last question named 80 kinds of link, and the few that matter to a business were lost in them."""
+    behind = [("FeedItem", "ParentId", None), ("AIInsightValue", "SobjectLookupValueId", None),
+              ("DuplicateRecordItem", "RecordId", "DuplicateRecordItems")]  # fmt: skip
+    shop.also = [{"childSObject": o, "field": f, "relationshipName": n} for o, f, n in behind]
+    with work() as d:
+        plan = d.plan()
+        said = " ".join(d.confirmation(plan.run_id).warning)
+        saved = json.loads((d.run_folder(plan.run_id) / cleanup.BEFORE).read_text())["parts"]["accounts"]["links_not_read"]
+    assert "from companies to Odd.Acc__c, TopicAssignments, so the file" in said and "FeedItem" not in said
+    assert "Nor do we read 3 kind(s) of record salesforce keeps for itself" in said
+    assert {"FeedItem.ParentId", "AIInsightValue.SobjectLookupValueId", "DuplicateRecordItems"} < set(saved)
+
+
+@pytest.mark.parametrize("name", ["CaseTeamMember.MemberId", "ProcessInstances", "Invoice__c.Contact__c", "Order.BillToContactId",
+                                  "XFeedItem.ParentId", "Lead.ConvertedContactId", "ContentVersion"])
+def test_a_kind_a_business_uses_is_named_in_the_last_question(name: str) -> None:
+    assert not salesforce.BEHIND.fullmatch(name)
+
+
 # --- answers to a read -----------------------------------------------------------------------------------------------
 
 
@@ -394,15 +420,57 @@ def test_a_kind_with_an_odd_name_stops_the_plan(shop: Shop) -> None:
 
 def test_kinds_name_what_cannot_be_read_and_leave_out_salesforces_own(shop: Shop) -> None:
     shop.closed = {"Orders": 400}
-    readable, unread = SFA.kinds(client(shop), "accounts", A)
+    c = client(shop)
+    readable, unread = SFA.kinds(c, "accounts", A)
     assert unread == ["Odd.Acc__c", "Orders", "TopicAssignments"]
+    assert c.monitor.alerts(0) == []  # a list this org doesn't have is an answer, not a failed call
     assert "Contacts" in readable and not {"Histories", "ChildAccounts"} & set(readable)
 
 
-def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop) -> None:
-    shop.answers["/query?"] = Response(403, {}, b'[{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]')
-    with pytest.raises(CallFailed, match="403"):
-        SFA.kinds(client(shop), "accounts", A)
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_failing_read_is_not_taken_for_a_kind_that_cannot_be_read(shop: Shop, status: int) -> None:
+    shop.answers["/query?"] = Response(status, {}, b'[{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]')
+    c = client(shop)
+    with pytest.raises(CallFailed, match=str(status)):
+        SFA.kinds(c, "accounts", A)
+    assert "R2 calls_failed" in c.monitor.alerts(0)
+
+
+@pytest.mark.parametrize("alone", [{"PendingOrderSummaries"}, {"Tasks"}, {"Cases", "Notes"}, {"ChildAccounts", "PendingOrderSummaries", "Tasks"}])
+def test_a_list_salesforce_refuses_for_two_records_is_read_for_each(shop: Shop, alone: set[str]) -> None:
+    """Seen on a live org: it lists the pending orders of one account and refuses those of two, which stopped the plan."""
+    for i, x in ((A, "a"), (B, "b")):
+        shop.links[i] |= {k: {link(f"{x}{n}")} for n, k in enumerate(("Cases", "Notes", "PendingOrderSummaries"))}
+    shop.co[C]["ParentId"] = A
+    c = client(shop)
+    more, _ = SFA.kinds(c, "accounts", A)
+    shop.alone = set()
+    whole = SFA.snapshot(c, "accounts", [A, B, C], ["Name", "ParentId"], more)
+    shop.alone = alone
+    assert SFA.snapshot(c, "accounts", [A, B, C], ["Name", "ParentId"], more) == whole
+    assert list(whole[B].links["PendingOrderSummaries"]) == [link("b2")]
+    assert list(whole[A].links[cleanup.FAMILY]) == [C]
+    assert c.monitor.alerts(0) == []  # an answer of this kind is not a failed call
+
+
+def test_a_list_known_to_be_refused_for_two_costs_the_others_nothing(shop: Shop) -> None:
+    c = client(shop)
+    more, _ = SFA.kinds(c, "accounts", A)
+    shop.sent.clear()
+    SFA.snapshot(c, "accounts", [A, B], ["Name"], more)
+    asked = [r.url for r in shop.sent if "%28SELECT" in r.url]
+    assert len(asked) == 5 and sum("PendingOrderSummaries" in u for u in asked) == 3  # together, then one by one
+
+
+@pytest.mark.parametrize(("status", "calls"), [(400, 4), (403, 1), (500, 1)])
+def test_a_list_refused_for_one_record_too_stops_the_plan(shop: Shop, status: int, calls: int) -> None:
+    """Halved down to one list of one record, a refusal is an error: a list is never left out of the saved file."""
+    shop.answers["%28SELECT"] = Response(status, {}, b'[{"errorCode": "UNSUPPORTED_QUERY"}]')
+    c = client(shop)
+    with pytest.raises(CallFailed, match=str(status)):
+        SFA.snapshot(c, "accounts", [A, B], ["Name"], ["Cases", "Notes", "Orders", "Quotes__r"])
+    assert "R2 calls_failed" in c.monitor.alerts(0)
+    assert sum("%28SELECT" in r.url for r in shop.sent) == calls
 
 
 def query(rows: Any, done: bool = True) -> Response:
@@ -482,6 +550,55 @@ def test_the_connection_test_reads_what_a_merge_needs(shop: Shop, tmp_path: Path
     shop.answers["ChildAccounts"] = query([])
     ok, why = tried()
     assert not ok and "came or went" in why
+    conn.close()
+
+
+APP = {"client_id": "env:GTM_ACME_ID", "client_secret": "env:GTM_ACME_PASS"}
+APP_ENV = {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"}
+
+
+def app_tried(shop: Shop, db: Path, **settings: str) -> tuple[bool, str]:
+    conn = warehouse.connect(db)
+    warehouse.migrate(conn)
+    try:
+        ig.connect(conn, "acme", "salesforce-write", APP, settings=SF_SETTINGS | settings)
+        return ig.test(conn, "acme", "salesforce-write", transport=shop, audit=guard.ListAudit(), monitor=Monitor(),
+                       env=APP_ENV, sleep=lambda s: None)  # fmt: skip
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("url", ["https://acme.my.salesforce.com", " https://acme.my.salesforce.com/ "])
+def test_it_signs_in_with_the_same_app_as_the_import(shop: Shop, tmp_path: Path, url: str) -> None:
+    """An access token lasts hours and a cleanup comes once a month."""
+    shop.answers["/services/oauth2/token"] = _json({"access_token": ENV["GTM_ACME_HS"]})
+    assert app_tried(shop, tmp_path / "w.db", instance_url=url)[0]
+    asked, *rest = shop.sent
+    assert asked.url == "https://acme.my.salesforce.com/services/oauth2/token" and asked.method == "POST"
+    assert parse_qs((asked.body or b"").decode()) == {
+        "grant_type": ["client_credentials"], "client_id": ["app-id"], "client_secret": ["app-pass"]}  # fmt: skip
+    assert rest and all(r.headers["Authorization"] == f"Bearer {ENV['GTM_ACME_HS']}" for r in rest)
+    kept = (tmp_path / "w.db").read_bytes()
+    assert b"app-pass" not in kept and ENV["GTM_ACME_HS"].encode() not in kept
+
+
+@pytest.mark.parametrize(("reply", "why"), [
+    (Response(400, {}, b'{"error": "invalid_client"}'), "HTTP 400 (the client id or secret was refused, or the client-cred"),
+    (_json({}), "gave no access token"),
+])  # fmt: skip
+def test_a_refused_sign_in_says_why_and_reads_nothing(shop: Shop, tmp_path: Path, reply: Response, why: str) -> None:
+    shop.answers["/services/oauth2/token"] = reply
+    ok, said = app_tried(shop, tmp_path / "w.db")
+    assert not ok and why in said and "app-pass" not in said and "refresh" not in said
+    assert {urlsplit(r.url).path for r in shop.sent} == {"/services/oauth2/token"}
+
+
+@pytest.mark.parametrize("refs", [{"client_id": "env:GTM_ACME_ID"}, APP | {"token": "env:GTM_ACME_HS"}, {}])
+def test_half_an_app_or_both_ways_at_once_is_refused(tmp_path: Path, refs: dict[str, str]) -> None:
+    conn = warehouse.connect(tmp_path / "w.db")
+    warehouse.migrate(conn)
+    with pytest.raises(ig.IntegrationError, match="needs secrets token or client_id, client_secret"):
+        ig.connect(conn, "acme", "salesforce-write", refs, settings=SF_SETTINGS)
     conn.close()
 
 

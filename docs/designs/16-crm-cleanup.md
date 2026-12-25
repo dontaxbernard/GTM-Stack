@@ -1,7 +1,7 @@
 # Monthly CRM cleanup: fix the fields, merge the duplicates, lose nothing
 
 Status: built for companies, contacts, leads and deals in HubSpot, Salesforce and CSV files, run only on made-up records
-so far. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
+so far: 22 merges and one correction on a live HubSpot test account, the rest in a simulator. Salesforce has not run live. Builds on [07 CRM sync](07-crm-sync.md) and [09 CRM write-back](09-crm-writeback.md).
 
 ## Problem
 
@@ -27,7 +27,8 @@ disk before the merge is sent, and the approver was told it would go.
 3. **Are you sure.** The approver named in the connection types their name, reads what becomes permanent, each merge with
    how many values it drops and any doubt, where the old values are saved, and what the files don't hold. Then they type
    the exact change, such as `MERGE 2 AND CHANGE 40`. A before or after file that is missing or changed by one byte
-   refuses the run. A plan is good for 24 hours.
+   refuses the run. A plan is good for 24 hours. It
+   stops working sooner if a pair in it is answered no or not sure, or its two sides are swapped, after it was made.
 4. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
    new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left
    alone. Then one merge at a time: read both records again; skip the pair if anything a person can change did, except
@@ -102,15 +103,27 @@ Salesforce merges only through its SOAP API or its own Apex code, so that one ca
 - An automatic number, such as a customer number, can't be carried over. The one that goes is listed as replaced too.
 - The kept account keeps its id. Salesforce deletes the other, and what was linked to it moves. The last question says so.
 - Old tasks and events are archived, and an ordinary query leaves them out, so those are read with `queryAll`.
-- Links with no name to ask for them by, and Salesforce's own records (approvals, topics, followers), aren't read. The
-  approver is told of each kind by name.
+- Some links to a contact have no name to ask for them by. Who reports to them, their portal sign-ins and their orders
+  are asked for by field. Any other link with no name, and Salesforce's own records (approvals, topics), isn't read. The
+  last question names each kind a business uses. Feeds, insights and the like are counted there and named in `before.json`.
+- Salesforce marks a merged lead as read (`IsUnreadByOwner`), and so does its owner by opening it. Neither counts as a
+  lost value or as a change since the plan. Any other field that comes out different stops the run.
+- An update or a merge carries no `Idempotency-Key`: a live org refuses an update that has one. An update sets fixed
+  values, so sending it twice changes nothing more, and a merge is sent once.
+- Some lists, such as pending orders, are answered for one record and refused for two (seen on a live org). They are read
+  one record at a time. A list refused for a single record during the plan stops it, so no file is ever short of one.
 - The call needs the access token in its body. `core/client.py` puts it in, once, so nothing else holds, hashes or logs it.
 - A refusal of one merge names its code. A refusal of the whole call comes as an HTTP 500, which is treated as "unknown"
   and settled by reading.
 
-Four more kinds of pair are never merged there: one of the two is a person account, or people sign in to a portal through
+The lists say in plain words when they can't cover everything: leads the sync's user may not read, or contacts and leads
+whose opt-out is hidden (`crm_reads.not_read`, `not_looked_at.txt`). The note stays until a full sync has read them.
+
+Five more kinds of pair are never merged there: one of the two is a person account, or people sign in to a portal through
 the one merged away; another system finds the one merged away by an external id; the connection's user may not edit a
-field that holds a value only the other account has (it would be lost), or can only see it as asterisks; the merge would
+field that holds a value only the other account has (it would be lost), or can only see it as asterisks; Salesforce hides
+DoNotCall or HasOptedOutOfEmail from that user, as it does from everyone in a new org, so nobody could tell that a merge
+loses a "leave me alone" (contacts and leads); the merge would
 break a Salesforce rule we can see coming (a contact related to both, or a loop of parents, even one that
 an earlier merge of the same run would cause). Source:
 [Salesforce, merge()](https://developer.salesforce.com/docs/platform/api/guide/sforce-api-calls-merge.html).

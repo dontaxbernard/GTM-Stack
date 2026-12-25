@@ -173,6 +173,7 @@ def test_hubspot_contacts_and_deals_are_found_saved_and_merged(hs: Office[Hub]) 
     assert shown.phrase == "MERGE 2" and shown.pairs == {"contacts": 1, "opportunities": 1}
     assert "1 pair(s) of contacts and 1 pair(s) of deals become one record each" in said
     assert "Both email addresses stay on the person" in said and "no longer added up in your reports" in said
+    assert "reports on time in a stage start over" in said and "main company may show its new id" in said
     assert shown.merges[1] == (
         "merge deal 'renewal' (at Alder Labs, amount 100, stage demo, closes 2026-01-02, id 2, 1 companies, 1 contacts) "
         "into 'Renewal' (at Alder Labs, amount 100, stage demo, closes 2026-01-02, id 1, 1 companies, 1 contacts). "
@@ -205,6 +206,43 @@ def test_salesforce_contacts_and_leads_are_found_saved_and_merged(org: Office[Fo
     assert len(org.w.links("contacts", TWO)["Tasks"]) == 2 and set(org.w.recs["leads"]) == {LEAD}
     kinds = [x.body.decode().split("<o:type>")[1].split("<")[0] for x in org.w.sent if x.body and b"masterRecord" in x.body]
     assert kinds == ["Contact", "Lead"]
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_lead_nobody_has_opened_is_merged_and_the_run_goes_on(org: Office[Force], opened: bool) -> None:
+    """Seen live: Salesforce marks the merged lead as read. That is not a lost value, and nor is an owner opening one
+    after the plan was made a change to it."""
+    more = {f"9{i}": human("Cy", "cy@c.example", Company="Birch", IsConverted="false") for i in (1, 2)}
+    org.w.recs["leads"] |= {sf("leads", int(i)): v for i, v in more.items()}
+    for v in org.w.recs["leads"].values():
+        v.pop("AccountId", None)
+        v["IsUnreadByOwner"] = "true"
+    plan = org.plan()
+    if opened:
+        org.w.recs["leads"][LEAD]["IsUnreadByOwner"] = "false"
+    done = org.apply(plan)
+    assert (done.status, done.merges["merged"], len(org.w.recs["leads"])) == ("applied", 3, 2), done.reason
+    told = [r for r in rows(org.folder(plan) / "after.csv") if r["field"] == "IsUnreadByOwner"]
+    assert told and all("sets this field itself" in str(r) for r in told)
+
+
+def test_a_field_salesforce_does_not_set_still_stops_the_run(org: Office[Force], monkeypatch: pytest.MonkeyPatch) -> None:
+    join = org.w.join
+
+    def loses(obj: str, keep: str, gone: str, fill: Any) -> str:
+        new = join(obj, keep, gone, fill)
+        org.w.recs[obj][new]["Company" if obj == "leads" else "Title"] = "something else"
+        return new
+
+    monkeypatch.setattr(org.w, "join", loses)
+    done = org.apply(org.plan())
+    assert done.status == "stopped" and "1 field(s) and 0 link(s) are not as expected" in done.reason
+
+
+@pytest.mark.parametrize("obj", ["accounts", "contacts", "opportunities"])
+def test_every_kind_of_hubspot_merge_says_the_id_may_be_new(obj: str) -> None:
+    hub = cleanup.MERGERS["hubspot"]
+    assert hub.decides[obj]["hs_object_id"] == hubspot.NEW_ID and hubspot.ID_TOLD in hub.also_lost[obj]
 
 
 def test_two_companies_merge_first_and_then_the_people_at_them(org: Office[Force]) -> None:
@@ -639,6 +677,49 @@ def test_a_boss_is_saved_as_a_link(org: Office[Force]) -> None:
     assert links == {"contacts labelled Reports To": (THREE,)}
 
 
+def test_whoever_reports_to_a_person_is_saved_and_follows_the_merge(org: Office[Force]) -> None:
+    """Salesforce gives this list no name, so it is asked for by its field, and a merge that dropped one would be told."""
+    org.w.recs["contacts"][THREE] = human("Cy") | {"ReportsToId": ONE}
+    org.listed()
+    plan = org.plan()
+    saved = json.loads((org.folder(plan) / "before.json").read_text())["parts"]["contacts"]
+    assert saved["records"][ONE]["links"]["people reporting to them"] == [THREE]
+    assert "people reporting to them" in saved["links_read"]
+    assert org.apply(plan).status == "applied" and org.w.recs["contacts"][THREE]["ReportsToId"] == TWO
+
+
+BY = [("Order", "BillToContactId", "orders billed to them"), ("Order", "ShipToContactId", "orders shipped to them"),
+      ("Order", "CustomerAuthorizedById", "orders they authorized")]  # fmt: skip
+
+
+@pytest.mark.parametrize(("of", "field", "name"), BY)
+def test_a_persons_orders_are_read_by_their_field(org: Office[Force], of: str, field: str, name: str) -> None:
+    org.w.answers["/describe"] = _json({"childRelationships": [{"childSObject": of, "field": field}]})
+    org.w.answers[f"+WHERE+{field}+IN"] = _json({"done": True, "records": [{"Id": sf("", 7), field: ONE}]})
+    c, sfa = org.client(), salesforce.ADAPTER
+    assert sfa.kinds(c, "contacts", ONE) == ([name], [])
+    assert sfa.kinds(c, "accounts", ONE) == ([], [f"{of}.{field}"])  # a contact's links only
+    assert sfa.snapshot(c, "contacts", [ONE, TWO], ["Name"], [name])[ONE].links == {name: (sf("", 7),)}
+    org.w.answers[f"+WHERE+{field}+IN"] = _json({"done": True, "records": [{"Id": sf("", 7), field: THREE}]})
+    with pytest.raises(wb.WritebackError, match=f"{name} linked to a contact could not be read"):
+        sfa.snapshot(c, "contacts", [ONE], ["Name"], [name])
+
+
+def test_orders_this_user_may_not_read_are_told_of_and_portal_users_must_be_read(org: Office[Force]) -> None:
+    no = Response(400, {}, b'[{"errorCode": "INVALID_TYPE"}]')
+    c, sfa = org.client(), salesforce.ADAPTER
+    org.w.answers["/describe"] = _json({"childRelationships": [{"childSObject": "Order", "field": "BillToContactId"}]})
+    org.w.answers["+FROM+Order+"] = no
+    assert sfa.kinds(c, "contacts", ONE) == ([], ["orders billed to them"]) and c.monitor.alerts(0) == []
+    org.w.answers["+FROM+Order+"] = Response(403, {}, b"[]")
+    with pytest.raises(CallFailed, match="403"):
+        sfa.kinds(c, "contacts", ONE)
+    org.w.answers["/describe"] = _json({"childRelationships": [{"childSObject": "User", "field": "ContactId"}]})
+    org.w.answers["+FROM+User+"] = no
+    with pytest.raises(CallFailed, match="400"):
+        sfa.kinds(c, "contacts", ONE)
+
+
 def test_the_merge_of_each_kind_needs_its_own_yes(hs: Office[Hub], org: Office[Force]) -> None:
     for office, adapter, a, b in ((hs, hubspot.ADAPTER, "1", "2"), (org, salesforce.ADAPTER, ONE, TWO)):
         for obj, op in adapter.merges.items():
@@ -777,3 +858,77 @@ def test_a_company_our_own_merge_left_is_no_edit_of_the_person() -> None:
     was, blank = (cleanup.Snapshot({"associatedcompanyid": v} if v else {}, {}) for v in ("9", ""))
     assert cleanup.changed(was, blank, {"associatedcompanyid": True})
     assert not cleanup.changed(was, blank, {"associatedcompanyid": True}, merged={"9"})
+
+
+# --- what this user may not see ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hides", [("DoNotCall",), ("HasOptedOutOfEmail",), ("DoNotCall", "HasOptedOutOfEmail")])
+def test_people_are_not_merged_while_salesforce_hides_who_asked_to_be_left_alone(
+        org: Office[Force], hides: tuple[str, ...]) -> None:  # fmt: skip
+    org.w.recs["leads"][LEAD2]["DoNotCall"] = "true"  # what a merge would lose without a word
+    for i in (FIRM, OTHER):
+        org.w.recs["accounts"][i] = {"Name": "Alder Labs", "Website": "alder.example"}
+    org.w.hides = frozenset(hides)
+    plan = org.plan()
+    assert [p.object for p in plan.pairs] == ["accounts"] and org.w.writes == 0  # companies are not held up
+    assert {p.object for p, _ in plan.blocked} == {"contacts", "leads"}
+    assert all(f"hides {' and '.join(hides)} from" in why and "see and edit" in why for _, why in plan.blocked)
+    org.w.hides = frozenset()
+    assert {p.object for p in org.plan().pairs} >= {"contacts"}
+
+
+def read_with(office: Office[Any], gaps: object) -> list[str]:
+    """What the lists say they leave out, after a sync that noted `gaps`."""
+    office.sync()
+    conn = warehouse.connect(office.out / "crm" / office.w.crm / "warehouse.db")
+    with conn:
+        if gaps != "no row":
+            conn.execute("INSERT INTO crm_reads (crm, at, no_calls_read, not_read) VALUES (?, 'x', 1, ?)",
+                         (office.w.crm, None if gaps is None else json.dumps(gaps)))  # fmt: skip
+    conn.close()
+    with office.open() as d:
+        d.make_lists()
+        return worklist.left_out(d.folder)
+
+
+@pytest.mark.parametrize(("gaps", "says"), [
+    ({}, []),
+    ({"accounts": ["LastActivityDate"], "contacts": ["Phone"]}, []),  # nothing a merge needs to know
+    ({"leads": []}, ["The leads were NOT looked at"]),
+    ({"contacts": ["DoNotCall", "Phone"]}, ["No contacts can be merged yet: Salesforce hides DoNotCall, so"]),
+    ({"contacts": ["DoNotCall", "HasOptedOutOfEmail"], "leads": []},
+     ["No contacts can be merged yet: Salesforce hides DoNotCall and HasOptedOutOfEmail, so", "The leads were NOT"]),
+    (None, ["We can't tell whether every contact and lead was read"]),
+    ("no row", ["We can't tell whether every contact and lead was read"])])  # fmt: skip
+def test_the_lists_say_what_they_leave_out(org: Office[Force], gaps: object, says: list[str]) -> None:
+    told = read_with(org, gaps)
+    assert len(told) == len(says) and all(t.startswith(s) and "--mode full" in t for t, s in zip(told, says, strict=True))
+
+
+def test_only_the_kinds_a_business_merges_are_said_to_be_left_out(org: Office[Force], hs: Office[Hub]) -> None:
+    org.on(merge_records="accounts,contacts")
+    assert read_with(org, {"leads": []}) == []
+    org.on(merge_records="accounts")
+    assert read_with(org, None) == []
+    org.on(max_merges="0")
+    assert read_with(org, {"contacts": ["DoNotCall"], "leads": []}) == []
+    assert read_with(hs, None) == []  # HubSpot is read whole or not at all
+
+
+def test_the_command_says_what_was_left_out_and_so_does_the_plan(org: Office[Force]) -> None:
+    read_with(org, {"leads": []})
+
+    def said(step: str) -> str:
+        out: list[str] = []
+        assert cli.main(["--tenant", "acme", "--crm", "salesforce", "--db", str(org.db), "--out", str(org.out), step],
+                        env=ENV, transport=org.w, say=out.append) == 0, out  # fmt: skip
+        return "\n".join(out)
+
+    assert "WARNING: The leads were NOT looked at" in said("--list")
+    with org.open() as d:
+        d.answer({p.id: worklist.Answer("yes") for p in d.proposals() if p.kind == "merge"})
+        folder = d.folder
+    assert "WARNING: The leads were NOT looked at" in said("--plan")
+    (folder / worklist.NOTES).unlink()  # a list from before this was kept
+    assert "WARNING" not in said("--plan")

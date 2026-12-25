@@ -170,7 +170,7 @@ class App:
         said, w.said = view.message(w.said, bad=w.bad), ""
         crm, chosen = w.current(), query.get("from", w.retry)
         source = view.source(chosen, {c: all(w.env.get(k) for k in names) for c, names in KEYS.items()},
-                             cleaning=bool(w.key(chosen)[0]), end_follow_ups=w.leaves_out)  # fmt: skip
+                             cleaning=bool(w.keys(chosen)[0]), end_follow_ups=w.leaves_out)  # fmt: skip
         more, spoiled = [], ""
         if crm:
             try:
@@ -184,10 +184,10 @@ class App:
                                                       for n, (title, body, opened) in enumerate(steps, 1)))  # fmt: skip
 
     def _steps(self, crm: str, query: Mapping[str, str]) -> list[tuple[str, str, bool]]:
-        w, last, (name, key) = self.work, self.work.last(crm), self.work.key(crm)
+        w, last, (names, key) = self.work, self.work.last(crm), self.work.keys(crm)
         files = crm == csv_desk.CRM
         if files:  # cleaning files needs no key and no one to turn it on
-            name, key = NAMES[crm], True
+            key = True
         if files and last and (last.newer or last.open):
             return [("Clean", view.clean_files(self._copies(crm, last.run_id)), True)]
         if last and (last.open or last.newer):
@@ -195,7 +195,7 @@ class App:
                 '<p class="note">Your CRM has changed since these lists were made. Read it in again to see it as it is '
                 f'now and start the next round.</p><p><a class="button" href="/?from={crm}">Read {NAMES[crm]} again</a>'
                 "</p>")  # fmt: skip
-            return [("Clean", view.result(crm, last, key=key) + again, True)]
+            return [("Clean", view.result(crm, last, key=key, asked=names) + again, True)]
         asked = worklist.proposals(w.folder(crm))
         pairs, details = [p for p in asked if p.kind == "merge"], [p for p in asked if p.kind != "merge"]
         tables = w.tables(crm)
@@ -203,7 +203,7 @@ class App:
             fixes = list(csv.DictReader(f))
         made = datetime.fromtimestamp((w.folder(crm) / worklist.MADE).stat().st_mtime)
         found = view.found(crm, made.strftime("%B %d, %Y at %I:%M %p"), {t: len(x) for t, x in tables.items()},
-                           len(pairs), fixes)  # fmt: skip
+                           len(pairs), fixes, worklist.left_out(w.folder(crm)))  # fmt: skip
         if files and (alike := csv_desk.look_alikes(w.folder(crm))):
             found += view.look_alikes(alike)
         still = any(not p.decision for p in pairs)  # the first step with something left to do is the open one
@@ -215,8 +215,8 @@ class App:
             out.append((f"Fill in details ({_answered(details)})", self._details(details, query), "details" in query))
         done = "" if not last or w.ready else (
             view.clean_files(self._copies(crm, last.run_id), old=last.run_id) if files else
-            view.result(crm, last, key=key))  # fmt: skip
-        return [*out, ("Clean", self._last_step(crm, asked, name, here=key) + done, w.ready is not None or not still)]
+            view.result(crm, last, key=key, asked=names))  # fmt: skip
+        return [*out, ("Clean", self._last_step(crm, asked, names, here=key) + done, w.ready is not None or not still)]
 
     def _cards(self, pairs: Sequence[worklist.Proposal], accounts: Mapping[str, Mapping[str, Any]],
                query: Mapping[str, str]) -> str:  # fmt: skip
@@ -241,15 +241,15 @@ class App:
         return ("<p>Type the right value, or leave it. A value is only changed when you choose Use this value.</p>"
                 f"{cards}{_turn('details', at, pages)}")  # fmt: skip
 
-    def _last_step(self, crm: str, asked: Sequence[worklist.Proposal], name: str, *, here: bool) -> str:
+    def _last_step(self, crm: str, asked: Sequence[worklist.Proposal], names: Mapping[str, str], *, here: bool) -> str:
         yes = sum(p.decision == "yes" for p in asked)
         kept = (f"<p>You said yes to {yes} change{'s' * (yes != 1)}. Your answers are saved on this computer: "
                 f'<a href="/file/{worklist.MERGES}">download the list of duplicates</a>.</p>')  # fmt: skip
-        if not name:
+        if not names and not here:
             why = f"Cleaning {NAMES[crm]} is not turned on yet. Ask the person who set up GTM Stack."
             return f'{kept}<p class="note">{why} Nothing is changed for you.</p>'
         if not here:
-            return kept + view.key_box(crm)
+            return kept + view.key_box(crm, names)
         if not yes:
             return kept + "<p>Say yes to at least one change first.</p>"
         go = '<p><a class="button" href="/confirm">Look over every change</a></p>' if self.work.ready else ""
@@ -258,7 +258,7 @@ class App:
                     f"{view.button('/plan', 'Make them again' if go else 'Make clean copies')}")  # fmt: skip
         return (f"{kept}<p>First, GTM Stack saves a copy of every record that would change. Nothing in {NAMES[crm]} "
                 f"changes yet.</p>{go}{view.button('/plan', 'Get it ready again' if go else 'Get it ready')}"
-                f"<details><summary>Use another key</summary>{view.key_box(crm)}</details>")  # fmt: skip
+                f"<details><summary>Use another key</summary>{view.key_box(crm, names)}</details>")  # fmt: skip
 
     def _confirm(self, query: Mapping[str, str]) -> Reply:
         r, c, after = self._question()
@@ -339,10 +339,11 @@ class App:
         return Reply(303, b"", {"Location": f"/?{kind}={at}#{view.anchor(on)}"})
 
     def _key(self, form: Mapping[str, str]) -> Reply:
-        name, _ = self.work.key(self._crm())
-        if not name or not form.get("key", "").strip():
+        names, _ = self.work.keys(self._crm())
+        given = {name: form.get(k, "").strip() for k, name in names.items()}
+        if not given or not all(given.values()):
             raise Refused(400, "Paste the key first.")
-        self.work.env[name] = form["key"].strip()
+        self.work.env.update(given)
         self.work.said, self.work.bad = "The key is held until you close this page.", False
         return HOME
 
@@ -378,7 +379,7 @@ class App:
         last = self.work.last(crm)
         if last is None or form.get("run") != last.run_id:
             raise Refused(400, "There is no such cleanup to check.")
-        if not self.work.key(crm)[1]:
+        if not self.work.keys(crm)[1]:
             raise Refused(400, "Checking reads your CRM, so it needs the cleaning key. Read your CRM in again first.")
         self.work.settle(crm, last.run_id)
         return HOME

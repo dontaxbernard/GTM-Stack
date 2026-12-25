@@ -34,11 +34,13 @@ access token works the same way.
    - Opportunity: AccountId, StageName, Amount, CreatedDate, CloseDate, IsClosed, IsWon, OwnerId, LastActivityDate,
      HasOpenActivity, HasOverdueTask, SystemModstamp
    - Lead: Company, Title, Email, Phone, MobilePhone, Status, OwnerId, IsConverted, DoNotCall, HasOptedOutOfEmail,
-     LastActivityDate, CreatedDate, SystemModstamp. Used only for the [missed revenue list](missed-revenue.md). Without
-     them the import works and says that leads were not read
+     LastActivityDate, CreatedDate, SystemModstamp. Used for the [missed revenue list](missed-revenue.md) and the monthly
+     cleanup (section 3e). Without them the import works and says that leads were not read
 
-   An integration user made before the missed revenue list keeps working: a field it may not see is left out, and the
-   import names it. Add DoNotCall on Contact and the activity fields to get the full list.
+   **A new Salesforce org hides DoNotCall and HasOptedOutOfEmail from everyone, admins too**, so give Read on both, for
+   Contact and Lead. A field the user may not see is left out, and the import names it. While either of the two is hidden, a lead
+   counts as having asked to be left alone, and the cleanup merges no contacts or no leads. After you allow more, sync with
+   `SYNC_ARGS="--mode full"`: a quick sync reads only what changed.
 2. Let GTM Stack sign in as that user (for scheduled syncs; it signs in again on its own when a token expires):
    1. **Setup**, search **External Client App Manager**, click **New External Client App**. Name it
       `GTM Stack (read-only)`, Distribution State **Local**.
@@ -489,8 +491,8 @@ preview first (nothing sent), it writes only the fields you list, and each write
    `gtm_score`; Salesforce: a custom field such as `GTM_Score__c`).
 2. **A key that can write them.** HubSpot: a service key or private-app token with, for each object written,
    `crm.objects.<obj>.read`, `crm.objects.<obj>.write` and `crm.schemas.<obj>.read` (`companies`, `contacts`,
-   `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: an access token for a user with edit access
-   to the fields. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
+   `deals`), plus `crm.objects.owners.read` to write owners. Salesforce: the app of section 1
+   (its Consumer Key and Secret), run as a user with edit access to the fields; or an access token for one, which lasts a few hours. Best: a dedicated integration user (or key) that can edit only those fields, so the CRM itself
    refuses anything else. Keep it in the environment as `GTM_<TENANT>_...`, as for every connection.
 3. **Connect, test, turn on.** `fields` is the allow-list, per warehouse object (`accounts`, `contacts`,
    `opportunities`). Contact details and record-keeping fields are refused. The test checks each listed field
@@ -504,7 +506,9 @@ make integrations ARGS="--tenant acme test hubspot-write"
 make integrations ARGS="--tenant acme enable hubspot-write"
 ```
 
-Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.salesforce.com`.
+Salesforce is `salesforce-write` with `--setting instance_url=https://<org>.my.salesforce.com` and, in place of the token,
+`--secret client_id=env:GTM_ACME_SF_ID --secret client_secret=env:GTM_ACME_SF_SECRET`. It signs in on its own at each run.
+(With an access token instead: `--secret token=env:...`, and a new one each time it runs out.)
 
 4. **Preview.** From an outbound plan (each account's best score, and the owner GTM Stack picked when the CRM had
    none) or from a changes file (`{"crm": "hubspot", "changes": [{"object": "accounts", "record_id":
@@ -534,7 +538,7 @@ are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, s
 
 Fixes empty and misspelled fields and merges duplicate companies, contacts, leads and deals, with a person's yes on every change. **A merge can't be
 undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
-not run on a live CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
+run on a live HubSpot test account with made-up records, not on a live Salesforce or a customer's CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
 
 **Set up once** (HubSpot), on the write-back connection of section 3d:
 
@@ -556,7 +560,8 @@ make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:G
 For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
 (`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, contacts and leads, and must be able to
 **see every field and every linked record of all three** (the permissions **View All Fields** on each and **View All
-Data**): a merge drops what the user can't see, and we can't warn about it. In the steps below, use `CRM=salesforce`.
+Data**): a merge drops what the user can't see, and we can't warn about it. The one thing we check for is DoNotCall and
+HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads are merged. In the steps below, use `CRM=salesforce`.
 
 **Each month:**
 
@@ -569,7 +574,9 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
    will no longer hold. Give the business its copy of the run's folder now.
 4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
-   Each merge took about 25 seconds on a live HubSpot test account, so 100 take about 40 minutes. Leave the terminal open.
+   A mistyped name is asked for again, three times in all. Any other refusal ends the command and says how to start it again.
+   Each merge took about 23 seconds on a live HubSpot test account (16 to 54), so 100 take about 40 minutes. Leave the terminal open:
+   it says which merge it is on.
 5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones.
 
 | It says | Do this |
@@ -577,6 +584,7 @@ Data**): a merge drops what the user can't see, and we can't warn about it. In t
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
 | `need a look` | Open `result.csv` in the run's folder and compare the record in the CRM with `before.csv` |
 | `what the list said of them no longer holds` | Something they were matched by changed, or their companies were not merged. List again and answer again |
+| `WARNING: The leads were NOT looked at`, `can be merged yet: Salesforce hides ...` | Let the user read what it names (section 1), sync with `--mode full`, and list again |
 | `products listed (line items)` | Both deals have products. Remove one deal's list in HubSpot if they are the same order, then list again |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
 | `what this connection may see or edit ... changed` | Nothing was sent. Plan again, so the files hold the new fields too |
@@ -668,7 +676,7 @@ The command exits 1 and prints one line. It never prints the token or a record's
 | `salesforce sign-in: HTTP <n>` / `no access token in the reply` | Salesforce is down or the URL is not the org's My Domain; try again later |
 | `salesforce: no client id or secret given` | Set both `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` (or neither, with `SALESFORCE_ACCESS_TOKEN`) |
 | `another run is using this warehouse` | A run is still going; the next hour's run goes ahead once it ends |
-| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. If the records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Both planners stop after a failed or interrupted sync. The next sync runs in full, even if incremental was requested |
+| `the full pull would mark N of the M rows held before this run as deleted; check the token's access` | A full run would mark more than a tenth of a table, or more than 500 rows. Usually the token lost access or points at another portal or org; fix that. Merges made by our own cleanup don't count. If other records really were deleted, run once with `SYNC_ARGS="--mode full --allow-large-delete"`. Both planners stop after a failed or interrupted sync. The next sync runs in full, even if incremental was requested |
 | `this computer's clock is N minutes off the CRM's` | Turn on automatic time (Mac: **System Settings > General > Date & Time**; Linux: `timedatectl set-ntp true`), then run again |
 | `deletes: no good full run for two cycles` (not a failure) | Full runs keep failing (see the last failed run's message) while incremental runs carry on; fix that so deletes show again |
 | `more than 10000 ... changed in the same millisecond; run a full sync` | A bulk update stamped more than 10,000 HubSpot records with one time: run with `SYNC_ARGS="--mode full"` |

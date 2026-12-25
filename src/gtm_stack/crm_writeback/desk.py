@@ -33,6 +33,7 @@ from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport, UrllibTransport
+from gtm_stack.crm import salesforce as sf_reader
 from gtm_stack.crm import sync
 from gtm_stack.crm_writeback import cleanup, hubspot, salesforce, twins, worklist  # noqa: F401 (registers both providers)
 from gtm_stack.data import warehouse
@@ -136,8 +137,29 @@ class Desk:
                 str(r[KEYS[obj]]).split(":", 1)[-1]: f"at {names.get(str(r['account_id']).split(':', 1)[-1], '')}"
                 for r in tables[obj]}  # fmt: skip
             fixes += worklist.fix_rows(obj, fields, current, whose, self.crm, twin)
-        worklist.save(self.folder, merges, fixes, declined)
+        worklist.save(self.folder, merges, fixes, declined, self._left_out())
         return len(merges), len(fixes)
+
+    def _left_out(self) -> list[str]:
+        """What the lists can't cover because the CRM's user may not see it. Only Salesforce is read with parts missing:
+        elsewhere that stops the sync."""
+        looked_for = self.merge_records if wb.max_merges(self.connection.settings) else ()
+        if self.crm != salesforce.NAME or not {"contacts", "leads"} & set(looked_for):
+            return []
+        gaps = self._not_read()
+        then = "then sync with --mode full and list again (runbook section 1)"
+        if gaps is None:
+            return ["We can't tell whether every contact and lead was read: sync with --mode full and list again"]
+        out = []
+        for obj, fields in gaps.items():
+            hidden = [f for f in fields if f in sf_reader.ASKED]
+            if obj in looked_for and not fields:
+                out.append(f"The {obj} were NOT looked at, so duplicates among them are missing here: Salesforce "
+                           f"doesn't let the sync's user read them. Allow that, {then}")  # fmt: skip
+            elif obj in looked_for and hidden:
+                out.append(f"No {obj} can be merged yet: Salesforce hides {listed(hidden)}, so we can't see who asked "
+                           f"to be left alone. Let the user see them, {then}")  # fmt: skip
+        return out
 
     def _twins(self, tables: Mapping[str, Sequence[Mapping[str, Any]]], one: Mapping[str, str],
                names: Mapping[str, str],
@@ -180,6 +202,15 @@ class Desk:
             return {t: [r for r in warehouse.rows(conn, t) if r["deleted_in_crm_at"] is None] for t in (*KEYS, "leads")}
         finally:
             conn.close()
+
+    def _not_read(self) -> dict[str, list[str]] | None:
+        """What the last sync could not read (`crm.mark_read`), or None when the copy doesn't say."""
+        conn = warehouse.connect(self.out / "crm" / self.crm / "warehouse.db")
+        try:
+            row = conn.execute("SELECT not_read FROM crm_reads WHERE crm = ?", (self.crm,)).fetchone()
+        finally:
+            conn.close()
+        return dict(json.loads(row[0])) if row and row[0] else None
 
     def _company_names(self) -> dict[str, str]:
         try:
@@ -250,11 +281,17 @@ class Desk:
                            "we know. A link of a kind we don't know is not in it. It doesn't hold the text of notes "
                            "and emails, and it can't undo a merge.")  # fmt: skip
             unread: dict[str, list[str]] = {}
+            behind: set[str] = set()
             for o in pairs:
-                if parts[o]["links_not_read"]:
-                    unread.setdefault(", ".join(parts[o]["links_not_read"]), []).append(cleanup.PLURAL[o])
+                own = {k for k in parts[o]["links_not_read"] if cleanup.MERGERS[self.crm].behind.fullmatch(k)}
+                behind |= own
+                if named := [k for k in parts[o]["links_not_read"] if k not in own]:
+                    unread.setdefault(", ".join(named), []).append(cleanup.PLURAL[o])
             warning += [f"We don't read links from {listed(which)} to {kinds}, so the file doesn't list any, and we "
                         "can't tell whether they all move." for kinds, which in unread.items()]  # fmt: skip
+            if behind:
+                warning.append(f"Nor do we read {len(behind)} kind(s) of record {self.crm} keeps for itself, such as "
+                               f"feeds and insights. {run / cleanup.BEFORE} names each one under links_not_read.")
         phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + [f"CHANGE {len(fixes)}"] * bool(fixes))
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
         shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)
@@ -262,17 +299,23 @@ class Desk:
                             hashlib.sha256(shown.encode()).hexdigest(), pairs)  # fmt: skip
 
     def _still_yes(self, todo: Iterable[tuple[str, str, str]]) -> None:
-        """A pair answered no after the plan was made is never merged: the last answer is the one that counts."""
+        """A pair answered no or not sure after the plan was made is never merged, nor one whose two sides were swapped
+        since: the last answer is the one that counts. A pair with no answer is on a newer list, which says nothing."""
         try:
-            asked = worklist.proposals(self.folder)
+            asked = [p for p in worklist.proposals(self.folder) if p.kind == "merge"]
         except wb.WritebackError:  # no list to say otherwise; the plan itself is checked whole
             return
         now_id = cleanup.now_ids(self.conn, self.tenant, self.crm)
-        no = {(obj := worklist.OBJECT[p.record],
-               frozenset(now_id(obj, _bare(i)) for i in (p.record_id, p.merge_record_id)))
-              for p in asked if p.kind == "merge" and p.decision == "no"}  # fmt: skip
-        if any((obj, frozenset(pair)) in no for obj, *pair in todo):
-            raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
+        last: dict[tuple[str, str, str], set[str]] = defaultdict(set)  # two rows can be one pair by now
+        for p in asked:
+            obj = worklist.OBJECT[p.record]
+            last[obj, now_id(obj, _bare(p.record_id)), now_id(obj, _bare(p.merge_record_id))].add(p.decision)
+        for obj, keep, gone in todo:
+            here, there = last[obj, keep, gone], last[obj, gone, keep]
+            if (here | there) & {"no", "not sure"}:
+                raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
+            if "yes" in there:
+                raise wb.WritebackError("a pair in this plan now keeps the other record: plan the cleanup again")
 
     def after(self, run_id: str) -> list[dict[str, object]]:
         """The after file's rows as data (`cleanup.AFTER_HEADER`): each value a record ends up with, and in
@@ -281,7 +324,8 @@ class Desk:
 
     # --- the change, and after it ---
 
-    def apply(self, run_id: str, *, name: str, phrase: str, digest: str, user: str) -> cleanup.Outcome:
+    def apply(self, run_id: str, *, name: str, phrase: str, digest: str, user: str,
+              tell: Callable[[int, int], None] = lambda n, of: None) -> cleanup.Outcome:  # fmt: skip
         """Carry out a plan. `name` and `phrase` are what a person typed, `digest` is the confirmation they were
         shown, and `user` is the account they were signed in with, for the record."""
         asked = self.confirmation(run_id)
@@ -294,7 +338,7 @@ class Desk:
         return cleanup.apply(self.conn, self.tenant, self.adapter, run_id, folder=self.run_folder(run_id),
                              who=f"{asked.approver} ({user})", client=self.approved(updates, calls),
                              once=self.approved({self.adapter.merges[obj] for obj in asked.pairs}, len(asked.merges),
-                                                attempts=1, timeout=self.merge_seconds),
+                                                attempts=1, timeout=self.merge_seconds), tell=tell,
                              **self.waits)  # fmt: skip
 
     def check(self, run_id: str, *, now: datetime | None = None) -> cleanup.Outcome:

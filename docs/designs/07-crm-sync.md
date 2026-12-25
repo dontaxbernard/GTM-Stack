@@ -82,6 +82,7 @@ the pull did not return, including records now skipped. Another CRM's rows are n
 cleared. If a full run would mark more than 5 rows and either more than a tenth of what a table held before the
 run or more than 500, it stops before marking anything (`SyncRefused`): a token that suddenly sees less, or
 another portal, must not hide the warehouse. The rows it read are already upserted, which is safe.
+A record that our own cleanup merged into one the pull did return doesn't count: a person approved that merge.
 `--allow-large-delete` is the reviewed override. While full runs keep failing, incremental runs stay green, so
 `status.json` sets `deletes_stale` after two cycles without a good full run.
 
@@ -118,7 +119,8 @@ an unexpected error is named by its type, never its text.
   again.
 - Mapped fields take the first non-empty value, so a Clay text value such as `51-200` wins over an empty standard
   field and then reads as no number.
-- Salesforce fields hidden by field-level security, or misspelled, fail the query (`INVALID_FIELD`).
+- Salesforce fields hidden by field-level security, or misspelled, fail the query (`INVALID_FIELD`). The ones an
+  import can do without are then left out and named (`crm_reads.not_read`); any other stops it.
 - Amounts stay in each deal's own currency. `crm_sync_runs` keeps every run (about 9,000 rows a year hourly).
 - The scheduler, its alerting, and where `out/` lives are the company's choice; the runbook shows cron, launchd
   and a monitor check.

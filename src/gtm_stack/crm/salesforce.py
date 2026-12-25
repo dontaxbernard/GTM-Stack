@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -29,24 +29,27 @@ FIXED = {
     "accounts": ["Id", "SystemModstamp"],
     "contacts": ["Id", "AccountId", "SystemModstamp"],
     "opportunities": ["Id", "AccountId", "CreatedDate", "CloseDate", "IsClosed", "IsWon", "SystemModstamp"],
-    "leads": ["Id", "Company", "Title", "Email", "CreatedDate", "IsConverted", "HasOptedOutOfEmail", "SystemModstamp"],
+    "leads": ["Id", "Company", "Title", "Email", "CreatedDate", "IsConverted", "SystemModstamp"],
 }
 # What Salesforce answers when the integration user may not read an object, or one of its fields.
 HIDDEN = frozenset({"INVALID_TYPE", "INVALID_FIELD"})
-# Fields only the missed revenue list needs. An import set up before it was read must keep working, so a table whose
-# user may not see one of them is read again without them, and the import says so.
-LATER = {"accounts": ("LastActivityDate",), "opportunities": ("LastActivityDate", "HasOpenActivity", "HasOverdueTask"),
-         "contacts": ("DoNotCall", "HasOptedOutOfEmail", "Phone", "MobilePhone")}  # fmt: skip
-HOSTS = (".my.salesforce.com",)  # My Domain hosts, sandboxes too (<org>--<box>.sandbox.my.salesforce.com)
 OPTED_OUT = "HasOptedOutOfEmail"
+ASKED = ("DoNotCall", OPTED_OUT)  # how a contact or a lead says "leave me alone"; a new org hides both from everyone
+# Fields an import can do without. One set up before they were read must keep working, so a table whose user may not see
+# some of them is read again without those, and the import names them.
+LATER = {"accounts": ("LastActivityDate",), "opportunities": ("LastActivityDate", "HasOpenActivity", "HasOverdueTask"),
+         "contacts": (*ASKED, "Phone", "MobilePhone"), "leads": ASKED}  # fmt: skip
+HOSTS = (".my.salesforce.com",)  # My Domain hosts, sandboxes too (<org>--<box>.sandbox.my.salesforce.com)
 MAX_SIGN_INS = 3  # per run: a token that keeps expiring at once is a broken app, not a slow run
 
 
-def soql(obj: str, fields: list[str], since: str | None) -> str:
+def soql(obj: str, fields: list[str], since: str | None, *, one: bool = False) -> str:
     """One object's query. `since` is ISO-8601 UTC text this code wrote (`crm.timestamp`), checked again here
     because it becomes a SOQL datetime literal."""
     # Field names passed the mapping's name check; the object comes from SOBJECT, a constant.
     query = f"SELECT {', '.join(fields)} FROM {SOBJECT[obj]}"  # nosec B608
+    if one:
+        return f"{query} LIMIT 1"
     if since is None:
         return query
     if crm.timestamp(since) != since:
@@ -162,8 +165,9 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
     for obj in SOBJECT:
         start = (since or {}).get(obj)
 
-        def ask(fields: list[str], obj: str = obj, start: str | None = start) -> Iterator[dict[str, Any]]:
-            return _query(client, obj, soql(obj, fields, start), max_pages, reauth)
+        def ask(fields: list[str], one: bool = False, obj: str = obj,
+                start: str | None = start) -> Iterator[dict[str, Any]]:  # fmt: skip
+            return _query(client, obj, soql(obj, fields, start, one=one), max_pages, reauth)
 
         for r in _records(imp, obj, ask):
             imp.saw(obj, r.get("SystemModstamp"))
@@ -180,12 +184,15 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
                              do_not_call=crm.refused(r.get("DoNotCall")) or m.said_no(r, "do_not_call"),
                              email_opt_out=crm.refused(r.get(OPTED_OUT)))  # fmt: skip
             elif obj == "leads":
+                # A lead whose "leave me alone" can't be seen counts as having said it.
+                hidden = any(f not in r for f in ASKED)
                 crm.add_lead(imp, r.get("Id"), account=None, company=r.get("Company"), role=r.get("Title"),
                              email=r.get("Email"), phones=[r.get(f) for f in m.fields["lead_phone"]],
                              created=r.get("CreatedDate"), status=m.pick(r, "lead_status"),
                              owner=m.pick(r, "lead_owner"), activity=m.pick(r, "lead_activity"),
-                             next_activity=m.pick(r, "lead_next"), do_not_call=m.said_no(r, "do_not_call"),
-                             email_opt_out=crm.refused(r.get(OPTED_OUT)), moved_on=crm.yes(r.get("IsConverted")))
+                             next_activity=m.pick(r, "lead_next"), do_not_call=hidden or m.said_no(r, "do_not_call"),
+                             email_opt_out=hidden or crm.refused(r.get(OPTED_OUT)),
+                             moved_on=crm.yes(r.get("IsConverted")))  # fmt: skip
             else:
                 crm.add_deal(imp, r.get("Id"), account=r.get("AccountId"), stage=m.pick(r, "stage"),
                              amount=m.pick(r, "amount"), created=r.get("CreatedDate"), closed=r.get("CloseDate"),
@@ -198,42 +205,54 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
     return imp
 
 
-def _wanted(m: fieldmap.Mapping_, obj: str) -> list[list[str]]:
-    """The field lists to ask one object for, the fullest first."""
-    def fields(*extra: str) -> list[str]:
+def _wanted(m: fieldmap.Mapping_, obj: str) -> tuple[list[str], list[str]]:
+    """The fields to ask one object for: those every import needs, and those it can do without."""
+    def once(fields: Iterable[str], but: Sequence[str] = ()) -> list[str]:
         out: list[str] = []
-        for f in (*FIXED[obj], *m.properties(obj), *extra):
-            if not any(m.same(f, x) for x in out):
+        for f in fields:
+            if not any(m.same(f, x) for x in (*but, *out)):
                 out.append(f)
         return out
 
-    later = LATER.get(obj, ())
     # A "do not call" field of the company's own is on leads, and may be on contacts too.
-    own = m.fields["do_not_call"] if obj == "contacts" else ()
-    full, usual = fields(*later, *own), fields(*later)
-    least = [f for f in fields() if not any(m.same(f, x) for x in later)]
-    return [full] + [usual] * (usual != full) + [least] * (least != usual)
+    spare = once((*LATER.get(obj, ()), *(m.fields["do_not_call"] if obj == "contacts" else ())))
+    return once((*FIXED[obj], *m.properties(obj)), spare), spare
 
 
-def _records(imp: crm.Import, obj: str,
-             ask: Callable[[list[str]], Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:  # fmt: skip
+def _records(imp: crm.Import, obj: str, ask: Callable[..., Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
     """The records, with as many of the fields as the integration user may see. Leads they may not read are noted on the
     import instead of stopping it, because an org may not use them."""
-    wanted = _wanted(imp.fields, obj)
+    need, spare = _wanted(imp.fields, obj)
+    hidden: list[str] = []
     while True:
-        fields, some = wanted.pop(0), False
+        some = False
         try:
-            for r in ask(fields):
+            for r in ask([*need, *spare]):
                 some = True
                 yield r
         except crm.ImportFailed as err:
-            if some or err.code != "INVALID_FIELD" or not wanted:
-                if obj != "leads" or err.code not in HIDDEN:
-                    raise
-                imp.unread["leads"] = str(err)
-            else:
-                imp.partly[obj] = [f for f in fields if f not in wanted[0]] + imp.partly.get(obj, [])
+            if err.code == "INVALID_FIELD" and not some and not hidden and (hidden := _hidden(spare, ask)):
+                spare = [f for f in spare if f not in hidden]
                 continue
+            if obj != "leads" or err.code not in HIDDEN:
+                raise
+            imp.unread["leads"] = str(err)
+        if hidden and obj not in imp.unread:
+            imp.partly[obj] = hidden
         if obj == "contacts":
-            imp.no_calls_read = "DoNotCall" in fields
+            imp.no_calls_read = "DoNotCall" in spare
         return
+
+
+def _hidden(fields: Sequence[str], ask: Callable[..., Iterator[dict[str, Any]]]) -> list[str]:
+    """Which of these fields the user may not see, each asked for by itself: the refusal of a whole list names one at
+    most."""
+    out = []
+    for f in fields:
+        try:
+            list(ask(["Id", f], one=True))
+        except crm.ImportFailed as err:
+            if err.code != "INVALID_FIELD":
+                raise
+            out.append(f)
+    return out

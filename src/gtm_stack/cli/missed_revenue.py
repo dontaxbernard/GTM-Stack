@@ -72,7 +72,7 @@ def tables(db: Path, name: str, now: datetime) -> tuple[dict[str, list[dict[str,
     conn = warehouse.connect(db)
     try:
         warehouse.migrate(conn)
-        row = conn.execute("SELECT at, no_calls_read FROM crm_reads WHERE crm = ?", (name,)).fetchone()
+        row = conn.execute("SELECT at, no_calls_read, not_read FROM crm_reads WHERE crm = ?", (name,)).fetchone()
         if row is None:
             raise Refused(f"this copy of {name} was read before the list needed activity dates; run {again} first")
         if now - sync.when(row["at"]) > MAX_AGE:
@@ -81,7 +81,10 @@ def tables(db: Path, name: str, now: datetime) -> tuple[dict[str, list[dict[str,
         if sync.runs(conn, name) and sync.needs_recovery(conn, name):
             raise Refused(f"the last {name} sync didn't finish, so deals and people may be missing or out of date; run "
                           f"make crm-sync CRM={name} and check it passes first")  # fmt: skip
-        return {t: warehouse.rows(conn, t) for t in sync.OBJECTS}, row["at"], bool(row["no_calls_read"])
+        out = {t: warehouse.rows(conn, t) for t in sync.OBJECTS}
+        if "leads" in json.loads(row["not_read"] or "{}"):  # who among them asked to be left alone is not known
+            out["leads"] = [p for p in out["leads"] if not p["is_lead"]]
+        return out, row["at"], bool(row["no_calls_read"])
     finally:
         conn.close()
 
@@ -136,7 +139,8 @@ def _list(args: argparse.Namespace, rules: revenue.Rules, env: Mapping[str, str]
     for (kind, why), n in sorted(found.left_out.items()):
         say(f"  left out: {n} {'leads' if kind == revenue.NEW_LEAD else f'{kind} deals'}: {why}")
     if args.crm == "salesforce" and not any(p["is_lead"] for p in data["leads"]):
-        say("  no Salesforce leads were read; if you use leads, let the integration user read them (runbook section 1)")
+        say("  no Salesforce leads were read whole; if you use leads, let the integration user see them and every "
+            "field of theirs that runbook section 1 lists")
     if args.crm == "salesforce" and not any(d["currency"] for d in data["opportunities"]):
         say("  the totals take every amount to be in one currency; if your org uses more, map currency (runbook 3b)")
     if lost and not any(d["loss_reason"] for d in data["opportunities"]):

@@ -346,7 +346,7 @@ class Org(Account):
     editable = ("Name", "BillingCity", "BillingCountry", "Tier__c", "Score__c", "Description", "Since__c")
     settings = SF_SETTINGS
     kinds = ("companies", "Contacts", "Opportunities", "Cases", "Tasks", "Notes", "Quotes__r", "Orders",
-             salesforce.SHARED)  # fmt: skip
+             "PendingOrderSummaries", salesforce.SHARED)  # fmt: skip
     never = untold = frozenset({"Odd.Acc__c", "TopicAssignments"})
     own_rule = ()
     address = ("BillingCity", "BillingCountry")
@@ -371,6 +371,8 @@ class Org(Account):
         self.family = {(c["ParentId"], i) for i, c in self.co.items() if c["ParentId"]}
         self.labels, self.new_ids = {}, False
         self.closed = {k: 400 for k in ("Quotes__r", "Orders") if r.random() < 0.2}
+        # Lists answered for one account and refused for two: the first was seen on a live org.
+        self.alone = {"PendingOrderSummaries", *(k for k in ("Tasks", "Cases", "ChildAccounts") if r.random() < 0.1)}
         self.names = {self.locked: False, "Number__c": False, self.calc: False, **dict.fromkeys(
             (*self.editable, "Website", "Flag__c", "ParentId", "CurrencyIsoCode", self.tied), True)}  # fmt: skip
         for n, c in enumerate(self.co.values()):
@@ -465,6 +467,8 @@ class Org(Account):
         return {"primaryObjectId": cells.pop("Id"), "objectIdToMerge": gone[0], "fill": cells}
 
     def send(self, request: Request, timeout: float) -> Response:
+        if "Idempotency-Key" in request.headers:  # as a live org does
+            return Response(400, {}, b'[{"errorCode": "IDEMPOTENCY_NOT_SUPPORTED"}]')
         if request.method == "PATCH":  # the shape the base class looks for
             request = Request("POST", request.url + "/update", request.headers, request.body)
         return super().send(request, timeout)
@@ -506,6 +510,8 @@ class Org(Account):
             need(not every or q.count("IsDeleted = false") == len(kinds_asked), "a deleted record is no link", q)
             if set(kinds_asked) & set(self.closed):
                 return Response(400, {}, b'[{"errorCode": "INVALID_FIELD"}]')
+            if len(ids) > 1 and set(kinds_asked) & self.alone:
+                return Response(400, {}, b'[{"errorCode": "UNSUPPORTED_QUERY"}]')
             rows = []
             for i in (i for i in ids if i in self.co):
                 short = self.hidden.get(i, 0) > 0

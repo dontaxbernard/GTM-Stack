@@ -32,7 +32,7 @@ from gtm_stack.data import warehouse
 from tests.crm_writeback.people_world import WORLDS, Force, Hub, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, Died, need
 
-ATTACKS = ("calm", "faults", "crash", "edits", "loses", "slow", "tamper", "answers", "everything")
+ATTACKS = ("calm", "faults", "crash", "edits", "loses", "slow", "tamper", "answers", "everything", "hides")
 SETTINGS = {
     "hubspot": {"fields": "accounts:city;contacts:jobtitle", "max_merges": "100", "approver": "Ana Ruiz"},
     "salesforce": {"fields": "accounts:BillingCity;contacts:Title", "max_merges": "100", "approver": "Ana Ruiz",
@@ -102,6 +102,7 @@ def hub(r: random.Random, w: Hub) -> None:
 
 def force(r: random.Random, w: Force) -> None:
     w.page = r.choice((1, 2, 100))
+    w.alone |= {k for k in ("Tasks", "CampaignMembers", "AccountContactRelations") if r.random() < 0.1}
     firms = [sf("accounts", i) for i in r.sample(range(1, 90), r.randint(1, 4))]
     for i in firms:
         w.recs["accounts"][i] = {"Name": r.choice(("Alder Labs", "ALDER  LABS", "Birch")), "ParentId": "",
@@ -124,13 +125,14 @@ def force(r: random.Random, w: Force) -> None:
             w.recs[obj][i] = v
             if obj == "leads":
                 v |= {"Company": r.choice(("Alder Labs", "Alder Labs, Inc.", "Birch", "")),
+                      "IsUnreadByOwner": r.choice(("true", "false")),
                       "IsConverted": "true" if r.random() < 0.08 else "false"}  # fmt: skip
                 continue
             v |= {"AccountId": (at := r.choice(("", *firms))), "ReportsToId": ""}
             for to in {at, r.choice(firms) if r.random() < 0.15 else ""} - {""}:
                 w.row("AccountContactRelations", (obj, i), to, r.choice(("", "Buyer")))
         for i in ids:
-            for kind in ("Tasks", *(("Cases",) if obj == "contacts" else ())):
+            for kind in ("Tasks", *(("Cases", "PendingOrderSummaries") if obj == "contacts" else ())):
                 for _ in range(r.choice((0, 0, 1, 3))):
                     w.row(kind, (obj, i))
             for to in {sf("", 900 + r.randint(1, 3)) for _ in range(r.choice((0, 0, 1, 2)))}:
@@ -151,6 +153,9 @@ class Quick(desk.Desk):
 
     def _tables(self) -> dict[str, list[dict[str, Any]]]:
         return self.synced
+
+    def _not_read(self) -> dict[str, list[str]]:
+        return {}
 
 
 def sync(w: World) -> dict[str, list[dict[str, Any]]]:
@@ -203,6 +208,8 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         hub(r, w)
     elif isinstance(w, Force):
         force(r, w)
+        if attack == "hides":
+            w.hides = frozenset(r.sample(("HasOptedOutOfEmail", "DoNotCall"), r.choice((1, 2))))
     shutil.rmtree(folder := home / "work", ignore_errors=True)
     limit = r.choice((1, 2, 100, 100))
     conn.execute("UPDATE integrations SET settings = ? WHERE provider = ?",
@@ -249,10 +256,11 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     before, data = cleanup.load(where)
     for x in plan.pairs:
         need((x.object, x.keep, x.merge) in yes, "only a typed yes is planned", x)
+        need(attack != "hides" or crm == "hubspot" or x.object == "accounts", "nobody merges with their opt-out hidden", x)
     for obj, rows in before.items() if attack != "everything" else ():
         for i, s in rows.items():
             own = w.recs[obj][i]
-            need(dict(s.values) == {n: v for n, v in own.items() if v}, "the before file holds every field", obj, i)
+            need(dict(s.values) == {n: v for n, v in own.items() if v and n in w.fields(obj)}, "the before file holds every field", obj, i)
             unread = data["parts"][obj]["links_not_read"]  # the approver is told of these by name
             need(attack in ("faults", "everything") or not set(w.links(obj, i)) & set(unread), "nothing is skipped", unread)
             need({k: set(v) for k, v in s.links.items() if cleanup.LABELLED not in k} ==

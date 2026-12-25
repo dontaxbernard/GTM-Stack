@@ -374,9 +374,11 @@ class Force(World):
         "accounts": {"Name": _f(), "Website": _f(), "BillingCity": _f(), "Description": _f(),
                      "ParentId": _f("reference")},
         "contacts": {**person, "AccountId": _f("reference"), "ReportsToId": _f("reference")},
-        "leads": {**person, "Company": _f(), "IsConverted": {"type": "boolean"}}}
-    lists: ClassVar[Mapping[str, Any]] = {"accounts": ("Tasks", "Cases", "Contacts", "AccountContactRelations"),
-             "contacts": ("Tasks", "Cases", "CampaignMembers", "OpportunityContactRoles", "AccountContactRelations"),
+        "leads": {**person, "Company": _f(), "IsConverted": {"type": "boolean"}, "IsUnreadByOwner": _f("boolean")}}
+    lists: ClassVar[Mapping[str, Any]] = {"accounts": ("Tasks", "Cases", "Contacts", "AccountContactRelations",
+                                                            "PendingOrderSummaries"),
+             "contacts": ("Tasks", "Cases", "CampaignMembers", "OpportunityContactRoles", "AccountContactRelations",
+                          "PendingOrderSummaries"),
              "leads": ("Tasks", "CampaignMembers")}  # fmt: skip
     page = 2
 
@@ -384,12 +386,14 @@ class Force(World):
         super().__init__(r, attack)
         # Each row belongs to one record. A tie also has what it ties the record to, and how.
         self.rows: dict[str, dict[str, dict[str, str]]] = {k: {} for some in self.lists.values() for k in some}
+        self.hides: frozenset[str] = frozenset()  # fields this user may not see
+        self.alone = {"PendingOrderSummaries"}  # lists answered for one record and refused for two, as seen live
         self.users: dict[str, str] = {}  # a portal user's id -> the contact it signs in as
         self.next = 0
         self.pages: dict[str, Any] = {}
 
     def fields(self, obj: str) -> dict[str, dict[str, Any]]:
-        return dict(self.known[obj])
+        return {n: f for n, f in self.known[obj].items() if n not in self.hides}
 
     def plain(self, obj: str) -> set[str]:
         return {"Description", "BillingCity"} if obj == "accounts" else {"Description", "Title"}
@@ -421,6 +425,8 @@ class Force(World):
             out["companies"] = set(near)
         if users := {u for u, c in self.users.items() if c == i}:
             out["Users"] = users
+        if under := {c for c, v in self.recs["contacts"].items() if v.get("ReportsToId") == i}:
+            out["people reporting to them"] = under
         return out
 
     def add_link(self, obj: str, i: str) -> str:
@@ -479,6 +485,8 @@ class Force(World):
 
     def join(self, obj: str, keep: str, gone: str, fill: Mapping[str, str]) -> str:
         self.recs[obj][keep] |= fill
+        if obj == "leads":  # as a live org does
+            self.recs[obj][keep]["IsUnreadByOwner"] = "false"
         if obj != "accounts":
             self.recs[obj][keep]["Name"] = named(self.recs[obj][keep])
         del self.recs[obj][gone]
@@ -495,6 +503,8 @@ class Force(World):
     def answer(self, request: Request) -> Response:
         url = urlsplit(request.url)
         path = url.path
+        if "Idempotency-Key" in request.headers:  # as a live org does
+            return Response(400, {}, b'[{"errorCode": "IDEMPOTENCY_NOT_SUPPORTED"}]')
         if asked := self.merge_asked(request):
             obj, keep, gone, fill = asked
             if why := self.refused(obj, keep, gone):
@@ -516,11 +526,14 @@ class Force(World):
         if path.rsplit("/", 1)[-1] in self.pages:
             return _json(self.pages[path.rsplit("/", 1)[-1]])
         q = parse_qs(url.query)["q"][0]
-        kind = re.findall(r" FROM (\w+)(?: WHERE Id IN| WHERE ContactId IN| LIMIT)", q)[-1]
+        kind = re.findall(r" FROM (\w+)(?: WHERE Id IN| WHERE ContactId IN| WHERE ReportsToId IN| LIMIT)", q)[-1]
         ids = re.findall(r"'(\w{18})'", q)
         if kind == "User":
             return _json({"done": True, "records": [{"Id": u, "ContactId": c} for u, c in self.users.items() if c in ids]})
         obj = of[kind]
+        if " WHERE ReportsToId IN" in q:
+            return _json({"done": True, "records": [{"Id": i, "ReportsToId": v["ReportsToId"]} for i, v in
+                                                    self.recs[obj].items() if v.get("ReportsToId") in ids]})  # fmt: skip
         if q.endswith("LIMIT 1"):
             return _json({"done": True, "records": [{"Id": i} for i in sorted(self.recs[obj])[:1]]})
         if "MasterRecordId" in q:
@@ -533,6 +546,8 @@ class Force(World):
             asked_for = re.findall(r"\(SELECT ([\w, ]+) FROM (\w+)(?: WHERE IsDeleted = false)?\)", q)
             if not {k for _, k in asked_for} <= {*self.lists[obj], "ChildAccounts"}:
                 return Response(400, {}, b'[{"errorCode": "INVALID_FIELD"}]')
+            if len(ids) > 1 and {k for _, k in asked_for} & self.alone:
+                return Response(400, {}, b'[{"errorCode": "UNSUPPORTED_QUERY"}]')
             return _json({"done": True, "records": [
                 {"Id": i} | {k: self._list(obj, i, k, cols.split(", ")) for cols, k in asked_for} for i in some]})  # fmt: skip
         self.last_read = self.calls
@@ -544,7 +559,8 @@ class Force(World):
 
     def describe(self, obj: str) -> dict[str, Any]:
         lists = [{"childSObject": k.removesuffix("s"), "field": "X", "relationshipName": k} for k in self.lists[obj]]
-        lists += [{"childSObject": "User", "field": "ContactId", "relationshipName": None}] * (obj == "contacts")
+        lists += [{"childSObject": "User", "field": "ContactId", "relationshipName": None},
+                  {"childSObject": "Contact", "field": "ReportsToId", "relationshipName": None}] * (obj == "contacts")
         lists += [{"childSObject": "TopicAssignment", "field": "EntityId", "relationshipName": "TopicAssignments"}]
         return {"fields": [{"name": "Id", "type": "id"}, *({"name": n, **f} for n, f in self.fields(obj).items())],
                 "childRelationships": lists}  # fmt: skip

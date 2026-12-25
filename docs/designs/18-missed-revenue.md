@@ -29,7 +29,9 @@ the time to look for them, and a CRM's own views don't put the three together or
    person. When everyone at a company said no, its deals are left out; when someone did, they are checked first. When no
    do-not-call field was read, the command warns.
 6. **Leads are optional in Salesforce.** An integration user set up before this may not read them. The import then goes on
-   and says so. The same holds for the activity and do-not-call fields on the other objects. Any other error still stops
+   and says so. The same holds for the activity and do-not-call fields on the other objects: each is asked for by itself
+   once a query is refused, so only the ones that are hidden are left out. A lead whose do-not-call or email opt-out is
+   hidden is read for the cleanup but never listed here. Any other error still stops
    it, and so does a sync that didn't finish.
 7. **Free text stays in the CRM.** The file has a kind of reason, never the words.
 8. **Every record is counted**, on the list or under a reason it was left out.

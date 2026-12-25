@@ -71,7 +71,9 @@ def salesforce_org(leads: Any = None) -> Fake:
         obj = q["q"].rsplit("FROM ", 1)[1].split()[0]
         if obj == "Lead" and leads is not None:
             return leads
-        return reply(200, {"totalSize": len(pages[obj]), "done": True, "records": pages[obj]})
+        asked = q["q"].removeprefix("SELECT ").split(" FROM ")[0].split(", ")
+        found = [{f: r.get(f) for f in asked} for r in pages[obj]]  # every field asked for, as Salesforce answers
+        return reply(200, {"totalSize": len(found), "done": True, "records": found})
 
     return Fake(route)
 
@@ -342,7 +344,7 @@ def one_deal(name: str, person: dict[str, Any], hidden: tuple[str, ...] = ()) ->
     def route(path: str, q: dict[str, str]) -> Any:
         if name == "hubspot":
             return reply(200, {"results": hub[path.rsplit("/", 1)[1]]})
-        asked, obj = q["q"].removeprefix("SELECT ").split(" WHERE")[0].split(" FROM ")
+        asked, obj = q["q"].removeprefix("SELECT ").split(" WHERE")[0].removesuffix(" LIMIT 1").split(" FROM ")
         if any(f"{obj}.{f}" in hidden for f in asked.split(", ")):
             return reply(400, [{"errorCode": "INVALID_FIELD", "message": "No such column"}])
         found = [{f: r.get(f) for f in asked.split(", ")} for r in sf[obj]]
@@ -390,16 +392,32 @@ def test_it_warns_when_no_do_not_call_field_was_read(tmp_path: Path) -> None:
 
 
 def test_salesforce_fields_the_user_may_not_see_never_stop_an_import_that_worked_before(tmp_path: Path) -> None:
-    hidden = ("Contact.DoNotCall", "Opportunity.HasOpenActivity", "Account.LastActivityDate")
+    hidden = ("Contact.DoNotCall", "Opportunity.HasOpenActivity", "Opportunity.LastActivityDate", "Account.LastActivityDate")
     said = bring_in(tmp_path, "salesforce", one_deal("salesforce", {}, hidden), PEOPLE["salesforce"][1])
     assert "accounts: the user may not see LastActivityDate" in said
-    assert "contacts: the user may not see DoNotCall, HasOptedOutOfEmail, Phone, MobilePhone, Keep_Away__c" in said
-    assert "opportunities: the user may not see LastActivityDate, HasOpenActivity, HasOverdueTask" in said
+    assert "contacts: the user may not see DoNotCall, so" in said and "won't merge contacts" in said
+    assert "opportunities: the user may not see LastActivityDate, HasOpenActivity, so the missed revenue list knows less (" in said
     code, text = run(tmp_path, "salesforce")
     assert code == 0 and "WARNING" in text and "let the user read contacts' DoNotCall" in text
     assert "nothing was ever logged on it" in rows(tmp_path, "salesforce")[0]["Check First"]  # never ready by default
     said = bring_in(tmp_path, "salesforce", one_deal("salesforce", {}, ("Contact.Keep_Away__c",)), PEOPLE["salesforce"][1])
     assert "contacts: the user may not see Keep_Away__c" in said and "WARNING" not in run(tmp_path, "salesforce")[1]
+
+
+@pytest.mark.parametrize("field", ["DoNotCall", "HasOptedOutOfEmail"])
+def test_leads_whose_opt_out_is_hidden_are_never_on_the_call_list(tmp_path: Path, field: str) -> None:
+    org = salesforce_org()
+
+    def route(path: str, q: dict[str, str]) -> Any:
+        hidden = " FROM Lead" in q["q"] and field in q["q"]
+        return reply(400, [{"errorCode": "INVALID_FIELD"}]) if hidden else org.route(path, q)
+
+    said = read(tmp_path, "salesforce", Fake(route))
+    assert any(f"leads: the user may not see {field}, so the missed revenue list leaves them out, and the cleanup won't "
+               "merge leads" in s for s in said)  # fmt: skip
+    code, text = run(tmp_path, "salesforce")
+    assert code == 0 and "no Salesforce leads were read whole" in text
+    assert [r["Record"] for r in rows(tmp_path, "salesforce")] == ["salesforce:006A"]
 
 
 def test_a_salesforce_field_the_import_always_needed_still_stops_it(tmp_path: Path) -> None:

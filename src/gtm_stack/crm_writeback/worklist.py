@@ -24,7 +24,7 @@ from gtm_stack.crm_writeback import twins
 from gtm_stack.crm_writeback.cleanup import RECORD, Pair
 from gtm_stack.quality import review_lists
 
-MERGES, FIXES, MADE = "merges.csv", "fixes.csv", "worklist.json"
+MERGES, FIXES, MADE, NOTES = "merges.csv", "fixes.csv", "worklist.json", "not_looked_at.txt"
 FIX_HEADER = ("decision", "record", "record_id", "name", "field", "value_now", "change_to", "why")
 # review_lists' company list, with the kind of record, and what tells two people or two deals apart.
 MERGE_HEADER = ("decision", "suggestion", "record", "keep_record_id", "keep_name", "keep_domain", "keep_contacts",
@@ -150,16 +150,16 @@ def said_no(folder: Path, before: Collection[tuple[str, frozenset[str]]]) -> set
 
 
 def save(folder: Path, merge_rows: Sequence[tuple[object, ...]], fixes: Sequence[tuple[object, ...]],
-         declined: Collection[tuple[str, frozenset[str]]] = ()) -> None:  # fmt: skip
-    """Write both lists, with a no on the pairs that are `declined`. An earlier list is moved to `earlier/`, never
-    written over: it may hold someone's answers."""
+         declined: Collection[tuple[str, frozenset[str]]] = (), left_out: Sequence[str] = ()) -> None:  # fmt: skip
+    """Write both lists, with a no on the pairs that are `declined`, and in words what they leave out. An earlier list
+    is moved to `earlier/`, never written over: it may hold someone's answers."""
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / MADE).exists():
         old = folder / "earlier"
         old.mkdir(exist_ok=True)
         n = sum(1 for _ in old.iterdir()) + 1
         (old / str(n)).mkdir()
-        for name in (MERGES, FIXES, MADE):
+        for name in (MERGES, FIXES, NOTES, MADE):
             if (folder / name).exists():
                 (folder / name).rename(old / str(n) / name)
     kind, keep, gone = (MERGE_HEADER.index(k) for k in ("record", "keep_record_id", "merge_record_id"))
@@ -169,7 +169,15 @@ def save(folder: Path, merge_rows: Sequence[tuple[object, ...]], fixes: Sequence
     review_lists.save(folder / FIXES, FIX_HEADER, fixes)
     made = {"merges": [_pick(r, MERGE_KEY) for r in _read(folder / MERGES, MERGE_HEADER)],
             "fixes": [_pick(r, FIX_KEY) for r in _read(folder / FIXES, FIX_HEADER)]}  # fmt: skip
+    (folder / NOTES).write_text("".join(f"{x}\n" for x in left_out), encoding="utf-8")
     (folder / MADE).write_text(json.dumps(made) + "\n", encoding="utf-8")
+
+
+def left_out(folder: Path) -> list[str]:
+    """What the lists don't cover, in words."""
+    if not (folder / NOTES).is_file():  # a list from before this was kept
+        return []
+    return (folder / NOTES).read_text(encoding="utf-8").splitlines()
 
 
 def _merge_id(row: Mapping[str, str]) -> str:

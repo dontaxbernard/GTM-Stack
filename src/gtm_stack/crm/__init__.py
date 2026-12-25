@@ -105,7 +105,7 @@ class Import:
     unproven_ids: list[str] = field(default_factory=list)
     # Tables the token may not read, and why. Only leads may be missing: everything else stops the import.
     unread: dict[str, str] = field(default_factory=dict)
-    # Tables read without some of the fields only the missed revenue list needs, because the user may not see them.
+    # Tables read without these fields, because the user may not see them.
     partly: dict[str, list[str]] = field(default_factory=dict)
     # Whether a field that says "do not call" was read for the people at companies.
     no_calls_read: bool = False
@@ -540,12 +540,22 @@ def add_lead(imp: Import, rid: Any, *, account: Any, email: Any, phones: Iterabl
     imp.added()
 
 
-def mark_read(conn: Any, imp: Import, at: datetime) -> None:
-    """Note when a CRM was read, and whether that covered "do not call", for whoever works from the copy (`crm_reads`).
-    The caller commits."""
-    conn.execute("INSERT INTO crm_reads (crm, at, no_calls_read) VALUES (?, ?, ?) ON CONFLICT (crm) DO UPDATE SET "
-                 "at = excluded.at, no_calls_read = excluded.no_calls_read",
-                 (imp.crm, at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), int(imp.no_calls_read)))
+def mark_read(conn: Any, imp: Import, at: datetime, *, whole: bool = True) -> None:
+    """Note when a CRM was read, whether that covered "do not call", and what the user may not see, for whoever works
+    from the copy (`crm_reads`). A run that is not `whole` read only what changed, so what an earlier one missed is
+    still missing. The caller commits."""
+    calls = imp.no_calls_read
+    gaps: dict[str, list[str]] = {**imp.partly, **{t: [] for t in imp.unread}}
+    before = conn.execute("SELECT no_calls_read, not_read FROM crm_reads WHERE crm = ?", (imp.crm,)).fetchone()
+    said: str | None = ""
+    if before is not None and not whole:
+        calls, said = calls and bool(before[0]), before[1]
+        for t, fields in json.loads(said or "{}").items():
+            gaps[t] = sorted({*fields, *gaps[t]}) if fields and gaps.get(t) else fields if t not in gaps else []
+    conn.execute("INSERT INTO crm_reads (crm, at, no_calls_read, not_read) VALUES (?, ?, ?, ?) ON CONFLICT (crm) DO "
+                 "UPDATE SET at = excluded.at, no_calls_read = excluded.no_calls_read, not_read = excluded.not_read",
+                 (imp.crm, at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), int(calls),
+                  None if said is None else json.dumps(gaps, sort_keys=True)))  # fmt: skip
 
 
 def load(conn: Any, imp: Import) -> dict[str, int]:

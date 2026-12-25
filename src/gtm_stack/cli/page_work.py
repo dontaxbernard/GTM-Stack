@@ -38,6 +38,9 @@ from gtm_stack.quality import review_lists
 NAMES = {"hubspot": "HubSpot", "salesforce": "Salesforce", "csv": "your files"}
 KEYS = {"hubspot": ("HUBSPOT_TOKEN",),
         "salesforce": ("SALESFORCE_INSTANCE_URL", "SALESFORCE_CLIENT_ID", "SALESFORCE_CLIENT_SECRET")}  # fmt: skip
+# What signs in to read, by what signs in to clean. A Salesforce access token only cleans.
+BOTH = {("hubspot", "token"): "HUBSPOT_TOKEN", ("salesforce", "client_id"): "SALESFORCE_CLIENT_ID",
+        ("salesforce", "client_secret"): "SALESFORCE_CLIENT_SECRET"}  # fmt: skip
 UNSETTLED = ("sending", "merged_check")
 # What a command tells someone at a terminal, as what to do on the page.
 PLAIN = (("; add --dates mdy or --dates dmy", ". Choose what such a date means, then read the files again"),
@@ -142,11 +145,12 @@ class Work:
         finally:
             conn.close()
 
-    def key(self, crm: str) -> tuple[str, bool]:
-        """The setting that holds the cleaning key, and whether it is here. Only where cleaning is turned on."""
+    def keys(self, crm: str) -> tuple[dict[str, str], bool]:
+        """What signs in to clean (`token`, or `client_id` and `client_secret`) with the setting that holds each, and
+        whether all are here. Empty where cleaning is not turned on."""
         c = self.connection(crm)
-        name = c.secret_refs["token"].removeprefix("env:") if c else ""
-        return name, bool(self.env.get(name))
+        names = {k: ref.removeprefix("env:") for k, ref in c.secret_refs.items()} if c else {}
+        return names, bool(names) and all(self.env.get(name) for name in names.values())
 
     def last(self, crm: str) -> Last | None:
         if not self.db.is_file():
@@ -200,10 +204,11 @@ class Work:
 
     def read(self, crm: str, given: Mapping[str, str]) -> None:
         """Read a CRM with the keys someone pasted, or those already on this computer."""
-        name, _ = self.key(crm)
+        names, _ = self.keys(crm)
         env = self.env | {k: given[k].strip() for k in KEYS[crm] if given.get(k, "").strip()}
-        if crm == "hubspot" and name:  # one key does both, so it is pasted once
-            env["HUBSPOT_TOKEN"] = self.env[name] = env.get("HUBSPOT_TOKEN") or self.env.get(name, "")
+        for kind, name in names.items():  # what reads also cleans, so it is pasted once
+            if reads := BOTH.get((crm, kind)):
+                env[reads] = self.env[name] = env.get(reads) or self.env.get(name, "")
         args = ["--crm", crm, "--out", str(self.out), *(["--mapping", str(self.mapping)] if self.mapping else [])]
 
         def run() -> int:
@@ -244,7 +249,7 @@ class Work:
         if made:
             with self._desk(crm) as d:
                 d.make_lists()
-        elif self.key(crm)[1]:
+        elif self.keys(crm)[1]:
             try:
                 with self._desk(crm) as d:
                     d.make_lists()

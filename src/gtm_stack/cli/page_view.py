@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -151,7 +151,8 @@ def source(chosen: str, ready: Mapping[str, bool], *, cleaning: bool = False, en
     return ask
 
 
-def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Sequence[Mapping[str, str]]) -> str:
+def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Sequence[Mapping[str, str]],
+          left_out: Sequence[str] = ()) -> str:  # fmt: skip
     """Step 2: what the read found."""
     rows = "".join(f"<tr><td>{text(r['record'])}</td><td>{cell(r['name']) if r['name'] else cell(r['record_id'])}</td>"
                    f"<td>{cell(r['problem'])}</td></tr>" for r in fixes[:10])  # fmt: skip
@@ -161,6 +162,7 @@ def found(crm: str, when: str, counts: Mapping[str, int], pairs: int, fixes: Seq
     more = "" if crm == csv_desk.CRM else (
         '<p class="soft">Duplicate contacts and deals are looked for once cleaning is turned on for this CRM.'
         + f" {salesforce.NO_DEALS}." * (crm == salesforce.NAME) + "</p>")  # fmt: skip
+    more = "".join(f'<p class="note"><b>{html.escape(x)}.</b></p>' for x in left_out) + more
     return (f"<p>Read from {work.NAMES[crm]} on {html.escape(when)}: {counts['accounts']} companies, "
             f"{counts['contacts']} contacts and {counts['opportunities']} deals.</p>"
             f"<p><b>{pairs}</b> possible duplicates. "
@@ -266,15 +268,21 @@ def button(action: str, label: str, **fields: str) -> str:
     return f'<form method="post" action="{action}">{hidden}<button class="go">{html.escape(label)}</button></form>'
 
 
-def key_box(crm: str) -> str:
-    return (f'<form method="post" action="/key" autocomplete="off">{_field("key", "Cleaning key", secret=True)}'
+# What a person calls each key on the page, as pairs: these are labels, and no key is in them.
+KEY_NAMES = dict((("token", "Cleaning key"), ("client_id", "Consumer key"), ("client_secret", "Consumer secret")))
+
+
+def key_box(crm: str, asked: Iterable[str]) -> str:
+    """A box for each thing that signs in to clean, by its name in `KEY_NAMES`."""
+    boxes = "".join(_field(k, KEY_NAMES[k], secret=True) for k in asked)
+    return (f'<form method="post" action="/key" autocomplete="off">{boxes}'
             f'<p class="soft">Cleaning needs the {work.NAMES[crm]} key that may make changes. It is held until you '
             "close this page, and never saved.</p><button>Use this key</button></form>")  # fmt: skip
 
 
-def result(crm: str, last: work.Last, *, key: bool) -> str:
+def result(crm: str, last: work.Last, *, key: bool, asked: Iterable[str] = ()) -> str:
     """What the last cleanup did, from the journal. `key`: the cleaning key is here, to check it with."""
-    check = button("/check", "Check what happened", run=last.run_id) if key else key_box(crm)
+    check = button("/check", "Check what happened", run=last.run_id) if key else key_box(crm, asked)
     if last.open:
         return message(f"The last cleanup of {work.NAMES[crm]} was cut off before it finished. Check what it did "
                        "before anything else.", bad=True) + check  # fmt: skip

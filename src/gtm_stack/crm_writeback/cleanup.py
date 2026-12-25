@@ -14,6 +14,7 @@ either record changed after `before.json` was saved. Nothing here deletes a reco
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -47,7 +48,7 @@ RESULT_HEADER = ("change", "record", "record_id", "name", "field", "before", "af
                  "result_record_id", "outcome", "detail")  # fmt: skip
 OLD_PART = ("records", "editable", "links_read", "links_not_read", "rules", "decides")
 # shortcut: the waits, in seconds, for a CRM to show a merged record whole; set them from the first live test CRM.
-WAITS = (2.0, 5.0, 10.0, 20.0)
+WAITS = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)  # HubSpot took over 17 seconds to show one of 12 live merges
 NOT_READ = "not read back yet"
 # Two companies linked to each other as parent and child are two companies on purpose, and so are two linked people.
 FAMILY = "companies"
@@ -97,12 +98,14 @@ class Pair:
 class Merger(Protocol):
     """The calls a CRM needs before its records can be merged, for each kind in the adapter's `merges`. `decides` are
     the fields where the CRM doesn't simply keep the kept record's value, with its rule in words; `merge_seconds` is how
-    long one merge may take; `also_lost` tells the approver what else a merge ends, in this CRM."""
+    long one merge may take; `also_lost` tells the approver what else a merge ends, in this CRM; `behind` is each kind
+    of link the CRM keeps for itself, which the last question counts and the before file names."""
 
     crm: str
     decides: Mapping[str, Mapping[str, str]]
     merge_seconds: float
     also_lost: Mapping[str, tuple[str, ...]]
+    behind: re.Pattern[str]
 
     def fields(self, client: Client, obj: str) -> dict[str, bool]:
         """Every field of a kind by name, and whether a person can edit it (the CRM changes the others itself)."""
@@ -590,7 +593,7 @@ def _spelled(name: str, editable: Mapping[str, bool]) -> str:
     return next((n for n in editable if n.casefold() == name.casefold()), name)
 
 
-WORKED_OUT = "it sets this field itself, not a person"  # a count or a date: it keeps one or works out a new one
+WORKED_OUT = "it sets this field itself, and may work out a new value"  # a count or a date
 
 
 def _ruled(rule: str, values: str) -> str:
@@ -653,11 +656,25 @@ def now_ids(conn: sqlite3.Connection, tenant: str, crm: str) -> NowId:
         at[group] = r["result_id"]
 
     def now_id(obj: str, i: str) -> str:
-        for _ in range(len(moved)):
-            i = moved.get(key(obj, i), i)
+        for _ in moved:
+            was, i = i, moved.get(key(obj, i), i)
+            if was == i:
+                break
         return i
 
     return now_id
+
+
+def now_ids_in(db: Path, crm: str) -> NowId:
+    """The same, for the sync: over every business in the cleanup's own database, or nothing moved when there is none
+    to read. The sync then counts our merges as deletions, and stops sooner rather than later."""
+    each: list[NowId] = []
+    if db.is_file():
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.row_factory = sqlite3.Row
+            tenants = conn.execute("SELECT DISTINCT tenant FROM crm_merges WHERE crm = ?", (crm,)).fetchall()
+            each = [now_ids(conn, r["tenant"], crm) for r in tenants]
+    return lambda obj, i: next((now for f in each if (now := f(obj, i)) != i), i)
 
 
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: str, folder: Path, *,
@@ -725,9 +742,10 @@ def missing(sources: Sequence[Snapshot], result: Snapshot | None, part: Mapping[
 
 
 def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: str, *, client: Client, once: Client,
-          folder: Path, who: str, sleep: Callable[[float], None] = time.sleep) -> Outcome:  # fmt: skip
+          folder: Path, who: str, sleep: Callable[[float], None] = time.sleep,
+          tell: Callable[[int, int], None] = lambda n, of: None) -> Outcome:  # fmt: skip
     """Carry out a stored plan. `client` and `once` carry the person's yes; `once` never retries, because a merge
-    whose answer was lost must not be sent again."""
+    whose answer was lost must not be sent again. `tell` hears which merge of how many is next."""
     _, _, todo = check_apply(conn, tenant, adapter, run_id, folder)
     before, data = load(folder)
     with conn:
@@ -743,7 +761,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     if fixed.status != "applied" or fixed.counts.get("failed") or fixed.counts.get("sending"):
         done.reason = fixed.reason or "a correction was not written"
     elif todo:
-        done.reason = _merge_all(conn, tenant, adapter, todo, before, data, client, once, folder, sights, sleep)
+        done.reason = _merge_all(conn, tenant, adapter, todo, before, data, client, once, folder, sights, sleep, tell)
     if done.reason:
         done.status = "stopped"
     done.merges = Counter(m["status"] for m in merges(conn, tenant, run_id))
@@ -767,7 +785,8 @@ def _same_sight(merger: Merger, client: Client, obj: str, data: Mapping[str, Any
 
 def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo: Sequence[dict[str, Any]],
                state: dict[str, dict[str, Snapshot]], data: Mapping[str, Any], client: Client, once: Client,
-               folder: Path, sights: Mapping[str, _Sight], sleep: Callable[[float], None]) -> str:  # fmt: skip
+               folder: Path, sights: Mapping[str, _Sight], sleep: Callable[[float], None],
+               tell: Callable[[int, int], None]) -> str:  # fmt: skip
     """Merge each pair in turn. Returns why it stopped, or "" when it reached the end."""
     merger, at = MERGERS[adapter.crm], dict[tuple[str, str], str]()
     pairs = {(p.object, p.keep, p.merge): p for p in (Pair(**p) for p in data["merges"])}
@@ -777,7 +796,8 @@ def _merge_all(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, todo:
         if x["object"] in sights:
             ours.setdefault((x["object"], x["record_id"]), set()).add(
                 _spelled(x["field"], sights[x["object"]].editable))  # fmt: skip
-    for m in todo:
+    for n, m in enumerate(todo, 1):
+        tell(n, len(todo))
         if not ig.get(conn, tenant, wb.provider_name(adapter.crm)).enabled:  # the kill switch
             return "write-back was turned off during the run"
         obj, gone = m["object"], m["merge_id"]
