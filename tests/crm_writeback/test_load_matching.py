@@ -11,6 +11,8 @@ import pytest
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import Response
 from gtm_stack.crm_writeback import load, load_run
+from gtm_stack.data import briefs, lifecycle, warehouse
+from gtm_stack.email_sending import email_hash, suppression
 from tests.crm_writeback.load_desk import Office, csv_text, table
 
 BOTH = pytest.mark.parametrize("crm", ["hubspot", "salesforce"])
@@ -489,6 +491,27 @@ def test_a_no_on_a_deal_with_no_person_is_its_company_s(hub: Office) -> None:
     hub.firm()
     hub.load(csv_text(DEAL | {"Do Not Contact": "yes"}, ANA))
     assert [x["do_not_contact"] for x in hub.all("contacts")] == ["true"]
+
+
+@BOTH
+def test_who_told_us_to_stop_or_asked_to_be_erased_is_heard(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    bo, cy, di = (ANA | {"First Name": n, "Email": m} for n, m in (
+        ("Bo", "Bo+list@birch.example"), ("Cy", "cy@birch.example"), ("Di", "di@birch.example")))  # fmt: skip
+    conn = warehouse.connect(tmp_path / "warehouse.db")
+    with conn:
+        for mail, why, scope in (("bo@birch.example", "unsubscribe", "global"), ("cy@birch.example", "hard_bounce", "global"),
+                                 ("cy@birch.example", "manual", "list:news")):  # fmt: skip
+            suppression.put(conn, "acme", suppression.entry(reason=why, address=mail, scope=scope))
+    lifecycle.erase_person(conn, "acme", email_hash("ana@birch.example"))
+    conn.close()
+    briefs.exclude(tmp_path, email_hash("di@birch.example"))
+    text = csv_text(ANA, bo, cy, di)
+    erased = ("skip", "asked to be erased: take them out of your file too")
+    assert o.answers(text) == [erased, ("add", ""), ("add", ""), erased]
+    o.load(text)
+    no = "do_not_contact" if crm == "hubspot" else "HasOptedOutOfEmail"
+    assert {x["first"]: str(x.get(no)).lower() == "true" for x in o.all("contacts")} == {"Bo": True, "Cy": False}
 
 
 def test_with_no_field_for_it_someone_who_said_no_is_not_added(force: Office) -> None:

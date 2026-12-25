@@ -92,6 +92,15 @@ def stop_ids(conn: sqlite3.Connection, tenant: str, ids: Iterable[tuple[str, str
                          "ON CONFLICT DO NOTHING", [(tenant, kind, i, _now()) for kind, i in sorted(ids)])  # fmt: skip
 
 
+def asked_to_stop(conn: sqlite3.Connection, tenant: str) -> tuple[set[str], set[str]]:
+    """The address hashes of everyone who asked us for no more email, and of those who asked to be erased. A bounce is
+    not a request, and neither is a stop for one campaign or list."""
+    rows = conn.execute("SELECT email_sha256, source FROM email_suppressions WHERE tenant = ? AND scope = 'global' AND "
+                        "reason NOT IN ('hard_bounce', 'soft_bounce') AND (expires_at IS NULL OR expires_at > ?)",
+                        (tenant, _now())).fetchall()  # fmt: skip
+    return {r["email_sha256"] for r in rows}, {r["email_sha256"] for r in rows if r["source"] == "erasure"}
+
+
 def erase_person(conn: sqlite3.Connection, tenant: str, email_sha256: str) -> dict[str, Any]:
     """Remove one person from every table, then keep their hash on the do-not-email list so the opt-out still holds.
 

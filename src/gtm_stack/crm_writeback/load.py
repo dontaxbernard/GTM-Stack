@@ -351,6 +351,12 @@ def _phones(r: Row) -> dict[str, str]:
     return {c.name: csv_clean.named(r, c.headers) for c in COLUMNS["contacts"] if c.name in ("phone", "mobile")}
 
 
+def _among(mail: str, hashes: Collection[str]) -> bool:
+    """Whether an address, as it is or without its +tag, is one of these."""
+    name, _, at = mail.lower().partition("@")
+    return any(hashlib.sha256(a.encode()).hexdigest() in hashes for a in (mail.lower(), f"{name.split('+')[0]}@{at}"))
+
+
 def _no_one(r: Row) -> bool:
     """Whether a row says nothing at all about a person."""
     said = [*csv_clean.person(r), r.get("role") or "", *_phones(r).values(), *csv_files.email_cells(r)]
@@ -436,11 +442,13 @@ class Sorter:
 
     def __init__(self, world: World, book: csv_files.Book, rows: Sequence[Row], stages: Mapping[str, str],
                  picks: Picks, currency: str = "",
-                 loaded: Mapping[str, Sequence[str]] | None = None) -> None:  # fmt: skip
-        """`loaded`: the records earlier loads added, by the mark of the row each came from."""
+                 loaded: Mapping[str, Sequence[str]] | None = None, stopped: Collection[str] = (),
+                 erased: Collection[str] = ()) -> None:  # fmt: skip
+        """`loaded`: the records earlier loads added, by the mark of the row each came from. `stopped`, `erased`: the
+        address hashes of those who told us to stop writing to them, and to erase them."""
         self.w, self.known, self.book, self.rows = world, world.known, book, rows
         self.renamed, self.picks, self.currency = stages, picks, currency
-        self.loaded = loaded or {}
+        self.loaded, self.stopped, self.erased = loaded or {}, stopped, erased
         self.ours = {i for some in self.loaded.values() for i in some}
         self.met: set[str] = set()  # those a row of these files was found to be
         self.items: list[Item] = []
@@ -454,8 +462,10 @@ class Sorter:
         people = [r for r in self.rows if "contacts" in r.file.has]
         said = {r.here: refusals(r) for r in people}
         for r in people:
-            if (mail := csv_files.first_email(r)) and said[r.here]:
+            if mail := csv_files.first_email(r):
                 self.quiet[mail.lower()] |= said[r.here]
+                if _among(mail, self.stopped):
+                    self.quiet[mail.lower()].add("email_opt_out")
         for r in people:
             self._person(r, said[r.here])
         for r in self.rows:
@@ -560,6 +570,9 @@ class Sorter:
         self.items.append(x)
         if not name and not mail:
             x.why = "no name and no address"
+            return
+        if _among(mail, self.erased):
+            x.why = "asked to be erased: take them out of your file too"
             return
         if (at := self._company_of(x, r)) is None:
             return

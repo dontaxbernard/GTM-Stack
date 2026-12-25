@@ -33,7 +33,7 @@ from gtm_stack.crm import csv_files, csv_send
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm_writeback import cleanup, csv_clean, desk, load
 from gtm_stack.crm_writeback.load import NEW, Item
-from gtm_stack.data import warehouse
+from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.lifecycle import sha256_file
 from gtm_stack.quality import review_lists
 
@@ -150,8 +150,9 @@ def plan(d: desk.Desk, paths: Sequence[Path], options: Options = Options(), *,
                  if any(has in f.has for f in files)]  # fmt: skip
         world = load.read_world(_loader(d), d.client, kinds)
     lines = _answers(d.folder / CHECK_CSV)
+    stopped, erased = lifecycle.asked_to_stop(d.conn, d.tenant)
     sorter = load.Sorter(world, book, rows, mapping.stages, _picks(lines), options.currency,
-                         _added(d.conn, d.tenant, d.crm))  # fmt: skip
+                         _added(d.conn, d.tenant, d.crm), stopped, erased | briefs.erased(d.out))  # fmt: skip
     items = sorter.run()
     diffs = load.differences(world, items, options.replace, options.details)
     changes = [x for x in diffs if x.written]
