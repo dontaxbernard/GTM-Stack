@@ -22,6 +22,9 @@ Before you run it, in this order:
 3. Run `make crm-sync`, so the deals are current. For a business that works from files, run `make csv-import` with this
    month's files instead, and `CRM=csv` above.
 
+To see every month at once, with what the cleanups and the missed-revenue list came to in total, open the page with
+buttons and press *See the results* ([page.md](page.md)).
+
 ## What each number means
 
 | Number | What is counted | Where it comes from |

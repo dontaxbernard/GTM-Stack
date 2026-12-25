@@ -51,6 +51,20 @@ Is your manager at your computer? *Open the page here* shows them the same page,
 One yes lasts 7 days, and covers a trial and the rest of the same cleanup. Get it ready again, and they are asked again.
 *Who approved what* lists every change with who asked, who approved it, when, and what came of it, and downloads as a file.
 
+**See the results.** *See the results* on the first page shows what was cleaned and what it found, since the start and
+month by month:
+
+- Duplicates merged, blanks filled in and values corrected. They come from the same records as the owner's monthly page
+  ([results.md](results.md)), so the two agree. A change nobody has checked in the CRM yet is named, not counted. A
+  duplicate has no dollar value, so none is shown.
+- Lost deals worth another try, open deals gone quiet and leads nobody followed up with. Press *Look for deals nobody is
+  working* to find them. It looks in the copy of your CRM on this computer, changes nothing and contacts nobody. The call
+  list downloads from the same screen ([missed-revenue.md](missed-revenue.md)).
+- How many of those deals your CRM says were won since they were listed. It can't prove the list is why.
+
+Money is the amount typed into the CRM. Something nobody measured says so, and is never shown as 0. To send the screen to
+someone, print it or save it as a PDF: the buttons are left out.
+
 **Put a file in your CRM.** Where loading is turned on, the first page offers this too. Choose the files, answer the rows
 that may be someone your CRM has, read what is added and what changes, and confirm on the same two screens. The last page
 gives you a list of every row with its record id, or why it was left out ([how](runbook.md#3g-load-a-file-into-the-crm)).
@@ -86,6 +100,8 @@ step away.
 - A yes to two people or deals stands only while the reason for it does. If their companies stay apart, or an amount or
   address changed since, they are not merged, and the last screen or the result says why.
 - In a file, two rows for one person or deal that each say something of their own both stay. The page links the list of them.
+- The results screen counts each deal from the day the list first named it, so what you found before GTM Stack isn't there.
+  For files it shows the newest list only: a deal in a file has no lasting id to follow.
 - It has not been run against a live CRM yet, only made-up ones.
 - One person at a time on one computer. The answers are files on that computer.
 - Mac and Linux only. The file to double-click has been tried on Linux, not yet on a Mac.

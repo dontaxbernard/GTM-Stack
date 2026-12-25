@@ -43,6 +43,8 @@ def _written_over(w: load.World, items: Any, *_: Any) -> list[load.Diff]:
     ("email_sending.DAILY_LIMIT", 70, ["outreach"], "a day's limit is sent"),
     ("email_sending.DOMAIN_DAILY_LIMIT", 100, ["outreach"], "at most three people"),
     ("revenue._Finder.no_call", lambda self, person: False, [], "nobody is to be reached the way they said no to"),
+    ("cli.page_results._found", lambda t, kind: (len(t.found.get(kind, ())) + 1, []), ["hubspot"],
+     "the results screen says what the call list says"),
     ("cli.crm_sync.sync.sweep", lambda *a, **k: Counter(), ["salesforce"], "deleted people are gone"),
     ("crm.refused", lambda v: False, ["hubspot"], "nobody is to be reached the way they said no to"),
     ("crm_writeback.load.refusals", lambda r: set(), ["load"], "load: everyone who said no is marked"),
