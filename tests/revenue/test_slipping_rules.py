@@ -198,7 +198,7 @@ def test_a_credit_is_for_the_invoice_of_its_day_first() -> None:
     assert (r.days, r.cents, r.check) == (150, 12 * 10_000 + 40_000, ())
     # 180 days ago an invoice was for just this amount, but the credit is for the one of its day.
     r = only(every("Birch", 30, stop=180), [bill("Birch", 170, 30_000), bill("Birch", 170, -10_000)])
-    assert r.usual == 30 and r.cents == 12 * 10_000 + 20_000
+    assert "longest gap before was 30" in r.why and r.cents == 12 * 10_000 + 20_000
     r = only(every("Birch", 30, stop=180), [bill("Birch", 170, 30_000), bill("Birch", 160, -10_000)])
     assert r.year == 12 * 10_000 + 20_000 and "longest gap before was 40" in r.why  # and else for one of its amount
 
