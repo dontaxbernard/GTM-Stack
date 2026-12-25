@@ -42,8 +42,9 @@ without the approver seeing the old value beside the new one.
 6. **Send.** Companies, then people, then deals, so each is linked to its company. Each batch is written to the
    journal before it is sent. During the run the CRM is read again, and a row that somebody added since is not added
    twice. A batch that is never answered is not sent again: the run stops, and is settled by looking for its rows.
-7. **Check.** Every new and changed record is read back and compared. `result.csv` gives each row its record id or the
-   reason it was not loaded.
+7. **Check.** Every new record and changed field is read back and compared. `result.csv` gives each row its record id
+   or the reason it was not loaded. A new record whose answer was lost is looked for among the ids the CRM did not hold
+   before the run, even when a workflow changed it on arrival.
 
 ## Rules that never bend
 
@@ -52,7 +53,8 @@ without the approver seeing the old value beside the new one.
   to be erased is never added.
 - **A file loaded twice adds nothing twice.** The journal keeps a digest of what each loaded row said, so the row is
   known again after its answer was "new", and after a rep changed the record.
-- **An answer counts for the records that were shown.** When another one like it turns up, the row is asked about again.
+- **An answer counts for the records that were shown, and for the words the row said.** When another one like it turns
+  up, or the row says something else, as next month's file does, the row is asked about again.
 - **No deleting.** Undo puts changed fields back. It never deletes a record that was added: `added.csv` lists them, so
   the business can.
 - **Contact details** are written only on a record this run adds, or into an empty field when the approver ticks it.
@@ -86,6 +88,10 @@ without the approver seeing the old value beside the new one.
 - It has run only against simulated CRMs. To settle on the test accounts: what HubSpot answers when one address in a
   batch is taken, how a Salesforce duplicate rule answers a create, and how long 1,000 records take.
 - Someone added by a rep between two readings of the CRM can be added a second time. The next cleanup finds the pair.
+- A won or lost deal that was corrected in the file is asked about when the two close within a week. Further apart they
+  count as two sales, because a customer who orders every month is not a duplicate.
+- Planning another file drops the unfinished answers about the first one. Rows already loaded are still known.
+- A lost record that a workflow renamed, with no email, website, amount or date to know it by, reads as never landed.
 - On messy lists about one row in twenty waits for a person. Until it is answered it is not loaded.
 - Salesforce leads are never changed or added. Someone who is a lead is reported as already there.
 - The CRM's own workflows run on new records. The last question says so.

@@ -21,6 +21,7 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any, Protocol
 
 from gtm_stack import crm
@@ -35,7 +36,7 @@ from gtm_stack.quality import dedupe
 NEAR = 5  # records shown beside a row that needs an answer
 NEW = "+"  # starts the id of a record this load adds, before the CRM gives it one
 ANSWERS = ("add", "fill", "same", "check", "skip")
-MANY = 20  # of the records alike in one way, how many a row is held against
+MANY = 500  # of the records alike in one way, how many a row is held against: a phone number a whole office shares
 NOES = ("email_opt_out", "do_not_call")
 # The CRM's own yes or no fields for them, by the headers the import reads as such (`HasOptedOutOfEmail`).
 NO_FIELDS = {kind: {squash(h) for h in fieldmap.DEFAULTS["csv"][kind]} for kind in NOES}
@@ -200,8 +201,11 @@ class Known:
         word, form = dedupe.split_name(name)
         here = self.bases.get(base, []) if base else []
         if same := [f for f in here if word and dedupe.same_name(name, f.name)]:
-            forms = {dedupe.split_name(f.name)[1] for f in same} | {form}
-            return same, "" if len(forms - {""}) < 2 else "same website and name, but the legal forms differ"
+            forms = {other for f in here for w, other in [dedupe.split_name(f.name)] if w == word} | {form}
+            if len(forms - {""}) < 2:
+                return same, ""
+            exact = [f for f in same if form and dedupe.split_name(f.name)[1] == form]
+            return exact or same, "" if exact else "same website and name, but the legal forms differ"
         if here:
             alone = not word and len({dedupe.split_name(f.name)[0] for f in here} - {""}) == 1
             return here, "" if alone else "same website, but another name"
@@ -234,7 +238,9 @@ class Known:
     def _keys(obj: str, x: twins.One) -> list[tuple[str, ...]]:
         name = twins.plain(x.name)
         if obj == "opportunities":
-            return [("at", name, x.company)] * bool(name and x.company) + [("terms", name, *x.terms)] * bool(name)
+            # Without the currency: a row, or a CRM that counts in one, may not say it.
+            terms = [("terms", name, x.terms[0], x.terms[2])] * bool(name)
+            return terms + [("at", name, x.company)] * bool(name and x.company)
         return [*(("email", e) for e in sorted(x.emails)), *(("phone", name, p) for p in sorted(x.phones) if name),
                 *([("at", name, x.company)] if " " in name and x.company else [])]  # fmt: skip
 
@@ -281,7 +287,17 @@ def _deal(there: twins.One, x: twins.One) -> str | None:
     if exact and x.company and there.company and x.terms[0] and x.terms[2] and not there.id.startswith(NEW):
         return ""  # a won deal too: a file loaded twice is not two sales
     found = twins._deal(there, x)
+    if found is None and "open" not in (there.state, x.state) and _close(there.terms[2], x.terms[2]) and (
+            not there.id.startswith(NEW)):  # fmt: skip
+        return "same name at one company, and both closed in one week: may be one deal, corrected in the file"
     return None if found is None else "" if found.safe else found.why
+
+
+def _close(a: str, b: str) -> bool:
+    try:
+        return abs(date.fromisoformat(a) - date.fromisoformat(b)) < timedelta(days=7)
+    except ValueError:  # a day nobody gave
+        return True
 
 
 @dataclass
@@ -308,6 +324,11 @@ def names_for(loader: Loader, client: Client, obj: str) -> tuple[list[str], dict
     return names, loader.schema(client, obj, can) if obj != "leads" else {}
 
 
+def whole(text: str) -> str:
+    """A value as a file can hold it: a CRM may give half of an emoji, cut off at the end of a field."""
+    return text if text.isascii() else text.encode("utf-8", "replace").decode("utf-8")
+
+
 def read_world(loader: Loader, client: Client, kinds: Sequence[str] = wb.OBJECTS) -> World:
     """Every record of `kinds`, and what may be written. Companies are always read: people and deals are at them."""
     found: dict[str, dict[str, Record]] = {}
@@ -315,7 +336,8 @@ def read_world(loader: Loader, client: Client, kinds: Sequence[str] = wb.OBJECTS
     also = ("leads",) if loader.crm == "salesforce" and "contacts" in kinds else ()
     for obj in dict.fromkeys(("accounts", *kinds, *also)):
         names, schema[obj] = names_for(loader, client, obj)
-        found[obj] = loader.everyone(client, obj, names)
+        found[obj] = {i: Record({n: whole(v) for n, v in r.values.items()}, r.company)
+                      for i, r in loader.everyone(client, obj, names).items()}  # fmt: skip
     stages = loader.stages(client) if "opportunities" in kinds else []
     return World(loader.crm, schema, found, stages, Known.of(loader.crm, found))
 
@@ -396,15 +418,20 @@ class Item:
 
 @dataclass(frozen=True)
 class Pick:
-    """A person's answer about a row that needed one."""
+    """A person's answer about a row that needed one. A row of the files is named by its id here, then its code."""
 
     decision: str  # same or new
     id: str = ""
     shown: frozenset[str] = frozenset()  # the records it was given about: "new" says nothing of any other
 
 
-Picks = Mapping[tuple[str, str, str], Pick]
+Picks = Mapping[tuple[str, str, str], Pick]  # by kind, row, and the code of what the row said then
 Value = tuple[str | None, str]
+
+
+def code(x: Item) -> str:
+    """What a row says, in short. An answer counts only for the same words: next month's file has a row 2 too."""
+    return f"k{x.marks[0]}"  # a letter first, so a spreadsheet never takes it for a number
 
 
 def value(name: str, raw: str, f: wb.Field) -> Value:
@@ -517,6 +544,7 @@ class Sorter:
         base = _base(said["website"]) or x.mail
         x.about = "; ".join(v for v in (said["website"] or c.mail, said["country"]) if v)
         found, why = self.known.firm(name, base)
+        self._mark(x)
         if self._loaded(x):
             pass
         elif found and not why:
@@ -648,12 +676,15 @@ class Sorter:
 
     # --- the answer ---
 
-    def _loaded(self, x: Item, r: Row | None = None) -> bool:
-        """Whether an earlier load added this very row: then it is that record, whatever has changed there since."""
+    def _mark(self, x: Item, r: Row | None = None) -> None:
+        """Note what a row says, before anything is decided about it."""
         at = self.at.get(r.account) if r else None
         where = [at.name, at.about] if at else [x.employer]
         said = json.dumps([x.object, x.name, x.about, x.mail, where, sorted(x.values.items())])
         x.marks = [hashlib.sha256(said.encode()).hexdigest()[:16]]
+
+    def _loaded(self, x: Item) -> bool:
+        """Whether an earlier load added this very row: then it is that record, whatever has changed there since."""
         there = [i for i in self.loaded.get(x.marks[0], ()) if i in self.w.found[x.object]]
         if not there:
             return False
@@ -663,7 +694,8 @@ class Sorter:
         return True
 
     def _sort(self, x: Item, one: twins.One, r: Row) -> None:
-        if self._loaded(x, r):
+        self._mark(x, r)
+        if self._loaded(x):
             return
         if not Known._keys(x.object, one):  # it would be added again by every load of this file
             x.why = "nothing to find them by later: give an email address, or a full name and a company or phone number"
@@ -681,18 +713,18 @@ class Sorter:
                 return
             near = [(i, n, a, why or twice) for i, n, a, why in near]
         self._decide(x, near)
-        if x.answer == "add":
-            self.known.add(x.object, one)
+        if x.id and x.answer in ("add", "fill", "same"):  # a later row like this one is that record too
+            self.known.add(x.object, _with(one, id=x.id))
 
     def _decide(self, x: Item, near: Sequence[tuple[str, str, str, str]]) -> None:
         """Settle what a row is, given what it may be and any answer a person gave."""
         near = sorted(near, key=lambda n: n[0] not in self.ours)  # ours first: the list shows only so many
         x.seen = [i for i, *_ in near]
-        pick = self.picks.get((x.object, x.key, x.name))
+        pick = self._pick(x)
         if pick and pick.decision == "new" and self._unseen(pick, x.seen):
             pick = None  # it was given about others
         if pick:
-            self.used.add((x.object, x.key, x.name))
+            self.used.add((x.object, x.key, code(x)))
         if x.answer == "skip":  # nothing is clearly the same
             if near and not pick:
                 x.answer, x.why, x.near = "check", near[0][3], [n[:3] for n in near]
@@ -708,10 +740,6 @@ class Sorter:
                         self._share_no(x)
                         return
                     x.id = first.id if first else x.id
-                there = (x.object, x.id) in self.adding or x.id in self.w.found[x.object]
-                if not there and x.id not in self.w.found.get("leads", ()):
-                    raise wb.WritebackError(f"the record picked for {x.key} is not in the CRM (any more), or not in "
-                                            "these files: look at check.csv again")  # fmt: skip
                 if x.id in self.w.found.get("leads", ()):
                     x.answer, x.why = "same", "already in Salesforce as a lead"
                     if x.noes:  # a load changes no lead, so a person has to
@@ -743,6 +771,24 @@ class Sorter:
             first.noes |= x.noes
             x.answer, x.why, x.company = "same", f"the same as {first.key}", first.company
 
+    def _pick(self, x: Item) -> Pick | None:
+        """The answer given about this row, unless the record it names is no longer there: then it is asked again."""
+        pick = self.picks.get((x.object, x.key, code(x)))
+        if pick is None:
+            return None
+        shown = frozenset(self._now(x.object, i) for i in pick.shown)
+        at = self._now(x.object, pick.id)
+        there = at.startswith(NEW) or any(at in self.w.found.get(obj, ()) for obj in (x.object, "leads"))
+        return Pick(pick.decision, at, shown) if pick.decision == "new" or there else None
+
+    def _now(self, obj: str, i: str) -> str:
+        """The id a record was shown by. A row stands for itself only while it says what it said then."""
+        if not i.startswith(NEW):
+            return i
+        key, _, said = i.removeprefix(NEW).rpartition(" ")
+        return NEW + key if any(x.object == obj and x.key == key and x.marks and code(x) == said
+                              for x in self.items) else ""
+
     def _item(self, x: Item) -> Item | None:
         """The item before `x` that a `+` id stands for."""
         return next((i for i in self.items if i is not x and i.object == x.object and NEW + i.key == x.id), None)
@@ -764,7 +810,7 @@ class Sorter:
             if not near:
                 continue
             x.seen += [i for i, *_ in near]
-            pick = self.picks.get((x.object, x.key, x.name))
+            pick = self._pick(x)
             if pick and pick.decision == "new" and not self._unseen(pick, [i for i, *_ in near]):
                 continue
             x.answer, x.near, x.why = "check", near, "its rows together look like this one"

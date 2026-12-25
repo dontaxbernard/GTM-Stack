@@ -160,3 +160,16 @@ def test_a_refused_key_says_so(tmp_path: Path) -> None:
     o.w.answer = lambda *a: Response(401, {}, b"{}")  # type: ignore[method-assign]
     code, said = run(o, "--plan", str(o.file(csv_text(ANA))))
     assert (code, "crm-load:" in said, "Traceback" in said) == (1, True, False), said
+
+
+@pytest.mark.parametrize("err", [EOFError, KeyboardInterrupt])
+def test_ctrl_c_at_a_question_means_no(tmp_path: Path, err: type[BaseException]) -> None:
+    o = Office("hubspot", tmp_path)
+    run_id, _ = planned(o, csv_text(ANA))
+
+    def ask(question: str) -> str:
+        raise err
+
+    code, said = run(o, "--apply", run_id, ask=ask)
+    assert (code, o.w.creates) == (1, 0)
+    assert "refused: stopped, and nothing was sent. The command has stopped. To start again: make crm-load" in said

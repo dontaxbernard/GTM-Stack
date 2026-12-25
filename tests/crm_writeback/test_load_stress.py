@@ -37,8 +37,8 @@ def _nothing(_: object) -> Callable[..., Any]:
     return lambda *a, **k: set()
 
 
-def _of_all(_: object) -> Callable[..., Any]:
-    return lambda words, values: tuple(values)
+def _zero(_: object) -> Callable[..., Any]:
+    return lambda *a: 0
 
 
 def _no(_: object) -> Callable[..., Any]:
@@ -53,7 +53,7 @@ PLANTED: dict[str, tuple[object, str, Callable[[Any], Any], range, str]] = {
     "half a name is added to another": (load, "_other_name", _nothing, range(300), "a row of its own"),
     "a no in the file is not heard": (load, "refusals", _nothing, range(30), "everyone who said no is marked"),
     "whoever may be the same is": (load, "_person", _sure, range(300), "a row of its own"),
-    "the name is not looked at for a lost answer": (load_run, "_name", _of_all, range(150), "never called refused"),
+    "a record changed as it came in is not found": (load_run, "_likeness", _zero, range(150), "never called refused"),
     "no two values are ever alike": (load, "alike", _no, range(30), "comes to an end"),
 }
 
@@ -71,8 +71,8 @@ def test_a_planted_mistake_is_noticed(what: str, monkeypatch: pytest.MonkeyPatch
 
 
 def test_the_stress_run_says_what_broke(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    assert load_stress.main(["--runs", "14"]) == 0
-    assert "28 runs" in capsys.readouterr().out
+    assert load_stress.main(["--runs", "16"]) == 0
+    assert "32 runs" in capsys.readouterr().out
     monkeypatch.setattr(load_stress, "held", lambda *a: load_stress.need(False, "planted"))
     assert load_stress.main(["--runs", "7", "--crm", "hubspot"]) == 1
     assert "seed 0 calm hubspot: AssertionError: planted" in capsys.readouterr().out

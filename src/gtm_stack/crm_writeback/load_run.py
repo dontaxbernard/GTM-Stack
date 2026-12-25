@@ -39,7 +39,8 @@ from gtm_stack.quality import review_lists
 
 AREA = "load"  # its folder, beside the cleanup's
 CHECK_CSV = "check.csv"  # the rows a person has to answer; kept from one plan to the next
-CHECK_HEADER = ("decision", "record", "row", "name", "file_says", "crm_id", "crm_name", "crm_says", "why")
+CHECK_HEADER = ("decision", "record", "row", "name", "file_says", "crm_id", "crm_name", "crm_says", "why",
+                "code")  # fmt: skip
 PLAN = "plan.json"
 BEFORE_CSV, AFTER_CSV, ADD_CSV = "before.csv", "after.csv", "to-add.csv"
 DIFFERENT_CSV, ROWS_CSV = "differences.csv", "rows.csv"
@@ -49,6 +50,8 @@ AFTER_HEADER = ("record", "record_id", "name", "field", "value_before", "value_a
 DIFFERENT_HEADER = ("record", "record_id", "name", "row", "field", "crm_has", "file_says", "why_not_loaded")
 ROWS_HEADER = ("row", "record", "name", "answer", "why", "record_id", "not_loaded")
 RESULT_HEADER = ("row", "record", "name", "outcome", "why", "record_id")
+READ_BACK = "read back"
+ID = "#"  # before each id in check.csv: a spreadsheet would save 201234567890 as 2.01235E+11
 KINDS = {v: k for k, v in cleanup.RECORD.items()}
 FIELDS_A_READ = 100  # a field's name can be 80 letters long, and Salesforce takes them in the address
 # shortcut: batches between two looks at the whole CRM for records somebody else added meanwhile, and never more often
@@ -59,7 +62,7 @@ BUSY_WAITS = (10.0, 30.0, 60.0)  # seconds, when the CRM says it is taking no mo
 STATUSES = ("planned", "sending", "added", "checked", "added_check", "failed", "blocked", "skipped_changed")
 OUTCOMES = {
     "planned": "not reached", "sending": "unknown", "added": "added", "checked": "added",
-    "added_check": "added, needs a look", "failed": "refused by your CRM", "blocked": "not tried",
+    "added_check": "added, needs a look", "failed": "not added: refused, or it never arrived", "blocked": "not tried",
     "skipped_changed": "not added: it is in your CRM by now",
 }  # fmt: skip
 Key = tuple[str, str]
@@ -138,8 +141,8 @@ def plan(d: desk.Desk, paths: Sequence[Path], options: Options = Options(), *,
                                 "add or change")  # fmt: skip
     if wrong := sorted(set(options.replace) - set(columns())):
         raise wb.WritebackError(f"{wrong[0]} is not a column that can be replaced: {', '.join(columns())}")
-    _settled(d.conn, d.tenant, d.crm)
     account = d.adapter.account(d.client, c.settings)
+    _settled(d.conn, d.tenant, d.crm, account)
     with _said_plainly():
         mapping = fieldmap.load(options.mapping, "csv")
         csv.field_size_limit(csv_files.MAX_CELL)
@@ -216,10 +219,11 @@ def _save(d: desk.Desk, folder: Path, data: Mapping[str, Any], world: load.World
         names = sorted(_loader(d).fields(d.client, obj)) if rids else []
         values: dict[str, dict[str, Any]] = defaultdict(dict)
         for i in range(0, len(names), FIELDS_A_READ):
-            for rid, some in wb._current(d.adapter, d.client, obj, rids, names[i:i + FIELDS_A_READ]).items():
+            for rid, some in _whole(d, obj, rids, names[i:i + FIELDS_A_READ]).items():
                 values[rid] |= some
         before += [(cleanup.RECORD[obj], rid, touched[obj, rid], n, v) for rid in rids
                    for n, raw in sorted(values[rid].items()) if (v := wb.shown(raw)) is not None]  # fmt: skip
+    before = [(*row[:4], load.whole(str(row[4]))) for row in before]
     wide = sorted({n for x in adds for n in x.values})
     tables: dict[str, tuple[Sequence[str], Sequence[Sequence[object]]]] = {
         BEFORE_CSV: (BEFORE_HEADER, before),
@@ -243,6 +247,22 @@ def _save(d: desk.Desk, folder: Path, data: Mapping[str, Any], world: load.World
     if _load(folder) != json.loads(json.dumps(data)):
         raise wb.WritebackError(f"{PLAN} could not be read back as it was saved: nothing was stored")
     return {n: sha256_file(folder / n) for n in (*tables, PLAN)}
+
+
+def _whole(d: desk.Desk, obj: str, rids: Sequence[str], names: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """The fields of some records. A few long notes can make an answer too big to take: then half of them at a time."""
+    out: dict[str, dict[str, Any]] = {}
+    waiting = [rids[i:i + d.adapter.batch] for i in range(0, len(rids), d.adapter.batch)]
+    while waiting:
+        some = waiting.pop()
+        try:
+            out |= d.adapter.read(d.client, obj, some, names)
+        except ValueError:
+            if len(some) == 1:
+                raise wb.WritebackError(f"{cleanup.RECORD[obj]} {some[0]} holds more than can be saved first, so "
+                                        "nothing was stored") from None  # fmt: skip
+            waiting += [some[:len(some) // 2], some[len(some) // 2:]]
+    return out
 
 
 def _clean(cell: str) -> str:
@@ -277,11 +297,12 @@ def _answers(path: Path) -> list[dict[str, str]]:
     if not set(CHECK_HEADER) <= set(header):
         raise wb.WritebackError(f"{path} lost some of its columns ({', '.join(CHECK_HEADER)}): delete it and plan the "
                                 "load again")  # fmt: skip
-    return [dict(zip(header, row, strict=False)) for row in rows if any(x.strip() for x in row)]
+    lines = [dict(zip(header, row, strict=False)) for row in rows if any(x.strip() for x in row)]
+    return [x | {"crm_id": x.get("crm_id", "").removeprefix(ID)} for x in lines]
 
 
 def _key(line: Mapping[str, str]) -> tuple[str, str, str]:
-    return KINDS.get(line.get("record", ""), ""), line.get("row", ""), line.get("name", "")
+    return KINDS.get(line.get("record", ""), ""), line.get("row", ""), line.get("code", "")
 
 
 def _picks(lines: Iterable[Mapping[str, str]]) -> dict[tuple[str, str, str], load.Pick]:
@@ -304,8 +325,10 @@ def _picks(lines: Iterable[Mapping[str, str]]) -> dict[tuple[str, str, str], loa
 def _save_checks(path: Path, items: Iterable[Item], old: Iterable[Mapping[str, str]],
                  used: set[tuple[str, str, str]]) -> None:  # fmt: skip
     """The rows still to answer, and below them the answers this plan went by, so the next one does too."""
-    rows = [("", cleanup.RECORD[x.object], x.key, x.name, x.about, rid, name, about, x.why)
-            for x in items if x.answer == "check" for rid, name, about in x.near[:load.NEAR]]  # fmt: skip
+    items = list(items)
+    codes = {(x.object, NEW + x.key): f"{NEW}{x.key} {load.code(x)}" for x in items if x.marks}
+    rows = [("", cleanup.RECORD[x.object], x.key, x.name, x.about, codes.get((x.object, rid), rid), name, about, x.why,
+             load.code(x)) for x in items if x.answer == "check" for rid, name, about in x.near[:load.NEAR]]
     kept = [tuple(line.get(h, "") for h in CHECK_HEADER) for line in old if _key(line) in used]
     _write_checks(path, [*rows, *kept])
 
@@ -313,7 +336,8 @@ def _save_checks(path: Path, items: Iterable[Item], old: Iterable[Mapping[str, s
 def _write_checks(path: Path, rows: Sequence[tuple[str, ...]]) -> None:
     # Written beside the old one and swapped in whole: it may hold an hour of answers.
     draft = path.with_name(f"{path.name}.new")
-    review_lists.save(draft, CHECK_HEADER, rows)
+    at = CHECK_HEADER.index("crm_id")
+    review_lists.save(draft, CHECK_HEADER, [(*row[:at], ID + row[at], *row[at + 1:]) for row in rows])
     draft.replace(path)
 
 
@@ -332,12 +356,13 @@ class Question:
     says: str
     why: str
     near: list[tuple[str, str, str]]  # id, name, what the CRM says
+    code: str
     said: str = ""
     crm_id: str = ""  # the record it was said to be
 
     @property
     def id(self) -> str:
-        return _id(self.record, self.row, self.name)
+        return _id(self.record, self.row, self.code)
 
 
 def _id(*which: str) -> str:
@@ -350,7 +375,8 @@ def questions(folder: Path) -> list[Question]:
     lines = _answers(folder / CHECK_CSV)
     picks = _picks(lines)
     for x in lines:
-        q = out.setdefault(_key(x), Question(x["record"], x["row"], x["name"], x["file_says"], x["why"], []))
+        q = out.setdefault(_key(x), Question(x["record"], x["row"], x["name"], x["file_says"], x["why"], [],
+                                             x["code"]))  # fmt: skip
         q.near.append((x["crm_id"], x["crm_name"], x["crm_says"]))
         if pick := picks.get(_key(x)):
             q.said, q.crm_id = pick.decision, pick.id
@@ -360,7 +386,7 @@ def questions(folder: Path) -> list[Question]:
 def answer(folder: Path, which: str, said: str, crm_id: str = "") -> None:
     """Save one answer to the list: `same` as the record `crm_id`, `new`, or nothing. `which`: the question's id."""
     lines = _answers(folder / CHECK_CSV)
-    mine = [x for x in lines if _id(x["record"], x["row"], x["name"]) == which]
+    mine = [x for x in lines if _id(x["record"], x["row"], x["code"]) == which]
     if said not in ("same", "new", "") or not mine or (said == "same" and crm_id not in [x["crm_id"] for x in mine]):
         raise wb.WritebackError("this question changed since you opened the page")
     for x in mine:
@@ -397,11 +423,12 @@ def _added(conn: sqlite3.Connection, tenant: str, crm_name: str) -> dict[str, li
     return out
 
 
-def _settled(conn: sqlite3.Connection, tenant: str, crm_name: str) -> None:
-    """Refuse while an earlier load may still have records on their way: they would be added twice."""
-    row = conn.execute("SELECT run_id FROM crm_loads WHERE tenant = ? AND crm = ? AND (status = 'applying' OR run_id "
-                       "IN (SELECT run_id FROM crm_adds WHERE tenant = ? AND status = 'sending'))",
-                       (tenant, crm_name, tenant)).fetchone()  # fmt: skip
+def _settled(conn: sqlite3.Connection, tenant: str, crm_name: str, account: str) -> None:
+    """Refuse while an earlier load may still have records on their way to this account: they would be added twice."""
+    row = conn.execute("SELECT l.run_id FROM crm_loads l JOIN crm_write_runs r ON r.tenant = l.tenant AND r.run_id = "
+                       "l.run_id WHERE l.tenant = ? AND l.crm = ? AND r.account = ? AND (l.status = 'applying' OR "
+                       "l.run_id IN (SELECT run_id FROM crm_adds WHERE tenant = ? AND status = 'sending'))",
+                       (tenant, crm_name, account, tenant)).fetchone()  # fmt: skip
     if row:
         raise wb.WritebackError(f"load {row[0]} was cut off, and some of its records may be in the CRM: check it first "
                                 f"(--check {row[0]})")  # fmt: skip
@@ -453,7 +480,7 @@ def confirmation(d: desk.Desk, run_id: str) -> Confirmation:
     run, changes = wb.check_apply(d.conn, d.tenant, d.adapter, run_id, load=True)
     if r["status"] != "planned":
         raise wb.WritebackError(f"load {run_id} is {r['status']}: a plan is applied once; make a new one")
-    _settled(d.conn, d.tenant, d.crm)
+    _settled(d.conn, d.tenant, d.crm, run["account"])
     data = _load(folder)
     if _said(d.folder) != data["said"]:
         raise wb.WritebackError(f"an answer in {CHECK_CSV} changed after this plan was made: plan the load again")
@@ -506,6 +533,7 @@ class _Sender:
     plan: Mapping[Key, Mapping[str, Any]]
     ids: dict[Key, str] = field(default_factory=dict)  # what each new record became
     ours: set[str] = field(default_factory=set)  # all of those
+    there: dict[str, list[str]] = field(default_factory=dict)  # what the CRM held of each kind before its first batch
 
     def all(self, tell: Callable[[int, int], None]) -> None:
         done = 0
@@ -524,6 +552,11 @@ class _Sender:
                     except (CallFailed, wb.WritebackError) as err:
                         why = cleanup._why(err)
                         raise _Stop(f"the CRM could not be read before the next records ({why})") from None
+                    if n == 0:
+                        self.there[obj] = sorted(world.found[obj])
+                        with self.d.conn:
+                            self.d.conn.execute("UPDATE crm_loads SET there = ? WHERE tenant = ? AND run_id = ?",
+                                                (json.dumps(self.there), self.d.tenant, self.run_id))  # fmt: skip
                     look = n + max(LOOK_EVERY, sum(map(len, world.found.values())) // size)
                 self._batch(obj, todo[i:i + size], world)
                 done += len(todo[i:i + size])
@@ -574,6 +607,8 @@ class _Sender:
             return _Stop(why)
 
         for wait in (*BUSY_WAITS, None):
+            # Each time again: "it never landed" is said so long after the last call, not after the first.
+            _set(self.d.conn, self.d.tenant, self.run_id, [(obj, x.item, "sending", None, None) for x in some])
             try:
                 return _loader(self.d).create(self.once, obj, some, fields)
             except guard.GuardRefused:
@@ -623,8 +658,9 @@ def apply(d: desk.Desk, run_id: str, *, name: str, phrase: str, digest: str, use
         out.status, out.reason = "stopped", str(err)
     except (CallFailed, wb.WritebackError) as err:  # refused by the first reads of the changes, before one was sent
         out.status, out.reason = "stopped", f"nothing was changed ({cleanup._why(err)})"
-    out.reason = _verify(d, run_id, data) or out.reason
+    out.reason = _verify(d, run_id, data) or _reread(d, run_id, datetime.now(UTC)) or out.reason
     _finish(d, run_id, out.status)
+    out.fixes = Counter(x["status"] for x in wb.rows(d.conn, d.tenant, run_id, *wb.STATUSES))
     out.adds = Counter(a["status"] for a in adds_of(d.conn, d.tenant, run_id))
     with d.conn:
         ig.log_event(d.conn, d.tenant, wb.provider_name(d.crm), f"load {out.status}",
@@ -640,6 +676,7 @@ def _verify(d: desk.Desk, run_id: str, data: Mapping[str, Any], now: datetime | 
     """Hold every new record to what was sent, and look for the ones whose answer was lost. Returns why it couldn't."""
     now = now or datetime.now(UTC)
     journal = adds_of(d.conn, d.tenant, run_id)
+    before = json.loads(_run(d.conn, d.tenant, run_id)["there"])
     ids: dict[Key, str | None] = {(a["object"], a["item"]): a["record_id"] for a in journal}
     plan = {(x["object"], x["key"]): x for x in data["adds"]}
     for obj in wb.OBJECTS:
@@ -653,29 +690,74 @@ def _verify(d: desk.Desk, run_id: str, data: Mapping[str, Any], now: datetime | 
         except (CallFailed, wb.WritebackError) as err:
             return f"the new records could not be read back ({cleanup._why(err)}): check the load again"
         words = {c.fields[d.crm]: c.name for c in load.COLUMNS[obj]}
-        taken, marks = {i for i in ids.values() if i}, list[Mark]()
+        companies = {a["item"]: (ids.get(("accounts", at.removeprefix(NEW))) or "") if at.startswith(NEW) else at
+                     for a in mine for at in [str(plan[obj, a["item"]]["company"])]}  # fmt: skip
+        # Never answered: it is one of the records that were not there before, whole if possible, or else changed since.
+        fresh = [i for i in there if i not in {*ids.values(), *before.get(obj, ())}]
+        lost = [a["item"] for a in mine if ids[obj, a["item"]] is None]
         by_value: dict[tuple[str, ...], list[str]] = defaultdict(list)
-        if any(a["status"] == "sending" for a in mine):
-            for i, r in there.items():
-                by_value[_name(words, r.values)].append(i)
+        for i in fresh if lost else ():
+            by_value[_name(words, there[i].values)].append(i)
+        found: dict[str, str] = {}
+        for item in lost:
+            sent = plan[obj, item]["values"]
+            whole = (i for i in by_value[_name(words, sent)] if i not in found.values()
+                     and not _off(words, sent, companies[item], there[i]))  # fmt: skip
+            if rid := next(whole, None):
+                found[item] = rid
+        left = sorted(((n, item, i) for item in lost if item not in found for i in fresh if i not in found.values()
+                       and (n := _likeness(words, plan[obj, item]["values"], companies[item], there[i]))),
+                      key=lambda f: -f[0])  # fmt: skip
+        for _, item, i in left:  # the closest pair first
+            if item not in found and i not in found.values():
+                found[item] = i
+        marks = list[Mark]()
         for a in mine:
-            x, rid = plan[obj, a["item"]], ids[obj, a["item"]]
-            company = str(x["company"])
-            at = (ids.get(("accounts", company.removeprefix(NEW))) or "") if company.startswith(NEW) else company
-            if rid is None:  # never answered: it is there if a record nobody had seen holds all of it
-                lost = next((i for i in by_value[_name(words, x["values"])] if i not in taken and i not in x["seen"]
-                            and not _off(words, x["values"], at, there[i])), None)  # fmt: skip
-                if lost is None:
-                    if wb.settled(a["at"], now):
-                        marks.append((obj, a["item"], "failed", None, "never landed"))
-                    continue
-                taken.add(lost)
-                rid = lost
-            off = _off(words, x["values"], at, there[rid]) if rid in there else ["the record is not there"]
-            marks.append((obj, a["item"], "added_check" if off else "checked", rid,
+            item, x = a["item"], plan[obj, a["item"]]
+            if (rid := ids[obj, item] or found.get(item)) is None:
+                if wb.settled(a["at"], now):
+                    marks.append((obj, item, "failed", None, "never landed"))
+                continue
+            off = _off(words, x["values"], companies[item], there[rid]) if rid in there else [
+                "the record is not there"]  # fmt: skip
+            marks.append((obj, item, "added_check" if off else "checked", rid,
                           f"not as sent: {', '.join(off)}" if off else None))  # fmt: skip
         _set(d.conn, d.tenant, run_id, marks)
         ids |= {(o, item): rid for o, item, _, rid, _ in marks}
+    return ""
+
+
+def _likeness(words: Mapping[str, str], sent: Mapping[str, str], company: str, r: load.Record) -> int:
+    """How many values a record nobody had seen shares with one we sent, or 0 when it is another one. The CRM's own
+    workflow may have changed the rest the moment it came in."""
+    said = {word: v for f, word in words.items() if (v := sent.get(f))}
+    same = {word for f, word in words.items() if word in said and load.alike(word, r.values.get(f, ""), said[word])}
+    named = {word for word in said if word.endswith("name")}
+    fits = same & {"email", "website"} or (r.company == company and (
+        (named and named <= same) or len(same) * 2 > len(said)))  # fmt: skip
+    return len(same) if fits else 0
+
+
+def _reread(d: desk.Desk, run_id: str, now: datetime) -> str:
+    """Read back every field the CRM said it changed. Returns why it couldn't."""
+    for obj in wb.OBJECTS:
+        mine = [x for x in wb.rows(d.conn, d.tenant, run_id, "written") if x["object"] == obj and not x["detail"]]
+        names = sorted({x["field"] for x in mine})
+        if not names:
+            continue
+        try:
+            fields = _loader(d).schema(d.client, obj, names)
+            there = wb._current(d.adapter, d.client, obj, sorted({x["record_id"] for x in mine}), names)
+        except (CallFailed, wb.WritebackError) as err:
+            return f"the changed fields could not be read back ({cleanup._why(err)}): check the load again"
+        with d.conn:
+            for x in mine:
+                raw = there.get(x["record_id"], {}).get(x["field"])
+                value = wb.canonical(raw, fields[x["field"]]) if x["field"] in fields else wb.shown(raw)
+                status, why = ("written", READ_BACK) if value == x["after"] else (
+                    "failed", "your CRM said yes, and still holds the old value") if value == x["before"] else (
+                    "written", "holds something else by now")  # fmt: skip
+                wb._mark(d.conn, d.tenant, run_id, obj, x["record_id"], x["field"], status, why, now)
     return ""
 
 
@@ -697,10 +779,24 @@ def check(d: desk.Desk, run_id: str, *, now: datetime | None = None) -> Outcome:
         raise wb.WritebackError(f"load {run_id} was not applied, so there is nothing to check")
     if d.adapter.account(d.client, d.connection.settings) != wb.run(d.conn, d.tenant, run_id)["account"]:
         raise wb.WritebackError(f"load {run_id} went to another {d.crm} account than this connection reaches")
-    reason = _verify(d, run_id, _load(d.run_folder(run_id)), now)
-    wb.settle(d.conn, d.tenant, d.adapter, run_id, client=d.client, now=now)
+    try:
+        data, gone = _load(d.run_folder(run_id)), ""
+    except wb.WritebackError:
+        data, gone = {}, f"{PLAN} of load {run_id} is gone, so nobody can tell which of its records landed"
+    if gone:  # the next plan reads the CRM again, and finds those that did
+        _set(d.conn, d.tenant, run_id, [(a["object"], a["item"], "failed", None, "can't be told: its plan is gone")
+                                        for a in adds_of(d.conn, d.tenant, run_id)
+                                        if a["status"] == "sending" and wb.settled(a["at"], now)])  # fmt: skip
+    reason = "" if gone else _verify(d, run_id, data, now)
+    try:
+        wb.settle(d.conn, d.tenant, d.adapter, run_id, client=d.client, now=now)
+        reason = reason or _reread(d, run_id, now)
+    except (CallFailed, wb.WritebackError) as err:  # a field that is gone: it must not hold up every later load
+        reason = reason or f"some changed fields can't be read any more ({cleanup._why(err)})"
     status = "stopped" if r["status"] == "applying" else r["status"]  # its process died part way
     _finish(d, run_id, status)
+    if gone:
+        raise wb.WritebackError(f"{gone}: wait {wb.SETTLE_MINUTES} minutes, check once more, and plan the files again")
     return Outcome(run_id, status, Counter(a["status"] for a in adds_of(d.conn, d.tenant, run_id)),
                    Counter(x["status"] for x in wb.rows(d.conn, d.tenant, run_id, *wb.STATUSES)), reason)  # fmt: skip
 

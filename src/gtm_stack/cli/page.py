@@ -446,21 +446,25 @@ class App:
                      f"<h2>Load files into {NAMES[crm]}</h2>{self._said()}{_numbered(steps)}")  # fmt: skip
 
     def _load_confirm(self, query: Mapping[str, str]) -> Reply:
+        if self.loads.ready is None:  # carried out or given up: the first screen says which
+            return LOADS
         return _page(200, "Look over every change", page_load.confirm(self.loads.crm, self._load_question()))
 
     def _load_sure(self, query: Mapping[str, str]) -> Reply:
+        if self.loads.ready is None:
+            return LOADS
         c = self._load_question()
         if self.approved is None or self.approved[:2] != (c.run_id, c.digest):
             return Reply(303, b"", {"Location": "/load/confirm"})
         return _page(200, "Are you sure?", page_load.sure(self.loads.crm, c))
 
     def _load_question(self) -> load_run.Confirmation:
-        if self.work.running():
-            raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
-        return self.loads.question()
+        if self.loads.ready is None:  # the same button twice
+            raise Refused(409, "That load was started already, or given up. Open Load files to see what happened.")
+        return self.loads.question(self.loads.ready)
 
     def _load_file(self, query: Mapping[str, str]) -> Reply:
-        path = self.loads.file(query.get("name", ""))
+        path = self.loads.file(query.get("crm", ""), query.get("name", ""))
         if path is None:
             raise Refused(404, "That file is not there yet.")
         return _file(path.read_bytes(), path.name)
@@ -485,7 +489,7 @@ class App:
         return LOADS
 
     def _load_approve(self, form: Mapping[str, str]) -> Reply:
-        c = self.loads.question()
+        c = self._load_question()
         if not _same(form.get("digest", ""), c.digest):
             raise Refused(409, "This is not the list you were shown. Look it over again.")
         c.check_name(form.get("name", ""))
@@ -493,7 +497,7 @@ class App:
         return Reply(303, b"", {"Location": "/load/sure"})
 
     def _load_go(self, form: Mapping[str, str]) -> Reply:
-        c = self.loads.question()
+        c = self._load_question()
         if self.approved is None or self.approved[:2] != (c.run_id, form.get("digest")) or c.digest != form["digest"]:
             raise Refused(409, "This is not what the approver was shown. Nothing changed. Look it over again.")
         c.check_phrase(form.get("phrase", ""))

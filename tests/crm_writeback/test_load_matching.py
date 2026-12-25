@@ -155,7 +155,8 @@ def say(o: Office, *said: str) -> None:
     """Answer the open questions in their order: "new", "", or the record each one is the same as."""
     asked = load_run.questions(o.checks.parent)
     for q, one in zip(asked, said, strict=True):
-        load_run.answer(o.checks.parent, q.id, one if one in ("new", "") else "same", one.replace("new", ""))
+        rid = next((i for i, *_ in q.near if one not in ("new", "") and i.split()[0] == one), "")
+        load_run.answer(o.checks.parent, q.id, "same" if rid else one, rid)
 
 
 @BOTH
@@ -337,6 +338,7 @@ def test_salesforce_needs_a_last_name_and_a_one_word_name_is_one(force: Office) 
 def test_a_salesforce_lead_is_asked_about_and_never_changed(force: Office, lead: dict[str, str], row: dict[str, str],
                                                             why: str) -> None:  # fmt: skip
     rid = force.w.put("leads", {"Name": "Ana Ruiz", **lead})
+    row = row | {"Job Title": "CEO"}
     assert force.answers(csv_text(ANA | row)) == [("check", why)]
     said(force, "same")
     before = dict(force.w.recs["leads"][rid])
@@ -404,8 +406,9 @@ def test_an_answer_that_no_longer_fits_is_refused_or_dropped(hub: Office) -> Non
         hub.plan(text)
     said(hub, "same")
     del hub.w.recs["contacts"][there]
-    with pytest.raises(wb.WritebackError, match="is not in the CRM"):
-        hub.plan(text)
+    assert hub.answers(text) == [("add", "")]  # nothing looks like it any more
+    hub.person("Anna", email="ana@birch.example", at=next(iter(hub.w.recs["accounts"])))  # merged: another id
+    assert hub.answers(text)[0][0] == "check"
     said(hub, "new")
     hub.plan(csv_text(ANA | {"First Name": "Zoe", "Email": "zoe@birch.example"}))
     assert table(hub.checks) == []  # that row is not in the files any more
@@ -708,3 +711,95 @@ def test_the_same_deal_in_two_currencies_is_asked_about(hub: Office) -> None:
     hub.load(csv_text(DEAL | {"Currency": "USD"}))
     ((answer, _),) = hub.answers(csv_text(DEAL | {"Currency": "EUR"}), "deal")
     assert answer == "check"
+
+
+# --- what the review of the load broke ---
+
+
+@BOTH
+def test_an_answer_is_never_used_for_next_month_s_row(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    old = o.person("Ana", "Ruiz", phone="415-555-0101", at=o.firm())
+    text = csv_text(ANA | {"Phone": "415-555-0101"})
+    o.plan(text)
+    said(o, "same")
+    assert o.answers(text) == [("fill", "")]
+    o.person("Ana", "Ruiz", phone="415-555-0102", at=o.firm("Alder Foods", "alder.example"))
+    other = {"Company": "Alder Foods", "Website": "alder.example", "Email": "ana@alder.example"}
+    assert o.answers(csv_text(ANA | other | {"Job Title": "CFO"}))[0][0] == "check"  # another Ana Ruiz, in the same row
+    assert "CFO" not in o.w.recs["contacts"][old].values()
+
+
+def test_an_answer_about_a_row_counts_only_while_that_row_says_the_same(hub: Office) -> None:
+    row = without(ANA, "Company", "Website") | {"Phone": "415-555-0101"}
+    second = row | {"Email": "a.ruiz@birch.example"}
+    hub.plan(csv_text(row, second))
+    say(hub, "+leads-row-2")
+    assert [a for a, _ in hub.answers(csv_text(row, second))] == ["add", "same"]
+    assert [a for a, _ in hub.answers(csv_text(row | {"Email": "ana@cedar.example"}, second))] == ["add", "check"]
+
+
+def test_ids_survive_a_spreadsheet(hub: Office) -> None:
+    hub.person("Anna", email="ana@birch.example", at=hub.firm())
+    hub.plan(csv_text(ANA))
+    (line,) = table(hub.checks)
+    for cell in (line["crm_id"], line["code"]):  # a spreadsheet makes 201234567890 into 2.01235E+11
+        with pytest.raises(ValueError, match="could not convert"):
+            float(cell)
+
+
+@BOTH
+def test_a_company_with_two_legal_forms_is_not_guessed(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    o.firm("Birch Labs Inc", trade="Steel", staff="5")
+    o.firm("Birch Labs")
+    forms = "same website and name, but the legal forms differ"
+    assert o.answers(csv_text(ANA | {"Company": "Birch Labs LLC"}), "company") == [("check", forms)]
+    mine = o.firm("Birch Labs LLC")
+    o.load(csv_text(ANA | {"Company": "Birch Labs LLC"}))
+    assert list(o.w.at["contacts"].values()) == [mine]
+
+
+@BOTH
+def test_a_second_row_goes_where_the_first_was_said_to_be(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    there = o.person("Ana", "Ruiz", phone="415-555-0101", at=o.firm())
+    mail = {"Email": "ana.ruiz@gmail.com"}
+    text = csv_text(ANA | mail | {"Phone": "415-555-0101"}, without(ANA, "Company", "Website") | mail)
+    o.plan(text)
+    said(o, "same")
+    assert o.answers(text) == [("fill", ""), ("fill", "")]
+    ids = [r["record_id"] for r in o.table(o.plan(text), load_run.ROWS_CSV) if r["record"] == "contact"]
+    assert ids == [there, there]
+
+
+def test_a_deal_is_found_though_only_the_crm_names_its_currency(hub: Office) -> None:
+    hub.put("opportunities", deal="Renewal", amount="7000", money="USD", day="2026-03-31T00:00:00Z", stage="12")
+    row = without(DEAL, "Company", "Website") | {"Deal Name": "Renewal", "Amount": "7000", "Close Date": "2026-03-31"}
+    assert hub.answers(csv_text(row), "deal")[0][0] == "check"
+
+
+def test_a_deal_is_found_among_two_years_of_the_same_name(hub: Office) -> None:
+    at = hub.firm()
+    for n in range(24):
+        hub.put("opportunities", at, deal="Monthly order", amount=str(100 + n), stage="12",
+                day=f"{2024 + n // 12}-{n % 12 + 1:02}-15T00:00:00Z")  # fmt: skip
+    row = DEAL | {"Deal Name": "Monthly order", "Amount": "123", "Close Date": "2025-12-15"}
+    assert hub.answers(csv_text(row), "deal")[0][0] in ("fill", "check")
+
+
+@BOTH
+def test_a_won_deal_corrected_in_the_file_is_asked_about(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    won = DEAL | {"Deal Stage": "Closed Won", "Close Date": "2026-03-31"}
+    o.load(csv_text(won))
+    one = "same name at one company, and both closed in one week: may be one deal, corrected in the file"
+    for change in ({"Amount": "9999"}, {"Close Date": "2026-04-02"}, {"Amount": ""}):
+        assert o.answers(csv_text(won | change), "deal") == [("check", one)]
+    assert o.answers(csv_text(won | {"Close Date": "2026-04-30"}), "deal") == [("add", "")]  # next month's order
+
+
+def test_an_accent_typed_on_its_own_is_the_same_name(hub: Office) -> None:
+    hub.firm("Café Olé", "")
+    row = {"Company": "Cafe\u0301 Ole\u0301", "Website": "", "First Name": "", "Last Name": "", "Email": ""}
+    assert hub.answers(csv_text(ANA | row), "company")[0][0] == "check"

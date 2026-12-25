@@ -66,11 +66,11 @@ class Loads:
         finally:
             conn.close()
 
-    def file(self, name: str) -> Path | None:
-        """One of the files of the load on the screen."""
-        last = self.last(self.crm) if self.crm else None
-        run = self.ready.run_id if self.ready else last[0] if last else ""
-        path = self.home(self.crm) / "runs" / run / name
+    def file(self, crm: str, name: str) -> Path | None:
+        """One of the files of the load on this CRM's screen."""
+        last = self.last(crm) if crm in self.choices() else None
+        run = self.ready.run_id if self.ready and self.crm == crm else last[0] if last else ""
+        path = self.home(crm) / "runs" / run / name
         return path if run and name in FILES and path.is_file() else None
 
     # --- what it does ---
@@ -109,11 +109,9 @@ class Loads:
 
         self.work._go(f"Comparing your files with {NAMES[self.crm]}", run)
 
-    def question(self) -> load_run.Confirmation:
-        if self.ready is None:
-            raise wb.WritebackError("there is nothing to look over yet: choose your files first")
+    def question(self, ready: load_run.Plan) -> load_run.Confirmation:
         with self._desk() as d:
-            return load_run.confirmation(d, self.ready.run_id)
+            return load_run.confirmation(d, ready.run_id)
 
     def go(self, run_id: str, *, name: str, phrase: str, digest: str) -> None:
         def run() -> str:
@@ -122,6 +120,11 @@ class Loads:
                 load_run.save_result(d, run_id)
             if done.reason:
                 raise wb.WritebackError(f"it stopped early: {done.reason}")
+            if missed := sum(some.get(s, 0) for some in (done.adds, done.fixes) for s in ("failed", "blocked")):
+                raise wb.WritebackError(f"it finished, but {missed} change(s) were not made. What happened to each row "
+                                        "says why")  # fmt: skip
+            if unsettled(done.adds, done.fixes):
+                raise wb.WritebackError("it finished, but some records need a look")
             return f"Your files are in {NAMES[self.crm]}"
 
         self.ready = None  # a load is confirmed once
@@ -150,10 +153,12 @@ class Loads:
             return [("Your key", view.key_box(crm, names, load=True), True)]
         last = self.last(crm)
         if last and (last[3] or last[1].get("sending")):
-            return [("Check the last load", outcome(crm, *last), True)]
+            return [("Check the last load", outcome(crm, *last), True),
+                    ("Choose your files, if you connected another account since", chooser(crm), False)]
         if self.ready is None or self.crm != crm:
             before = [("The last load", outcome(crm, *last), True)] if last else []
-            return [("Choose your files", chooser(crm), True), *before]
+            other = ("Use another key", view.key_box(crm, names, load=True), False)
+            return [("Choose your files", chooser(crm), True), *before, other]
         out = [("What we found", found(crm, self.ready), True)]
         asked = load_run.questions(self.home(crm))
         if asked:
@@ -199,8 +204,8 @@ def chooser(crm: str) -> str:
         '</details><p><button class="go">Compare my files</button></p></form>')  # fmt: skip
 
 
-def link(name: str, words: str) -> str:
-    return f'<a href="/load/file?name={name}">{words}</a>'
+def link(crm: str, name: str, words: str) -> str:
+    return f'<a href="/load/file?crm={crm}&amp;name={name}">{words}</a>'
 
 
 def found(crm: str, p: load_run.Plan) -> str:
@@ -216,10 +221,10 @@ def found(crm: str, p: load_run.Plan) -> str:
     left = (f"<p>Columns that are not loaded: {view.text(', '.join(p.unknown), view.WARNING)}</p>"
             if p.unknown else "")  # fmt: skip
     differ = (f"<p>{p.differences} value(s) differ from {NAMES[crm]} and stay as they are there: "
-              f"{link(load_run.DIFFERENT_CSV, 'see them')}.</p>" if p.differences else "")  # fmt: skip
+              f"{link(crm, load_run.DIFFERENT_CSV, 'see them')}.</p>" if p.differences else "")  # fmt: skip
     head = "".join(f"<th>{h}</th>" for h in ("Rows", "To add", "Already there", "Need your answer", "Not loaded"))
     return (f"<table><tr>{head}</tr>{rows}</table>{quiet}<p>{p.changes} field(s) of records already there would "
-            f"change.</p>{differ}{left}<p>{link(load_run.ROWS_CSV, 'Every row, and why')}</p>")  # fmt: skip
+            f"change.</p>{differ}{left}<p>{link(crm, load_run.ROWS_CSV, 'Every row, and why')}</p>")  # fmt: skip
 
 
 def card(crm: str, q: load_run.Question) -> str:
@@ -251,9 +256,10 @@ def outcome(crm: str, run_id: str, adds: Mapping[str, int], fixes: Mapping[str, 
     more = "<p>To go on, choose the same files again: what was added is left as it is.</p>" if left else ""
     look = view.message(f"{unsettled(adds, fixes)} change(s) need a look. If {NAMES[crm]} never answered, wait "
                         f"{wb.SETTLE_MINUTES} minutes, then check.", bad=True) + check  # fmt: skip
+    rows = link(crm, load_run.RESULT_CSV, "What happened to each row")
     return (f"<table><tr><th>What happened</th><th>Number</th></tr>{counts}</table>{more}"
-            f"{look if unsettled(adds, fixes) else ''}<p>{link(load_run.RESULT_CSV, 'What happened to each row')} and "
-            f"{link(load_run.ADDED_CSV, 'the new records')}</p>")  # fmt: skip
+            f"{look if unsettled(adds, fixes) else ''}<p>{rows} and "
+            f"{link(crm, load_run.ADDED_CSV, 'the new records')}</p>")  # fmt: skip
 
 
 def confirm(crm: str, c: load_run.Confirmation) -> str:
@@ -261,14 +267,15 @@ def confirm(crm: str, c: load_run.Confirmation) -> str:
     body = f"<p>This changes {NAMES[crm]} account <b>{view.text(c.account)}</b>.</p>"
     if c.some:
         body += ("<h3>New records</h3><ul>" + "".join(f"<li>{view.text(x)}</li>" for x in c.some[:view.CELLS])
-                 + f"</ul>{_cut(len(c.some))}<p>{link(load_run.ADD_CSV, 'Every new record, in full')}</p>")  # fmt: skip
+                 + f"</ul>{_cut(len(c.some))}<p>"
+                 f"{link(crm, load_run.ADD_CSV, 'Every new record, in full')}</p>")  # fmt: skip
     if c.corrections:
         rows = "".join("<tr>" + "".join(f"<td>{view.text(x[k])}</td>" for k in ("name", "field", "before", "after"))
                        + "</tr>" for x in c.corrections[:view.CELLS])  # fmt: skip
         body += ("<h3>Values that change</h3><table><tr><th>Record</th><th>Detail</th><th>Now</th><th>After</th></tr>"
                  f"{rows}</table>{_cut(len(c.corrections))}<p>Both copies are saved on this computer: "
-                 f"{link(load_run.BEFORE_CSV, 'the records before')} and "
-                 f"{link(load_run.AFTER_CSV, 'the values after')}.</p>")  # fmt: skip
+                 f"{link(crm, load_run.BEFORE_CSV, 'the records before')} and "
+                 f"{link(crm, load_run.AFTER_CSV, 'the values after')}.</p>")  # fmt: skip
     return (f'<div class="step"><h2>Look over every change</h2>{body}'
             f'<form method="post" action="/load/approve" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{view._field("name", "If you have read this and may approve it, type your full name")}'

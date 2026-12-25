@@ -91,6 +91,11 @@ def test_merged_and_unusable_rows_are_counted_not_matched() -> None:
     assert result.matches == () and (result.already_merged, result.unusable) == (1, 7)
 
 
+@pytest.mark.parametrize("host", ["comcast.net", "att.net", "yahoo.co.uk", "ymail.com", "prodigy.net.mx"])
+def test_an_address_from_a_provider_says_nothing_about_an_employer(host: str) -> None:
+    assert dedupe.base_domain(host) is None
+
+
 def test_base_domain_cleanup() -> None:
     assert dedupe.base_domain("  EU.Alder.TEST. ") == "alder.test"
     assert dedupe.base_domain("alder.test") == "alder.test"

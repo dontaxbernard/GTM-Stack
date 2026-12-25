@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -102,7 +103,15 @@ PLATFORM_SUFFIXES = frozenset([
 SHARED_DOMAINS = frozenset([
     "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
     "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "yandex.ru",
-    "mail.ru", "qq.com", "163.com",
+    "mail.ru", "qq.com", "163.com", "126.com", "naver.com", "ymail.com", "rocketmail.com", "mac.com", "mail.com",
+    "zohomail.com", "fastmail.com", "hey.com", "pm.me", "web.de", "t-online.de", "yandex.com", "yahoo.co.uk",
+    "hotmail.co.uk", "yahoo.com.mx", "yahoo.ca", "yahoo.fr", "hotmail.fr", "hotmail.es", "outlook.es", "live.com.mx",
+    # Internet providers whose customers write from the provider's own domain.
+    "comcast.net", "verizon.net", "att.net", "sbcglobal.net", "bellsouth.net", "pacbell.net", "cox.net", "charter.net",
+    "earthlink.net", "optonline.net", "frontiernet.net", "windstream.net", "centurylink.net", "juno.com", "netzero.net",
+    "rr.com", "suddenlink.net", "roadrunner.com", "btinternet.com", "virginmedia.com", "orange.fr",
+    "wanadoo.fr", "free.fr", "laposte.net", "libero.it", "shaw.ca", "sympatico.ca", "telus.net", "bigpond.com",
+    "prodigy.net.mx",
 ])  # fmt: skip
 
 
@@ -137,7 +146,8 @@ LEGAL_SUFFIXES = frozenset(["inc", "incorporated", "corp", "corporation", "co", 
 
 def split_name(value: object) -> tuple[str, str]:
     """(name, legal form): case, spacing, punctuation and "&" do not count, and a trailing legal form is split off."""
-    words = re.sub(r"[^\w\s]", " ", str(value).casefold().replace("&", " and ")).split()
+    text = unicodedata.normalize("NFC", str(value))  # an accent typed on its own is no space
+    words = re.sub(r"[^\w\s]", " ", text.casefold().replace("&", " and ")).split()
     form = ""
     if len(words) > 1 and words[-1] in LEGAL_SUFFIXES:
         form = {"incorporated": "inc", "corporation": "corp", "company": "co", "limited": "ltd"}.get(words[-1],

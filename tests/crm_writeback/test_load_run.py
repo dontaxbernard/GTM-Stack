@@ -4,6 +4,7 @@ happens when the CRM refuses, hangs up or changes meanwhile. Every company and p
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -16,8 +17,8 @@ from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import Response
 from gtm_stack.crm_writeback import desk, load, load_run
-from tests.crm_writeback.load_desk import Office, csv_text, table
-from tests.crm_writeback.load_world import reply
+from tests.crm_writeback.load_desk import NAMES, Office, csv_text, table
+from tests.crm_writeback.load_world import Hub, reply
 from tests.crm_writeback.test_load_matching import ANA, BOTH, DEAL
 
 LATER = datetime.now(UTC) + timedelta(days=1)  # far enough that a slow run never catches up with it
@@ -283,7 +284,7 @@ def test_a_batch_with_one_bad_row_loses_only_that_row(o: Office) -> None:
     with o.desk() as d:
         result, added = load_run.save_result(d, out.run_id)
     rows = {(r["row"], r["record"]): r for r in table(result)}
-    assert rows["leads-row-9", "company"]["outcome"] == "refused by your CRM"
+    assert rows["leads-row-9", "company"]["outcome"] == "not added: refused, or it never arrived"
     assert rows["leads-row-9", "contact"]["why"] == "its company was not added, or is no longer there"
     assert len(table(added)) == 57
     o.w.trouble = lambda what, rows: None
@@ -706,3 +707,199 @@ def test_a_lost_answer_never_claims_the_record_someone_called_another(o: Office)
     with o.desk() as d:
         later = datetime.now(UTC) + timedelta(minutes=wb.SETTLE_MINUTES + 1)
         assert load_run.check(d, p.run_id, now=later).adds == {"failed": 1}
+
+
+# --- what the review of the load broke ---
+
+
+def changed_on_arrival(o: Office, kind: str, word: str, value: str) -> None:
+    """The CRM's own workflow writes something else on each new record the moment it comes in."""
+    real, f = o.w.put, NAMES[o.crm][word]
+
+    def put(kind_: str, values: Any, company: str = "", i: str = "") -> str:
+        return real(kind_, values | ({f: value} if kind_ == kind else {}), company, i)
+
+    o.w.put = put  # type: ignore[method-assign, assignment]
+
+
+@pytest.mark.parametrize(("kind", "word", "value"), [
+    ("contacts", "title", "Chief Executive"), ("opportunities", "deal", "Birch Labs - Renewal"),
+    ("accounts", "name", "BIRCH LABS (new)")])  # fmt: skip
+def test_a_lost_record_the_crm_changed_on_arrival_is_found(o: Office, kind: str, word: str, value: str) -> None:
+    text = csv_text(DEAL | ANA | {"Job Title": "CEO"})
+    changed_on_arrival(o, kind, word, value)
+    p = o.plan(text)
+    o.w.trouble = lambda what, rows: "landed" if what == "create" and len(o.w.added) == list(wb.OBJECTS).index(
+        kind) else None  # fmt: skip
+    o.go(p)
+    o.w.trouble = lambda what, rows: None
+    with o.desk() as d:
+        out = load_run.check(d, p.run_id, now=LATER)
+        _, added = load_run.save_result(d, p.run_id)
+    assert (out.adds["added_check"], out.adds["failed"]) == (1, 0)
+    assert len(table(added)) == len(o.w.added)
+    if (p := o.plan(text)).answers["opportunities", "add"]:
+        o.go(p)
+    assert [len(o.w.recs[k]) for k in wb.OBJECTS] == [1, 1, 1]
+
+
+def test_a_stranger_who_came_in_meanwhile_is_not_taken_for_the_lost_one(o: Office) -> None:
+    p = o.plan(csv_text(ANA))
+    at = [o.firm()]
+    o.w.trouble = lambda what, rows: "lost" if what == "create" else None
+    del o.w.recs["accounts"][at[0]]
+    o.go(p)
+    o.person("Zoe", "Fox", "zoe@cedar.example")
+    with o.desk() as d:
+        assert load_run.check(d, p.run_id, now=LATER).adds["added_check"] == 0
+
+
+def test_never_landed_is_counted_from_the_last_call(o: Office) -> None:
+    """Fifteen minutes of "not now" and then no answer: it may still land in the next ten."""
+    p = o.plan(csv_text(ANA))
+    said: list[Any] = [Response(429, {}, b"{}"), Response(429, {}, b"{}"), "lost"]
+    o.w.trouble = lambda what, rows: said.pop(0) if what == "create" and said else None
+
+    class Naps(list[float]):
+        def append(self, s: float) -> None:
+            conn = sqlite3.connect(o.home / "warehouse.db", timeout=10)
+            with conn:
+                conn.execute("UPDATE crm_adds SET at = '2026-01-01T00:00:00Z'")  # as if it took that long
+            conn.close()
+
+    o.naps = Naps()
+    o.go(p)
+    with o.desk() as d:
+        assert load_run.check(d, p.run_id).adds["sending"] == 1
+
+
+@pytest.mark.parametrize("by_now", [None, "Foods"])
+def test_a_change_the_crm_only_said_yes_to_is_told(o: Office, by_now: str | None) -> None:
+    rid, f = o.firm(trade=""), NAMES[o.crm]["trade"]
+    p = o.plan(csv_text(ANA | {"Industry": "Steel"}))
+    real = o.w.answer
+
+    def answer(method: str, path: str, query: dict[str, str], body: Any) -> Response:
+        out = real(method, path, query, body)
+        if o.w.updated:
+            o.w.recs["accounts"][rid] |= {f: by_now} if by_now else {}
+            if not by_now:
+                o.w.recs["accounts"][rid].pop(f, None)
+        return out
+
+    o.w.answer = answer  # type: ignore[method-assign]
+    out = o.go(p)
+    assert dict(out.fixes) == ({"written": 1} if by_now else {"failed": 1})
+    with o.desk() as d:
+        ((detail,),) = [tuple(r) for r in d.conn.execute("SELECT detail FROM crm_writes")]
+        assert dict(load_run.check(d, p.run_id).fixes) == dict(out.fixes)
+    assert detail == ("holds something else by now" if by_now else "your CRM said yes, and still holds the old value")
+
+
+def test_changes_that_can_t_be_read_back_are_not_called_read(o: Office) -> None:
+    o.person(email="ana@birch.example", at=o.firm(trade=""))
+    p = o.plan(csv_text(ANA | {"Industry": "Steel"}))
+    real = o.w.answer
+
+    def answer(method: str, path: str, query: dict[str, str], body: Any) -> Response:
+        return Response(403, {}, b"{}") if o.w.updated else real(method, path, query, body)
+
+    o.w.answer = answer  # type: ignore[method-assign]
+    assert "could not be read back" in o.go(p).reason
+
+
+def test_a_field_that_is_gone_holds_up_no_later_load(o: Office) -> None:
+    o.firm(trade="")
+    text = csv_text(ANA | {"Industry": "Steel"})
+    p = o.plan(text)
+    o.w.trouble = lambda what, rows: "lost" if what == "update" else None
+    o.go(p)
+    with o.desk() as d, d.conn:
+        d.conn.execute("UPDATE crm_loads SET status = 'applying'")
+    o.w.trouble = lambda what, rows: None
+    o.w.hidden = {NAMES[o.crm]["trade"]}
+    with o.desk() as d:
+        assert "can't be read any more" in load_run.check(d, p.run_id, now=LATER).reason
+    assert o.plan(text).answers["contacts", "fill"] == 1
+
+
+def cut_off(o: Office, text: str) -> load_run.Plan:
+    """A load whose answer was lost, and whose program then died."""
+    p = o.plan(text)
+    o.w.trouble = lambda what, rows: "landed" if what == "create" else None
+    o.go(p)
+    o.w.trouble = lambda what, rows: None
+    with o.desk() as d, d.conn:
+        d.conn.execute("UPDATE crm_adds SET status = 'sending', record_id = NULL WHERE object = 'accounts'")
+        d.conn.execute("UPDATE crm_loads SET status = 'applying'")
+    return p
+
+
+def test_a_plan_file_that_is_gone_holds_up_no_later_load(o: Office) -> None:
+    p = cut_off(o, csv_text(ANA))
+    (o.folder(p) / load_run.PLAN).unlink()
+    with o.desk() as d, pytest.raises(wb.WritebackError, match="is gone, so nobody can tell"):
+        load_run.check(d, p.run_id)
+    with pytest.raises(wb.WritebackError, match="was cut off"):  # too early: it may still land
+        o.plan(csv_text(ANA))
+    with o.desk() as d, pytest.raises(wb.WritebackError, match="plan the files again"):
+        load_run.check(d, p.run_id, now=LATER)
+    o.load(csv_text(ANA))
+    assert (len(o.w.recs["accounts"]), len(o.w.recs["contacts"])) == (1, 1)
+
+
+def test_a_load_cut_off_on_a_test_account_doesn_t_stop_the_live_one(hub: Office) -> None:
+    p = cut_off(hub, csv_text(ANA))
+    hub.w, real = Hub(), Hub.answer
+
+    def live(self: Hub, method: str, path: str, query: dict[str, str], body: Any) -> Response:
+        return reply({"portalId": 43}) if path == "/account-info/v3/details" else real(self, method, path, query, body)
+
+    hub.w.answer = live.__get__(hub.w)  # type: ignore[method-assign]
+    hub.set()
+    assert hub.load(csv_text(ANA)).status == "applied"
+    with hub.desk() as d, pytest.raises(wb.WritebackError, match="another hubspot account"):
+        load_run.check(d, p.run_id)
+
+
+def test_half_an_emoji_in_the_crm_stops_nothing(o: Office) -> None:
+    rid = o.firm(trade="", country="Peru \ud83d")
+    assert o.load(csv_text(ANA | {"Industry": "Steel", "Country": "Peru"})).status == "applied"
+    assert o.w.recs["accounts"][rid][NAMES[o.crm]["trade"]] == "Steel"
+
+
+def test_long_notes_are_saved_a_few_records_at_a_time(o: Office, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = csv_text(*(ANA | {"Company": f"Firm {n}", "Website": f"firm{n}.example", "Industry": "Steel",
+                             "Email": f"a@firm{n}.example"} for n in range(6)))  # fmt: skip
+    for n in range(6):
+        o.firm(f"Firm {n}", f"firm{n}.example", country="x" * 200)
+    loader, limit = load.LOADERS[o.crm], [2]
+    real = loader.read
+
+    def read(client: Any, obj: str, rids: Any, names: Any) -> Any:
+        if len(rids) > limit[0]:
+            raise ValueError("response larger than 10 MB")
+        return real(client, obj, rids, names)
+
+    monkeypatch.setattr(loader, "read", read)
+    p = o.plan(text)
+    assert sum(r["value"] == "x" * 200 for r in o.table(p, load_run.BEFORE_CSV)) == 6
+    limit[0] = 0
+    with pytest.raises(wb.WritebackError, match="holds more than can be saved first"):
+        o.plan(text)
+
+
+def test_someone_typed_in_between_two_batches_is_not_added_again(o: Office, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(load_run, "LOOK_EVERY", 1)
+    monkeypatch.setattr(load.LOADERS[o.crm], "batch", 1)
+    p = o.plan(people(2))
+
+    def trouble(what: str, rows: Any) -> None:
+        if what == "create" and len(o.w.added) == 0:
+            o.firm("Firm 001", "firm001.example")
+
+    o.w.trouble = trouble
+    out = o.go(p)
+    assert out.adds["skipped_changed"] == 1
+    o.w.trouble = lambda what, rows: None
+    assert sorted(x["name"] for x in o.all("accounts")) == ["Firm 000", "Firm 001"]

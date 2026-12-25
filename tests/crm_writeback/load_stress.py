@@ -26,7 +26,8 @@ from gtm_stack.crm_writeback import load_run
 from tests.crm_writeback.load_desk import NAMES, Office, csv_text
 
 CRMS = ("hubspot", "salesforce")
-ATTACKS = ("calm", "lost", "refused", "busy", "typing", "dies", "locked")
+ATTACKS = ("calm", "lost", "refused", "busy", "typing", "dies", "locked", "workflow")
+NEW = " (new)"  # what the CRM's own workflow puts behind a new title and a new deal's name
 FIRMS = (("Birch Labs", "birch.example"), ("Birch Labs", "birch-tx.example"), ("Alder Foods", "alder.example"),
          ("Cedar Co", "cedar.example"), ("Dawn Steel", "dawn.example"))  # fmt: skip
 WHO = (("Ana", "Ruiz"), ("Anna", "Ruiz"), ("Bo", "Lee"), ("Cy", "Lee"), ("José", "Pérez"), ("Zoë", ""), ("", "Oak"))
@@ -99,7 +100,7 @@ def answer(r: random.Random, o: Office, new: set[str], same: set[str]) -> None:
         pick = r.choice(q.near)[0] if said == "same" and q.near else ""
         load_run.answer(folder, q.id, said, pick)
         same |= {pick} - {""}
-        if said == "new":
+        if said == "new" or (pick and len(q.near) > 1):  # the same as one of them says it is none of the others
             new.add(q.name)
 
 
@@ -114,12 +115,25 @@ def trouble(r: random.Random, o: Office, attack: str, typed: list[tuple[str, str
             return None
         if attack == "lost":
             return r.choice(("lost", "landed", "garbled", "cut"))
+        if attack == "workflow":
+            return "landed"
         if attack == "dies":
             raise Died
         if attack == "busy":
             return Response(429, {}, b"{}")
         return None
 
+    if attack == "workflow":  # it changes each new record the moment it comes in, and one answer is lost
+        real, words = o.w.put, NAMES[o.crm]
+        title = {"contacts": words["title"], "opportunities": words["deal"]}
+
+        def put(kind: str, values: Any, company: str = "", i: str = "") -> str:
+            f, v = title.get(kind, ""), dict(values)
+            if v.get(f) and (kind == "contacts" or (v.get("amount", v.get("Amount")) and v.get(words["day"]))):
+                v[f] += NEW
+            return real(kind, v, company, i)
+
+        o.w.put = put  # type: ignore[method-assign]
     if attack == "locked":
         o.w.locked = {r.choice(("jobtitle", "email", "industry")), r.choice(("Title", "Email", "Industry"))}
     if attack == "typing":  # a rep types someone in while the approver reads
@@ -200,7 +214,9 @@ def at_home(r: dict[str, str], site: str, name: str, rows: Sequence[dict[str, st
 def held(o: Office, rows: Sequence[dict[str, str]], was: dict[str, Any], new: set[str], same: set[str],
          last: Sequence[dict[str, str]], ticked: bool) -> None:  # fmt: skip
     """What the CRM must hold at the end."""
-    words, now = NAMES[o.crm], o.w.recs
+    words = NAMES[o.crm]
+    now = {k: {i: {f: v.removesuffix(NEW) if isinstance(v, str) else v for f, v in x.items()} for i, x in some.items()}
+           for k, some in o.w.recs.items()}  # fmt: skip
     trade, mail, site = words["trade"], words["email"], words["site"]
     no = ("do_not_contact", "do_not_call") if o.crm == "hubspot" else ("HasOptedOutOfEmail", "DoNotCall")
     for kind, some in was.items():

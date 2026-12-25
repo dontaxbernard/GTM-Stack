@@ -193,10 +193,17 @@ def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callabl
 def ask_twice(c: desk.Confirmation, tenant: str, say: Say, ask: Callable[[str], str], again: str) -> tuple[str, str]:
     """The approver's name, and the exact change they typed after reading what it does."""
     over = f"The command has stopped. To start again: {again}"
+
+    def typed(words: str) -> str:
+        try:
+            return ask(words)
+        except (EOFError, KeyboardInterrupt):  # Ctrl-D and Ctrl-C mean no
+            raise wb.WritebackError(f"stopped, and nothing was sent. {over}") from None
+
     question = f"Step 1 of 2. If you have read both files and may approve this for {tenant}, type your full name: "
     tries = 0
     while True:
-        name, tries = ask(question), tries + 1
+        name, tries = typed(question), tries + 1
         try:
             c.check_name(name)
             break
@@ -209,7 +216,7 @@ def ask_twice(c: desk.Confirmation, tenant: str, say: Say, ask: Callable[[str], 
     for line in c.warning:
         say(f"  {line}")
     say("  Nothing has changed yet. To stop, press Enter.")
-    phrase = ask(f"Step 2 of 2. To go ahead, type {c.phrase}: ")
+    phrase = typed(f"Step 2 of 2. To go ahead, type {c.phrase}: ")
     try:
         c.check_phrase(phrase)
     except wb.WritebackError as err:

@@ -461,7 +461,8 @@ def test_what_a_file_brought_in_is_not_a_fix_and_neither_is_taking_it_back() -> 
     w.run("r2", undo_of="r1")
     for run in ("r1", "r2"):
         w.wrote(run, at("12-05"), run=run)
-    w.conn.execute("INSERT INTO crm_loads VALUES ('acme', 'r1', 'hubspot', 'applied', '{}', NULL)")
+    w.conn.execute("INSERT INTO crm_loads (tenant, run_id, crm, status, files) VALUES "
+                   "('acme', 'r1', 'hubspot', 'applied', '{}')")  # fmt: skip
     assert str(w.report().fixed) == "0"
     w.conn.execute("DELETE FROM crm_writes WHERE run_id = 'r2'")
     w.conn.execute("DELETE FROM crm_write_runs WHERE run_id = 'r2'")

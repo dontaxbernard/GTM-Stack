@@ -102,7 +102,7 @@ def test_from_the_files_to_every_record_in(crm: str, tmp_path: Path) -> None:
     assert ["Added", "2"] in seen.tables[-1]
     assert (len(o.w.recs["contacts"]), len(o.w.recs["opportunities"])) == (2, 1)
     for name in (load_run.RESULT_CSV, load_run.ADDED_CSV, load_run.BEFORE_CSV):
-        r = p.get(f"/load/file?name={name}")
+        r = p.get(f"/load/file?crm={crm}&name={name}")
         assert (r.status, r.headers["Content-Type"]) == (200, "text/csv; charset=utf-8")
 
 
@@ -191,7 +191,8 @@ def test_many_questions_are_pages_and_each_answer_leads_to_the_next(tmp_path: Pa
 def test_only_the_shown_list_and_the_approver_s_words_go_through(tmp_path: Path) -> None:
     o = Office("hubspot", tmp_path)
     p = open_page(o)
-    assert p.get("/load/confirm").status == 409  # nothing to look over
+    for path in ("/load/confirm", "/load/sure"):  # nothing to look over
+        assert p.get(path).headers["Location"] == "/load"
     assert p.post("/load/again", {}).status == 409
     read(p, csv_text(ANA), "hubspot")
     assert p.get("/load/sure").headers["Location"] == "/load/confirm"
@@ -227,7 +228,7 @@ def test_while_it_works_the_page_says_so_and_takes_nothing_else(tmp_path: Path) 
             seen = p.see(target)
             assert "Adding your files to HubSpot" in seen.text
             assert " of 2 changes done." in seen.text
-        assert p.get("/load/confirm").status == 409
+        assert p.get("/load/confirm").headers["Location"] == "/load"
         assert p.post("/load/again", {}).status == 409
     finally:
         hold[0] = False
@@ -265,11 +266,11 @@ def test_a_cut_off_load_is_checked_before_anything_else(tmp_path: Path) -> None:
 
 def test_only_its_own_files_can_be_fetched(tmp_path: Path) -> None:
     p = open_page(Office("hubspot", tmp_path))
-    assert p.get("/load/file?name=rows.csv").status == 404  # no load yet
+    assert p.get("/load/file?crm=hubspot&name=rows.csv").status == 404  # no load yet
     read(p, csv_text(ANA), "hubspot")
-    assert p.get("/load/file?name=rows.csv").status == 200
+    assert p.get("/load/file?crm=hubspot&name=rows.csv").status == 200
     for name in ("plan.json", "../../check.csv", "", "result.csv"):
-        assert p.get(f"/load/file?name={name}").status == 404
+        assert p.get(f"/load/file?crm=hubspot&name={name}").status == 404
 
 
 def test_hostile_names_stay_text_and_a_long_list_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -309,3 +310,58 @@ def test_a_load_that_only_fills_in_says_only_that(tmp_path: Path) -> None:
 def test_the_words_on_the_ticks_cover_every_column() -> None:
     for c in load_run.columns():
         assert c.split(".")[0] in page_load.SAYS
+
+
+# --- what the review of the page broke ---
+
+
+def test_a_load_the_crm_refused_is_not_called_done(tmp_path: Path) -> None:
+    o = Office("hubspot", tmp_path)
+    p = open_page(o)
+    read(p, csv_text(ANA), "hubspot")
+    o.w.trouble = lambda what, rows: Response(400, {}, b"{}") if what == "create" else None
+    sign(p)
+    seen = after(p)
+    assert "It finished, but 2 change(s) were not made." in seen.text
+    assert "Your files are in" not in seen.text
+
+
+def test_a_record_that_needs_a_look_is_not_called_done(tmp_path: Path) -> None:
+    o = Office("hubspot", tmp_path)
+    p = open_page(o)
+    read(p, csv_text(ANA | {"Job Title": "CEO"}), "hubspot")
+    real = o.w.put
+
+    def put(kind: str, values: Any, company: str = "", i: str = "") -> str:
+        return real(kind, values | ({"jobtitle": "Boss"} if kind == "contacts" else {}), company, i)
+
+    o.w.put = put  # type: ignore[method-assign]
+    sign(p)
+    assert "It finished, but some records need a look." in after(p).text
+
+
+def test_the_same_button_twice_never_says_nothing_changed(tmp_path: Path) -> None:
+    o = Office("hubspot", tmp_path)
+    p = open_page(o)
+    read(p, csv_text(ANA), "hubspot")
+    p.press(p.see("/load/confirm").form("/load/approve"), name=APPROVER)
+    go = p.see("/load/sure").form("/load/go")
+    p.press(go, phrase="ADD 2")
+    after(p)
+    said = p.press(go, phrase="ADD 2").body
+    assert b"started already" in said and b"Nothing in your CRM changed" not in said
+    assert o.w.creates == 2
+
+
+def test_the_last_load_s_files_are_there_after_the_page_is_reopened(tmp_path: Path) -> None:
+    o = Office("hubspot", tmp_path)
+    p = open_page(o)
+    read(p, csv_text(ANA), "hubspot")
+    sign(p)
+    after(p)
+    again = open_page(o)
+    seen = again.see("/load?crm=hubspot")
+    (link,) = [x for x in seen.links if load_run.RESULT_CSV in x]
+    assert again.get(link.replace("&amp;", "&")).status == 200
+    assert again.get(f"/load/file?crm=salesforce&name={load_run.RESULT_CSV}").status == 404  # not turned on
+    assert "Use another key" in seen.text  # a mistyped one is no dead end
