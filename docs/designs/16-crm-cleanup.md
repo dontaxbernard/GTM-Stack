@@ -95,6 +95,8 @@ The same lists, files, questions and checks as for companies, in the same run. W
   when the plan is made and just before each merge. If an amount, an address, a stage or a company has changed since, the
   pair is not merged and has to be asked again. So is a pair at two companies that were on the list as one, when the
   companies got a `no`, were blocked or were skipped.
+  What an earlier merge of the same run filled in is no such change: a record that has already taken one in is judged as
+  it was when the yes was given, and any edit by a person since then still stops the pair.
 - **"Leave me alone" is never lost.** The one who said so is the one that stays. If the one merged away says it in any field
   and the other doesn't, the pair is refused, unless the CRM itself carries it over. It counts in any words, as anything
   but a no in a field such as "Do not contact" (a date, `Yes`, `unknown`), as anything but a yes in one such as "Email

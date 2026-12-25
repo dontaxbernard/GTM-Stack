@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,9 +20,10 @@ from gtm_stack.crm_writeback import desk as api
 from gtm_stack.quality import review_lists
 from tests.cli.test_page_clean import _many
 from tests.crm_writeback.manager import confirmed
-from tests.crm_writeback.people_world import Hub
+from tests.crm_writeback.people_world import Force, Hub, sf
+from tests.crm_writeback.stress import LATER
 from tests.crm_writeback.test_cleanup import SETTINGS, Desk, cut_off, only, seed
-from tests.crm_writeback.test_people import Office, deal, person
+from tests.crm_writeback.test_people import FIRM, Office, deal, human, person
 from tests.crm_writeback.test_whole_list import ALL, _merges, answers, approve, merges, pairs
 
 GROUP = {"c1": ("Acme Inc", "acme.example"), "c2": ("Acme, Inc.", "acme.test"), "c3": ("Acme Europe", "acme.test")}
@@ -162,6 +163,68 @@ def test_a_trial_keeps_the_order_inside_a_group(tmp_path: Path) -> None:
         assert all(now("contacts", i) == w.now("contacts", i) for i in ids), typed
         assert not typed or not {"11", "12", "13"} & {m["gone"] for m in w.merged}
     assert done.status == "applied" and done.merges["merged"] == len(w.merged) == 15
+
+
+def three_of_one(crm: str, tmp: Path) -> tuple[Office[Any], str, list[str]]:
+    """Ana three times: the first two share an address, and the last two a phone number. With 1 and 2 on the list, 3 is
+    asked about by her name and company alone, and the merge of 2 brings 1 the number that 3 has."""
+    w: Any = Hub() if crm == "hubspot" else Force()
+    ids = ["1", "2", "3"] if crm == "hubspot" else [sf("contacts", i) for i in (1, 2, 3)]
+    number = "212-555-0101"
+    if crm == "hubspot":
+        w.recs["accounts"] = {"1": {"name": "Alder", "domain": "a.example"}}
+        w.recs["contacts"] = dict(zip(ids, (person(jobtitle="COO"), person(phone=number), person(mail="", phone=number)), strict=True))
+        for i in ids:
+            w.tie(("contacts", i), ("accounts", "1"), "Primary")
+    else:
+        w.recs["accounts"] = {FIRM: {"Name": "Alder"}}
+        w.recs["contacts"] = dict(zip(ids, (human(Title="COO"), human(Phone=number), human(mail="", Phone=number)), strict=True))
+    w.recs["contacts"][ids[0]] |= {"how_to_reach": "by email"} if crm == "hubspot" else {"Description": "met at expo"}
+    office = Office(w, tmp)
+    plan = office.plan()
+    assert [(p.keep, p.merge) for p in plan.pairs] == [(ids[0], ids[1]), (ids[0], ids[2])]
+    assert "same name at one company" in plan.pairs[1].why
+    return office, plan.run_id, ids
+
+
+def go(office: Office[Any], run: str, between: Callable[[], None]) -> cleanup.Outcome:
+    """The run on one yes, with something that happens just before its second merge."""
+    with office.open() as d:
+        shown = confirmed(d, run)
+        return d.apply(run, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="t",
+                       tell=lambda n, of: between() if (n, of) == (2, 2) else None)  # fmt: skip
+
+
+@pytest.mark.parametrize("crm", ["hubspot", "salesforce"])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_what_our_own_merge_filled_in_is_no_change_to_the_next_one(tmp_path: Path, crm: str, stopped: bool) -> None:
+    office, run, _ = three_of_one(crm, tmp_path)
+
+    def stop() -> None:
+        raise KeyboardInterrupt
+
+    if stopped:
+        with pytest.raises(KeyboardInterrupt):
+            go(office, run, stop)
+        with office.open() as d:
+            assert d.check(run, now=LATER).merges["planned"] == 1
+        assert len(office.w.recs["contacts"]) == 2
+    done = go(office, run, lambda: None)
+    assert done.status == "applied" and done.merges["merged"] == 2, done
+    assert len(office.w.recs["contacts"]) == 1
+
+
+@pytest.mark.parametrize("crm", ["hubspot", "salesforce"])
+@pytest.mark.parametrize("who", [0, 2])
+def test_what_a_person_changed_between_two_merges_of_a_group_still_counts(tmp_path: Path, crm: str, who: int) -> None:
+    office, run, ids = three_of_one(crm, tmp_path)
+    people = office.w.recs["contacts"]
+
+    def edit() -> None:
+        people[office.w.now("contacts", ids[who])]["phone" if crm == "hubspot" else "Phone"] = "415-555-0102"
+
+    done = go(office, run, edit)
+    assert done.merges["merged"] == 1 and done.merges["skipped_changed"] == 1 and len(people) == 2
 
 
 def test_people_and_deals_that_name_each_other_can_be_tried(tmp_path: Path) -> None:
