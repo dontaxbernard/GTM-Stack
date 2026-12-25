@@ -8,8 +8,8 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | 1 | `core`, `data`, `quality`, `evals` | Foundation: the fail-closed guard and the one HTTP client, the 9-table account model and sample data, data-quality checks and duplicate detection, the eval harness |
 | 2 | `crm`, `crm_writeback`, `connections`, `enrichment`, `calendar_booking`, `email_sending`, `ai_model` | Connectors: read-only CRMs, gated CRM write-back, and the business's own enrichment, calendars, email and AI model |
 | 3 | `scoring`, `copilot` | Brains: fit and timing scores, the account copilot with its golden set and model gate |
-| 4 | `outbound`, `reliability`, `inbound`, `revenue` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing, the missed revenue list |
-| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make crm-watch`, `make crm-writeback`, `make outbound-run`, `make outbound-send`, `make by-hand`, `make lead-check`, `make results`, `make missed-revenue`, `make inbound-run`, `make data` |
+| 4 | `outbound`, `reliability`, `inbound`, `revenue` | Workflows: signal-based outbound, bringing in billing and email-platform data, inbound qualification and routing, the missed revenue list, the slipping customers |
+| 5 | `cli` | Commands: `make demo` and its steps, `make integrations`, `make crm-import`, `make crm-sync`, `make crm-watch`, `make crm-writeback`, `make outbound-run`, `make outbound-send`, `make by-hand`, `make lead-check`, `make results`, `make missed-revenue`, `make slipping`, `make inbound-run`, `make data` |
 
 ## The rules
 
@@ -43,8 +43,8 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; `by_hand` (LinkedIn and calls a person does) and `metrics` (counts per test version); `buy_gate` (which leads are real enough to pay to look up); `monthly` (the owner's results page: [docs](../../docs/results.md)); the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `revenue` | Deals gone quiet, lost deals worth another try and leads nobody followed up with, as one call list; `listed` keeps the first time each was listed | [missed revenue](../../docs/missed-revenue.md) |
-| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `crm_cleanup`, `crm_load`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `results`, `missed_revenue`, `page` (the buttons over the commands, in the browser: [page](../../docs/page.md)), `totals` (the results screen's counts since the start), `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
+| `revenue` | Deals gone quiet, lost deals worth another try and leads nobody followed up with, as one call list; `listed` keeps the first time each was listed. `invoices` reads the accounting system's files, and `slipping` finds who stopped or orders less | [missed revenue](../../docs/missed-revenue.md), [slipping customers](../../docs/slipping.md) |
+| `cli` | `demo`, `connect`, `crm_import`, `crm_sync`, `crm_watch`, `crm_writeback`, `crm_cleanup`, `crm_load`, `outbound_run`, `outbound_send`, `by_hand`, `lead_check`, `results`, `missed_revenue`, `slipping`, `page` (the buttons over the commands, in the browser: [page](../../docs/page.md)), `totals` (the results screen's counts since the start), `campaign_metrics` (a local program that serves counts per test version), `inbound_run`, `data_ops`, `run_health` (a health record after each run) | [runbook](../../docs/runbook.md) |
 
 `scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
 
