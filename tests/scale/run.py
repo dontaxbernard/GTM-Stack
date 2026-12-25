@@ -408,8 +408,9 @@ class Trial:
             ([(leader, 9, "", 2), ("rep left", 80, "Mesa", 2), ("rep left", 70, "Yuma", 2)], "Contact first"),
             ([(bought, 30, "", 2), ("new branch", 5, "", 2)], "Contact first"),
             ([(bought, 30, "", 2), ("rep left", 5, "Mesa", 2)], "Check first"),
-            ([(leader, 200, "", 2), ("new branch", 5, "", 1)], "Check first"),
-            ([(leader, 20, "", 2), ("hiring a sales leader", 5, "", 2)], "Check first"),
+            ([(leader, 200, "", 2), ("new branch", 5, "", 1)], "Contact first"),
+            ([(leader, 20, "", 2), ("hiring a sales leader", 5, "", 2)], "Contact first"),
+            ([("new branch", 20, "", 2), ("hiring a sales leader", 5, "", 2)], "Check first"),
             ([(bought, 400, "", 2), (leader, 380, "", 2)], "Wait"), ([("sales job open", 90, "", 2)], "Wait"),
             ([("new branch", 90, "", 2)], "Wait"), ([(leader, 90, "", 2), (leader, 80, "b", 2)], "Check first"),
             ([(bought, 0, "", 2), (leader, 30, "", 2)], "Check first"), ([("none", 0, "", 1)], "Wait")]

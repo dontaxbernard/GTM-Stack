@@ -23,20 +23,21 @@ It opens no page, contacts nobody, sends nothing and buys nothing. For a busines
 | Two or more sales reps left | 3 | Has a colleague already taken over those customers? |
 | Switched its order, accounting or customer system | 3 | Is it a new system, or only a new look on the website? |
 | Opened a new branch | 2 | Is the old address still open? |
-| Hiring a sales leader | 1 | Is the job still open? |
+| Hiring a sales leader | 2 | Is the job still open? |
 
 - A sales job that is open earns no points, however long: ads are forgotten, or left up for show. The list keeps it as
-  something to ask about on the call.
+  an open question.
 - It must have happened less than 12 months ago, and have its date.
-- Pages on two different websites must show it, so at least one isn't the company's own. Someone must have opened both in
-  the last 7 days. Without all of these it earns nothing, and the list says what to find.
-- Each kind of change counts once. Reps leaving count from 2 reps, each shown on two websites.
-- Changes with one cause count once. A sale of the company that brings a new owner and a new system is one cause: write the
+- A page must show it, and someone must have opened that page in the last 7 days. Without all of these it earns nothing, and
+  the list says what to find.
+- Each kind of change counts once. Reps leaving count from 2 reps.
+- What would make the case firmer is listed as an open question, and holds nobody back: a change that fewer than two different websites
+  show, and two changes with one cause, such as a sale of the company that brings a new owner and a new system. Write the
   same words under Cause for both.
 
 | Group | Who is in it |
 | --- | --- |
-| Contact first | At least 5 points from 2 different changes, one of them worth 3. So one strong change, and either a second strong one or a new branch |
+| Contact first | At least 5 points from 2 different changes, one of them worth 3. So two changes, at least one of them strong (3 points) |
 | Check first | On hold, or 3 points or more once what is missing is found, but not at the bar yet |
 | Wait | Everyone else |
 | Already contacted | Contacted, with nothing new recorded since |
@@ -49,7 +50,7 @@ show who stopped ordering.
 
 ## The file you give it
 
-One row for each page that shows a change, so a change that counts has two rows or more. Spaces and capitals in the column names don't matter.
+One row for each page that shows a change. Spaces and capitals in the column names don't matter.
 
 | Column | What to put in it |
 | --- | --- |

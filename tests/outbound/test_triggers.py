@@ -119,7 +119,7 @@ def test_span() -> None:
 
 
 @pytest.mark.parametrize("kind, points", [
-    ("bought a company", 3), ("new leader", 3), ("system switch", 3), ("new branch", 2), ("hiring a sales leader", 1)])
+    ("bought a company", 3), ("new leader", 3), ("system switch", 3), ("new branch", 2), ("hiring a sales leader", 2)])
 def test_a_dated_change_on_two_websites_earns_its_points(conn: sqlite3.Connection, tmp_path: Path, kind: str,
                                                           points: int) -> None:  # fmt: skip
     c = one(conn, tmp_path, *two(kind))
@@ -128,30 +128,26 @@ def test_a_dated_change_on_two_websites_earns_its_points(conn: sqlite3.Connectio
 
 @pytest.mark.parametrize("second", [
     "https://news.example/2", "https://www.news.example/1", "https://jobs.news.example/1", "https://localhost/1"])
-def test_one_website_is_not_proof_however_many_of_its_pages(conn: sqlite3.Connection, tmp_path: Path, second: str) -> None:
-    c = one(conn, tmp_path, row(), row(**{"Source URL": second}))
-    assert (c.points, c.could, c.group) == (0, 3, t.CHECK)
-    assert c.check == ["It bought Birch Parts: find it on a second website"]
-
-
-def test_the_companys_own_page_and_one_other_are_proof(conn: sqlite3.Connection, tmp_path: Path) -> None:
-    c = one(conn, tmp_path, row(**{"Source URL": "https://www.alder.example/news"}), row(**{"Happened On": "2026-11"}))
-    assert c.points == 3 and c.latest == "2026-11"
+def test_one_website_counts_with_an_open_question_however_many_of_its_pages(conn: sqlite3.Connection, tmp_path: Path,
+                                                                           second: str) -> None:  # fmt: skip
+    c = one(conn, tmp_path, row(), row(**{"Source URL": second}), *two("new leader"))
+    assert (c.points, c.group) == (6, t.FIRST)
+    assert t.notes(c) == ["open question: only one website shows this: It bought Birch Parts. Does another?"]
 
 
 def test_a_kind_of_change_counts_once_and_who_tells_two_apart(conn: sqlite3.Connection, tmp_path: Path) -> None:
-    c = one(conn, tmp_path, row(Who="Birch"), row(Who="Cedar", **{"Source URL": "https://paper.example/2"}))
-    assert (c.points, c.could, len(c.check)) == (0, 3, 2)  # two purchases, each on one website
-    c = one(conn, tmp_path, *two(Who="birch "), *two(Who="Cedar", **{"Happened On": "2026-11-01"}))
-    assert (c.points, c.latest, c.check) == (3, "2026-11-01", [])
+    c = one(conn, tmp_path, row(Who="Birch"), row(Who="Cedar", **{"Source URL": "https://paper.example/2", "Happened On": "2026-11"}))
+    assert (c.points, c.latest, len(c.ask)) == (3, "2026-11", 1)  # two purchases, each on one website
+    c = one(conn, tmp_path, *two(Who="birch "), *two(Who="Cedar", **{"Happened On": "2026-12-01"}))
+    assert (c.points, c.latest, c.ask) == (3, "2026-12-01", [])
 
 
-def test_changes_with_one_cause_count_once(conn: sqlite3.Connection, tmp_path: Path) -> None:
+def test_changes_with_one_cause_both_count_and_raise_a_question(conn: sqlite3.Connection, tmp_path: Path) -> None:
     c = one(conn, tmp_path, *two("system switch", Cause="The sale"), row("new branch", Cause=" the  sale "),
-            row("new branch", **{"Source URL": "https://paper.example/1"}))  # fmt: skip
-    assert kinds(c) == ["system switch"] and (c.points, c.group) == (3, t.CHECK)  # said on one of its pages is enough
-    c = one(conn, tmp_path, *two("new leader", Cause="retired"))
-    assert (c.points, c.group) == (6, t.FIRST)
+            row("new branch", **{"Source URL": "https://paper.example/1"}), *two("new leader", Cause="retired"))  # fmt: skip
+    assert (c.points, c.group) == (8, t.FIRST)  # said on one of its pages is enough
+    assert c.ask == ["“Switched its order, accounting or customer system” and “Opened a new branch” have one cause: "
+                     "do they count as two changes?"]  # fmt: skip
 
 
 def test_only_less_than_12_months_counts(conn: sqlite3.Connection, tmp_path: Path) -> None:
@@ -164,8 +160,8 @@ def test_no_date_or_no_page_is_listed_to_check_and_earns_nothing(conn: sqlite3.C
     c = one(conn, tmp_path, row(**{"Happened On": ""}), row("new branch", **{"Source URL": "", "Happened On": ""}))
     assert (c.points, c.could, c.group) == (0, 5, t.CHECK)
     assert c.check == ["It bought Birch Parts: find the date", "It bought Birch Parts: find the date and a page that shows it"]
-    # Two pages that have the date settle it, whatever the first one lacks.
-    c = one(conn, tmp_path, row(**{"Source URL": "https://a.example/2"}), row(**{"Source URL": "https://b.example/2"}))
+    # A page that has the date settles it, whatever the first one lacks.
+    c = one(conn, tmp_path, row(**{"Source URL": "https://a.example/2"}))
     assert (c.points, c.could, len(c.check)) == (3, 2, 1)
 
 
@@ -190,7 +186,8 @@ def test_a_sales_job_earns_nothing_however_long_and_wherever_it_is_open(conn: sq
         "Happened On": "2026-03-01", "What We Saw": "An outside sales job is open."})]  # fmt: skip
     c = one(conn, tmp_path, *jobs)
     assert (c.points, c.could, c.group) == (0, 0, t.WAIT)
-    assert t.notes(c) == ["ask about the sales job seen open on December 20, 2026, which earns no points: An outside sales job is open"]
+    assert t.notes(c) == [
+        "open question: is the sales job seen open on December 20, 2026 real? It earns no points: An outside sales job is open"]
 
 
 def left(who: str, day: str = "2026-02-01", **more: str) -> list[Row]:
@@ -199,16 +196,17 @@ def left(who: str, day: str = "2026-02-01", **more: str) -> list[Row]:
 
 def test_two_reps_leaving_is_strong_and_one_is_nothing(conn: sqlite3.Connection, tmp_path: Path) -> None:
     c = one(conn, tmp_path, *left("Tucson"))
-    assert (c.points, c.could, c.check) == (0, 0, ["reps leaving count from 2; proven so far: 1"])
-    c = one(conn, tmp_path, left("Yuma")[0])
-    assert (c.points, c.could) == (0, 3) and "Yuma: The Yuma rep left: find it on a second website" in c.check
-    c = one(conn, tmp_path, *left("Mesa", "2026-03-01"))
+    assert (c.points, c.could, c.check) == (0, 0, ["reps leaving count from 2; seen so far: 1"])
+    c = one(conn, tmp_path, left("Yuma", "")[0])
+    assert (c.points, c.could) == (0, 3) and "Yuma: The Yuma rep left: find the date" in c.check
+    c = one(conn, tmp_path, left("Mesa", "2026-03-01")[0])
     assert (kinds(c), c.points, c.latest, len(c.check)) == (["reps left"], 3, "2026-03-01", 1)
+    assert c.ask == ["only one website shows this: The Mesa rep left. Does another?"]
 
 
-def test_reps_who_left_because_of_the_sale_are_not_a_second_change(conn: sqlite3.Connection, tmp_path: Path) -> None:
+def test_reps_who_left_because_of_the_sale_raise_a_question(conn: sqlite3.Connection, tmp_path: Path) -> None:
     c = one(conn, tmp_path, *two(Cause="the sale"), *left("Mesa"), *left("Yuma", Cause="The sale"))
-    assert (c.points, c.group) == (3, t.CHECK)
+    assert (c.points, c.group, len(c.ask)) == (6, t.FIRST, 1)
 
 
 # --- the order ---
@@ -220,13 +218,13 @@ def test_groups_and_order(conn: sqlite3.Connection, tmp_path: Path) -> None:
 
     put(conn, tmp_path, *at("Zinc", "none"), *at("Amber", "none"), *at("Weak", "new branch", "hiring a sales leader"),
         *at("Hiring", "hiring a sales leader"), *at("Six", "system switch", "new leader"),
-        *at("Five", "bought a company", "new branch"), *at("Four", "new leader", "hiring a sales leader"),
+        *at("Five", "bought a company", "new branch"), *at("Leads", "new leader", "hiring a sales leader"),
         *at("Early", "bought a company", **{"Happened On": "2026-03-01"}), *at("Recent", "bought a company"),
         *at("Undated", "system switch", **{"Happened On": ""}))
     found, _ = t.rank(conn, "acme", TODAY)
     assert [(c.account, c.points, c.group) for c in found] == [
-        ("Six", 6, t.FIRST), ("Five", 5, t.FIRST), ("Four", 4, t.CHECK), ("Recent", 3, t.CHECK), ("Weak", 3, t.CHECK),
-        ("Early", 3, t.CHECK), ("Undated", 0, t.CHECK), ("Hiring", 1, t.WAIT), ("Amber", 0, t.WAIT), ("Zinc", 0, t.WAIT)]
+        ("Six", 6, t.FIRST), ("Five", 5, t.FIRST), ("Leads", 5, t.FIRST), ("Weak", 4, t.CHECK), ("Recent", 3, t.CHECK),
+        ("Early", 3, t.CHECK), ("Undated", 0, t.CHECK), ("Hiring", 2, t.WAIT), ("Amber", 0, t.WAIT), ("Zinc", 0, t.WAIT)]
     assert t.rank(conn, "another business", TODAY) == ([], 0)
 
 
@@ -266,8 +264,8 @@ def test_someone_contacted_comes_back_only_for_something_new_that_counts(conn: s
     put(conn, tmp_path, *two(), *two("new leader"))
     t.mark(conn, "acme", "www.alder.example", NOW, contacted=TODAY)
     assert later(26, *two(**{"Seen On": "2026-12-21"}), row(**{"Source URL": "https://third.example/1"})).group == t.DONE  # the same change
-    assert later(26, row("new branch")).group == t.DONE  # nothing that counts yet
-    c = later(27, row("new branch", **{"Source URL": "https://paper.example/1"}))  # now it is proven
+    assert later(26, row("new branch", **{"Happened On": ""})).group == t.DONE  # nothing that counts yet
+    c = later(27, row("new branch", **{"Source URL": "https://paper.example/1"}))  # now one counts
     assert c.group == t.FIRST and t.notes(c)[0] == "new since you contacted them on December 25, 2026"
     t.mark(conn, "acme", "alder.example", datetime(2026, 12, 27, 19, tzinfo=UTC), contacted=date(2026, 12, 27))
     assert t.rank(conn, "acme", TODAY)[0][0].group == t.DONE
@@ -329,7 +327,7 @@ def test_the_page_shows_why_and_escapes_what_a_file_says(conn: sqlite3.Connectio
     assert "<script" not in page and "<i>" not in page and "&lt;b&gt;Alder&lt;/b&gt;" in page
     assert "Made-up companies" in page and "Made-up" not in t.to_html([c], TODAY)
     assert "Check first (1)" in page and "October 2, 2026" in page and "3 points" in page and "Contact first (" not in page
-    assert "Ask about the sales job seen open on December 20, 2026" in page
+    assert "Open question: is the sales job seen open on December 20, 2026 real?" in page
     assert "1 companies watched" not in page and "1 company watched" in page
 
 
@@ -338,7 +336,7 @@ def test_a_long_group_is_cut_short_on_the_page(conn: sqlite3.Connection, tmp_pat
                           for k in ("bought a company", "hiring a sales leader") for r in two(k, Account=f"Firm {n}", Website=f"{k[:3]}{n}.example")))  # fmt: skip
     page = t.to_html(t.rank(conn, "acme", TODAY)[0], TODAY)
     assert page.count('class="co"') == t.SHOWN and page.count("And 2 more in the CSV file.") == 2
-    assert "Firm 1 (1)" in page and html.escape("company's own invoices", quote=False) in page
+    assert "Firm 1 (2)" in page and html.escape("company's own invoices", quote=False) in page
 
 
 # --- planted traps: rows that look like enough and aren't --------------------------------------------------------
@@ -358,20 +356,16 @@ TRAPS: dict[str, list[Seen]] = {
     "a month that started over a year ago": [*LEADER, *on(B, **{"Happened On": "2025-12"})],
     "a purchase with no date": [*LEADER, *on(B, **{"Happened On": ""})],
     "a purchase only a people database shows": [*LEADER, (B, {"Source URL": ""})],
-    "a purchase on one website": [*LEADER, *on(B, "news")],
-    "a purchase on two pages of one website": [*LEADER, *on(B, "news", "www.news")],
-    "two purchases, each on one website": [*LEADER, *on(B, "news", Who="Birch"), *on(B, "paper", Who="Cedar")],
     "pages nobody opened again": [*LEADER, *on(B, **{"Seen On": "2026-12-10"})],
-    "one page of two opened again": [*LEADER, *on(B, "news"), *on(B, "paper", **{"Seen On": "2026-12-10"})],
     "a new website, not a new order system": [*LEADER, *on(W, **{"Ruled Out": "only a new look"})],
-    "a sale that brought a new owner and a new system": [*on(L, Cause="the sale"), *on(W, Cause="The sale")],
-    "a purchase and the branch that came with it": [*on(B, Cause="Birch"), *on(NEW, Cause="birch")],
     "a sales job open for months": [*BIRCH, *on("sales job open", **{"Happened On": "2026-03-01"})],
     "sales jobs open in three territories": [*BIRCH, *(x for w in ("Mesa", "Yuma", "Reno") for x in on("sales job open", Who=w))],
+    "three reps gone, only one with a date": [*BIRCH, *on(R, Who="Mesa"), *on(R, Who="Yuma", **{"Happened On": ""}), (R, {"Who": "Reno", "Source URL": ""})],
+    "two purchases and nothing else": [*on(B, Who="Birch"), *on(B, Who="Cedar")],
+    "two reps gone a year ago": [*BIRCH, *on(R, Who="Mesa", **{"Happened On": "2025-11-01"}), *on(R, Who="Yuma", **{"Happened On": "2025-11-01"})],
+    "a branch only announced": [*LEADER, *on(NEW, **{"Ruled Out": "not open yet"})],
     "one rep gone": [*BIRCH, *on(R, Who="Mesa")],
     "one rep gone, written twice": [*BIRCH, *on(R, Who="Mesa"), *on(R, "third", "fourth", Who=" mesa")],
-    "two reps gone, one of them on one website": [*BIRCH, *on(R, Who="Mesa"), *on(R, "news", Who="Yuma")],
-    "hiring a sales leader": [*BIRCH, *on("hiring a sales leader")],
     "a new branch and hiring, nothing strong": [*on(NEW), *on("hiring a sales leader")],
 }  # fmt: skip
 REAL: dict[str, list[Seen]] = {
@@ -379,7 +373,10 @@ REAL: dict[str, list[Seen]] = {
     "a month inside the year": [*LEADER, *on(W, **{"Happened On": "2026-01"})],
     "a new branch beside a strong change": [*BIRCH, *on(NEW)],
     "two reps gone": [*BIRCH, *on(R, Who="Mesa"), *on(R, Who="Yuma")],
-    "the company's own page and one other": [*LEADER, (B, {"Source URL": "https://www.{site}/news"}), *on(B, "news")],
+    "a purchase on one website": [*LEADER, *on(B, "news")],
+    "a sale that brought a new owner and a new system": [*on(L, Cause="the sale"), *on(W, Cause="The sale")],
+    "two reps gone, one of them on one website": [*BIRCH, *on(R, Who="Mesa"), *on(R, "news", Who="Yuma")],
+    "hiring a sales leader beside a strong change": [*BIRCH, *on("hiring a sales leader")],
 }  # fmt: skip
 
 
@@ -389,8 +386,7 @@ def test_planted_traps_never_reach_the_contact_list_and_real_changes_do(conn: sq
         for k, seen in enumerate(some.values()):
             for n in range(N):
                 who: dict[str, Any] = {"Account": f"{sort} {k} {n}", "Website": f"{sort}{k}-{n}.example"}
-                rows += [row(kind, **who, **more | {"Source URL": more["Source URL"].replace("{site}", who["Website"])})
-                         for kind, more in seen]  # fmt: skip
+                rows += [row(kind, **who, **more) for kind, more in seen]
     put(conn, tmp_path, *rows)
     found, _ = t.rank(conn, "acme", TODAY)
     call = {c.account for c in found if c.group == t.FIRST}
