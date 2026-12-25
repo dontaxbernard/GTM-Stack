@@ -80,7 +80,8 @@ def _run(args: argparse.Namespace, now: datetime, say: Callable[[str], None]) ->
     if alone:
         say(f"  {alone} more are left alone, as you asked")
     if old := sum(today - date.fromisoformat(c.looked) > triggers.LOOKED for c in found):
-        say(f"  {old} were last looked at over {triggers.LOOKED.days} days ago: look again before you rely on them")
+        say(f"  {old} were last looked at over {triggers.LOOKED.days} days ago, so nothing seen there "
+            "counts until you look again")
     say(f"triggers: read {folder / PAGE}")
 
 

@@ -5,14 +5,15 @@ business's own database, `rank` adds up the points and `to_html` writes the page
 likely to be slipping away. They are the owner's judgment, from research on other companies, and prove nothing about
 this one.
 
-A change earns points once for each company, however many pages show it, when all of these hold:
+A change earns points when all of these hold:
 
-- it happened in the last 12 months, and the row has its date
-- a page shows it (`Source URL`): a people database alone is often wrong about who left and when
+- it happened less than 12 months ago, and the row has its date
+- a page shows it (`Source URL`), and someone opened that page in the last 7 days: a people database alone is often
+  wrong about who left and when
 - nobody has ruled it out
 
-An empty sales territory is worked out: a sales job still open after 60 days, or two reps gone within six months. While
-it counts, one rep leaving doesn't count again, since the open job is often that rep's.
+Changes are of five sorts, and only the highest in each sort counts. Changes with one cause count once. A company is
+one to contact at 5 points from two sorts, with one change worth 3. The numbers are the settings below.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -33,12 +33,15 @@ from gtm_stack.crm import person_ids
 from gtm_stack.email_sending.suppression import stamp
 from gtm_stack.outbound import buy_gate as gate
 
-LATELY = timedelta(days=365)
+# The bar (`_group`) and what may count. Change them here and in docs/triggers.md; a test compares the two.
+PASS_AT, SORTS, STRONG = 5, 2, 3  # points, sorts of change, and the points one of them must be worth
+CLOSE_AT = 3  # worth finding out more
+LATELY = timedelta(days=365)  # a change this old no longer counts
+LOOKED = timedelta(days=7)  # a page opened longer ago may have changed
 OPEN_FOR = timedelta(days=60)  # a sales job open this long isn't being filled
-LOOKED = timedelta(days=45)  # a job page looked at longer ago may be gone, and so may the news
-TOGETHER = timedelta(days=183)  # two reps gone this close together
+TERRITORIES = 2  # with a job open that long
+COMPLAINTS = 3  # before service trouble is a pattern
 LONG_TIME = 5  # years, for one rep leaving to count
-FIRST_AT, NEXT_AT, STRONG = 5, 3, 2
 
 
 class UnknownCompany(ValueError):
@@ -47,41 +50,52 @@ class UnknownCompany(ValueError):
 
 @dataclass(frozen=True)
 class Kind:
+    sort: str
     points: int
     label: str
     why: str
     check: str  # the usual false alarm
 
 
-BOUGHT, SYSTEM, EMPTY, LEADER = "bought a company", "system switch", "empty territory", "new leader"
-JOB, REP, SERVICE, PRICE, NONE = "sales job open", "rep left", "service trouble", "price increase", "none"
+BOUGHT, OPENED, SYSTEM, LEADER = "bought a company", "new site or line", "system switch", "new leader"
+JOB, HIRE, REP, SERVICE = "sales job open", "sales hire", "rep left", "service trouble"
+PRICE, NONE = "price increase", "none"
+LONG, JOBS = "sales job open 60 days", "sales jobs open 60 days"  # worked out from the rows for JOB
+EXPANSION, SYSTEMS, GAP = "Expansion", "Systems", "Sales gap"
+LEADERSHIP, RISK = "Leadership", "Customer risk"
 KINDS = {
-    BOUGHT: Kind(3, "Bought or merged with another company", "Some customers leave after a merger.",
+    BOUGHT: Kind(EXPANSION, 3, "Bought or merged with another company", "Some customers leave after a merger.",
                  "Is the company they bought still run separately?"),
-    SYSTEM: Kind(3, "Switched its order, accounting or online ordering system",
+    OPENED: Kind(EXPANSION, 2, "Opened a new site, product line or sister company", "Attention moves to what is new.",
+                 "Is it open yet, or only announced?"),
+    SYSTEM: Kind(SYSTEMS, 3, "Switched its order, accounting or customer system",
                  "Orders get lost while a system is new.", "Is it a new system, or only a new look on the website?"),
-    EMPTY: Kind(3, "Sales territory left empty", "Nobody clearly owns those customers.",
-                "Is the job replacing someone, or added for growth?"),
-    LEADER: Kind(2, "New owner, president or sales leader", "Someone new is more open to change.",
-                 "Is the person new, or only the title?"),
-    SERVICE: Kind(2, "Visible service trouble", "Unhappy customers look for another supplier.",
-                  "Is it a pattern, or one angry review?"),
-    REP: Kind(1, "A rep of five years or more left", "Their customers may follow, or go quiet.",
+    JOBS: Kind(GAP, 3, "Sales jobs open 60 days or more in two or more territories",
+               "Nobody clearly owns those customers.", "Is it the same job in each place, and not one for growth?"),
+    LONG: Kind(GAP, 2, "Sales job open 60 days or more", "Nobody clearly owns those customers.",
+               "Is the job replacing someone, or added for growth?"),
+    JOB: Kind(GAP, 1, "Sales job open", "Someone may have left.", "Is the job replacing someone, or added for growth?"),
+    HIRE: Kind(GAP, 1, "New salesperson", "Their customers are new to them.", "Did they replace someone?"),
+    REP: Kind(GAP, 1, "A rep of five years or more left", "Their customers may follow, or go quiet.",
               "Has a colleague already taken over those customers?"),
-    PRICE: Kind(1, "Raised prices", "Price makes customers compare.", "Did every rival raise prices too?"),
+    LEADER: Kind(LEADERSHIP, 2, "New owner, president or sales leader", "Someone new is more open to change.",
+                 "Is the person new, or only the title?"),
+    SERVICE: Kind(RISK, 2, "Three or more service complaints", "Unhappy customers look for another supplier.",
+                  "Are they about one bad week?"),
+    PRICE: Kind(RISK, 1, "Raised prices", "Price makes customers compare.", "Did every rival raise prices too?"),
 }  # fmt: skip
-WRITTEN = (*(k for k in KINDS if k != EMPTY), JOB, NONE)  # what a row may say
+WRITTEN = (*(k for k in KINDS if k not in (LONG, JOBS)), NONE)  # what a row may say
 FIELDS = {
     "account": gate.LEAD["account"], "website": gate.LEAD["website"], "kind": ("trigger",),
     "happened": ("happenedon",), "seen": ("seenon",), "url": ("sourceurl",), "what": ("whatwesaw",),
-    "who": ("who",), "years": ("yearsthere",), "out": ("ruledout",),
+    "who": ("who",), "years": ("yearsthere",), "out": ("ruledout",), "cause": ("cause",),
 }  # fmt: skip
-MAY_MISS = frozenset({"who", "years", "out"})
-FIRST, NEXT, CHECK, WAIT, DONE = "Contact first", "Contact next", "Check first", "Wait", "Already contacted"
+MAY_MISS = frozenset({"who", "years", "out", "cause"})
+FIRST, CHECK, WAIT, DONE = "Contact first", "Check first", "Wait", "Already contacted"
+BAR = f"{PASS_AT} points from {SORTS} sorts of change, one of them worth {STRONG}"
 GROUPS = {
-    FIRST: "5 points or more, or two real changes in the last 12 months.",
-    NEXT: "One strong change.",
-    CHECK: "On hold, or a date or a page that shows the change is missing. Settle it before you contact them.",
+    FIRST: f"At least {BAR}.",
+    CHECK: "On hold, or close. Settle what is written under each one before you contact them.",
     WAIT: "Nothing strong enough yet.",
     DONE: "They come back up when something new is recorded.",
 }
@@ -118,6 +132,8 @@ def _wrong(row: gate.Line, today: date) -> str:
         return "What We Saw is empty"
     if kind == REP and not row["who"]:
         return "Who is empty: give the job or territory of the rep who left, so two can be told apart"
+    if kind == SERVICE and not row["who"]:
+        return "Who is empty: say which complaint, in a few words, so three can be told apart"
     if row["years"] and not (row["years"].isdecimal() and int(row["years"]) <= 70):
         return "Years There isn't a whole number of years"
     return ""
@@ -138,15 +154,16 @@ def read(path: Path, today: date) -> list[dict[str, Any]]:
             bad.append(f"row {row.number}: {why}")
             continue
         kind = _plain(row["kind"])
-        key = (_site(row["website"]), kind, row["url"], _plain(row["who"]) if kind == REP else "")
+        key = (_site(row["website"]), kind, row["url"], _plain(row["who"]) if kind in (REP, JOB, SERVICE) else "")
         if key in out:
-            bad.append(f"row {row.number}: the same company, trigger, page and rep as row {rows[key]}; keep one")
+            bad.append(f"row {row.number}: the same company, trigger, page and Who as row {rows[key]}; keep one")
             continue
         rows[key] = row.number
         out[key] = {
             "site": key[0], "kind": kind, "source_url": key[2], "who": key[3], "who_shown": row["who"],
             "account": row["account"], "happened_on": row["happened"], "seen_on": row["seen"], "what": row["what"],
             "years_there": int(row["years"]) if row["years"] else None, "ruled_out": row["out"],
+            "cause": _plain(row["cause"]),
         }  # fmt: skip
     if bad:
         more = f"; and {len(bad) - 10} more" if len(bad) > 10 else ""
@@ -161,15 +178,16 @@ def add(conn: sqlite3.Connection, tenant: str, rows: Iterable[Mapping[str, Any]]
     for r in rows:
         n = conn.execute(
             "INSERT INTO trigger_sightings (tenant, site, kind, source_url, who, who_shown, account, happened_on, "
-            "first_seen_on, seen_on, what, years_there, ruled_out, added_at) VALUES (:tenant, :site, :kind, "
-            ":source_url, :who, :who_shown, :account, :happened_on, :seen_on, :seen_on, :what, :years_there, "
-            ":ruled_out, :now) "
+            "seen_on, what, years_there, ruled_out, cause, added_at) VALUES (:tenant, :site, :kind, "
+            ":source_url, :who, :who_shown, :account, :happened_on, :seen_on, :what, :years_there, "
+            ":ruled_out, :cause, :now) "
             "ON CONFLICT (tenant, site, kind, source_url, who) DO UPDATE SET account = excluded.account, "
             "who_shown = excluded.who_shown, "
             # Another date on the same page is another change, so it is new again to someone who called before it.
             "added_at = CASE WHEN happened_on = excluded.happened_on THEN added_at ELSE excluded.added_at END, "
             "happened_on = excluded.happened_on, seen_on = excluded.seen_on, what = excluded.what, "
-            "years_there = excluded.years_there, ruled_out = excluded.ruled_out WHERE excluded.seen_on >= seen_on",
+            "years_there = excluded.years_there, ruled_out = excluded.ruled_out, "
+            "cause = excluded.cause WHERE excluded.seen_on >= seen_on",
             {**r, "tenant": tenant, "now": stamp(now)}).rowcount  # fmt: skip
         kept, late = kept + n, late + (not n)
     return kept, late
@@ -217,6 +235,7 @@ class Change:
     url: str
     what: str
     added_at: str
+    cause: str
 
 
 @dataclass
@@ -226,8 +245,8 @@ class Company:
     looked: str  # the last day anyone looked
     changes: list[Change] = field(default_factory=list)
     check: list[str] = field(default_factory=list)  # may earn points once a person settles it
-    watch: list[str] = field(default_factory=list)  # earns points later, if it goes on
-    could: int = 0  # points still to be checked
+    watch: list[str] = field(default_factory=list)  # earns more later, if it goes on
+    could: int = 0  # more points, if all of that is settled
     contacted: str = ""
     noted: str = ""  # when that was written down
     held: str = ""  # why it is on hold
@@ -235,45 +254,11 @@ class Company:
 
     @property
     def points(self) -> int:
-        return sum(KINDS[c.kind].points for c in self.changes)
+        return _total(self.changes)
 
     @property
     def latest(self) -> str:
         return max((c.happened_on for c in self.changes), default="")
-
-
-def _change(kind: str, r: Mapping[str, Any]) -> Change:
-    return Change(kind, r["happened_on"], r["source_url"], r["what"], r["added_at"])
-
-
-def _territory(c: Company, rows: Sequence[Mapping[str, Any]], today: date) -> None:
-    """The sales jobs and the reps who left. A job with no date is known to be open since it was first seen."""
-    jobs, asks, watch = [], [], []
-    for r in (r for r in rows if r["kind"] == JOB):
-        given = span(r["happened_on"])
-        since, seen = given[1] if given else date.fromisoformat(r["first_seen_on"]), date.fromisoformat(r["seen_on"])
-        if not r["source_url"]:
-            asks.append("a sales job is open: find a page that shows it")
-        elif today - seen > LOOKED:
-            asks.append(f"a sales job was open on {_day(r['seen_on'])}: is it still?")
-        elif seen - since < OPEN_FOR:
-            watch.append(f"a sales job is open{'' if given else ', posted on an unknown day'}: counts if it is still "
-                         f"there on {_day((since + OPEN_FOR).isoformat())}")  # fmt: skip
-        else:
-            jobs.append({**r, "happened_on": r["happened_on"] or r["first_seen_on"]})
-    usable, unsettled = _usable(c, rows, REP, today)
-    left = sorted(usable, key=lambda r: str(r["happened_on"]))
-    pairs = [b for a, b in pairwise(left) if a["who"] != b["who"]
-             and _ends(b["happened_on"])[1] - _ends(a["happened_on"])[0] <= TOGETHER]  # fmt: skip
-    if found := [*jobs, *({**b, "what": f"Two or more reps left within six months. {b['what']}"} for b in pairs)]:
-        c.changes.append(_change(EMPTY, max(found, key=lambda r: str(r["happened_on"]))))
-        return
-    if long := [r for r in left if (r["years_there"] or 0) >= LONG_TIME]:
-        c.changes.append(_change(REP, long[-1]))
-    c.check += sorted(set(asks))
-    c.watch += sorted(set(watch))
-    if asks or (unsettled and len(unsettled | {r["who"] for r in left}) > 1):
-        c.could += KINDS[EMPTY].points
 
 
 def _ends(text: str) -> tuple[date, date]:
@@ -282,25 +267,79 @@ def _ends(text: str) -> tuple[date, date]:
     return span(text) or (date.min, date.min)
 
 
-def _usable(c: Company, rows: Sequence[Mapping[str, Any]], kind: str, today: date,
-            ) -> tuple[list[Mapping[str, Any]], set[str]]:  # fmt: skip
-    """The rows of one kind that may count, and who the rest are about. What only lacks a date or a page is noted to
-    check, unless another row about the same change has both."""
-    out, missing = [], defaultdict[str, set[str]](set)
-    for r in (r for r in rows if r["kind"] == kind):
-        if r["happened_on"] and today - _ends(r["happened_on"])[0] > LATELY:
+def _open(r: Mapping[str, Any]) -> timedelta:
+    """How long a sales job was open when someone last looked."""
+    return date.fromisoformat(r["seen_on"]) - _ends(r["happened_on"])[1]
+
+
+def _events(rows: Iterable[Mapping[str, Any]]) -> list[Change]:
+    """What the rows show, before the rules on sorts and causes."""
+    out, long, bad = [], [], []
+    for r in rows:
+        kind = r["kind"]
+        if kind == SERVICE:
+            bad.append(r)
             continue
-        lacks = [x for x, has in (("the date", r["happened_on"]), ("a page that shows it", r["source_url"])) if not has]
-        if lacks:
-            about = r["who_shown"] and f"{r['who_shown']}: "
-            missing[r["who"]].add(f"{about}{r['what'].rstrip('.')}: find {' and '.join(lacks)}")
+        if kind == JOB and _open(r) >= OPEN_FOR:
+            kind = LONG
+            long.append(r)
+        out.append((kind, r))
+    if len({r["who"] for r in long} - {""}) >= TERRITORIES:
+        out.append((JOBS, max(long, key=_when)))
+    if len({r["who"] for r in bad}) >= COMPLAINTS:
+        out.append((SERVICE, max(bad, key=_when)))
+    return [Change(k, r["happened_on"], r["source_url"], r["what"], r["added_at"], r["cause"]) for k, r in out]
+
+
+def _when(r: Mapping[str, Any]) -> str:
+    return str(r["happened_on"])
+
+
+def _counted(events: Iterable[Change]) -> list[Change]:
+    """The highest in each sort, and one for each cause. Of equals, the latest, and one with a cause of its own."""
+    out: list[Change] = []
+    events = sorted(events, key=lambda x: x.happened_on, reverse=True)
+    for x in sorted(events, key=lambda x: (-KINDS[x.kind].points, bool(x.cause))):
+        if not any(KINDS[x.kind].sort == KINDS[y.kind].sort or (x.cause and x.cause == y.cause) for y in out):
+            out.append(x)
+    return out
+
+
+def _total(changes: Iterable[Change]) -> int:
+    return sum(KINDS[x.kind].points for x in changes)
+
+
+def _weigh(c: Company, rows: Sequence[Mapping[str, Any]], today: date) -> None:
+    """Fill in what counts, what may count once a person settles it, and what will count for more later."""
+    sure, unsure = [], []
+    for r in rows:
+        years = r["years_there"]
+        if r["kind"] == NONE or (r["happened_on"] and today - _ends(r["happened_on"])[0] >= LATELY):
+            continue
+        if r["kind"] == REP and years is not None and years < LONG_TIME:
+            continue
+        lacks = [x for x, has in (("the date", r["happened_on"]), ("a page that shows it", r["source_url"]),
+                                  ("how many years they were there", r["kind"] != REP or years is not None)) if not has]
+        todo = [f"find {' and '.join(lacks)}"] if lacks else []
+        if r["source_url"] and today - date.fromisoformat(r["seen_on"]) > LOOKED:
+            todo.append(f"open the page again, last opened on {_day(r['seen_on'])}")
+        if todo:
+            unsure.append((r, " and ".join(todo)))
         else:
-            out.append(r)
-    unsettled = missing.keys() - {r["who"] for r in out}
-    c.check += sorted(set().union(*(missing[w] for w in unsettled)))
-    if unsettled and kind != REP:
-        c.could += KINDS[kind].points
-    return out, unsettled
+            sure.append(r)
+    settled = {(r["kind"], r["who"]) for r in sure}
+    unsure = [(r, todo) for r, todo in unsure if (r["kind"], r["who"]) not in settled]
+    c.check = sorted({": ".join(filter(None, (r["who_shown"], r["what"].rstrip("."), todo))) for r, todo in unsure})
+    c.changes = _counted(_events(sure))
+    # At best: a job with no date has been open long enough, and a rep was there long enough.
+    best = [{**r, "happened_on": r["happened_on"] or (date.fromisoformat(r["seen_on"]) - OPEN_FOR).isoformat()}
+            for r, _ in unsure]  # fmt: skip
+    c.could = _total(_counted(_events([*sure, *best]))) - c.points
+    soon = {_day((_ends(r["happened_on"])[1] + OPEN_FOR).isoformat()) for r in sure
+            if r["kind"] == JOB and _open(r) < OPEN_FOR}  # fmt: skip
+    c.watch = [f"a sales job is open: counts for more if it is still there on {d}" for d in sorted(soon)]
+    if 0 < (some := len({r["who"] for r in sure if r["kind"] == SERVICE})) < COMPLAINTS:
+        c.watch.append(f"service complaints count from {COMPLAINTS}; seen so far: {some}")
 
 
 def rank(conn: sqlite3.Connection, tenant: str, today: date) -> tuple[list[Company], int]:
@@ -319,12 +358,7 @@ def rank(conn: sqlite3.Connection, tenant: str, today: date) -> tuple[list[Compa
         c = Company(site, every[-1]["account"], every[-1]["seen_on"], contacted=(noted and noted["contacted_on"]) or "",
                     noted=(noted and noted["contact_noted_at"]) or "",
                     held=(noted and noted["held_why"]) or "")  # fmt: skip
-        rows = [r for r in every if not r["ruled_out"]]
-        for kind in (k for k in KINDS if k not in (EMPTY, REP)):
-            if found := _usable(c, rows, kind, today)[0]:
-                c.changes.append(_change(kind, max(found, key=lambda r: str(r["happened_on"]))))
-        _territory(c, rows, today)
-        c.changes.sort(key=lambda x: (-KINDS[x.kind].points, x.kind))
+        _weigh(c, [r for r in every if not r["ruled_out"]], today)
         c.group = _group(c)
         out.append(c)
     order = {g: n for n, g in enumerate(GROUPS)}
@@ -339,22 +373,25 @@ def news(c: Company) -> bool:
     return bool(c.contacted) and any(x.added_at > c.noted for x in c.changes)
 
 
+def _passes(c: Company) -> bool:
+    return c.points >= PASS_AT and len(c.changes) >= SORTS and any(KINDS[x.kind].points >= STRONG for x in c.changes)
+
+
 def _group(c: Company) -> str:
     if c.contacted and not news(c):
         return DONE
     if c.held:
         return CHECK
-    if c.points >= FIRST_AT or sum(KINDS[x.kind].points >= STRONG for x in c.changes) > 1:
+    if _passes(c):
         return FIRST
-    if c.points >= NEXT_AT:
-        return NEXT
-    return CHECK if c.points + c.could >= NEXT_AT else WAIT
+    return CHECK if c.points + c.could >= CLOSE_AT else WAIT
 
 
 def notes(c: Company) -> list[str]:
     """What else to know about a company, for the list and the page."""
     return [*([f"new since you contacted them on {_day(c.contacted)}"] if news(c) else []),
-            *([f"on hold: {c.held}"] if c.held else []), *c.check, *c.watch]
+            *([f"on hold: {c.held}"] if c.held else []),
+            *([f"not enough yet: it takes {BAR}"] if c.group == CHECK and not _passes(c) else []), *c.check, *c.watch]
 
 
 def _day(text: str) -> str:
@@ -401,7 +438,7 @@ def to_html(found: Sequence[Company], today: date, *, made_up: bool = False) -> 
         '<p class="made-up">Made-up companies: this is practice data.</p>' if made_up else "",
         "<h1>Who to contact first</h1>",
         f'<p class="soft">{_day(today.isoformat())}. {len(found)} compan{"y" if len(found) == 1 else "ies"} watched, '
-        f"{many[FIRST]} to contact first, {many[NEXT]} next.</p>",
+        f"{many[FIRST]} to contact first.</p>",
     ]
     for group, about in GROUPS.items():
         if not many[group]:
@@ -417,7 +454,7 @@ def to_html(found: Sequence[Company], today: date, *, made_up: bool = False) -> 
             parts.append(f'<p class="soft">And {many[group] - SHOWN} more in the CSV file.</p>')
     parts.append('<footer><p class="soft">Points show where customers are more likely to be slipping away. They are '
                  "our judgment and prove nothing: only a company's own invoices can. Only changes of the last 12 "
-                 "months that a page shows are counted.</p></footer>")  # fmt: skip
+                 "months, on a page opened in the last 7 days, are counted.</p></footer>")  # fmt: skip
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width='
             f'device-width,initial-scale=1"><title>Who to contact first</title><style>{STYLE}</style></head><body>\n'
             + "\n".join(p for p in parts if p) + "\n</body></html>\n")  # fmt: skip

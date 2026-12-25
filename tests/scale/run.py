@@ -380,12 +380,16 @@ class Trial:
         bought, leader = "bought a company", "new leader"
         # What was seen, as (trigger, days ago, who), and whether they are to be contacted.
         cases: list[tuple[list[tuple[str, int, str]], str]] = [
-            ([(bought, 90, "")], "Contact next"), ([(bought, 90, ""), (leader, 30, "")], "Contact first"),
-            ([("sales job open", 80, "")], "Contact next"), ([("rep left", 40, "Mesa"), ("rep left", 90, "Yuma")], "Contact next"),
-            ([(leader, 200, ""), ("service trouble", 5, "")], "Contact first"),
+            ([(bought, 90, "")], "Check first"), ([(bought, 90, ""), (leader, 30, "")], "Contact first"),
+            ([(bought, 90, ""), ("sales job open", 80, "")], "Contact first"),
+            ([(leader, 9, ""), ("sales job open", 80, "Mesa"), ("sales job open", 70, "Yuma")], "Contact first"),
+            ([(bought, 30, ""), *(("service trouble", 5, w) for w in "abc")], "Contact first"),
+            ([(bought, 30, ""), *(("service trouble", 5, w) for w in "ab")], "Check first"),
+            ([(leader, 200, ""), ("new site or line", 5, "")], "Check first"),
             ([(bought, 400, ""), (leader, 380, "")], "Wait"), ([("sales job open", 20, "")], "Wait"),
-            ([(leader, 90, ""), (leader, 80, "")], "Wait"), ([("rep left", 10, "Mesa"), ("rep left", 250, "Yuma")], "Wait"),
-            ([(bought, 0, "")], "Check first"), ([("none", 0, "")], "Wait"), ([("price increase", 9, "")], "Wait")]
+            ([(leader, 90, ""), (leader, 80, "")], "Wait"), ([("sales job open", 80, "")], "Wait"),
+            ([(bought, 0, ""), (leader, 30, "")], "Check first"), ([("none", 0, "")], "Wait"),
+            ([("price increase", 9, "")], "Wait")]
         rows, want = [("Account", "Website", "Trigger", "Happened On", "Seen On", "Source URL", "What We Saw", "Who")], {}
         for n in range(max(1, self.leads)):
             seen, group = cases[n % len(cases)]

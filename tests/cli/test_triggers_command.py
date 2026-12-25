@@ -33,8 +33,8 @@ def test_from_a_file_to_the_list_and_the_page(tmp_path: Path) -> None:
     two = save(tmp_path / "two.csv", [row("none", **birch, **{"Seen On": "2026-11-01"})])
     code, said = run(tmp_path, "--add", str(one), "--add", str(two))
     assert code == 0 and "one.csv: 2 rows kept\n" in said and "two.csv: 1 rows kept" in said
-    assert ("triggers: 2 companies: 1 contact first, 0 contact next, 0 check first, 1 wait, 0 already contacted") in said
-    assert "1 were last looked at over 45 days ago" in said and "Alder" not in said and "Birch" not in said
+    assert ("triggers: 2 companies: 1 contact first, 0 check first, 1 wait, 0 already contacted") in said
+    assert "1 were last looked at over 7 days ago" in said and "Alder" not in said and "Birch" not in said
     first, last = table(tmp_path)
     assert first == {
         "Order": "1", "Group": "Contact first", "Points": "5", "Account": "Alder Supply", "Website": "alder.example",
@@ -62,7 +62,7 @@ def test_contacted_left_alone_and_put_back(tmp_path: Path) -> None:
     _, said = run(tmp_path, "--leave-alone", "alder.example")
     assert "1 more are left alone, as you asked" in said and table(tmp_path) == []
     _, said = run(tmp_path, "--put-back", "alder.example", "--made-up")
-    assert "1 contact next" in said and table(tmp_path)[0]["Contacted On"] == ""
+    assert "1 check first" in said and table(tmp_path)[0]["Contacted On"] == ""
     assert "Made-up companies" in (tmp_path / "out" / "triggers" / "contact-first.html").read_text(encoding="utf-8")
 
 
@@ -70,7 +70,8 @@ def test_on_hold_with_a_reason(tmp_path: Path) -> None:
     run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
     _, said = run(tmp_path, "--hold", "alder.example", "--why", "confirm their size")
     (got,) = table(tmp_path)
-    assert "1 check first" in said and (got["Points"], got["Also"]) == ("3", "on hold: confirm their size")
+    assert "1 check first" in said and (got["Points"], got["Also"]) == (
+        "3", "on hold: confirm their size; not enough yet: it takes 5 points from 2 sorts of change, one of them worth 3")
 
 
 def test_a_refused_run_keeps_nothing_and_leaves_the_last_list(tmp_path: Path) -> None:
@@ -122,8 +123,8 @@ def test_the_business_must_be_named(tmp_path: Path, capsys: pytest.CaptureFixtur
 def test_the_database_holds_whole_rows(tmp_path: Path) -> None:
     run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
     with sqlite3.connect(tmp_path / "out" / "warehouse.db") as conn:
-        (got,) = conn.execute("SELECT tenant, site, first_seen_on, seen_on, added_at FROM trigger_sightings")
-    assert got == ("acme", "alder.example", "2026-12-20", "2026-12-20", "2026-12-25T18:00:00Z")
+        (got,) = conn.execute("SELECT tenant, site, cause, seen_on, added_at FROM trigger_sightings")
+    assert got == ("acme", "alder.example", "", "2026-12-20", "2026-12-25T18:00:00Z")
     with pytest.raises(argparse.ArgumentTypeError):
         triggers._day("2026-13-01")
     assert triggers._day("2026-12-31") == date(2026, 12, 31)

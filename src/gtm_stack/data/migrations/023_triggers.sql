@@ -4,17 +4,17 @@
 CREATE TABLE trigger_sightings (
     tenant TEXT NOT NULL,
     site TEXT NOT NULL,
-    kind TEXT NOT NULL,        -- one of outbound.triggers.KINDS, or 'none': looked, and nothing was there
+    kind TEXT NOT NULL,        -- one of outbound.triggers.WRITTEN, with 'none': looked, and nothing was there
     source_url TEXT NOT NULL,  -- empty when no page shows it, which earns no points
-    who TEXT NOT NULL,         -- which rep left, by job or territory, in lower case; empty for the other kinds
+    who TEXT NOT NULL,         -- which rep, job territory or complaint, in lower case; empty for the other kinds
     who_shown TEXT NOT NULL,   -- the same as the file wrote it
     account TEXT NOT NULL,
     happened_on TEXT NOT NULL, -- empty when the page gives no date
-    first_seen_on TEXT NOT NULL,
     seen_on TEXT NOT NULL,     -- the last time someone looked
     what TEXT NOT NULL,
     years_there INTEGER,
     ruled_out TEXT NOT NULL,   -- why a person decided it doesn't count; empty when it does
+    cause TEXT NOT NULL,       -- what it came from, in lower case: changes with one cause count once
     added_at TEXT NOT NULL,    -- when this change was first recorded
     PRIMARY KEY (tenant, site, kind, source_url, who)
 );
