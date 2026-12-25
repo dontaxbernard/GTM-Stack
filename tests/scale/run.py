@@ -401,26 +401,26 @@ class Trial:
             return (today - timedelta(days=days)).isoformat()
 
         bought, leader = "bought a company", "new leader"
-        # What was seen, as (trigger, days ago, who), and whether they are to be contacted.
-        cases: list[tuple[list[tuple[str, int, str]], str]] = [
-            ([(bought, 90, "")], "Check first"), ([(bought, 90, ""), (leader, 30, "")], "Contact first"),
-            ([(bought, 90, ""), ("sales job open", 80, "")], "Contact first"),
-            ([(leader, 9, ""), ("sales job open", 80, "Mesa"), ("sales job open", 70, "Yuma")], "Contact first"),
-            ([(bought, 30, ""), *(("service trouble", 5, w) for w in "abc")], "Contact first"),
-            ([(bought, 30, ""), *(("service trouble", 5, w) for w in "ab")], "Check first"),
-            ([(leader, 200, ""), ("new site or line", 5, "")], "Check first"),
-            ([(bought, 400, ""), (leader, 380, "")], "Wait"), ([("sales job open", 20, "")], "Wait"),
-            ([(leader, 90, ""), (leader, 80, "")], "Wait"), ([("sales job open", 80, "")], "Wait"),
-            ([(bought, 0, ""), (leader, 30, "")], "Check first"), ([("none", 0, "")], "Wait"),
-            ([("price increase", 9, "")], "Wait")]
+        # What was seen, as (trigger, days ago, who, how many websites), and whether they are to be contacted.
+        cases: list[tuple[list[tuple[str, int, str, int]], str]] = [
+            ([(bought, 90, "", 2)], "Check first"), ([(bought, 90, "", 2), (leader, 30, "", 2)], "Contact first"),
+            ([(bought, 90, "", 2), ("sales job open", 80, "", 2)], "Check first"),
+            ([(leader, 9, "", 2), ("rep left", 80, "Mesa", 2), ("rep left", 70, "Yuma", 2)], "Contact first"),
+            ([(bought, 30, "", 2), ("new branch", 5, "", 2)], "Contact first"),
+            ([(bought, 30, "", 2), ("rep left", 5, "Mesa", 2)], "Check first"),
+            ([(leader, 200, "", 2), ("new branch", 5, "", 1)], "Check first"),
+            ([(leader, 20, "", 2), ("hiring a sales leader", 5, "", 2)], "Check first"),
+            ([(bought, 400, "", 2), (leader, 380, "", 2)], "Wait"), ([("sales job open", 90, "", 2)], "Wait"),
+            ([("new branch", 90, "", 2)], "Wait"), ([(leader, 90, "", 2), (leader, 80, "b", 2)], "Check first"),
+            ([(bought, 0, "", 2), (leader, 30, "", 2)], "Check first"), ([("none", 0, "", 1)], "Wait")]
         rows, want = [("Account", "Website", "Trigger", "Happened On", "Seen On", "Source URL", "What We Saw", "Who")], {}
         for n in range(max(1, self.leads)):
             seen, group = cases[n % len(cases)]
             site = f"firm{n}.example"
             want[site] = group
-            for m, (kind, days, who) in enumerate(seen):
-                rows.append((f"Firm {n}, Inc.", f"https://www.{site}/", kind, ago(days) if days else "", ago(1),
-                             f"https://news.example/{n}/{m}", "Seen on the page.", who))  # fmt: skip
+            for m, (kind, days, who, sites) in enumerate(seen):
+                rows += [(f"Firm {n}, Inc.", f"https://www.{site}/", kind, ago(days) if days else "", ago(1),
+                          f"https://news{s}.example/{n}/{m}", "Seen on the page.", who) for s in range(sites)]  # fmt: skip
         with (self.out / "seen.csv").open("w", encoding="utf-8", newline="") as f:
             csv.writer(f).writerows(rows)
         base = ["--tenant", "acme", "--out", str(self.out)]

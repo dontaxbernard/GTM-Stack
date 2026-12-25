@@ -135,8 +135,8 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
 **On who to contact first** (`make triggers`, our own internal tool, not in the customer package;
 `tests/outbound/test_triggers.py`; made-up companies, 5 of each kind):
 
-- Rows that look like a strong change and aren't, such as an old purchase, one complaint on three pages or a new owner and a
-  new system from the same sale: 85 of 85 planted traps kept off the contact list, and 25 of 25 real changes put on it. The
+- Rows that look like a strong change and aren't, such as an old purchase, a sales job open for months or a new owner and a
+  new system from the same sale: 95 of 95 planted traps kept off the contact list, and 25 of 25 real changes put on it. The
   rules and the traps have one author, so this shows the rules work as written, not that the points are right.
 
 **On the missed revenue list** (`make missed-revenue`, `tests/revenue/`; made-up records, no live CRM yet):

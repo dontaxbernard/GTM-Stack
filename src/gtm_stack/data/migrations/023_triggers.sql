@@ -1,18 +1,17 @@
--- What has changed at the companies the business wants to sell to (docs/triggers.md): one row for each change seen on one
--- page. `site` is the company's website domain, which is how it is known everywhere here. A day may be a month
+-- What has changed at the companies the business wants to sell to (docs/triggers.md): one row for each page that shows a
+-- change. `site` is the company's website domain, which is how it is known everywhere here. A day may be a month
 -- ("2026-11"). Notes are about companies; the docs ask for no names of people.
 CREATE TABLE trigger_sightings (
     tenant TEXT NOT NULL,
     site TEXT NOT NULL,
     kind TEXT NOT NULL,        -- one of outbound.triggers.WRITTEN, with 'none': looked, and nothing was there
     source_url TEXT NOT NULL,  -- empty when no page shows it, which earns no points
-    who TEXT NOT NULL,         -- which rep, job territory or complaint, in lower case; empty for the other kinds
+    who TEXT NOT NULL,         -- which rep, territory or change, in lower case, when there are two of a kind
     who_shown TEXT NOT NULL,   -- the same as the file wrote it
     account TEXT NOT NULL,
     happened_on TEXT NOT NULL, -- empty when the page gives no date
     seen_on TEXT NOT NULL,     -- the last time someone looked
     what TEXT NOT NULL,
-    years_there INTEGER,
     ruled_out TEXT NOT NULL,   -- why a person decided it doesn't count; empty when it does
     cause TEXT NOT NULL,       -- what it came from, in lower case: changes with one cause count once
     added_at TEXT NOT NULL,    -- when this change was first recorded

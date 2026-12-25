@@ -143,7 +143,7 @@ def test_the_trigger_list_goes_too(tmp_path: Path) -> None:
         conn.execute("INSERT INTO stopped_ids (tenant, kind, id_sha256, at) VALUES ('acme', 'linkedin', ?, 'x')",
                      (person_ids.digest(("linkedin", "ann-alder-1")),))
         conn.executemany("INSERT INTO trigger_sightings VALUES ('acme', 'firm.example', 'rep left', ?, 'mesa', 'Mesa', 'Firm', "
-                         "'2026-10-01', '2026-12-01', 'Left.', 6, '', '', '2026-12-01T00:00:00Z')",
+                         "'2026-10-01', '2026-12-01', 'Left.', '', '', '2026-12-01T00:00:00Z')",
                          [(page,), ("https://news.example/1",)])  # fmt: skip
 
     def left() -> list[str]:

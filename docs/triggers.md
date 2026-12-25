@@ -16,31 +16,27 @@ It opens no page, contacts nobody, sends nothing and buys nothing. For a busines
 
 ## What counts, and how much
 
-| Sort | Change | Points | Before you count on it |
-| --- | --- | --- | --- |
-| Expansion | Bought or merged with another company | 3 | Is the company they bought still run separately? |
-| Expansion | Opened a new site, product line or sister company | 2 | Is it open yet, or only announced? |
-| Systems | Switched its order, accounting or customer system | 3 | Is it a new system, or only a new look on the website? |
-| Sales gap | Sales jobs open 60 days or more in two or more territories | 3 | Is it the same job in each place, and not one for growth? |
-| Sales gap | Sales job open 60 days or more | 2 | Is the job replacing someone, or added for growth? |
-| Sales gap | Sales job open | 1 | Is the job replacing someone, or added for growth? |
-| Sales gap | New salesperson | 1 | Did they replace someone? |
-| Sales gap | A rep of five years or more left | 1 | Has a colleague already taken over? |
-| Leadership | New owner, president or sales leader | 2 | Is the person new, or only the title? |
-| Customer risk | Three or more service complaints | 2 | Are they about one bad week? |
-| Customer risk | Raised prices | 1 | Did every rival raise prices too? |
+| Change | Points | Before you count on it |
+| --- | --- | --- |
+| Bought another company | 3 | Did its customers come along, or only a building? |
+| New owner or sales leader | 3 | Is the person new, or only the title? If an investment firm bought it, leave it alone |
+| Two or more sales reps left | 3 | Has a colleague already taken over those customers? |
+| Switched its order, accounting or customer system | 3 | Is it a new system, or only a new look on the website? |
+| Opened a new branch | 2 | Is the old address still open? |
+| Hiring a sales leader | 1 | Is the job still open? |
 
-- Only the highest change in each sort counts, however many there are.
+- A sales job that is open earns no points, however long: ads are forgotten, or left up for show. The list keeps it as
+  something to ask about on the call.
+- It must have happened less than 12 months ago, and have its date.
+- Pages on two different websites must show it, so at least one isn't the company's own. Someone must have opened both in
+  the last 7 days. Without all of these it earns nothing, and the list says what to find.
+- Each kind of change counts once. Reps leaving count from 2 reps, each shown on two websites.
 - Changes with one cause count once. A sale of the company that brings a new owner and a new system is one cause: write the
-  same words under Cause in both rows.
-- It must have happened less than 12 months ago. It needs its date, and a page that shows it which someone opened in the
-  last 7 days. Without all of these it earns nothing, and the list says what to find.
-- A job counts as open for as long as it was when someone last looked. Service trouble takes 3 different complaints, and a
-  rep who left has to have been there 5 years.
+  same words under Cause for both.
 
 | Group | Who is in it |
 | --- | --- |
-| Contact first | At least 5 points from 2 sorts of change, one of them worth 3 |
+| Contact first | At least 5 points from 2 different changes, one of them worth 3. So one strong change, and either a second strong one or a new branch |
 | Check first | On hold, or 3 points or more once what is missing is found, but not at the bar yet |
 | Wait | Everyone else |
 | Already contacted | Contacted, with nothing new recorded since |
@@ -53,22 +49,21 @@ show who stopped ordering.
 
 ## The file you give it
 
-One row for each change you saw. Spaces and capitals in the column names don't matter.
+One row for each page that shows a change, so a change that counts has two rows or more. Spaces and capitals in the column names don't matter.
 
 | Column | What to put in it |
 | --- | --- |
 | Account, Website | The company and its own website. The website is how it is known, so keep it the same |
-| Trigger | `bought a company`, `new site or line`, `system switch`, `sales job open`, `sales hire`, `rep left`, `new leader`, `service trouble`, `price increase`, or `none` when you looked and found nothing |
+| Trigger | `bought a company`, `new leader`, `rep left`, `system switch`, `new branch`, `hiring a sales leader`, `sales job open`, or `none` when you looked and found nothing |
 | Happened On | The day or month it happened: `2026-11-14` or `2026-11`. Empty if the page doesn't say |
 | Seen On | The day you looked, like `2026-12-25` |
 | Source URL | The page that shows it. Empty if there is none |
 | What We Saw | One sentence in your own words |
-| Who | For `rep left`: which rep, by job or territory, such as `outside sales, Tucson`. For `sales job open`: its territory. For `service trouble`: which complaint, such as `late order in May` |
-| Years There | For `rep left`: whole years, if you know |
-| Ruled Out | Why it doesn't count after all, such as `the job is for growth`. Leave it empty when it does |
+| Who | For `rep left`: which rep, by job or territory, such as `outside sales, Tucson`. For the others, only when there are two of one kind: which one, such as `Birch Parts`. Write it the same way in every row about that change |
+| Ruled Out | Why it doesn't count after all, such as `only a new look`. Leave it empty when it does |
 | Cause | What it came from, when another row has the same cause, such as `sale of the company` |
 
-Who, Years There, Ruled Out and Cause may be missing, except Who for `rep left` and `service trouble`. Don't write people's names: nothing here needs them.
+Who, Ruled Out and Cause may be missing, except Who for `rep left`. Don't write people's names: nothing here needs them.
 
 One bad row refuses the whole file, and says which rows to fix. To correct a row, change it and add the file again: the
 same company, trigger, page and Who is one row in the database, and the later look wins. To keep a change
@@ -102,4 +97,6 @@ copy or an earlier send told GTM Stack which page is theirs. `offboard` deletes 
 - It can't tell whether a page says what the row says. Open it before you call.
 - It doesn't know who was emailed, called or written to by the other commands, so say so with `--contacted`, and it doesn't
   check do-not-contact lists: the sending commands do.
+- It can't tell whether two pages are about the same purchase, or whether one copied the other. Use Who for the first, and
+  read both for the second.
 - No customer's results stand behind the points yet.

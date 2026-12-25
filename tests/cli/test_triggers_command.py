@@ -11,7 +11,7 @@ import pytest
 from gtm_stack.cli import triggers
 from gtm_stack.crm import sync
 from gtm_stack.data import briefs
-from tests.outbound.test_triggers import Row, row, save
+from tests.outbound.test_triggers import Row, row, save, two
 
 NOW = datetime(2026, 12, 25, 18, tzinfo=UTC)
 
@@ -29,16 +29,16 @@ def table(tmp_path: Path) -> list[Row]:
 
 def test_from_a_file_to_the_list_and_the_page(tmp_path: Path) -> None:
     birch = {"Account": "=Birch Parts", "Website": "birch.example"}
-    one = save(tmp_path / "one.csv", [row(), row("new leader", **{"What We Saw": "A new president."})])
-    two = save(tmp_path / "two.csv", [row("none", **birch, **{"Seen On": "2026-11-01"})])
-    code, said = run(tmp_path, "--add", str(one), "--add", str(two))
-    assert code == 0 and "one.csv: 2 rows kept\n" in said and "two.csv: 1 rows kept" in said
+    one = save(tmp_path / "one.csv", [*two(), *two("new leader", **{"What We Saw": "A new president."})])
+    other = save(tmp_path / "two.csv", [row("none", **birch, **{"Seen On": "2026-11-01"})])
+    code, said = run(tmp_path, "--add", str(one), "--add", str(other))
+    assert code == 0 and "one.csv: 4 rows kept\n" in said and "two.csv: 1 rows kept" in said
     assert ("triggers: 2 companies: 1 contact first, 0 check first, 1 wait, 0 already contacted") in said
     assert "1 were last looked at over 7 days ago" in said and "Alder" not in said and "Birch" not in said
     first, last = table(tmp_path)
     assert first == {
-        "Order": "1", "Group": "Contact first", "Points": "5", "Account": "Alder Supply", "Website": "alder.example",
-        "What Changed": "Bought or merged with another company: It bought Birch Parts.; New owner, president or sales leader: "
+        "Order": "1", "Group": "Contact first", "Points": "6", "Account": "Alder Supply", "Website": "alder.example",
+        "What Changed": "Bought another company: It bought Birch Parts.; New owner or sales leader: "
         "A new president.", "When": "2026-10-02; 2026-10-02", "Source URL": "https://news.example/1 https://news.example/1",
         "Also": "", "Last Looked": "2026-12-20", "Contacted On": ""}  # fmt: skip
     assert last["Account"] == "'=Birch Parts" and last["Group"] == "Wait"
@@ -54,7 +54,7 @@ def test_an_older_file_says_what_it_left_out(tmp_path: Path) -> None:
 
 
 def test_contacted_left_alone_and_put_back(tmp_path: Path) -> None:
-    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
+    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", two())))
     _, said = run(tmp_path, "--contacted", "alder.example", "--on", "2026-12-24")
     assert "1 already contacted" in said and table(tmp_path)[0]["Contacted On"] == "2026-12-24"
     run(tmp_path, "--contacted", "alder.example")
@@ -67,15 +67,15 @@ def test_contacted_left_alone_and_put_back(tmp_path: Path) -> None:
 
 
 def test_on_hold_with_a_reason(tmp_path: Path) -> None:
-    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
+    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", two())))
     _, said = run(tmp_path, "--hold", "alder.example", "--why", "confirm their size")
     (got,) = table(tmp_path)
     assert "1 check first" in said and (got["Points"], got["Also"]) == (
-        "3", "on hold: confirm their size; not enough yet: it takes 5 points from 2 sorts of change, one of them worth 3")
+        "3", "on hold: confirm their size; not enough yet: it takes 5 points from 2 different changes, one of them worth 3")
 
 
 def test_a_refused_run_keeps_nothing_and_leaves_the_last_list(tmp_path: Path) -> None:
-    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
+    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", two())))
     before = table(tmp_path)
     good = save(tmp_path / "good.csv", [row("new leader")])
     code, said = run(tmp_path, "--add", str(good), "--add", str(save(tmp_path / "bad.csv", [row(Account="")])))
@@ -88,7 +88,7 @@ def test_a_refused_run_keeps_nothing_and_leaves_the_last_list(tmp_path: Path) ->
 
 
 def test_it_waits_for_other_runs_and_names_no_file_when_the_disk_fails(tmp_path: Path) -> None:
-    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
+    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", two())))
     with sync.lock(tmp_path / "out" / "exports.lock"):
         assert "another run is using this warehouse" in run(tmp_path)[1]
     briefs.write(tmp_path / "out" / "erasing.json", [])
@@ -121,9 +121,9 @@ def test_the_business_must_be_named(tmp_path: Path, capsys: pytest.CaptureFixtur
 
 
 def test_the_database_holds_whole_rows(tmp_path: Path) -> None:
-    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
+    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", two())))
     with sqlite3.connect(tmp_path / "out" / "warehouse.db") as conn:
-        (got,) = conn.execute("SELECT tenant, site, cause, seen_on, added_at FROM trigger_sightings")
+        (got,) = conn.execute("SELECT DISTINCT tenant, site, cause, seen_on, added_at FROM trigger_sightings")
     assert got == ("acme", "alder.example", "", "2026-12-20", "2026-12-25T18:00:00Z")
     with pytest.raises(argparse.ArgumentTypeError):
         triggers._day("2026-13-01")
