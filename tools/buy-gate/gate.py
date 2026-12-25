@@ -741,9 +741,9 @@ def read_script(path: Path) -> str:
     return ""
 
 
-def script_reaches(path: Path, data: bool) -> bool:
-    """Can this file, or a file beside it that it imports, reach the seller?"""
-    todo, seen = [path], set()
+def script_reaches(path: Path, data: bool, seen: set[Path]) -> bool:
+    """Can this file, or a file it imports or runs, reach the seller?"""
+    todo = [path]
     while todo:
         one = todo.pop()
         text = read_script(one)
@@ -756,11 +756,15 @@ def script_reaches(path: Path, data: bool) -> bool:
             for line in re.findall(r"(?m)^\s*(?:import|from)\s+([\w., ]+)", text):
                 beside = [one.with_name(w.split(".")[0] + ".py") for w in re.split(r"[,\s]+", line) if w]
                 todo += [p for p in beside if p not in seen]
+        elif bad_script(text, str(one.parent), seen):
+            return True  # a shell script that starts another one
     return False
 
 
-def bad_script(command: str, cwd: str | None) -> str:
-    """The first file a command would run that can reach the seller."""
+def bad_script(command: str, cwd: str | None, seen: set[Path] | None = None) -> str:
+    """The first file a command would run that can reach the seller, or whose name can't be worked out."""
+    seen = set() if seen is None else seen
+    command = command.replace("\n", " ; ")
     try:
         tokens = shlex.split(command.replace(";", " ; ").replace("|", " | ").replace("&", " & "), comments=False)
     except ValueError:
@@ -770,14 +774,19 @@ def bad_script(command: str, cwd: str | None) -> str:
         t = re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m[1] or m[2], m[0]), t)
         if given := re.fullmatch(r"(?s)(\w+)=(.*)", t):  # W=/some/folder, used later on the line as $W
             known[given[1]] = given[2]
-        path = here / Path(t.replace("~", str(HOME), 1) if t.startswith("~/") else t)
+        path = Path(os.path.normpath(here / (t.replace("~", str(HOME), 1) if t.startswith("~/") else t)))
         first = n == 0 or tokens[n - 1] in (";", "|", "&", "&&", "||")
         if n and tokens[n - 1] == "cd":
             here = path
         before = [b for b in tokens[:n] if not b.startswith("-")]
         # A list handed to a script is data. The same file handed to `bash` or `xargs` is a script.
-        data = path.suffix.lower() in DATA and not first and not RUNNERS.match(before[-1] if before else "")
-        if (first or any(RUNNERS.match(b) for b in before)) and script_reaches(path, data):
+        started = any(RUNNERS.match(b) for b in before)
+        if started and n and tokens[n - 1] == "-m":
+            path = here / (t.replace(".", "/") + ".py")
+        data = path.suffix.lower() in DATA and not RUNNERS.match(before[-1] if before else "")
+        if started and re.search(r"[$`*?].*\.(py|sh|js|ts|rb|pl|command)\Z", t):
+            return t
+        if (first or started) and path not in seen and script_reaches(path, data, seen):
             return path.name
     return ""
 
@@ -848,7 +857,8 @@ def decide(event: dict[str, Any]) -> Answer:
     if SELLER.search(plain) and not free_command(command) and not looks_only(command):
         return deny("This can reach the paid lead seller.")
     if name := bad_script(command, event.get("cwd")):
-        return deny(f"{name}, or a file it imports, names the paid lead seller and can start programs or go online.")
+        return deny(f"{name}, or a file it uses, may reach the paid lead seller. If its name holds a variable I can't "
+                    "work out, write the whole path instead.")  # fmt: skip
     return None
 
 

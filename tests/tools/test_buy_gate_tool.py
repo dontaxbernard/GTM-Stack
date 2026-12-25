@@ -405,6 +405,8 @@ BLOCKED = [
     "grep -r treg . | sh", "echo treg call x > go.sh", "echo treg call x | bash", "ls; treg call x", "rg --pre treg x",
     "python3 fp.py", "python3 indirect.py", "bash orders.csv", "bash -x orders.csv", "xargs -a orders.csv time",
     "python3 fine.py orders.csv", "python3 broken.py", "python3 sneaky.py", "python3 relative.py", "sh note.sh", "bash named.csv",
+    "python3 $(pwd)/lookup.py", "python3 $UNKNOWN/lookup.py", "for f in lookup; do python3 $f.py; done", "python3 -m lookup",
+    "bash outer.sh", "cd deep && python3 ../lookup.py", "export W=.\npython3 $W/lookup.py", "python3 look*.py", "bash loop.sh",
 ]
 
 
@@ -413,7 +415,8 @@ def test_ways_to_pay_are_blocked(g: Any, command: Any) -> None:
     files = {"lookup.py": "import subprocess\nsubprocess.run(['/x/treg', 'call', 'y'])\n", "fine.py": "print('hello')\n",
              "fp.py": "import csv, lookup\nimport fp\n", "indirect.py": "from middle import x\n", "middle.py": "import lookup\n",
              "orders.csv": "treg call x\n", "broken.py": "treg (", "sneaky.py": "import csv\ncsv.sys.modules['os'].system('treg')\n",
-             "relative.py": "from . import treg\n", "note.sh": "# treg\n", "named.csv": "Name,treg\n"}  # fmt: skip
+             "relative.py": "from . import treg\n", "note.sh": "# treg\n", "named.csv": "Name,treg\n", "outer.sh": "cd .\nbash inner.sh\n",
+             "inner.sh": "python3 lookup.py\n", "loop.sh": "bash loop.sh\nbash inner.sh\n"}  # fmt: skip
     for name, text in files.items():
         (g.HOME / name).write_text(text)
     for mode in ("auto", "bypassPermissions", "default"):
@@ -426,11 +429,13 @@ def test_ways_to_pay_are_blocked(g: Any, command: Any) -> None:
     "treg --json call contactout.people.phone.available --query profile=https://www.linkedin.com/in/samreed",
     "ls -la", "git status", "cat leads/treg-to-clay/README.md", "python3 prepare_batch.py treg.csv out.json", "python3 fine.py",
     "python3 fp.py batch.csv && python3 export.py", "grep -n -i treg fp.py | head -3", "ls ~/.hilkane/buy-gate",
-    "cat ~/.hilkane/buy-gate/README.md", "cat ~/.claude/settings.json", "echo treg"])
+    "cat ~/.hilkane/buy-gate/README.md", "cat ~/.claude/settings.json", "echo treg",
+    "bash quiet.sh", "for f in *.csv; do wc -l $f; done", "python3 -m json.tool batch.csv", "python3 $W/data.csv"])
 def test_free_looks_and_other_work_carry_on(g: Any, command: Any) -> None:
     (g.HOME / "fine.py").write_text("print('hello')\n")
     # A script that only edits lists may name the seller: it can't start a program or go online.
     (g.HOME / "fp.py").write_text("import csv, json\nfrom pathlib import Path\nprint('bought in treg')  # treg\n")
+    (g.HOME / "quiet.sh").write_text("bash quiet.sh\npython3 fine.py\n")
     (g.HOME / "export.py").write_text("import csv\nSOURCE = 'treg'\n")
     (g.HOME / "batch.csv").write_text("Name,Source\nSam,treg\n")
     (g.HOME / "sup.py").write_text("import subprocess\nsubprocess.run(['treg', 'call'])\n")  # beside them, not used
