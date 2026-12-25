@@ -31,6 +31,7 @@ from gtm_stack.core.client import Client, Monitor, Request, Response, TransientE
 from gtm_stack.crm_writeback import cleanup, worklist
 from gtm_stack.crm_writeback.pace import Pace
 from gtm_stack.data import warehouse
+from tests.crm_writeback import manager
 from tests.crm_writeback import people_stress as ps
 from tests.crm_writeback.people_world import Force, Hub, Key, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, Died
@@ -449,6 +450,9 @@ class Cleanup:
                 self.edit(p.object, self.r.choice((p.keep, p.merge)))
                 obj = self.r.choice(sorted(self.w.recs))
                 self.edit(obj, self.r.choice(list(self.w.recs[obj])))
+            skipped = self.manager(d, plan)
+            if not plan.fixes and len(skipped) == len(plan.pairs):
+                continue
             shown = self.timed("show the last question", d.confirmation, plan.run_id)
             try:
                 done = self.timed("merge them", d.apply, plan.run_id, name=shown.approver, phrase=shown.phrase,
@@ -465,7 +469,18 @@ class Cleanup:
                     self.need(landed == ((m["object"], m["merge_id"]) in self.gone()), "the journal says what happened", m)
                 if m["status"] == "skipped_changed":
                     self.why[frozenset(((m["object"], m["keep_id"]), (m["object"], m["merge_id"])))] = m["detail"]
+            self.need(not skipped & self.gone(), "what the manager skipped is not merged", skipped & self.gone())
             d.save_result(plan.run_id)
+
+    def manager(self, d: ps.Quick, plan: cleanup.Plan) -> set[Key]:
+        """They skip 1 in 50. The list still has a yes for each, so the next plan asks them again."""
+        with manager.quick():
+            _, page = self.timed("write the manager's page", d.ask, plan.run_id, "Ray Pike")
+        self.count["bytes of the biggest page"] = max(self.count["bytes of the biggest page"], page.stat().st_size)
+        no = {i for i in range(len(plan.pairs)) if self.r.random() < 0.02}
+        self.timed("read the manager's answer", d.hear, plan.run_id, manager.answer(page.read_text(encoding="ascii"), skip=no))
+        self.count["merges the manager skipped"] += len(no)
+        return {(p.object, p.merge) for i, p in enumerate(plan.pairs) if i in no}
 
     def gone(self) -> set[Key]:
         self._gone: set[Key] = getattr(self, "_gone", set())

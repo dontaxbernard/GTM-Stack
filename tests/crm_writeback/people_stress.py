@@ -32,6 +32,7 @@ from gtm_stack.core.client import CallFailed, Client, Monitor
 from gtm_stack.crm_writeback import cleanup, desk, twins, worklist
 from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
+from tests.crm_writeback import manager
 from tests.crm_writeback.people_world import WORLDS, Force, Hub, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, Died, need
 
@@ -277,12 +278,14 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
             need({k: set(v) for k, v in s.links.items() if cleanup.LABELLED not in k} ==
                  {k: v for k, v in w.links(obj, i).items() if k not in (*unread, Hub.unknown)},
                  "the before file holds every link", obj, i, s.links, w.links(obj, i))  # fmt: skip
+    skipped = manager.sometimes(r, d, plan) if messy else set()
     try:
-        shown = d.confirmation(plan.run_id)
+        shown = manager.confirmed(d, plan.run_id)
     except wb.WritebackError:
-        need(not plan.fixes and not plan.pairs, "a plan with something to do can be confirmed")
+        need(not plan.fixes and not {(p.object, p.merge) for p in plan.pairs} - skipped, "a plan with something to do can be confirmed")
         return "nothing to do"
-    need(not plan.pairs or "A link of a kind we don't know is not in it" in " ".join(shown.warning), "unknown links are told of")
+    left = {(p.object, p.merge) for p in plan.pairs} - skipped
+    need(not left or "A link of a kind we don't know is not in it" in " ".join(shown.warning), "unknown links are told of")
     w.armed = attack in ("edits", "everything")
     for _ in range(r.choice((0, 1, 2)) if w.armed else 0):
         w.edit()
@@ -340,6 +343,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         after = d.check(plan.run_id, now=LATER)
         d.save_result(plan.run_id)
         journal(w, conn, plan, after)
+    need(not {(obj, gone) for obj, _, gone in w.asked} & skipped, "what the manager skipped is never sent", skipped)
     if attack == "calm":
         calm(w, d, plan, yes)
     return ended
@@ -476,7 +480,7 @@ def calm(w: World, d: Quick, plan: cleanup.Plan, yes: set[tuple[str, str, str]])
         if not plan.pairs and not plan.fixes:
             named_ |= {(p.object, p.merge) for p, _ in plan.blocked}
             break
-        shown = d.confirmation(plan.run_id)
+        shown = manager.confirmed(d, plan.run_id)
         d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
     named_ |= {(o, w.now(o, i)) for o, i in named_}  # a chain's later pairs are named by the ids they have by then
     for obj, keep, gone in yes:

@@ -3,11 +3,17 @@
     --list                  make the two lists to work through, `merges.csv` and `fixes.csv`, from the last sync
     --plan                  read the answers (only yes counts), save every affected record to a before file, and work
                             out the after file. The CRM is only read
-    --apply RUN             the approver types their name, reads what becomes permanent, and confirms. Then the
-                            corrections are written and the companies, contacts, leads and deals merged,
-                            one pair at a time. It suggests a trial of a few merges first, to look at in the CRM.
+    --ask RUN --by NAME     write the page that asks the manager. Send it to them from your own mailbox. They
+                            approve or skip each merge, and sign with their passcode
+    --answer RUN --file F   take their signed answer, from a text file you pasted it into
+    --apply RUN             only what the manager approved: whoever starts it types their name, reads what becomes
+                            permanent, and confirms. Then the corrections are written and the companies, contacts,
+                            leads and deals merged, one pair at a time. It suggests a trial of a few merges first,
+                            to look at in the CRM.
                             After a trial, or when it was cut off, the same command goes on where it stopped
     --check RUN             read the CRM to settle merges a stopped run left unsettled, and save what it holds now
+    --approvals             save the audit trail: who approved each merge, when, and what came of it
+    --forget-passcode       when the manager lost theirs. Their next answer sets a new one, and the page tells them
 
 Run it once a month, after a full `make crm-sync`. Write-back must be connected, tested and turned on first, with
 `approver` and, to merge, `max_merges` set (docs/runbook.md, "Monthly CRM cleanup"). A merge can't be undone. A
@@ -32,10 +38,11 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, salesforce, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, review, salesforce, trail, worklist
 
 ROOT = Path(__file__).resolve().parents[3]
 SHOWN = 20
+ASK = '--ask {} --by "Your Name"'
 LISTED = 50  # merges shown one by one; with more, the doubtful ones come first and a file has them all
 EVERY = 25  # with many merges, how often it says how far it is
 NAME_TRIES = 3  # a mistyped name is asked for again; an empty one stops at once
@@ -56,6 +63,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     how.add_argument("--plan", action="store_true")
     how.add_argument("--apply", metavar="RUN")
     how.add_argument("--check", metavar="RUN")
+    how.add_argument("--ask", metavar="RUN")
+    how.add_argument("--answer", metavar="RUN")
+    how.add_argument("--approvals", action="store_true")
+    how.add_argument("--forget-passcode", action="store_true")
+    ap.add_argument("--by", default="", help="with --ask: your full name")
+    ap.add_argument("--file", type=Path, help="with --answer: the text file the manager's answer is in")
     args = ap.parse_args(argv)
     audit, monitor, ok = guard.ListAudit(), Monitor(), False
 
@@ -73,6 +86,17 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
                 ok = _list(d, say, command)
             elif args.plan:
                 ok = _plan(d, say, command)
+            elif args.ask:
+                ok = _ask(d, args.ask, args.by, say, command)
+            elif args.answer:
+                ok = _answer(d, args.answer, args.file, say, command)
+            elif args.approvals:
+                say(f"crm-cleanup: who approved what, and when: {trail.save(d.conn, d.tenant, d.crm, d.folder)}")
+                ok = True
+            elif args.forget_passcode:
+                review.clear(d.conn, d.tenant, who := cleanup.approver(d.connection.settings))
+                say(f"crm-cleanup: {who} has no passcode now. Their next answer sets a new one.")
+                ok = True
             elif args.check:
                 ok = _report(d, d.check(args.check), say, command)
             else:
@@ -115,6 +139,9 @@ def _files(args: argparse.Namespace, say: Say, ask: Callable[[str], str], intera
     """The same steps for CSV files, which end in a clean copy of each."""
     if args.check:
         raise wb.WritebackError("clean files are made whole or not at all, so there is nothing to check")
+    if args.ask or args.answer or args.approvals or args.forget_passcode:
+        raise wb.WritebackError("a manager approves what changes a CRM. Cleaning files makes copies, and changes none "
+                                "of yours")  # fmt: skip
     with csv_desk.opened(args.tenant, db=args.db, out=args.out) as d:
         if args.list:
             return _list(d, say, command)
@@ -162,7 +189,33 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
         say(f"  {p.replaced} value(s) differ between the records of a pair and will not be in the merged record: see "
             "value_replaced in the after file")  # fmt: skip
     if p.fixes or p.pairs:
-        say(f"  when both files look right, within 24 hours: {command(f'--apply {p.run_id}')}")
+        say(f"  when both files look right, ask your manager: {command(ASK.format(p.run_id))}")
+    return True
+
+
+def _ask(d: desk.Desk, run_id: str, by: str, say: Say, command: Callable[[str], str]) -> bool:
+    r, path = d.ask(run_id, by)
+    say(f"crm-cleanup: {len(r.items)} merge(s) wait for {r.manager}. Nothing is sent to {d.crm}, or to them.")
+    say(f"  email them this file, from your own mailbox: {path}")
+    say("  they open it on a computer, and reply with a signed answer. Paste that into a text file, then: "
+        f"{command(f'--answer {run_id} --file answer.txt')}")  # fmt: skip
+    return True
+
+
+def _answer(d: desk.Desk, run_id: str, path: Path | None, say: Say, command: Callable[[str], str]) -> bool:
+    if path is None:
+        raise wb.WritebackError("say which text file the answer is in: --file answer.txt")
+    try:
+        pasted = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as err:
+        raise wb.WritebackError(f"{path} can't be read ({type(err).__name__})") from None
+    r = d.hear(run_id, pasted)
+    if r.status == "returned":
+        say(f"crm-cleanup: {r.manager} sent it back: {r.note}")
+        say(f"  change the answers in the two lists, then: {command('--plan')}")
+        return True
+    say(f"crm-cleanup: {r.manager} approved {r.approved} merge(s) and skipped {len(r.skipped)}")
+    say(f"  to start, within {wb.CLEANUP_DAYS} days of the plan: {command(f'--apply {run_id}')}")
     return True
 
 
@@ -211,7 +264,7 @@ def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callabl
 
 
 def ask_twice(c: desk.Confirmation, tenant: str, say: Say, ask: Callable[[str], str], again: str) -> tuple[str, str]:
-    """The approver's name, and the exact change they typed after reading what it does."""
+    """The name of who goes ahead, and the exact change they typed after reading what it does."""
     over = f"The command has stopped. To start again: {again}"
 
     def typed(words: str) -> str:
@@ -220,7 +273,9 @@ def ask_twice(c: desk.Confirmation, tenant: str, say: Say, ask: Callable[[str], 
         except (EOFError, KeyboardInterrupt):  # Ctrl-D and Ctrl-C mean no
             raise wb.WritebackError(f"stopped, and nothing was sent. {over}") from None
 
-    question = f"Step 1 of 2. If you have read both files and may approve this for {tenant}, type your full name: "
+    question = (f"Step 1 of 2. {c.approver} approved this. If you have read both files and will start it, type your "
+                "full name: ") if c.reviewed else (
+        f"Step 1 of 2. If you have read both files and may approve this for {tenant}, type your full name: ")
     tries = 0
     while True:
         name, tries = typed(question), tries + 1

@@ -35,7 +35,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import campaign_metrics, page_load
+from gtm_stack.cli import campaign_metrics, page_load, page_review
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
@@ -90,12 +90,13 @@ class App:
             "/start": self._start, "/": self._home, "/confirm": self._confirm, "/sure": self._sure,
             "/style.css": lambda _: Reply(200, view.CSS.encode(), {"Content-Type": "text/css; charset=utf-8"}),
             "/load": self._load, "/load/confirm": self._load_confirm, "/load/sure": self._load_sure,
-            "/load/file": self._load_file, "/copy": self._copy,
+            "/load/file": self._load_file, "/copy": self._copy, "/review/request": self._review_request,
+            "/review/here": self._review_here, "/approvals": self._approvals, "/approvals/file": self._approvals_file,
             **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
             "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close,
-            "/go-on": self._go_on,
+            "/go-on": self._go_on, "/review/ask": self._review_ask, "/review/answer": self._review_answer,
             "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
             "/load/go": self._load_go, "/load/check": self._load_check}  # fmt: skip
 
@@ -203,8 +204,11 @@ class App:
         steps = [("Bring in your customers", source, not more or bool(chosen)), *more]
         into = "".join(f'<a class="button" href="/load?crm={c}">Load files into {NAMES[c]}</a>'
                        for c in self.loads.choices())  # fmt: skip
+        trail = ('<div class="step"><p>Every change, with who approved it and when.</p><a class="button" '
+                 'href="/approvals">Who approved what</a></div>') if crm in wb.ADAPTERS and w.connection(crm) else ""
         return _page(200, "GTM Stack", said + spoiled + _numbered(steps)
-                     + (f'<div class="step"><p>Have a list that belongs in your CRM?</p>{into}</div>' if into else ""))
+                     + (f'<div class="step"><p>Have a list that belongs in your CRM?</p>{into}</div>' if into else "")
+                     + trail)
 
     def _steps(self, crm: str, query: Mapping[str, str]) -> list[tuple[str, str, bool]]:
         w, last, (names, key) = self.work, self.work.last(crm), self.work.keys(crm)
@@ -275,12 +279,18 @@ class App:
             return kept + view.key_box(crm, names)
         if not yes:
             return kept + "<p>Say yes to at least one change first.</p>"
-        go = '<p><a class="button" href="/confirm">Look over every change</a></p>' if self.work.ready else ""
+        r = self.work.asked(crm)
         if crm == csv_desk.CRM:
+            go = '<p><a class="button" href="/confirm">Look over every change</a></p>' if self.work.ready else ""
             return (f"{kept}<p>GTM Stack makes a clean copy of each file. Your own files are never changed.</p>{go}"
                     f"{view.button('/plan', 'Make them again' if go else 'Make clean copies')}")  # fmt: skip
+        if self.work.ready:
+            again = "" if r is None else " Your manager is then asked again."
+            return (f"{kept}{page_review.step(self.work, crm, r)}<details><summary>Get it ready again</summary><p>Do "
+                    f"this when you changed an answer.{again}</p>{view.button('/plan', 'Get it ready again')}</details>"
+                    f"<details><summary>Use another key</summary>{view.key_box(crm, names)}</details>")  # fmt: skip
         return (f"{kept}<p>First, GTM Stack saves a copy of every record that would change. Nothing in {NAMES[crm]} "
-                f"changes yet.</p>{go}{view.button('/plan', 'Get it ready again' if go else 'Get it ready')}"
+                f"changes yet.</p>{view.button('/plan', 'Get it ready')}"
                 f"<details><summary>Use another key</summary>{view.key_box(crm, names)}</details>")  # fmt: skip
 
     def _confirm(self, query: Mapping[str, str]) -> Reply:
@@ -417,6 +427,46 @@ class App:
             raise Refused(400, "Going on needs the cleaning key. Paste it first.")
         self.work.go_on(crm, last.run_id)
         return Reply(303, b"", {"Location": "/confirm"})
+
+    # --- the manager's yes ---
+
+    def _review_ask(self, form: Mapping[str, str]) -> Reply:
+        self.work.ask(self._cleans(), form.get("by", ""))
+        return HOME
+
+    def _review_answer(self, form: Mapping[str, str]) -> Reply:
+        self.work.hear(self._cleans(), form.get("answer", ""))
+        return HOME
+
+    def _cleans(self) -> str:
+        crm = self._crm()
+        if crm not in wb.ADAPTERS:
+            raise Refused(400, "Cleaning files makes copies and changes none of yours, so no manager is asked.")
+        return crm
+
+    def _request(self) -> Path:
+        path = page_review.request(self.work, self._cleans())
+        if path is None:
+            raise Refused(404, "No request is waiting for an answer. Make one first.")
+        return path
+
+    def _review_request(self, query: Mapping[str, str]) -> Reply:
+        path = self._request()
+        return Reply(200, path.read_bytes(), {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Disposition": f'attachment; filename="{page_review.file_name(self.work, self._cleans())}"'})
+
+    def _review_here(self, query: Mapping[str, str]) -> Reply:
+        return Reply(200, *page_review.here(self._request()))
+
+    def _approvals(self, query: Mapping[str, str]) -> Reply:
+        _, rows = self.work.trail(self._cleans())
+        return _page(200, "Who approved what", '<p><a href="/">Back to the first page</a></p>'
+                     f'<div class="step">{page_review.approvals(rows)}</div>')  # fmt: skip
+
+    def _approvals_file(self, query: Mapping[str, str]) -> Reply:
+        path, _ = self.work.trail(self._cleans())
+        return _file(path.read_bytes(), path.name)
 
     def _saved(self, content_type: str, body: bytes) -> tuple[dict[str, str], Path]:
         """What was typed beside the files, and the folder they are saved in."""

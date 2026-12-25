@@ -55,10 +55,11 @@ OLD_PART = ("records", "editable", "links_read", "links_not_read", "rules", "dec
 WAITS = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)  # HubSpot took over 17 seconds to show one of 12 live merges
 NOT_READ = "not read back yet"
 IN_A_ROW = 3  # merges the CRM refused, one after the other, before the run stops: then it is not about one record
-GO_ON_DAYS = 7  # how long after its plan a stopped cleanup may go on: each record is still read again before its merge
+GO_ON_DAYS = wb.CLEANUP_DAYS  # after its plan, for a stopped cleanup: each record is still read again before its merge
 AT_A_TIME = 50  # records read between two looks at how many calls the CRM has left
 # Two companies linked to each other as parent and child are two companies on purpose, and so are two linked people.
 FAMILY = "companies"
+SKIPPED = "skipped by "  # how the detail of a merge starts that the manager said no to
 OF_KIND = {name: obj for obj, name in PLURAL.items() if obj != "leads"}  # HubSpot's leads are records of another kind
 # A field that names the company a person is at. HubSpot sets it again when that company is merged.
 COMPANY_FIELD = "associatedcompanyid"
@@ -679,9 +680,15 @@ def after_rows(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path)
     """What the after file says, by column, worked out again from the before file (which has no spreadsheet quoting)."""
     check_files(conn, tenant, run_id, folder)
     before, data = load(folder)
-    rows, _ = _after([Pair(**p) for p in data["merges"]], before, data,
-                     wb.rows(conn, tenant, run_id, *wb.STATUSES))  # fmt: skip
-    return [dict(zip(AFTER_HEADER, r, strict=True)) for r in rows]
+    return [dict(zip(AFTER_HEADER, r, strict=True)) for r in _after_now(conn, tenant, run_id, before, data)]
+
+
+def _after_now(conn: sqlite3.Connection, tenant: str, run_id: str, before: Mapping[str, Mapping[str, Snapshot]],
+               data: Mapping[str, Any]) -> list[tuple[object, ...]]:  # fmt: skip
+    """The after file's rows, without the merges the manager skipped: a record can then end up with other values."""
+    out = {(m["object"], m["merge_id"]) for m in merges(conn, tenant, run_id) if str(m["detail"]).startswith(SKIPPED)}
+    return _after([p for p in (Pair(**p) for p in data["merges"]) if (p.object, p.merge) not in out], before, data,
+                  wb.rows(conn, tenant, run_id, *wb.STATUSES))[0]  # fmt: skip
 
 
 # --- apply ---------------------------------------------------------------------------------------------------------
@@ -702,6 +709,27 @@ def merges(conn: sqlite3.Connection, tenant: str, run_id: str) -> list[dict[str,
 
 def run_status(conn: sqlite3.Connection, tenant: str, run_id: str) -> str:
     return str(_cleanup(conn, tenant, run_id)["status"])
+
+
+def skip(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path, items: Iterable[Sequence[str]],
+         why: str) -> None:  # fmt: skip
+    """Leave merges out of a stored plan, each by its kind and the record that would go, with any that was only to go
+    along with one of them, and write the after file again without them. The caller's transaction holds it. A skip says
+    nothing about whether the two are one, so next month's list asks again."""
+    check_files(conn, tenant, run_id, folder)
+    before, data = load(folder)
+    out = {(str(obj), str(gone)): why for obj, gone in items}
+    for p in data["merges"]:  # in the order they are made: a record goes after the one it goes along with
+        if (p["object"], p.get("via")) in out:
+            out.setdefault((p["object"], p["merge"]), f"{why}: it was to go with record {p['via']}")
+    conn.executemany("UPDATE crm_merges SET status = 'blocked', detail = ?, at = ? WHERE tenant = ? AND run_id = ? AND "
+                     "object = ? AND merge_id = ? AND status = 'planned'",
+                     [(said, wb.stamp(datetime.now(UTC)), tenant, run_id, *key) for key, said in out.items()])
+    if out:
+        review_lists.save(folder / AFTER_CSV, AFTER_HEADER, _after_now(conn, tenant, run_id, before, data))
+        files = saved_files(conn, tenant, run_id) | {AFTER_CSV: sha256_file(folder / AFTER_CSV)}
+        conn.execute("UPDATE crm_cleanups SET files = ? WHERE tenant = ? AND run_id = ?",
+                     (json.dumps(files, sort_keys=True), tenant, run_id))  # fmt: skip
 
 
 def last_declined(conn: sqlite3.Connection, tenant: str, crm: str) -> set[tuple[str, frozenset[str]]]:

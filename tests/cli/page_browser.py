@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import csv
 import time
+from collections.abc import Collection
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from gtm_stack.cli import page
+from tests.crm_writeback import manager
 
 ORIGIN = "http://127.0.0.1:8123"
 FORM = "application/x-www-form-urlencoded"
-VOID = {"meta", "link", "input"}
+VOID = {"meta", "link", "input", "br"}
 
 
 class Seen(HTMLParser):
@@ -104,6 +106,15 @@ class Person:
     def choose(self, files: dict[str, bytes], **fields: str) -> page.Reply:
         kind, body = upload(files, fields)
         return self.post("/files", body, kind)
+
+    def approved(self, *, skip: Collection[int] = (), back: str = "") -> Seen:
+        """The manager's part, once a cleanup is ready: ask them, send them the page, and paste what they answer."""
+        with manager.quick():
+            assert self.press(self.see().form("/review/ask"), by="Ray Pike").status == 303
+        page = self.get("/review/request").body.decode("ascii")
+        r = self.post("/review/answer", {"answer": manager.answer(page, skip=skip, back=back)})
+        assert r.status == 303, r.body
+        return self.see()
 
     def wait(self) -> Seen:
         """Until the work in the background is over, then the page after it."""

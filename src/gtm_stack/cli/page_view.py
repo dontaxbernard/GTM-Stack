@@ -32,7 +32,7 @@ table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: .5r
 th, td { text-align: left; vertical-align: top; padding: .35rem .5rem; border-top: 1px solid var(--line);
   overflow-wrap: anywhere; }
 label { display: block; margin: .8rem 0 .2rem; font-weight: 600; }
-input, select { font: inherit; padding: .5rem; width: 100%; max-width: 32rem; }
+input, select, textarea { font: inherit; padding: .5rem; width: 100%; max-width: 32rem; }
 button, .button { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid #8791a3; background: #fff;
   color: var(--ink); cursor: pointer; display: inline-block; margin: .3rem .4rem .3rem 0; text-decoration: none; }
 button.go { background: var(--go); border-color: var(--go); color: #fff; }
@@ -96,7 +96,7 @@ def step(number: int, title: str, body: str, *, opened: bool) -> str:
             f"</summary>{body}</details>")  # fmt: skip
 
 
-def _field(name: str, label: str, *, secret: bool = False, hint: str = "") -> str:
+def field(name: str, label: str, *, secret: bool = False, hint: str = "") -> str:
     kind = 'type="password" autocomplete="new-password"' if secret else 'type="text" autocomplete="off"'
     return (f'<label for="{name}">{label}</label><input id="{name}" name="{name}" {kind} spellcheck="false" '
             f'placeholder="{html.escape(hint)}">')  # fmt: skip
@@ -116,7 +116,7 @@ def source(chosen: str, ready: Mapping[str, bool], *, cleaning: bool = False, en
     if chosen == "hubspot":
         return ask + (
             '<form method="post" action="/read" autocomplete="off"><input type="hidden" name="crm" value="hubspot">'
-            f'{have if ready["hubspot"] else ""}{_field("HUBSPOT_TOKEN", "HubSpot key", secret=True)}'
+            f'{have if ready["hubspot"] else ""}{field("HUBSPOT_TOKEN", "HubSpot key", secret=True)}'
             "<details><summary>Where do I find this?</summary><p>A HubSpot admin does this once. In HubSpot, open "
             "<b>Development</b>, <b>Keys</b>, <b>Service keys</b> and click <b>Create service key</b>. Name it "
             "GTM Stack (read-only). Under <b>Add new scope</b>, tick only these three: crm.objects.companies.read, "
@@ -128,9 +128,9 @@ def source(chosen: str, ready: Mapping[str, bool], *, cleaning: bool = False, en
         return ask + (
             '<form method="post" action="/read" autocomplete="off"><input type="hidden" name="crm" value="salesforce">'
             + (have if ready["salesforce"] else "")
-            + _field("SALESFORCE_INSTANCE_URL", "Salesforce address", hint="https://yourcompany.my.salesforce.com")
-            + _field("SALESFORCE_CLIENT_ID", "Consumer key", secret=True)
-            + _field("SALESFORCE_CLIENT_SECRET", "Consumer secret", secret=True)
+            + field("SALESFORCE_INSTANCE_URL", "Salesforce address", hint="https://yourcompany.my.salesforce.com")
+            + field("SALESFORCE_CLIENT_ID", "Consumer key", secret=True)
+            + field("SALESFORCE_CLIENT_SECRET", "Consumer secret", secret=True)
             + "<details><summary>Where do I find these?</summary><p>A Salesforce admin does this once. In "
             "<b>Setup</b>, open <b>External Client App Manager</b>, then the app named GTM Stack (read-only). Under "
             "<b>Settings</b>, <b>OAuth Settings</b>, click <b>Consumer Key and Secret</b>. If there is no such app "
@@ -274,7 +274,7 @@ KEY_NAMES = dict((("token", "Cleaning key"), ("client_id", "Consumer key"), ("cl
 
 def key_box(crm: str, asked: Iterable[str], *, load: bool = False) -> str:
     """A box for each thing that signs in to clean (or to load files), by its name in `KEY_NAMES`."""
-    boxes = "".join(_field(k, "Key that may make changes" if load and k == "token" else KEY_NAMES[k], secret=True)
+    boxes = "".join(field(k, "Key that may make changes" if load and k == "token" else KEY_NAMES[k], secret=True)
                     for k in asked)  # fmt: skip
     where = f'<input type="hidden" name="load" value="{crm}">' if load else ""
     return (f'<form method="post" action="/key" autocomplete="off">{where}{boxes}'
@@ -394,11 +394,12 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
              "differs</a> is in one list, with the old and the new.</p>" if names else
              f'<p>Both copies are saved on this computer: <a href="/file/{cleanup.BEFORE_CSV}">the records before</a> '
              f'and <a href="/file/{cleanup.AFTER_CSV}">the records after</a>.</p>')  # fmt: skip
-    who = "" if names else "Only the person your business named can go on. "
+    ask = f"{text(c.approver)} approved this. To start it, type your full name" if c.reviewed else (
+        "If you have read this and may approve it, type your full name")
     return (f'<div class="step"><h2>Look over every change</h2>{body}{saved}'
             f'<form method="post" action="/approve" autocomplete="off"><input type="hidden" name="digest" '
-            f'value="{c.digest}">{_field("name", "If you have read this and may approve it, type your full name")}'
-            f'<p class="soft">{who}This records who said yes. It does not '
+            f'value="{c.digest}">{field("name", ask)}'
+            f'<p class="soft">This records who {"started it" if c.reviewed else "said yes"}. It does not '
             f'prove who is typing.</p><button class="go">Go on</button></form>{STOP}</div>')  # fmt: skip
 
 
@@ -412,5 +413,5 @@ def sure(r: work.Ready, c: desk.Confirmation) -> str:
              "try any number, or skip this.</p>") if c.trial else ""  # fmt: skip
     return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul>{trial}<p><b>Nothing has changed yet.</b></p>'
             f'<form method="post" action="/clean" autocomplete="off"><input type="hidden" name="digest" '
-            f'value="{c.digest}">{_field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'
+            f'value="{c.digest}">{field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'
             f'<button class="danger">{doing(r.crm, c.pairs, len(c.corrections))}</button></p></form>{STOP}</div>')

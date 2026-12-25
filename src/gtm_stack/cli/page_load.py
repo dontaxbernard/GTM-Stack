@@ -279,7 +279,7 @@ def confirm(crm: str, c: load_run.Confirmation) -> str:
                  f"{link(crm, load_run.AFTER_CSV, 'the values after')}.</p>")  # fmt: skip
     return (f'<div class="step"><h2>Look over every change</h2>{body}'
             f'<form method="post" action="/load/approve" autocomplete="off"><input type="hidden" name="digest" '
-            f'value="{c.digest}">{view._field("name", "If you have read this and may approve it, type your full name")}'
+            f'value="{c.digest}">{view.field("name", "If you have read this and may approve it, type your full name")}'
             '<p class="soft">Only the person your business named can go on. This records who said yes. It does not '
             f'prove who is typing.</p><button class="go">Go on</button></form>{STOP}</div>')  # fmt: skip
 
@@ -295,5 +295,5 @@ def sure(crm: str, c: load_run.Confirmation) -> str:
     does += [f"change {len(c.corrections)} value(s)"] * bool(c.corrections)
     return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul><p><b>Nothing has changed yet.</b></p>'
             f'<form method="post" action="/load/go" autocomplete="off"><input type="hidden" name="digest" '
-            f'value="{c.digest}">{view._field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'
+            f'value="{c.digest}">{view.field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'
             f'<button class="danger">{desk.listed(does).capitalize()} in {NAMES[crm]}</button></p></form>{STOP}</div>')

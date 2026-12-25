@@ -21,6 +21,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Request, Response
 from gtm_stack.crm_writeback import cleanup, desk, salesforce, worklist
 from gtm_stack.data import warehouse
+from tests.crm_writeback.manager import confirmed
 from tests.crm_writeback.stress import ENV, LATER, SF_SETTINGS, Org, _json, _xml
 from tests.crm_writeback.test_cleanup import seed
 
@@ -105,7 +106,7 @@ def client(shop: Shop, *, approve: bool = False) -> Client:
 
 def merged(d: desk.Desk) -> cleanup.Outcome:
     plan = d.plan()
-    shown = d.confirmation(plan.run_id)
+    shown = confirmed(d, plan.run_id)
     return d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
 
 
@@ -123,7 +124,7 @@ def test_a_merge_saves_both_fills_the_gaps_and_moves_everything(shop: Shop, work
         plan = d.plan()
         assert not any(r.method == "POST" for r in shop.sent)  # planning only reads
         assert [(p.keep, p.merge) for p in plan.pairs] == [(keep, gone)], plan
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
         said = " ".join(shown.warning)
         assert shown.phrase == "MERGE 1" and "Chatter" in said and "not allowed to see" in said
         assert "Salesforce deletes the other record" in said
@@ -233,7 +234,7 @@ def planned(shop: Shop, work: Any, pairs: list[tuple[str, str]]) -> tuple[cleanu
     with work() as d:
         yes = [cleanup.Pair(k, m, shop.co[k]["Name"], shop.co[m]["Name"]) for k, m in pairs]
         plan = cleanup.plan(d.conn, "acme", d.adapter, yes, [], [], client=d.client, runs=d.folder / "runs")
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
         return plan, d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
 
 
@@ -329,7 +330,7 @@ def test_a_change_no_person_made_still_stops_the_merge(shop: Shop, work: Any, ch
                                                        status: str, why: str) -> None:  # fmt: skip
     with work() as d:
         plan = d.plan()
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
         change(shop)
         done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
         (row,) = cleanup.merges(d.conn, "acme", plan.run_id)
@@ -340,7 +341,7 @@ def test_a_change_no_person_made_still_stops_the_merge(shop: Shop, work: Any, ch
 def test_a_merge_someone_else_made_is_not_taken_for_ours(shop: Shop, work: Any) -> None:
     with work() as d:
         plan = d.plan()
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
         shop.answers["/Soap/"] = Response(503, {}, b"")
         d.pace.meter = None  # so that it doesn't wait to see what became of it
         d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
@@ -369,7 +370,7 @@ def test_a_merge_someone_else_made_is_not_taken_for_ours(shop: Shop, work: Any) 
 def test_only_a_clear_answer_is_believed(shop: Shop, work: Any, reply: Response, status: str, why: str) -> None:
     with work() as d:
         plan = d.plan()
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
         shop.answers["/Soap/"] = reply
         d.pace.meter = None  # so that it doesn't wait to see what became of it
         done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
@@ -393,7 +394,7 @@ def test_what_salesforce_keeps_for_itself_is_counted_and_named_in_the_file(shop:
     shop.also = [{"childSObject": o, "field": f, "relationshipName": n} for o, f, n in behind]
     with work() as d:
         plan = d.plan()
-        said = " ".join(d.confirmation(plan.run_id).warning)
+        said = " ".join(confirmed(d, plan.run_id).warning)
         saved = json.loads((d.run_folder(plan.run_id) / cleanup.BEFORE).read_text())["parts"]["accounts"]["links_not_read"]
     assert "from companies to Odd.Acc__c, TopicAssignments, so the file" in said and "FeedItem" not in said
     assert "Nor do we read 3 kind(s) of record salesforce keeps for itself" in said

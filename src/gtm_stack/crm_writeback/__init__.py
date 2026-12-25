@@ -38,6 +38,7 @@ OBJECTS = ("accounts", "contacts", "opportunities")
 DEFAULT_MAX = 100
 MAX_RECORDS = 1_000  # planned fields a preview may hold, whatever the setting says
 PREVIEW_HOURS = 24
+CLEANUP_DAYS = 7  # a cleanup waits for a manager, and reads each record again just before it changes it
 MAX_TEXT = 1_000
 MAX_ADDS = 100_000  # records one load may add or change; loading is off until `max_adds` is set
 ALL = sys.maxsize  # `max_merges=all`: one cleanup merges every pair with a yes
@@ -557,8 +558,9 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
         raise WritebackError(f"run {run_id} loads a file: apply it with make crm-load")
     if r["status"] != "previewed":
         raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
-    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=PREVIEW_HOURS):
-        raise WritebackError(f"run {run_id} is older than {PREVIEW_HOURS} hours: make a new preview")
+    old, said = (CLEANUP_DAYS * 24, f"{CLEANUP_DAYS} days") if cleanup else (PREVIEW_HOURS, f"{PREVIEW_HOURS} hours")
+    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=old):
+        raise WritebackError(f"run {run_id} is older than {said}: make a new preview")
     if r["dropped"]:
         raise WritebackError(f"run {run_id} left out {r['dropped']} change(s) it could not write: fix the input "
                              "and make a new preview")  # fmt: skip
