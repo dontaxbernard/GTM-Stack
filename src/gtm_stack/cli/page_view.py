@@ -44,6 +44,17 @@ button.picked { outline: 3px solid var(--go); outline-offset: 1px; font-weight: 
 .soft { color: var(--soft); } .lost { color: var(--bad); } [id^=q-] { scroll-margin-top: 4rem; }
 bdi { white-space: pre-wrap; }
 .hidden { background: #ffe08a; font-size: .8em; }
+.sum { font-size: 1.7rem; line-height: 1.25; font-weight: 700; margin: .4rem 0 1rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .8rem;
+  margin: .8rem 0 1.2rem; }
+.tile { border-radius: 12px; padding: .9rem 1rem; background: #dbe6ff; } .tile.found { background: #ffe3a1; }
+.tile.won { background: #cdeedd; } .tile.none { background: #eef1f6; }
+.tile b { display: block; font-size: 2rem; line-height: 1.2; } .tile.none b { font-size: 1.2rem; padding: .4rem 0; }
+.tile span { display: block; font-size: .9rem; }
+.months { margin-top: 1.2rem; } .wide { overflow-x: auto; } .wide table { min-width: 44rem; }
+@media print { body { background: #fff; } main { padding: 0; } form, .screen { display: none; }
+  .wide table { min-width: 0; } .step { border: 0; padding: 0; }
+  .tile { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
 """.lstrip()
 
 

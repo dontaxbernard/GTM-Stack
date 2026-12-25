@@ -28,6 +28,7 @@ from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
+from gtm_stack.cli import totals
 from gtm_stack.core.client import Client, Monitor, Request, Response, TransientError
 from gtm_stack.crm_writeback import cleanup, desk, worklist
 from gtm_stack.crm_writeback.pace import Meter, Pace
@@ -425,9 +426,20 @@ class Cleanup:
                 break
         else:
             self.need(False, "the cleanups come to an end")
+        self.timed("add up the results", self.results, conn)
         conn.close()
         self.count["hours it waited for the CRM (not really waited here)"] = round(self.w.clock / 3600)
         self.timed("check every record", self.check)
+
+    def results(self, conn: sqlite3.Connection) -> None:
+        """The results screen counts the merges the CRM really made, but for those it says are still to be checked."""
+        did = Counter((f.what, f.object) for f in totals.build(conn, "acme", self.old.crm, self.folder).fixes.all)
+        made, open_ = Counter(obj for obj, _ in self.gone()), sum(n for (what, _), n in did.items() if what == "unsure")
+        said = {obj: did["merged", obj] for obj in made}
+        self.need(sum(said.values()) + open_ >= sum(made.values()) and all(said[o] <= made[o] for o in made)
+                  and sum(n for (what, _), n in did.items() if what == "merged") == sum(said.values()),
+                  "the results screen counts the merges that were made", said, made, open_)  # fmt: skip
+        self.count["duplicates merged, by the results screen"] = sum(said.values())
 
     def synced(self) -> dict[str, list[dict[str, Any]]]:
         out = ps.sync(self.w)

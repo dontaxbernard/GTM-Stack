@@ -167,21 +167,40 @@ def money(deals: Iterable[Deal]) -> str:
 # --- CRM records ---------------------------------------------------------------------------------------------------
 
 
-def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tuple[Figure, str]:
-    """How many records were fixed, and what was done to them."""
+@dataclass(frozen=True)
+class Fix:
+    """One thing a cleanup did. A blank was filled, a value corrected, or a duplicate merged; `unsure` when the CRM
+    has not been asked yet whether it did."""
+
+    day: date
+    what: str  # merged, blank, corrected or unsure
+    object: str
+    record_id: str
+
+
+@dataclass
+class Fixes:
+    all: list[Fix] = field(default_factory=list)
+    none: str = ""  # why there can be none
+    why: str = ""  # why something may be missing
+
+
+def fixes(conn: sqlite3.Connection, tenant: str, crm: str) -> Fixes:
+    """Everything the cleanups of this CRM fixed and nobody put back, ever: the one count that this page and the results
+    screen (`cli/totals.py`) both show."""
     runs = {r["run_id"]: r for r in conn.execute("SELECT * FROM crm_write_runs WHERE tenant = ? AND crm = ? AND status "
                                                  "!= 'previewed'", (tenant, crm))}  # fmt: skip
     # What a file brought in is new to the CRM, not something in it that was put right.
     loads = {r[0] for r in conn.execute("SELECT run_id FROM crm_loads WHERE tenant = ?", (tenant,))}
     if not runs.keys() - loads:
-        return Figure(None, f"no cleanup has been applied to the {'files' if crm == 'csv' else 'CRM'} yet"), ""
-    why = []
+        return Fixes(none=f"no cleanup has been applied to the {'files' if crm == 'csv' else 'CRM'} yet")
+    out = Fixes()
     saved = crm != "csv" and conn.execute("SELECT settings FROM integrations WHERE tenant = ? AND provider = ?",
                                           (tenant, wb.provider_name(crm))).fetchone()  # fmt: skip
     settings = json.loads(saved["settings"]) if saved else {}
     saved = saved or crm == "csv"  # only a cleanup changes files, so every change there is a fix
     if not saved:
-        why.append("write-back was disconnected, so fixes can't be told from lead scores and owners")
+        out.why = "write-back was disconnected, so fixes can't be told from lead scores and owners"
     # shortcut: a score or owner field renamed since then counts as a fix; keep its role in the journal when one is.
     routine = {settings.get("score_field"), settings.get("owner_field"), *OWNERS[crm]}
 
@@ -201,30 +220,35 @@ def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tup
             if first in loads:
                 continue
             sent[first, r["object"], r["record_id"], r["field"]].append((r["at"], n, r))
-    fixed: set[tuple[str, str]] = set()
-    did: Counter[str] = Counter()
     for rows in sent.values():
         rows.sort(key=lambda x: x[:2])
         *_, (_, undone, last) = rows
         fix = next((r for _, n, r in reversed(rows) if n % 2 == 0), None)  # a write, or an undo that was itself undone
-        if fix is None or not month.has(local_day(fix["at"])):
+        if fix is None or (undone % 2 and last["status"] != "sending"):
             continue
-        if last["status"] == "sending":
-            did["unsure"] += 1
-        elif undone % 2 == 0:
-            fixed.add((fix["object"], fix["record_id"]))
-            did["blank" if fix["before"] is None else "corrected"] += 1
-    for r in conn.execute("SELECT * FROM crm_merges WHERE tenant = ? AND crm = ? AND status IN ('merged', "
-                          "'merged_check', 'sending')", (tenant, crm)):  # fmt: skip
-        if month.has(local_day(r["at"])):
-            if r["status"] == "merged":
-                fixed.add((r["object"], r["merge_id"]))
-            did["merged" if r["status"] == "merged" else "unsure"] += 1
-    if did["unsure"]:
-        why.append(f"{_count(did['unsure'], 'more change')} still to be checked in the CRM")
-    return partial(len(fixed), "; ".join(why)), (
+        what = "unsure" if last["status"] == "sending" else "blank" if fix["before"] is None else "corrected"
+        out.all.append(Fix(local_day(fix["at"]), what, fix["object"], fix["record_id"]))
+    out.all += [Fix(local_day(r["at"]), "merged" if r["status"] == "merged" else "unsure", r["object"], r["merge_id"])
+                for r in conn.execute("SELECT * FROM crm_merges WHERE tenant = ? AND crm = ? AND status IN ('merged', "
+                                      "'merged_check', 'sending')", (tenant, crm))]  # fmt: skip
+    return out
+
+
+def _fixed(conn: sqlite3.Connection, tenant: str, crm: str, month: Month) -> tuple[Figure, str]:
+    """How many records were fixed that month, and what was done to them."""
+    found = fixes(conn, tenant, crm)
+    if found.none:
+        return Figure(None, found.none), ""
+    mine = [f for f in found.all if month.has(f.day)]
+    did = Counter(f.what for f in mine)
+    why = [found.why, to_check(did["unsure"])]
+    return partial(len({(f.object, f.record_id) for f in mine if f.what != "unsure"}), "; ".join(filter(None, why))), (
         f"{_count(did['merged'], 'duplicate')} merged, {_count(did['blank'], 'blank')} filled, "
         f"{_count(did['corrected'], 'value')} corrected")
+
+
+def to_check(n: int) -> str:
+    return f"{_count(n, 'more change')} still to be checked in the CRM" if n else ""
 
 
 # --- outreach ------------------------------------------------------------------------------------------------------
