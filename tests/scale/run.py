@@ -44,6 +44,7 @@ from gtm_stack.cli import (
     page,
     page_work,
     results,
+    slipping,
     triggers,
 )
 from gtm_stack.cli import connect as integrations
@@ -57,7 +58,7 @@ from tests.cli.page_browser import Person as Browser
 from tests.cli.test_outbound_send import CONTACTS, ENV, Fake, sent_to
 from tests.crm_writeback.load_desk import NAMES, Office
 from tests.email_sending import test_mail as tm
-from tests.scale import fake_crm, old_crm
+from tests.scale import fake_crm, old_crm, old_invoices
 
 LEADS = 40_000  # what a lead list is in every stress test here (the owner's rule, 24 December 2026)
 SLOW = 240.0  # seconds for one part; the slowest takes about 45 on an ordinary computer, and CI's can be slower
@@ -112,8 +113,7 @@ class Trial:
     """One made-up company against every part."""
 
     def __init__(self, seed: int, leads: int, out: Path) -> None:
-        self.made, self.out, self.seed = old_crm.make(seed, leads), out, seed
-        self.leads = leads
+        self.made, self.out, self.seed, self.leads = old_crm.make(seed, leads), out, seed, leads
         self.wrong: list[str] = []
         self.asked: dict[str, tuple[int, int]] = {}  # rows of a load a person has to answer, and all of them
         self.later = 0  # duplicates that only the next cleanup would list
@@ -689,6 +689,20 @@ class Trial:
                    and who.company.site and sites[at] != dedupe.base_domain(who.company.site)]  # fmt: skip
         self.need(not astray, f"{crm} load: everyone is at their own company", len(astray), astray[:2])
 
+    def invoices(self) -> None:
+        """Three years of invoices for as many customers as there are leads, and who among them is slipping."""
+        end = datetime.now(UTC).date() - timedelta(days=1)
+        made = old_invoices.make(self.seed, self.leads, end)
+        files = made.write(self.out / "invoices")
+        self.step("find the slipping customers", lambda say: slipping.main(
+            ["--tenant", "acme", "--out", str(self.out), "--files", *map(str, files)], say=say))  # fmt: skip
+        with (self.out / slipping.FOLDER / slipping.LIST).open(encoding="utf-8-sig", newline="") as f:
+            wrong, on = old_invoices.check(made, list(csv.DictReader(f)))
+        self.need(not wrong, "slipping: every customer is where their invoices put them", len(wrong), wrong[:2])
+        steady = sum(n for k, n in on.items() if k.startswith("steady: "))
+        self.need(on["steady: ready"] * 100 <= steady, "slipping: fewer than 1 steady customer in 100 is called slipping",
+                  on["steady: ready"], steady)  # fmt: skip
+
     def people_erased(self) -> None:
         """Backed up, one person erased, and the whole business offboarded."""
         base, one = ["--out", str(self.out)], next(iter(self.by_address))
@@ -711,7 +725,8 @@ class Trial:
 PARTS: dict[str, Callable[[Trial], None]] = {
     "files": Trial.files, "cleanup": Trial.cleanup, "outreach": Trial.outreach, "hand": Trial.hand, "paid": Trial.paid,
     "changed": Trial.changed, "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
-    "page": Trial.page, "load": Trial.loads, "erase": Trial.people_erased}  # fmt: skip
+    "page": Trial.page, "load": Trial.loads, "invoices": Trial.invoices,
+    "erase": Trial.people_erased}  # fmt: skip
 
 
 def yes(question: str) -> str:

@@ -55,6 +55,9 @@ def _written_over(w: load.World, items: Any, *_: Any) -> list[load.Diff]:
     ("crm_writeback.load.differences", _written_over, ["load"], "load: what the CRM had stays as it was"),
     ("outbound.triggers.LATELY", timedelta(days=500), ["changed"], "each company is in its group"),
     ("cli.data_ops._erase", lambda *a: {"action": "erase", "deleted": {}}, ["hubspot", "erase"], "the person is gone"),
+    ("cli.slipping.slipping._alike", lambda rows, everyone: {}, ["invoices"], "every customer is where their invoices put"),
+    ("cli.slipping.slipping._less", lambda *a: None, ["invoices"], "every customer is where their invoices put"),
+    ("cli.slipping.slipping.LOOK_BACK", 60, ["invoices"], "every customer is where their invoices put"),
 ])  # fmt: skip
 def test_a_planted_mistake_is_noticed(at: str, bad: Any, parts: list[str], seen: str,
                                       monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip

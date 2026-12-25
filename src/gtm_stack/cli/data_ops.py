@@ -135,7 +135,8 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     leads = out / "lead-check"  # names of people looked into before buying (`make lead-check`)
     seen = out / "triggers"  # what changed at each company, maybe with the page of someone who left (`make triggers`)
     uploads = out / "page-files" / args.tenant  # the CSV files given to the page, with the addresses in them
-    if not dbs and not leads.is_dir() and not uploads.is_dir():
+    slips = out / "slipping"  # customers' names, from the business's invoices (`make slipping`)
+    if not dbs and not any(p.is_dir() for p in (leads, uploads, slips, seen)):
         raise lifecycle.LifecycleError("no warehouse found")
     if args.cmd == "erase":
         address = ask("Address of the person to erase (not stored, not printed): ")
@@ -177,6 +178,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if seen.is_dir():
             lifecycle.delete_folder(seen)
             say(f"data: removed {seen}; the next make triggers writes it again")
+        if slips.is_dir():  # a customer can be a person, and the list has no address to match
+            lifecycle.delete_folder(slips)
+            say(f"data: removed {slips}; if this person is a customer, take them out of your invoice files too")
         if uploads.is_dir():  # whole files, so the next import has to be given ones without this person
             lifecycle.delete_folder(uploads)
             say(f"data: removed {uploads}; take the person out of your own files, then give them to the page again")
@@ -210,7 +214,7 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
                               out / "load" / args.tenant, uploads) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
-        crm_dirs += [p for p in (leads, seen, out / "results") if p.is_dir()]
+        crm_dirs += [p for p in (leads, slips, seen, out / "results") if p.is_dir()]
     say(f"data: offboarding {args.tenant!r}: {len(dbs)} warehouse(s), {len(crm_dirs)} folder(s) of CRM "
         "data and runs")
     for d in crm_dirs:  # the typed name is not checked against the folders, so show what goes

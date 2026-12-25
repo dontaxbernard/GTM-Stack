@@ -35,8 +35,8 @@ and counting how many it catches (`tests/cli/test_planted_rows.py`).
 
 Enforced by: `tests/standards/test_c1_coverage.py`
 
-- CI keeps an unconditional pytest step with `--cov-fail-under=100`; coverage keeps `branch = true` over `src` and
-  `scripts`.
+- CI keeps an unconditional pytest step with `--cov-fail-under=100`; coverage keeps `branch = true` over `src`,
+  `scripts` and `tools`.
 - `pragma: no cover` is counted per file against `tests/standards/pragma_baseline.json`. Raising a count needs the
   `pragma-change` label and a `Pragma change: <reason>` line in the PR body.
 - Every exception type raised in `src/` or `scripts/` has a `pytest.raises(<that type>)` test.

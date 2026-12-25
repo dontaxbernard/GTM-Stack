@@ -23,13 +23,14 @@ setup: setup-crm
 # Bandit scans shipped code only; tests use assert by design.
 # shortcut: Bandit 1.9.4 prints 9 harmless "nosec encountered" warnings on the f-string SQL lines (each nosec is still
 # needed: removing one fails the scan); re-check when Bandit is upgraded past 1.9.4.
-# shortcut: the scan list (src scripts) is fixed; add any new top-level code folder to it when one is created.
+# shortcut: the scan list (src scripts tools) is fixed; add any new top-level code folder to it when one is created.
 # pip-audit checks requirements.txt against PyPI's advisories (needs network); triaged false positives go in
 # security/pip-audit-allowlist.toml with a reason and an expiry. The daily audit runs it too, for new disclosures.
 lint:
 	$(PY) -m ruff check .
 	$(PY) -m mypy src scripts tests
-	$(PY) -m bandit -q -r src scripts
+	$(PY) -m mypy tools/buy-gate/gate.py
+	$(PY) -m bandit -q -r src scripts tools
 	$(PY) scripts/dep_audit.py
 	$(PY) scripts/lint_workflows.py
 	$(PY) scripts/lint_readme.py
@@ -147,9 +148,15 @@ triggers:
 # Deals gone quiet, lost deals worth another try and leads nobody followed up with, as a call list ranked by what each
 # deal is worth, from the last import or sync. Sends and changes nothing. See docs/missed-revenue.md and
 # src/gtm_stack/cli/missed_revenue.py. Example: make missed-revenue TENANT=acme CRM=hubspot ARGS="--quiet-days 45"
-.PHONY: missed-revenue
+.PHONY: missed-revenue slipping
 missed-revenue:
 	$(PY) -m gtm_stack.cli.missed_revenue --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
+# Customers who stopped ordering or order less than they did, in dollars, from the invoices the accounting system exports.
+# Reads files only; sends and changes nothing. FILES is one file, or a folder that holds several. See docs/slipping.md and
+# src/gtm_stack/cli/slipping.py. Example: make slipping TENANT=acme FILES=invoices.csv ARGS="--dates mdy"
+slipping:
+	$(PY) -m gtm_stack.cli.slipping --tenant "$(TENANT)" --files "$(FILES)" $(ARGS)
 
 # LinkedIn notes and calls done by a person: today's list with the text, a log of what happened, and results per test
 # version. Nothing is sent. See src/gtm_stack/cli/by_hand.py. Example: make by-hand TENANT=acme ARGS="list --copy emails.toml"

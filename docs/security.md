@@ -25,6 +25,7 @@ subprocessors beyond those.
 | Email sends and events | Warehouse | Recipient as SHA-256 hash, status, time | Offboarding |
 | LinkedIn notes and calls done by hand, and answers | Warehouse | Address hash, channel, what happened, time, test version; never the text, name or number | Erasure or offboarding |
 | Monthly results pages | `out/results/<month>.html` | Company names, deal amounts and counts. No people | Deleted at offboarding |
+| Slipping customers list and page | `out/slipping/` | Customers' names, amounts and dates from the invoices | Replaced on each run; erasing anyone, or offboarding (without `--db`), deletes it |
 | Rep briefs | `out/inbound/<crm>/`, each run's files and the latest copies | Readable contact email and account context | Erase, offboard or remove after the approved retention period |
 | Erasure markers | `out/erased.json` | SHA-256 address hashes | Retain while imports, retries or restores can replay contacts |
 | Inbound submissions | Warehouse | Address hash, domain, topic; never the message text | Erasure or offboarding |
