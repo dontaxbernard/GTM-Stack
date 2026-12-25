@@ -22,7 +22,7 @@ import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -276,7 +276,7 @@ class Desk:
         before, data = cleanup.load(run)
         left = {(m["object"], m["merge_id"]) for m in todo}
         going = [p for p in (cleanup.Pair(**p) for p in data["merges"]) if (p.object, p.merge) in left]
-        self._still_yes((p.object, p.asked.keep, p.merge) for p in going)
+        self._still_yes([(p.object, p.asked.keep, p.merge) for p in going])
         names = cleanup.names_in(data)
         fixes = [{**x, "name": names[x["object"], x["record_id"]]} for x in fixes]
         dropped = defaultdict(list)
@@ -287,11 +287,14 @@ class Desk:
         at = self._company_names()
         lost = [dropped[cleanup.RECORD[p.object], p.merge] for p in going]
         merges = [_question(before[p.object], x, p, at) for p, x in zip(going, lost, strict=True)]
-        review_lists.save(run / PLANNED, PLANNED_HEADER, [
-            (cleanup.RECORD[p.object], _named(before[p.object], p.merge, p), p.merge,
-             _named(before[p.object], p.keep, p), p.keep, p.why if p.suggestion == "check first" else "",
-             "; ".join(f"{name}: {gone} (stays {stays})" for name, gone, stays in x))
-            for p, x in zip(going, lost, strict=True)])  # fmt: skip
+        rows = [(cleanup.RECORD[p.object], _named(before[p.object], p.merge, p), p.merge,
+                 _named(before[p.object], p.keep, p), p.keep, p.why if p.suggestion == "check first" else "",
+                 "; ".join(f"{name}: {gone} (stays {stays})" for name, gone, stays in x))
+                for p, x in zip(going, lost, strict=True)]  # fmt: skip
+        try:
+            review_lists.save(run / PLANNED, PLANNED_HEADER, rows)
+        except OSError:  # Windows, while a spreadsheet has it open
+            raise wb.WritebackError(f"{PLANNED} could not be saved: close it if it is open, then try again") from None
         saved = run / cleanup.BEFORE_CSV
         warning = ["You are about to change your live CRM."]
         pairs = Counter(m["object"] for m in todo)
@@ -341,24 +344,34 @@ class Desk:
         return Confirmation(run_id, r["account"], who, phrase, fixes, merges, saved, run / cleanup.AFTER_CSV, warning,
                             hashlib.sha256(shown.encode()).hexdigest(), pairs, trial, run / PLANNED)  # fmt: skip
 
-    def _still_yes(self, todo: Iterable[tuple[str, str, str]]) -> None:
+    def _still_yes(self, todo: Sequence[tuple[str, str, str]]) -> None:
         """A pair answered no or not sure after the plan was made is never merged, nor one whose two sides were swapped
         since: the last answer is the one that counts. A pair with no answer is on a newer list, which says nothing."""
-        try:
-            asked = [p for p in worklist.proposals(self.folder) if p.kind == "merge"]
-        except wb.WritebackError:  # no list to say otherwise; the plan itself is checked whole
+        if not (self.folder / worklist.MADE).is_file():  # no list to say otherwise; the plan itself is checked whole
             return
+        asked = [p for p in worklist.proposals(self.folder) if p.kind == "merge"]
         now_id = cleanup.now_ids(self.conn, self.tenant, self.crm)
         last: dict[tuple[str, str, str], set[str]] = defaultdict(set)  # two rows can be one pair by now
         for p in asked:
             obj = worklist.OBJECT[p.record]
             last[obj, now_id(obj, _bare(p.record_id)), now_id(obj, _bare(p.merge_record_id))].add(p.decision)
-        for obj, keep, gone in todo:
+        # By the ids of today, like `last`: a trial may have moved the record that the rest of a group goes into.
+        into = {(obj, now_id(obj, gone)): now_id(obj, keep) for obj, keep, gone in todo}
+
+        def ends(obj: str, i: str) -> str:
+            while (obj, i) in into:
+                i = into[obj, i]
+            return i
+
+        no = "a pair in this plan was answered no after it was made: plan the cleanup again"
+        for (obj, gone), keep in into.items():
             here, there = last[obj, keep, gone], last[obj, gone, keep]
             if (here | there) & {"no", "not sure"}:
-                raise wb.WritebackError("a pair in this plan was answered no after it was made: plan the cleanup again")
+                raise wb.WritebackError(no)
             if "yes" in there:
                 raise wb.WritebackError("a pair in this plan now keeps the other record: plan the cleanup again")
+        if any("no" in said and a != b and ends(obj, a) == ends(obj, b) for (obj, a, b), said in last.items()):
+            raise wb.WritebackError(no)  # two that would be one through a third
 
     def after(self, run_id: str) -> list[dict[str, object]]:
         """The after file's rows as data (`cleanup.AFTER_HEADER`): each value a record ends up with, and in
@@ -468,6 +481,11 @@ def _label(s: cleanup.Snapshot, obj: str, rid: str, names: Mapping[str, str]) ->
     if obj != "accounts" and where:
         known = f"at {listed(where)}, {known}"
     return f"{cleanup.title(s, obj) or '(no name)'!r} ({known}, id {rid}, {linked})"
+
+
+def rest(conn: sqlite3.Connection, tenant: str, crm: str, run_id: str) -> int:
+    """How many merges a run can still go on with (`cleanup.rest`)."""
+    return cleanup.rest(conn, tenant, wb.ADAPTERS[crm], run_id)
 
 
 def left_by(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path) -> list[tuple[str, str]]:

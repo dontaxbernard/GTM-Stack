@@ -542,8 +542,10 @@ def batches(adapter: Adapter, planned: Sequence[Mapping[str, Any]]) -> list[tupl
 
 
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, now: datetime | None = None,
-                cleanup: bool = False, load: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
-    """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""
+                cleanup: bool = False, load: bool = False,
+                hours: int = PREVIEW_HOURS) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+    """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError. `hours` is
+    how old it may be."""
     now = now or datetime.now(UTC)
     r = run(conn, tenant, run_id)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
@@ -557,8 +559,8 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
         raise WritebackError(f"run {run_id} loads a file: apply it with make crm-load")
     if r["status"] != "previewed":
         raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
-    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=PREVIEW_HOURS):
-        raise WritebackError(f"run {run_id} is older than {PREVIEW_HOURS} hours: make a new preview")
+    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=hours):
+        raise WritebackError(f"run {run_id} is older than {hours} hours: make a new preview")
     if r["dropped"]:
         raise WritebackError(f"run {run_id} left out {r['dropped']} change(s) it could not write: fix the input "
                              "and make a new preview")  # fmt: skip
@@ -569,9 +571,9 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
 
 def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, client: Client,
           who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC),
-          cleanup: bool = False, load: bool = False) -> Applied:  # fmt: skip
+          cleanup: bool = False, load: bool = False, hours: int = PREVIEW_HOURS) -> Applied:  # fmt: skip
     """Send a stored preview's planned rows. `client` carries the person's yes (`approver`)."""
-    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup, load=load)
+    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup, load=load, hours=hours)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if adapter.account(client, c.settings) != r["account"]:
         raise WritebackError(f"run {run_id} was previewed on another {adapter.crm} account than this connection "

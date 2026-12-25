@@ -265,15 +265,20 @@ def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[st
         say(f"  the CRM could not be read for {live.name}: {command(f'--check {done.run_id}')}")
     say(f"  what happened to each change: {result}")
     say(f"  the records as the CRM holds them now: {live}")
-    if m["planned"] and not unsettled:
-        if done.status == "tried":
+    if left := desk.rest(d.conn, d.tenant, d.crm, done.run_id):
+        if done.status == "tried" and not m["merged"]:
+            say(f"  None of the merges you tried could be made. Why: {cleanup.RESULT_CSV}")
+        elif done.status == "tried":
             say("  The trial is done. Open these in your CRM and look whether they are as you want them:")
             made = desk.left_by(d.conn, d.tenant, done.run_id, result.parent)
             for name, page in made[:LISTED]:
                 say(f"    {name}: {page}")
         say(f"  {'When they are right, do the' if done.status == 'tried' else 'To go on with the'} other "
-            f"{m['planned']} within {cleanup.GO_ON_DAYS} days: {command(f'--apply {done.run_id}')}")  # fmt: skip
+            f"{left} within {cleanup.GO_ON_DAYS} days: {command(f'--apply {done.run_id}')}")  # fmt: skip
         return done.status == "tried" and read
+    if m["planned"] and not unsettled:
+        say(f"  This cleanup can't go on, and {m['planned']} merge(s) were not made. The next list asks about them "
+            "again")  # fmt: skip
     say(f"  then bring GTM Stack up to date: make crm-sync CRM={d.crm} SYNC_ARGS='--mode full'")
     return done.status == "applied" and read and not (unsettled or f.get("failed") or m["failed"])
 
