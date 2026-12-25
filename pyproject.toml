@@ -15,7 +15,7 @@ xfail_strict = true
 markers = ["planted(criterion): a planted-violation test for a standard (tests/standards/planted.toml)"]
 
 [tool.coverage.run]
-source = ["src", "scripts"]
+source = ["src", "scripts", "tools"]
 branch = true
 
 [tool.coverage.report]
