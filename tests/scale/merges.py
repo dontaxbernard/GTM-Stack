@@ -29,6 +29,7 @@ from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import Client, Monitor, Request, Response, TransientError
 from gtm_stack.crm_writeback import cleanup, worklist
+from gtm_stack.crm_writeback.pace import Pace
 from gtm_stack.data import warehouse
 from tests.crm_writeback import people_stress as ps
 from tests.crm_writeback.people_world import Force, Hub, Key, World, closed, named, sf
@@ -375,7 +376,7 @@ class Cleanup:
                              approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
         return ps.Quick("acme", name, self.folder, self.folder / "work", conn, c, client(set(), 0), client,
-                        {"sleep": lambda s: None}, audit)  # fmt: skip
+                        Pace(sleep=lambda s: None), audit)  # fmt: skip
 
     def run(self) -> None:
         conn = warehouse.connect(self.folder / "warehouse.db")

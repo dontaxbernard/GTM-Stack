@@ -19,6 +19,7 @@ import json
 import math
 import re
 import sqlite3
+import sys
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -39,7 +40,7 @@ MAX_RECORDS = 1_000  # planned fields a preview may hold, whatever the setting s
 PREVIEW_HOURS = 24
 MAX_TEXT = 1_000
 MAX_ADDS = 100_000  # records one load may add or change; loading is off until `max_adds` is set
-MAX_MERGES = 100  # merges one cleanup may hold, whatever the setting says; merging is off until `max_merges` is set
+ALL = sys.maxsize  # `max_merges=all`: one cleanup merges every pair with a yes
 # Contact details are never written, whatever the allow-list says (lower-case parts of a field name).
 CONTACT_WORDS = ("email", "phone", "mobile", "fax", "linkedin", "address", "street", "zip", "postal")
 # Each CRM's record-keeping fields, which no allow-list may name (compared in lower case).
@@ -156,10 +157,13 @@ def max_records(settings: Mapping[str, str]) -> int:
 
 
 def max_merges(settings: Mapping[str, str]) -> int:
-    """How many pairs one cleanup may merge. Not set means none: a merge can't be undone, so it is asked for."""
+    """How many pairs one cleanup may merge: `all` of them, or as many as the business says. Not set means none: a
+    merge can't be undone, so it is asked for."""
     raw = settings.get("max_merges", "0")
-    if not (raw.isascii() and raw.isdigit() and int(raw) <= MAX_MERGES):
-        raise ig.IntegrationError(f"max_merges must be a whole number from 0 to {MAX_MERGES}")
+    if raw == "all":
+        return ALL
+    if not (raw.isascii() and raw.isdigit() and len(raw) < 10):
+        raise ig.IntegrationError("max_merges must be all, or a whole number (0 turns merging off)")
     return int(raw)
 
 

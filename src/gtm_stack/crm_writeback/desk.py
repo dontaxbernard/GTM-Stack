@@ -15,6 +15,7 @@ per business and CRM.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import re
@@ -36,9 +37,15 @@ from gtm_stack.core.client import CallFailed, Client, Monitor, Transport, Urllib
 from gtm_stack.crm import salesforce as sf_reader
 from gtm_stack.crm import sync
 from gtm_stack.crm_writeback import cleanup, hubspot, salesforce, twins, worklist  # noqa: F401 (registers both providers)
+from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 
+TRY = 10  # the merges we suggest to make first, and look at in the CRM
+LONG = 10 * 60.0  # a cleanup that takes longer than this says so
+DOUBT = " CHECK FIRST: "  # what the line of a doubtful merge has in it
+PLANNED = "merges-planned.csv"
+PLANNED_HEADER = ("record", "merged_away", "its_id", "into", "id_that_stays", "check_first", "values_left_out")
 KEYS = {"accounts": "account_id", "contacts": "contact_id", "opportunities": "opp_id"}
 
 
@@ -57,15 +64,22 @@ class Confirmation:
     warning: Sequence[str]
     digest: str  # of all the above and the saved files: `apply` refuses when it no longer matches
     pairs: Mapping[str, int] = field(default_factory=dict)  # how many of `merges` are of each kind of record
+    trial: str = ""  # typed instead of `phrase` to merge a few first; the number in it may be any smaller one
+    listed: Path | None = None  # every merge on a line of its own, for a spreadsheet
 
     def check_name(self, typed: str) -> None:
         if " ".join(typed.split()).casefold() != self.approver.casefold():
             raise wb.WritebackError("that is not the approver this business named; nothing changed")
 
-    def check_phrase(self, typed: str) -> None:
+    def check_phrase(self, typed: str) -> int | None:
+        """How many merges the typed words say yes to, when that is not all of them."""
+        said = re.fullmatch(r"TRY ([1-9]\d{0,8})(.*)", typed.strip())
+        if self.trial and said and self.trial.endswith(f" {TRY}{said[2]}") and int(said[1]) < len(self.merges):
+            return int(said[1])
         if typed.strip() != self.phrase:
             raise wb.WritebackError(f"not confirmed; nothing changed (the plan can be applied for {wb.PREVIEW_HOURS} "
                                     "hours)")  # fmt: skip
+        return None
 
 
 @dataclass
@@ -80,7 +94,7 @@ class Desk:
     connection: ig.Connection
     client: Client
     approved: Callable[..., Client]  # (operations, calls) -> a client that may make that many of them
-    waits: Mapping[str, Any]
+    pace: Pace  # waits for the CRM; set its `tell` to hear why
     audit: guard.ListAudit
     touched: list[str] = field(default_factory=list)
 
@@ -239,7 +253,7 @@ class Desk:
         changes = [wb.Change(x.object, own + now_id(x.object, x.record_id.removeprefix(own)), x.field, x.value, x.was,
                              x.name) for x in changes]  # fmt: skip
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,
-                            runs=self.folder / "runs")  # fmt: skip
+                            runs=self.folder / "runs", pace=self.pace)  # fmt: skip
         self.touched.append(made.run_id)
         return made
 
@@ -258,19 +272,26 @@ class Desk:
         """What the approver reads and types. Refused when the plan may not be applied now."""
         run = self.run_folder(run_id)
         r, fixes, todo = cleanup.check_apply(self.conn, self.tenant, self.adapter, run_id, run)
-        self._still_yes((m["object"], m["keep_id"], m["merge_id"]) for m in todo)
         who = cleanup.approver(self.connection.settings)
         before, data = cleanup.load(run)
+        left = {(m["object"], m["merge_id"]) for m in todo}
+        going = [p for p in (cleanup.Pair(**p) for p in data["merges"]) if (p.object, p.merge) in left]
+        self._still_yes((p.object, p.asked.keep, p.merge) for p in going)
         names = cleanup.names_in(data)
         fixes = [{**x, "name": names[x["object"], x["record_id"]]} for x in fixes]
         dropped = defaultdict(list)
         for x in self.after(run_id):
             if x["what"] == "field":
-                dropped[x["record"], x["record_id"], x["from_record_id"]].append(
+                dropped[x["record"], x["from_record_id"]].append(
                     (str(x["field"]), str(x["value_replaced"]), str(x["value_after"])))  # fmt: skip
         at = self._company_names()
-        merges = [_question(before[p.object], dropped[cleanup.RECORD[p.object], p.keep, p.merge], p, at)
-                  for p in (cleanup.Pair(**p) for p in data["merges"])]  # fmt: skip
+        lost = [dropped[cleanup.RECORD[p.object], p.merge] for p in going]
+        merges = [_question(before[p.object], x, p, at) for p, x in zip(going, lost, strict=True)]
+        review_lists.save(run / PLANNED, PLANNED_HEADER, [
+            (cleanup.RECORD[p.object], _named(before[p.object], p.merge, p), p.merge,
+             _named(before[p.object], p.keep, p), p.keep, p.why if p.suggestion == "check first" else "",
+             "; ".join(f"{name}: {gone} (stays {stays})" for name, gone, stays in x))
+            for p, x in zip(going, lost, strict=True)])  # fmt: skip
         saved = run / cleanup.BEFORE_CSV
         warning = ["You are about to change your live CRM."]
         pairs = Counter(m["object"] for m in todo)
@@ -304,11 +325,21 @@ class Desk:
             if behind:
                 warning.append(f"Nor do we read {len(behind)} kind(s) of record {self.crm} keeps for itself, such as "
                                f"feeds and insights. {run / cleanup.BEFORE} names each one under links_not_read.")
-        phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + [f"CHANGE {len(fixes)}"] * bool(fixes))
+        if done := len(data["merges"]) - len(todo):
+            warning.append(f"This goes on with a cleanup that stopped: {done} of its {len(data['merges'])} merges were "
+                           "made or skipped before.")  # fmt: skip
+        seconds = len(todo) * cleanup.MERGERS[self.crm].usual_seconds
+        if seconds > LONG:
+            warning.append(f"All of them take about {_hours(seconds)}, and more if {self.crm} runs out of calls for "
+                           "the day: then it waits, and carries on by itself. Leave the computer on. If it is cut off, "
+                           "nothing is lost, and you can go on where it stopped.")  # fmt: skip
+        changes = [f"CHANGE {len(fixes)}"] * bool(fixes)
+        phrase = " AND ".join([f"MERGE {len(todo)}"] * bool(todo) + changes)
+        trial = " AND ".join([f"TRY {TRY}", *changes]) if len(todo) > TRY else ""
         files = cleanup.saved_files(self.conn, self.tenant, run_id)
-        shown = json.dumps([run_id, r["account"], who, phrase, fixes, merges, warning, files], sort_keys=True)
+        shown = json.dumps([run_id, r["account"], who, phrase, trial, fixes, merges, warning, files], sort_keys=True)
         return Confirmation(run_id, r["account"], who, phrase, fixes, merges, saved, run / cleanup.AFTER_CSV, warning,
-                            hashlib.sha256(shown.encode()).hexdigest(), pairs)  # fmt: skip
+                            hashlib.sha256(shown.encode()).hexdigest(), pairs, trial, run / PLANNED)  # fmt: skip
 
     def _still_yes(self, todo: Iterable[tuple[str, str, str]]) -> None:
         """A pair answered no or not sure after the plan was made is never merged, nor one whose two sides were swapped
@@ -344,19 +375,19 @@ class Desk:
         if digest != asked.digest:
             raise wb.WritebackError("this is not what the approver was shown; nothing changed: open it again")
         asked.check_name(name)
-        asked.check_phrase(phrase)
+        few = asked.check_phrase(phrase)
         updates = {op for op in self.connection.provider.writes if op.startswith("update")}
         calls = len(wb.batches(self.adapter, asked.corrections))
+        once = partial(self.approved, {self.adapter.merges[obj] for obj in asked.pairs}, attempts=1,
+                       timeout=self.merge_seconds)  # fmt: skip
         return cleanup.apply(self.conn, self.tenant, self.adapter, run_id, folder=self.run_folder(run_id),
-                             who=f"{asked.approver} ({user})", client=self.approved(updates, calls),
-                             once=self.approved({self.adapter.merges[obj] for obj in asked.pairs}, len(asked.merges),
-                                                attempts=1, timeout=self.merge_seconds), tell=tell,
-                             **self.waits)  # fmt: skip
+                             who=f"{asked.approver} ({user})", client=self.approved(updates, calls), once=once, few=few,
+                             pace=self.pace, tell=tell)  # fmt: skip
 
     def check(self, run_id: str, *, now: datetime | None = None) -> cleanup.Outcome:
         """Settle what a stopped run left unsettled, by reading the CRM."""
         return cleanup.check(self.conn, self.tenant, self.adapter, run_id, client=self.client,
-                             folder=self.run_folder(run_id), now=now, **self.waits)  # fmt: skip
+                             folder=self.run_folder(run_id), now=now, pace=Pace(sleep=self.pace.sleep))  # fmt: skip
 
     def save_result(self, run_id: str) -> tuple[Path, Path, bool]:
         """Write `result.csv` and `after-live.csv`. Returns both, and whether the CRM could be read for the second."""
@@ -406,9 +437,21 @@ def _short(value: str) -> str:
 
 def _question(before: Mapping[str, cleanup.Snapshot], dropped: Sequence[tuple[str, str, str]], p: cleanup.Pair,
               names: Mapping[str, str]) -> str:  # fmt: skip
-    doubt = f" CHECK FIRST: {p.why}." if p.suggestion == "check first" else ""
+    doubt = f"{DOUBT}{p.why}." if p.suggestion == "check first" else ""
+    if p.via:
+        doubt += f" You said it is the same as {_named(before, p.via, p)}, which goes into that one too."
     return (f"merge {cleanup.RECORD[p.object]} {_label(before[p.merge], p.object, p.merge, names)} into "
             f"{_label(before[p.keep], p.object, p.keep, names)}. {disagree(dropped)}.{doubt}")  # fmt: skip
+
+
+def _named(before: Mapping[str, cleanup.Snapshot], i: str, p: cleanup.Pair) -> str:
+    return cleanup.title(before[i], p.object) or "(no name)"
+
+
+def _hours(seconds: float) -> str:
+    if seconds < 5400:
+        return f"{seconds / 60:.0f} minutes"
+    return f"{seconds / 3600:.0f} hours" if seconds < 48 * 3600 else f"{seconds / 86400:.0f} days"
 
 
 def _label(s: cleanup.Snapshot, obj: str, rid: str, names: Mapping[str, str]) -> str:
@@ -425,6 +468,16 @@ def _label(s: cleanup.Snapshot, obj: str, rid: str, names: Mapping[str, str]) ->
     if obj != "accounts" and where:
         known = f"at {listed(where)}, {known}"
     return f"{cleanup.title(s, obj) or '(no name)'!r} ({known}, id {rid}, {linked})"
+
+
+def left_by(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path) -> list[tuple[str, str]]:
+    """The records a run's merges left, from its result file: what became one, and where that opens in the CRM."""
+    run, kinds = wb.run(conn, tenant, run_id), {name: obj for obj, name in cleanup.RECORD.items()}
+    with (folder / cleanup.RESULT_CSV).open(encoding="utf-8", newline="") as f:
+        rows = [r for r in csv.DictReader(f) if r["change"] == "merge" and r["outcome"] == cleanup.OUTCOMES["merged"]]
+    last = {(r["record"], r["record_id"]): r for r in rows}  # of those that went into one record, the last
+    return [(f"{r['record']} {r['name']}", cleanup.MERGERS[run["crm"]].page(
+        run["account"], kinds[r["record"]], r["result_record_id"])) for r in last.values()]  # fmt: skip
 
 
 def progress(db: Path, tenant: str, run_id: str) -> tuple[str, Mapping[str, int], Mapping[str, int]]:
@@ -451,7 +504,7 @@ def opened(tenant: str, crm: str, *, db: Path, out: Path, env: Mapping[str, str]
         raise wb.WritebackError("bad tenant id")
     if crm not in wb.ADAPTERS:
         raise wb.WritebackError("GTM Stack can't write to that CRM")
-    send, log, watch = transport or UrllibTransport(), audit or guard.ListAudit(), monitor or Monitor()
+    send, log, watch = Meter(transport or UrllibTransport()), audit or guard.ListAudit(), monitor or Monitor()
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = warehouse.connect(db)
     folder, d = out / area / tenant / crm, None
@@ -469,7 +522,8 @@ def opened(tenant: str, crm: str, *, db: Path, out: Path, env: Mapping[str, str]
                                  approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
             reads = ig.client(c, transport=send, audit=log, monitor=watch, env=env, sleep=sleep)
-            d = Desk(tenant, crm, out, folder, conn, c, reads, approved, {"sleep": sleep}, log)
+            pace = Pace(send, partial(cleanup.MERGERS[crm].look, reads), sleep)
+            d = Desk(tenant, crm, out, folder, conn, c, reads, approved, pace, log)
             yield d
     except (ig.IntegrationError, sync.Busy) as err:
         raise wb.WritebackError(str(err)) from None

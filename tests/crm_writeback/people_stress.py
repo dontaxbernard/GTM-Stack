@@ -28,6 +28,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client, Monitor
 from gtm_stack.crm_writeback import cleanup, desk, twins, worklist
+from gtm_stack.crm_writeback.pace import Pace
 from gtm_stack.data import warehouse
 from tests.crm_writeback.people_world import WORLDS, Force, Hub, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, Died, need
@@ -221,7 +222,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         return ig.client(c, transport=w, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
                          approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
-    d = Quick("acme", crm, home, folder, conn, c, client(set(), 0), client, {"sleep": lambda s: None}, audit)
+    d = Quick("acme", crm, home, folder, conn, c, client(set(), 0), client, Pace(sleep=lambda s: None), audit)
     d.synced = sync(w)
     known = {(o, i): dict(v) for o, rows in w.recs.items() for i, v in rows.items()}
     try:

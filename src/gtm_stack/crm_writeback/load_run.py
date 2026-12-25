@@ -512,7 +512,7 @@ def confirmation(d: desk.Desk, run_id: str) -> Confirmation:
     shown = json.dumps([run_id, run["account"], who, phrase, changes, warning, files], sort_keys=True)
     return Confirmation(run_id, run["account"], who, phrase, changes, (), folder / BEFORE_CSV,
                         folder / (AFTER_CSV if changes else ADD_CSV), warning,
-                        hashlib.sha256(shown.encode()).hexdigest(), {}, adds, some)  # fmt: skip
+                        hashlib.sha256(shown.encode()).hexdigest(), adds=adds, some=some)  # fmt: skip
 
 
 # --- sending -------------------------------------------------------------------------------------------------------
@@ -624,7 +624,7 @@ class _Sender:
                 if err.status != 429:
                     raise
                 if wait is not None:
-                    self.d.waits["sleep"](wait)
+                    self.d.pace.sleep(wait)
         raise unsent("the CRM is taking no more calls for now: plan the rest later")
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -59,7 +60,8 @@ class Policy:
 
     reads: Mapping[str, frozenset[str]]
     writes: Mapping[str, frozenset[str]] = field(default_factory=dict)
-    # "system.operation" -> URL prefix. When any is declared, every call must match its operation's own.
+    # "system.operation" -> URL prefix, or with a `*` the whole path. When any is declared, every call must match its
+    # operation's own.
     targets: Mapping[str, str] = field(default_factory=dict)
     # Reads (each also in `reads`) that the outside API only accepts as POST, such as a search or free/busy query.
     post_reads: Mapping[str, frozenset[str]] = field(default_factory=dict)
@@ -103,6 +105,8 @@ def _on_target(url: str, prefix: str) -> bool:
     if ".." in unquote(got.path).split("/") or (got.scheme, got.netloc) != (want.scheme, want.netloc):
         return False
     base = want.path.rstrip("/")
+    if "*" in base:  # each * is one plain name, and nothing may follow: a read's path can't end in another call's
+        return re.fullmatch(re.escape(base).replace(r"\*", "[A-Za-z0-9_-]+"), got.path) is not None
     return got.path == base or got.path.startswith(base + "/")
 
 

@@ -154,6 +154,7 @@ class Salesforce:
     decides: Mapping[str, Mapping[str, str]] = {o: {"IndividualId": "the org's own setting"}
                                                 for o in ("contacts", "leads")}  # fmt: skip
     merge_seconds: float = MERGE_SECONDS
+    usual_seconds: float = 8.0  # seen live
     behind: re.Pattern[str] = BEHIND
     also_lost: Mapping[str, tuple[str, ...]] = {
         "accounts": (DELETED,),
@@ -519,6 +520,12 @@ class Salesforce:
             elif ID.fullmatch(rid := str(crm.dig(answer, "id"))):
                 out[x.item] = load.Told(rid)
         return out
+
+    def look(self, client: Client) -> None:
+        self._query(client, "SELECT Id FROM Organization LIMIT 1")
+
+    def page(self, account: str, obj: str, rid: str) -> str:
+        return f"https://{account}/{rid}"
 
     def now_at(self, client: Client, obj: str, rid: str) -> str | None:
         for _ in range(MAX_LINK_PAGES):  # one merged into one that was merged in turn

@@ -35,6 +35,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Request, Response, TransientError
 from gtm_stack.crm_writeback import cleanup, desk, hubspot, salesforce, worklist
+from gtm_stack.crm_writeback.pace import Pace
 from gtm_stack.data import warehouse
 
 ENV = {"GTM_ACME_HS": "made-up"}
@@ -738,7 +739,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
                          approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
     d = desk.Desk("acme", crm, home, folder, conn, c, approved(set(), 0), approved,
-                  {"sleep": lambda s: None}, audit)  # fmt: skip
+                  Pace(sleep=lambda s: None), audit)  # fmt: skip
     listed = {i: dict(v) for i, v in a.co.items()}
     truly = lists(r, a, folder)
     names_ok = {frozenset((x[1].split(":")[1], x[3].split(":")[1])) for x in

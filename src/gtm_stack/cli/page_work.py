@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,7 @@ class Job:
     doing: str
     started: float
     run_id: str = ""  # the cleanup it carries out, for its progress
+    note: str = ""  # why it is waiting, while it is
     far: Callable[[Path, str, str], tuple[str, Mapping[str, int], Mapping[str, int]]] = desk.progress
     over: bool = False
 
@@ -84,6 +86,14 @@ class Last:
     merges: Mapping[str, int]
     open: bool = False  # it died part way, so what it did has to be read from the CRM first
     newer: bool = False  # it changed the CRM after the lists were made, so they are out of date
+
+    pages: Sequence[tuple[str, str]] = ()  # what its merges left, by name with where it opens in the CRM
+
+    @property
+    def rest(self) -> int:
+        """Merges with a yes that it can still go on with, after a trial or when it was stopped."""
+        written = all(self.fixes.get(s, 0) == 0 for s in ("planned", "failed"))
+        return self.merges.get("planned", 0) if written and not self.open and not self.unsettled else 0
 
     @property
     def unsettled(self) -> int:
@@ -167,12 +177,14 @@ class Work:
             folder = self.folder(crm) / "runs" / r["run_id"]
             fixes = Counter(x["status"] for x in wb.rows(conn, self.tenant, r["run_id"], *wb.STATUSES))
             merges = Counter(m["status"] for m in cleanup.merges(conn, self.tenant, r["run_id"]))
+            there = (folder / cleanup.RESULT_CSV).is_file()
+            pages = desk.left_by(conn, self.tenant, r["run_id"], folder) if there and merges["planned"] else ()
         finally:
             conn.close()
         result, made = folder / cleanup.RESULT_CSV, self.folder(crm) / worklist.MADE
-        there = result.is_file()
         newer = there and made.is_file() and result.stat().st_mtime_ns > made.stat().st_mtime_ns
-        return Last(r["run_id"], fixes, merges, open=r["status"] == "applying" or not there, newer=newer)
+        return Last(r["run_id"], fixes, merges, open=r["status"] == "applying" or not there, newer=newer,
+                    pages=pages)  # fmt: skip
 
     # shortcut: the whole synced copy is read for every screen (0.1 s at 20,000 companies); read only the companies on
     # the screen when a business passes about 200,000.
@@ -315,6 +327,7 @@ class Work:
         def run() -> str:
             answers = self.mark(crm)
             with self._desk(crm) as d:
+                self._hear(d)
                 p = d.plan()
             stop = [(f"{x.merge_name or x.merge} into {x.keep_name or x.keep}", why) for x, why in p.blocked]
             if not p.fixes and not p.pairs:
@@ -330,6 +343,15 @@ class Work:
         self._go("Making a clean copy of your files" if crm == csv_desk.CRM else
                  "Saving a copy of every record that would change", run)  # fmt: skip
 
+    def _hear(self, d: desk.Desk | csv_desk.CsvDesk) -> None:
+        """Show why a cleanup is waiting for the CRM."""
+        if isinstance(d, desk.Desk) and (job := self.job):
+            d.pace.tell = partial(setattr, job, "note")
+
+    def go_on(self, crm: str, run_id: str) -> None:
+        """Ask about what is left of a cleanup, after a trial or when it was stopped."""
+        self.ready = Ready(crm, run_id, self.mark(crm), ())
+
     def question(self) -> tuple[Ready, desk.Confirmation, list[dict[str, object]]]:
         """What the approver has to read, while it still matches the answers."""
         r = self.ready
@@ -344,12 +366,15 @@ class Work:
 
         def run() -> str:
             with self._desk(crm) as d:
+                self._hear(d)
                 done = d.apply(run_id, name=name, phrase=phrase, digest=digest, user=getpass.getuser())
                 if isinstance(d, csv_desk.CsvDesk):
                     return "Your clean files are ready"
                 d.save_result(run_id)
                 if done.reason:
                     raise wb.WritebackError(f"it stopped early: {done.reason}")
+                if done.status == "tried":
+                    return "The trial is done. Open the merged records in your CRM, then go on with the rest below"
             return f"{NAMES[crm]} is cleaned"
 
         self.ready = None  # a cleanup is confirmed once

@@ -5,7 +5,8 @@
                             out the after file. The CRM is only read
     --apply RUN             the approver types their name, reads what becomes permanent, and confirms. Then the
                             corrections are written and the companies, contacts, leads and deals merged,
-                            one pair at a time
+                            one pair at a time. It suggests a trial of a few merges first, to look at in the CRM.
+                            After a trial, or when it was cut off, the same command goes on where it stopped
     --check RUN             read the CRM to settle merges a stopped run left unsettled, and save what it holds now
 
 Run it once a month, after a full `make crm-sync`. Write-back must be connected, tested and turned on first, with
@@ -24,6 +25,7 @@ import getpass
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 
 from gtm_stack import core as guard
@@ -34,6 +36,8 @@ from gtm_stack.crm_writeback import cleanup, csv_desk, desk, salesforce, worklis
 
 ROOT = Path(__file__).resolve().parents[3]
 SHOWN = 20
+LISTED = 50  # merges shown one by one; with more, the doubtful ones come first and a file has them all
+EVERY = 25  # with many merges, how often it says how far it is
 NAME_TRIES = 3  # a mistyped name is asked for again; an empty one stops at once
 Say = Callable[[str], None]
 
@@ -64,6 +68,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             return 0 if ok else 1
         with desk.opened(args.tenant, args.crm, db=args.db, out=args.out, env=env, transport=transport, sleep=sleep,
                          audit=audit, monitor=monitor) as d:  # fmt: skip
+            d.pace.tell = lambda said: say(f"  {datetime.now():%H:%M} {said}") if said else None
             if args.list:
                 ok = _list(d, say, command)
             elif args.plan:
@@ -147,7 +152,8 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
     for line in p.left_out:
         say(f"  not correcting {line}")
     if p.waiting:
-        say(f"  {p.waiting} more merge(s) with a yes wait for the next cleanup: plan again after this one")
+        say(f"  {p.waiting} more merge(s) with a yes wait for the next cleanup, because max_merges is set to a number: "
+            "plan again after this one, or set it to all")  # fmt: skip
     for pair, why in p.blocked:
         say(f"  not merging {pair.merge} into {pair.keep}: {why}")
     say(f"  before: {d.folder / 'runs' / p.run_id / cleanup.BEFORE_CSV}")
@@ -165,8 +171,19 @@ def _apply(d: desk.Desk, run_id: str, say: Say, ask: Callable[[str], str], inter
     c = d.confirmation(run_id)
     name, phrase, c = _asked(c, d.tenant, f"{d.crm} account {c.account}", say, ask, interactive, command)
     say("Working on it. A merge can take a minute. Leave this window open until it says what happened.")
-    done = d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser(),
-                   tell=lambda n, of: say(f"  merge {n} of {of} ..."))  # fmt: skip
+
+    def tell(n: int, of: int) -> None:
+        if of <= LISTED or n % EVERY == 1 or n == of:
+            say(f"  merge {n} of {of} ...")
+
+    try:
+        done = d.apply(run_id, name=name, phrase=phrase, digest=c.digest, user=getpass.getuser(), tell=tell)
+    except KeyboardInterrupt:
+        say("")
+        raise wb.WritebackError(f"stopped part way. What was merged stays merged, and the rest is as it was. After "
+                                f"{wb.SETTLE_MINUTES} minutes, look what the last one did: "
+                                f"{command(f'--check {run_id}')}. Then go on where it stopped: "
+                                f"{command(f'--apply {run_id}')}") from None  # fmt: skip
     return _report(d, done, say, command)
 
 
@@ -183,8 +200,11 @@ def _asked(c: desk.Confirmation, tenant: str, where: str, say: Say, ask: Callabl
             f"{x['before']!r} -> {x['after']!r}")  # fmt: skip
     if len(c.corrections) > SHOWN:
         say(f"  ... and {len(c.corrections) - SHOWN} more in {cleanup.AFTER_CSV}")
-    for line in c.merges:  # every one: each is permanent
+    doubtful_first = sorted(c.merges, key=lambda line: desk.DOUBT not in line)
+    for line in c.merges if len(c.merges) <= LISTED else doubtful_first[:LISTED]:
         say(f"  {line}")
+    if len(c.merges) > LISTED:
+        say(f"  ... and {len(c.merges) - LISTED} more. Every merge, on a line of its own: {c.listed}")
     say(f"  before: {c.before}")
     say(f"  after:  {c.after}")
     return *ask_twice(c, tenant, say, ask, command(f"--apply {c.run_id}")), c
@@ -215,8 +235,11 @@ def ask_twice(c: desk.Confirmation, tenant: str, say: Say, ask: Callable[[str], 
     say("ARE YOU SURE?")
     for line in c.warning:
         say(f"  {line}")
+    if c.trial:
+        say(f"  WE SUGGEST A SMALL TRIAL FIRST. Type {c.trial} and only {desk.TRY} merges are made, so you can open "
+            "them in your CRM. Then the same command does the rest. You can try any number, or skip this.")  # fmt: skip
     say("  Nothing has changed yet. To stop, press Enter.")
-    phrase = typed(f"Step 2 of 2. To go ahead, type {c.phrase}: ")
+    phrase = typed(f"Step 2 of 2. To go ahead, type {c.phrase}{f' (or {c.trial})' * bool(c.trial)}: ")
     try:
         c.check_phrase(phrase)
     except wb.WritebackError as err:
@@ -240,6 +263,15 @@ def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[st
         say(f"  the CRM could not be read for {live.name}: {command(f'--check {done.run_id}')}")
     say(f"  what happened to each change: {result}")
     say(f"  the records as the CRM holds them now: {live}")
+    if m["planned"] and not unsettled:
+        if done.status == "tried":
+            say("  The trial is done. Open these in your CRM and look whether they are as you want them:")
+            made = desk.left_by(d.conn, d.tenant, done.run_id, result.parent)
+            for name, page in made[:LISTED]:
+                say(f"    {name}: {page}")
+        say(f"  {'When they are right, do the' if done.status == 'tried' else 'To go on with the'} other "
+            f"{m['planned']} within {cleanup.GO_ON_DAYS} days: {command(f'--apply {done.run_id}')}")  # fmt: skip
+        return done.status == "tried" and read
     say(f"  then bring GTM Stack up to date: make crm-sync CRM={d.crm} SYNC_ARGS='--mode full'")
     return done.status == "applied" and read and not (unsettled or f.get("failed") or m["failed"])
 
