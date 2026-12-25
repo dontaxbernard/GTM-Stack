@@ -60,9 +60,9 @@ class Job:
     doing: str
     started: float
     run_id: str = ""  # the cleanup it carries out, for its progress
-    note: str = ""  # why it is waiting, while it is
     far: Callable[[Path, str, str], tuple[str, Mapping[str, int], Mapping[str, int]]] = desk.progress
     over: bool = False
+    note: str = ""  # why it is waiting, while it is
 
 
 @dataclass(frozen=True)

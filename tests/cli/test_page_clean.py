@@ -293,10 +293,13 @@ def test_progress_that_cannot_be_read_is_left_out(biz: Business) -> None:
 
 def test_a_merge_with_no_clear_answer_is_checked_not_sent_again(
         biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
-    biz.fake.trouble = "503"
+    biz.fake.trouble, real = "503", biz.fake.send
     biz.ready("yes")
+    monkeypatch.setattr(biz.fake, "send", lambda request, timeout: (  # after the merge nothing can be read
+        Response(401, {}, b"{}") if biz.sent() else real(request, timeout)))
     biz.p.press(biz.sure().form("/clean"), phrase="MERGE 1")
     seen = biz.p.wait()
+    monkeypatch.setattr(biz.fake, "send", real)
     assert "It stopped early" in seen.text and "need a look" in seen.text and "--check" not in seen.text
     assert len(biz.sent()) == 1
     biz.start(key=False)  # the page was closed: checking needs the key again

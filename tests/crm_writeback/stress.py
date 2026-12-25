@@ -204,6 +204,11 @@ class Account:
                 return self._fault(path, body, write)
         return self._answer(path, body, urlsplit(request.url).query)
 
+    def wait(self, seconds: float) -> None:
+        if self.late is not None and seconds >= wb.SETTLE_MINUTES * 60:  # by then the CRM has finished it
+            self._merge(*self.late)
+            self.late = None
+
     def is_merge(self, path: str) -> bool:
         return path.endswith("/merge")
 
@@ -752,13 +757,8 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         return ig.client(c, transport=send, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
                          approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
-    def sleep(seconds: float) -> None:
-        if a.late is not None and seconds >= wb.SETTLE_MINUTES * 60:  # by then the CRM has finished it
-            a._merge(*a.late)
-            a.late = None
-
     send = Meter(a)
-    pace = Pace(send, lambda: None, sleep) if a.patient else Pace(sleep=sleep)
+    pace = Pace(send if a.patient else None, sleep=a.wait)
     d = desk.Desk("acme", crm, home, folder, conn, c, approved(set(), 0), approved, pace, audit)
     listed = {i: dict(v) for i, v in a.co.items()}
     truly = lists(r, a, folder)

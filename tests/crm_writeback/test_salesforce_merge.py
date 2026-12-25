@@ -342,6 +342,7 @@ def test_a_merge_someone_else_made_is_not_taken_for_ours(shop: Shop, work: Any) 
         plan = d.plan()
         shown = d.confirmation(plan.run_id)
         shop.answers["/Soap/"] = Response(503, {}, b"")
+        d.pace.meter = None  # so that it doesn't wait to see what became of it
         d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
         shop.asked = [(A, B)]
         shop.by_hand(B)
@@ -370,8 +371,11 @@ def test_only_a_clear_answer_is_believed(shop: Shop, work: Any, reply: Response,
         plan = d.plan()
         shown = d.confirmation(plan.run_id)
         shop.answers["/Soap/"] = reply
+        d.pace.meter = None  # so that it doesn't wait to see what became of it
         done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
-        assert (done.status, dict(done.merges)) == ("stopped", {status: 1}) and why in done.reason, done
+        (row,) = cleanup.merges(d.conn, "acme", plan.run_id)
+        assert dict(done.merges) == {status: 1} and why in (done.reason or row["detail"]), done
+        assert done.status == ("applied" if status == "failed" else "stopped")
         assert sum("/Soap/" in r.url for r in shop.sent) == 1  # never sent twice
         assert d.check(plan.run_id).merges[status] == 1  # not called failed while it may still land
 

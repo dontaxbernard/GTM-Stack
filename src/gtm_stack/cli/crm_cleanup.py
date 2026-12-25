@@ -254,6 +254,8 @@ def _report(d: desk.Desk, done: cleanup.Outcome, say: Say, command: Callable[[st
         f"{f.get('failed', 0) + m['failed']} failed, {f.get('planned', 0) + m['planned']} not reached")  # fmt: skip
     if done.reason:
         say(f"  stopped: {done.reason}")
+    if m["failed"]:
+        say(f"  {m['failed']} merge(s) did not happen, so those records are as they were. Why: {cleanup.RESULT_CSV}")
     unsettled = f.get("sending", 0) + m["sending"] + m["merged_check"]
     if unsettled:
         say(f"  {unsettled} change(s) need a look, listed in {cleanup.RESULT_CSV}. "

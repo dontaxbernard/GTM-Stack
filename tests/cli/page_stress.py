@@ -34,6 +34,7 @@ from concurrent.futures import ProcessPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from gtm_stack import connections as ig
@@ -214,6 +215,7 @@ class Visit:
 
     def __init__(self, r: random.Random, home: Path, attack: str) -> None:
         self.r, self.a, self.out = r, Account(r, attack), home / "out"
+        self.a.patient = True  # the page waits for the CRM
         shutil.rmtree(self.out, ignore_errors=True)
         (self.out / "crm" / "hubspot").mkdir(parents=True)
         shutil.copy(blank(home, "business"), self.out / "warehouse.db")
@@ -221,7 +223,7 @@ class Visit:
         self.said: dict[str, tuple[str, str]] = {}  # question -> the answer, and the record it keeps or the value typed
         self.shown: set[tuple[str, str]] | None = None  # the merges read on the last /confirm, while nothing changed
         self.named = self.warned = False  # the approver's name was taken; they then read "Are you sure?"
-        self.phrase = ""
+        self.phrase = self.trial = ""
         self.old: list[tuple[dict[str, Any], str, dict[str, str]]] = []  # presses that can be made again, stale or not
         self.kept: dict[int, tuple[str, str]] = {}  # by such a form, the two records as they stood on that screen
         self.cleaned = 0
@@ -234,7 +236,7 @@ class Visit:
         """Start the program: all it held in memory is gone."""
         env = {"GTM_ACME_HS": KEY} if key else {}
         self.work = page_work.Work("acme", self.out, self.out / "warehouse.db", env, transport=self.a,
-                                   sleep=lambda s: None, clock=lambda: 0.0)  # fmt: skip
+                                   sleep=self.a.wait, clock=lambda: 0.0)  # fmt: skip
         self.p = Person(page.App(self.work))
         self.changed()
         Held.waiting = None
@@ -354,12 +356,12 @@ class Visit:
         """The last press. Only this one may lead to a change, and only to what was shown."""
         a = self.a
         asked, updated, merged = len(a.asked), len(a.updated), len(a.merged)
-        ready = self.shown is not None and self.named and self.warned and phrase.strip() == self.phrase
+        ready = self.shown is not None and self.named and self.warned and phrase.strip() in {self.phrase, self.trial} - {""}
         ok = self.press(form, phrase=phrase) == 303
         need(not ok or ready, "nothing is cleaned without every screen", self.shown, self.named, self.warned, phrase)
         if not ok:
             return
-        shown, said = self.shown or set(), dict(self.said)
+        shown, said = {(a.now(keep), gone) for keep, gone in self.shown or ()}, dict(self.said)
         if self.r.random() < 0.2:
             self.meanwhile()
         a.armed = a.attack != "calm"
@@ -371,7 +373,7 @@ class Visit:
             last = self.work.last("hubspot")
             # It can die after the last change, reading the CRM once more. Then every change has its line on the page,
             # and one that someone edited meanwhile asks for a check by itself.
-            whole = a.trouble_at is None and last is not None and not last.open and (
+            whole = a.stop_at is None and last is not None and not last.open and (
                 last.merges["merged"] + last.merges["merged_check"] == len(a.merged) - merged) and (
                 not last.merges["merged_check"] or (seen is not None and "need a look" in seen.text))  # fmt: skip
             need(seen and not seen.questions() and ("cut off before it finished" in seen.text or whole),
@@ -389,6 +391,11 @@ class Visit:
             else:
                 rest = [now_id.get(i, i) for i in rest]
             answers.setdefault(" ".join((kind, *rest)), []).append((yes, value))
+        goes: dict[str, set[str]] = {}  # each record by those a yes merges it into
+        for which, given in answers.items():
+            if which.startswith("merge company "):
+                for keep in (value for yes, value in given if yes == "yes"):
+                    goes.setdefault(next(i for i in which.split(" ")[2:] if i != keep), set()).add(keep)
         root: dict[str, str] = {}
         for m in a.merged[merged:]:
             root[m["result"]] = root.get(m["keep"], m["keep"])
@@ -396,8 +403,10 @@ class Visit:
             pair = root.get(keep, keep), gone
             need(pair in shown, "only the merges on the screen are sent", pair, shown)
             two = sorted(f"hubspot:{i}" for i in pair)
-            given = answers.get("merge company " + " ".join(two), [])
-            need(("yes", f"hubspot:{pair[0]}") in given and "no" not in dict(given), "only a yes is merged, the way round "
+            given, ends = answers.get("merge company " + " ".join(two), []), {f"hubspot:{gone}"}
+            for _ in goes:  # one that went into a record which was to be merged itself goes along with it
+                ends |= {x for i in ends for x in goes.get(i, ())}
+            need(f"hubspot:{pair[0]}" in ends and "no" not in dict(given), "only a yes is merged, the way round "
                  "it was shown", pair, said)  # fmt: skip
         for obj, rid, f, _, now, *_ in a.updated[updated:]:
             record = "company" if obj == "companies" else "contact"
@@ -481,7 +490,7 @@ def act(v: Visit, r: random.Random) -> None:
             said = r.choice(("yes", "yes", "no", "not sure"))
             v.answer(form, said, ("", ""), {"change_to": r.choice(("Ely", "Napa", *crm.WORDS))} if r.random() < 0.7 else {})
     elif seen is not None and what < 0.57:
-        for form in [f for f in seen.forms if f["action"] in ("/plan", "/check")][:1]:
+        for form in [f for f in seen.forms if f["action"] in ("/plan", "/check", "/go-on")][-1:]:
             if v.press(form) == 303:
                 v.changed()
         for form in [f for f in seen.forms if f["action"] == "/key"][:1] if r.random() < 0.5 else ():
@@ -533,10 +542,16 @@ def approve(v: Visit, r: random.Random) -> None:
     if seen is None:
         return
     v.warned, v.phrase = True, re.findall(r"type ((?:MERGE \d+)?(?: AND )?(?:CHANGE \d+)?)", seen.text)[-1]
+    v.trial = next(iter(re.findall(r"Type (TRY 1(?: AND CHANGE \d+)?) instead", seen.text)), "")
     if r.random() < 0.2:
         act(v, r)  # looks away in between
         if Held.waiting is not None:
             return
+    if v.trial and r.random() < 0.3:
+        asked = len(v.a.asked)
+        v.clean(seen.form("/clean"), v.trial)
+        need(len(v.a.asked) <= asked + 1, "a trial merges no more than it says", v.a.asked)
+        return
     v.clean(seen.form("/clean"), v.phrase if r.random() < 0.85 else r.choice(("", "yes", v.phrase.lower(), v.phrase + "0")))
 
 
@@ -564,7 +579,7 @@ def door(r: random.Random, home: Path) -> tuple[str, object]:
     good = v.p.headers | {"origin": ORIGIN, "content-type": FORM}
     cookie = good["cookie"]
     asks = {"/clean": last, "/close": {}, "/plan": {}, "/key": {"key": "x"}, "/read": {"crm": "hubspot"},
-            "/approve": {"digest": last["digest"], "name": NAME}, "/check": {"run": "x"},
+            "/approve": {"digest": last["digest"], "name": NAME}, "/check": {"run": "x"}, "/go-on": {"run": "x"},
             "/answer": {"id": next(iter(v.said)), "seen": "", "answer": "no"}, "/files": {}}  # fmt: skip
     method, target = r.choice(("POST", "POST", "GET")), r.choice(list(asks))
     junk = hostile(r).encode("utf-8", "replace").decode()
@@ -616,6 +631,7 @@ def _state(v: Visit) -> tuple[object, ...]:
 # --- running them -----------------------------------------------------------------------------------------------------
 
 
+@patch.object(desk, "TRY", 1)  # so that a small CRM gets a trial too
 def run(seed: int, kind: str, home: Path) -> tuple[str, object]:
     """How it ended, and what was thrown, to count how many cases were different."""
     r = random.Random(f"{kind}:{seed}")
