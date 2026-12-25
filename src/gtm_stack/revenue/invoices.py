@@ -25,6 +25,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 
 from gtm_stack import crm
@@ -117,9 +118,11 @@ class Book:
 
     def coin(self, written: str) -> str:
         """The currency's code. Any other text gets a number instead, since it could be anything, a name included."""
+        if not written or (written.isupper() and len(written) == 3 and written.isalpha()):
+            return written
         if m := re.fullmatch(r"([A-Za-z]{3})(?:\s*[-(].*)?", written):
             return m[1].upper()
-        return self.coins.setdefault(written.casefold(), f"currency {len(self.coins) + 1}") if written else ""
+        return self.coins.setdefault(written.casefold(), f"currency {len(self.coins) + 1}")
 
 
 @dataclass(frozen=True)
@@ -138,6 +141,7 @@ def refuse(name: str, why: str) -> crm.ImportFailed:
     return crm.ImportFailed("bad_file", f"{name}: {why}")
 
 
+@lru_cache(maxsize=65_536)  # the same prices come again and again
 def cents(raw: str, *, point: bool = False) -> tuple[int, str] | None:
     """An amount and the currency it names: `$1,200.50`, `(45.00)`, `-€3`, `1.200,50 EUR`. With `point`, the file writes
     decimals after a point, so `1.234` is not a thousand."""
@@ -276,7 +280,8 @@ def _order(path: Path, rows: Sequence[_Row], given: str | None) -> str | None:
 
 def customer_of(name: str) -> str:
     """The customer a job is for: `Birch Labs:Site 2` is Birch Labs'."""
-    return re.split(r"(?<=\S):(?=\S)(?!//)", " ".join(name.split()), maxsplit=1)[0]
+    name = " ".join(name.split())
+    return re.split(r"(?<=\S):(?=\S)(?!//)", name, maxsplit=1)[0] if ":" in name else name
 
 
 def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapping[str, str]) -> list[Invoice]:
@@ -314,7 +319,8 @@ def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapp
             continue
         written, worth = r.cells["date"], cents(r.cells["amount"], point=point)
         number = r.cells.get("number", "")
-        back = cents(r.cells.get("refunded") or "0", point=point)
+        returned = r.cells.get("refunded")
+        back = cents(returned, point=point) if returned else (0, "")
         if not r.cells["amount"] and (number in billed if number else not written):
             continue  # a second line of an order that has its total on the first, or a note
         if written not in days:  # the same few hundred days, over and over

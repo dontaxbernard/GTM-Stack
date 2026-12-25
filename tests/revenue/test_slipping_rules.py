@@ -122,6 +122,10 @@ def test_who_goes_up_and_down_a_lot_is_to_check_first() -> None:
     assert r.kind == LESS and "usual ups and downs" in r.check[0]
 
 
+def test_three_letters_in_common_are_no_doubt() -> None:
+    assert only(every("ABC Dental", 30, stop=150), every("ABC", 30, start=120)).check == ()
+
+
 def test_only_the_main_currency_is_added_up() -> None:
     r = only(every("Birch", 30, stop=150, currency="USD"), [bill("Birch", 160, 9_000, "EUR")])
     assert (r.cents, r.currency) == (13 * 10_000, "USD")

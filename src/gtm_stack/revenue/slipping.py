@@ -306,7 +306,7 @@ def _alike(rows: Iterable[tuple[Slipping, _Customer]], everyone: Iterable[_Custo
     for c in everyone:
         plain = dedupe.split_name(c.name)[0]
         first = min(i.day for i in c.invoices)
-        for k in _near_keys(plain):
+        for k in _filed(plain):
             began[k].append((first, plain, c.name))
     for found in began.values():
         found.sort()
@@ -314,29 +314,36 @@ def _alike(rows: Iterable[tuple[Slipping, _Customer]], everyone: Iterable[_Custo
     for r, c in rows:
         since = r.last - timedelta(days=60 if r.kind == STOPPED else 2 * LONGEST)
         mine = dedupe.split_name(c.name)[0]
-        for k in sorted(_near_keys(mine)):
+        for k in sorted(_sought(mine)):
             at = bisect_left(began[k], (since, "", ""))
-            twin = next((x for x in began[k][at:] if x[2] != r.customer and _near(mine, x[1], k)), None)
+            twin = next((x for x in began[k][at:] if x[2] != r.customer
+                         and (k[:5] != "half " or dedupe.typo(mine, x[1]))), None)  # fmt: skip
             if twin:
                 out[r.customer] = f"“{twin[2]}” may be the same customer, and began to order on {twin[0]}"
                 break
     return out
 
 
-def _near_keys(plain: str) -> set[str]:
-    """Where names nearly the same meet: at the words both begin with, at the letters both begin or end with, or at the
-    same words in any order (`Lopez Ana`)."""
-    # shortcut: a name with a slip near its start and another near its end is not found; compare every pair when that
-    # shows up in real files.
-    word, words = plain.replace(" ", ""), plain.split(" ")
-    ends = {f"{n} {part}" for n in ((4, 8) if len(word) < 14 else (8,)) for part in (word[:n], f"-{word[-n:]}")}
-    return ends | {" ".join(words[:n]) for n in range(1, len(words) + 1)} | {f"= {' '.join(sorted(words))}"}
+def _filed(plain: str) -> set[str]:
+    """Under what a name is looked up: all the ways it begins, itself, its words in any order, and its halves."""
+    words = plain.split(" ")
+    return {f"begins {' '.join(words[:n])}" for n in range(1, len(words))} | {f"is {plain}"} | _halves(plain)
 
 
-def _near(a: str, b: str, key: str) -> bool:
-    """Whether one of two names that met at `key` may be the other: all its words and more, or the same words in
-    another order, or a slip of the keys."""
-    return key[:2] == "= " or (len(key) >= 4 and key in (a, b)) or (key[:2] in ("4 ", "8 ") and dedupe.typo(a, b))
+def _sought(plain: str) -> set[str]:
+    """Where to look for a name that may be this one: it with more words, its first words, or nearly the same."""
+    words = plain.split(" ")
+    first = {f"is {' '.join(words[:n])}" for n in range(1, len(words) + 1)} | {f"begins {plain}"}
+    return {k for k in first if len(k.split(" ", 1)[1]) >= 4} | _halves(plain)  # "ABC" begins too many names
+
+
+def _halves(plain: str) -> set[str]:
+    """Two names a slip of the keys apart have one half in common, though not always of the same length."""
+    # shortcut: a name with a slip in each half is not found; compare every pair when that shows up in real files.
+    word = plain.replace(" ", "")
+    sizes = {max(2, (len(word) - n) // 2) for n in range(3)}
+    return {f"half {part}" for n in sizes for part in (word[:n], f"-{word[-n:]}")} | {
+        f"words {' '.join(sorted(plain.split(' ')))}"}
 
 
 def find(book: Book, rules: Rules | None = None) -> Found:
