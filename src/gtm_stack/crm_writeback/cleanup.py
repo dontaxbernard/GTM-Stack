@@ -1051,6 +1051,7 @@ class _Merging:
         self.now_id = now_ids(self.conn, self.tenant, self.adapter.crm)
         self.done = {(m["object"], m["merge_id"]) for m in merges(self.conn, self.tenant, self.run_id)
                      if m["status"] == "merged"}  # fmt: skip
+        self.planned = {obj: dict(some) for obj, some in self.state.items()}  # as the person was asked of them
         self.merged: set[str] = set()  # the records our merges left, by the id each has now
         for obj, i, s in _merged_before(self.folder):
             self.state[obj][i] = s
@@ -1116,7 +1117,7 @@ class _Merging:
             self.set(m, "skipped_changed", "a record changed after the before file was saved")
             return ""
         # A value no person can edit can still have come since, and a company merge may have been skipped.
-        first = state[pair.via] if pair.via else found[keep]
+        first = self.as_asked(obj, pair, found[keep])
         if why := sight.why_not(found[keep], found[gone]) or sight.no_longer(
                 pair.asked, followed(first, self.now_id), followed(found[gone], self.now_id)):  # fmt: skip
             self.set(m, "skipped_changed", why)
@@ -1160,6 +1161,14 @@ class _Merging:
         self.done.add((obj, gone))
         self.ours.pop((obj, keep), None)
         return ""
+
+    def as_asked(self, obj: str, p: Pair, now: Snapshot) -> Snapshot:
+        """The record the person said yes to. One that our own merge has since added to is judged as it was before: a
+        phone number that came with an earlier copy is no reason to doubt the next one. `changed` has already made
+        sure that nobody else touched it."""
+        if p.via:
+            return self.planned[obj][p.via]
+        return self.planned[obj][p.keep] if self.now_id(obj, p.keep) in self.merged else now
 
     def settled(self, m: dict[str, Any], code: str) -> str | None:
         """What became of a merge whose answer was lost, once it can't be on its way any more: the id of the merged

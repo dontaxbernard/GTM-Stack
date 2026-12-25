@@ -93,6 +93,14 @@ def test_a_cleanup_that_misbehaves_is_noticed(tmp_path: Path, monkeypatch: pytes
     assert any(seen in w for w in t.wrong), t.wrong
 
 
+def test_a_yes_skipped_for_what_our_own_merge_did_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mistake a live run of 535 showed 13 times: a phone number an earlier merge filled in was taken for an edit."""
+    monkeypatch.setattr(cleanup._Merging, "as_asked", lambda run, obj, p, now: run.planned[obj][p.via] if p.via else now)
+    t = merges.Cleanup(5, SMALL, "salesforce", tmp_path)
+    t.run()
+    assert any("only skipped for something our own merges didn't do" in w for w in t.wrong), t.wrong
+
+
 def test_the_command_fails_when_something_is_wrong(monkeypatch: pytest.MonkeyPatch,
                                                    capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
     assert merges.main(["--leads", "200", "--crm", "hubspot"]) == 0

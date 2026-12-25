@@ -6,6 +6,7 @@
     ask, hear           `crm_cleanup --ask` and `--answer`: the page the manager gets, and what they said
     question, clean     `crm_cleanup --apply`: what whoever starts it reads and types, then the change itself
     settle              `crm_cleanup --check`
+    results, look       what all of it came to, and `missed_revenue`, which finds the deals nobody is working
 
 Anything that reads or changes a CRM runs in the background, one at a time. A key pasted into the page is held in
 memory: for the one read, or, where cleaning is turned on, until the page closes.
@@ -30,7 +31,7 @@ from typing import Any
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import crm_import, crm_sync, run_health
+from gtm_stack.cli import crm_import, crm_sync, missed_revenue, run_health, totals
 from gtm_stack.core.client import Monitor, Transport
 from gtm_stack.crm import sync
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, review, trail, worklist
@@ -278,6 +279,38 @@ class Work:
                 for p in old if p.decision for n in [new.get(_same(p))] if n is not None}  # fmt: skip
         worklist.answer(folder, kept)
         return more
+
+    # --- the results ---
+
+    def results(self) -> list[totals.Totals]:
+        """What was done, for each CRM (or the files) that was ever read or cleaned."""
+        if not self.db.is_file() and not any(map(self.was_read, NAMES)):
+            return []
+        conn = warehouse.connect(self.db)
+        try:
+            warehouse.migrate(conn)
+            every = [totals.build(conn, self.tenant, crm, self.out / "crm" / crm) for crm in NAMES]
+        finally:
+            conn.close()
+        return [t for t in every if t.looked or not t.fixes.none or self.was_read(t.crm)]
+
+    def was_read(self, crm: str) -> bool:
+        return (self.out / "crm" / crm / "warehouse.db").is_file()
+
+    def look(self, crm: str) -> None:
+        """Make the missed-revenue list from the last copy of the CRM. It reads no CRM and contacts nobody."""
+
+        def run() -> str:
+            self.log.clear()
+            args = ["--tenant", self.tenant, "--crm", crm, "--out", str(self.out), "--db", str(self.db)]
+            if missed_revenue.main(args, env=self.env, say=self.log.append) != 0:
+                why = self.log[-1].removeprefix("missed-revenue: refused: ")
+                if "; run make " in why:  # a command; on the page it is the first step
+                    why = f"{why.split('; run make ')[0]}. Read {NAMES[crm]} again on the first page, then look again"
+                raise wb.WritebackError(why)
+            return "Done looking. The numbers below are up to date"
+
+        self._go("Looking for deals nobody is working", run)
 
     # --- answers ---
 

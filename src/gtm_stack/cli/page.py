@@ -36,12 +36,13 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import campaign_metrics, page_load, page_review
+from gtm_stack.cli import campaign_metrics, page_load, page_results, page_review
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
+from gtm_stack.revenue import listed
 
 ROOT = Path(__file__).resolve().parents[3]
 HOST = "127.0.0.1"
@@ -93,13 +94,15 @@ class App:
             "/load": self._load, "/load/confirm": self._load_confirm, "/load/sure": self._load_sure,
             "/load/file": self._load_file, "/copy": self._copy, "/review/request": self._review_request,
             "/review/here": self._review_here, "/approvals": self._approvals, "/approvals/file": self._approvals_file,
+            "/results": self._results, "/results/list": self._results_list,
             **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
             "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close,
             "/go-on": self._go_on, "/review/ask": self._review_ask, "/review/answer": self._review_answer,
             "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
-            "/load/go": self._load_go, "/load/check": self._load_check}  # fmt: skip
+            "/load/go": self._load_go, "/load/check": self._load_check,
+            "/results/look": self._results_look}  # fmt: skip
 
     def done(self) -> bool:
         """Whether to stop: closed, or idle for an hour, but never while something is going on."""
@@ -207,7 +210,9 @@ class App:
                        for c in self.loads.choices())  # fmt: skip
         trail = ('<div class="step"><p>Every change, with who approved it and when.</p><a class="button" '
                  'href="/approvals">Who approved what</a></div>') if crm in wb.ADAPTERS and w.connection(crm) else ""
-        return _page(200, "GTM Stack", said + spoiled + _numbered(steps)
+        worth = ('<div class="step"><p>What was cleaned, and the deals it found.</p><a class="button" href="/results">'
+                 "See the results</a></div>") if crm else ""  # fmt: skip
+        return _page(200, "GTM Stack", said + spoiled + _numbered(steps) + worth
                      + (f'<div class="step"><p>Have a list that belongs in your CRM?</p>{into}</div>' if into else "")
                      + trail)
 
@@ -470,6 +475,30 @@ class App:
 
     def _approvals_file(self, query: Mapping[str, str]) -> Reply:
         path, _ = self.work.trail(self._cleans())
+        return _file(path.read_bytes(), path.name)
+
+    # --- the results ---
+
+    def _results(self, query: Mapping[str, str]) -> Reply:
+        if busy := self._working():
+            return busy
+        w = self.work
+        every = w.results()
+        return _page(200, "Results", '<p class="screen"><a href="/">Back to the first page</a></p>' + self._said()
+                     + page_results.screen(every, [t.crm for t in every if w.was_read(t.crm)]))  # fmt: skip
+
+    def _results_look(self, form: Mapping[str, str]) -> Reply:
+        crm = form.get("crm", "")
+        if crm not in NAMES or not self.work.was_read(crm):
+            raise Refused(400, "Bring in your customers first.")
+        self.work.look(crm)
+        return Reply(303, b"", {"Location": "/results"})
+
+    def _results_list(self, query: Mapping[str, str]) -> Reply:
+        crm = query.get("crm", "")
+        path = self.work.out / "crm" / crm / listed.CALL_LIST
+        if crm not in NAMES or not path.is_file():
+            raise Refused(404, "There is no list yet. Look for deals first.")
         return _file(path.read_bytes(), path.name)
 
     def _saved(self, content_type: str, body: bytes) -> tuple[dict[str, str], Path]:

@@ -169,7 +169,7 @@ What catching bad rows in files costs in rows that are right:
   written to a live CRM yet.
 - The monthly CRM cleanup (`make crm-cleanup`, runbook section 3e) corrects fields and merges duplicate companies, contacts,
   leads and deals in HubSpot and Salesforce after the sales manager approves each merge (Salesforce has no way to merge deals). For CSV files it makes a clean copy of each and never changes the originals. A merge can't be undone, so everything is saved first. It has run
-  live only on a HubSpot test account (22 merges) and a Salesforce test org (32), both with made-up records.
+  live only on a HubSpot test account (22 merges) and a Salesforce test org (554), both with made-up records.
   The manager's step is newer than those runs: it has run only on simulated CRMs ([how it works](docs/designs/21-manager-approval.md)).
 - One cleanup merges every duplicate with a yes, with no limit. It has done so for 40,000 made-up leads only on simulated
   CRMs. Merging is one pair at a time, so thousands of merges take days (HubSpot about 160 an hour, Salesforce about 450):
