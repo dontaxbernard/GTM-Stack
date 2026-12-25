@@ -49,8 +49,25 @@ disk before the merge is sent, and the approver was told it would go.
 - A typed `no` and the yeses would still make the two one company, through a third. A `no` from an earlier month counts too.
 - One company merged into two others, or yeses that go round in a circle.
 
-A company kept three or four times gives a chain of yeses: D into C, C into B, and B into A. It is merged from the far end,
-one link with each cleanup, under the same answers. For CSV files the plan names the row that waits.
+A company kept three or four times gives a chain of yeses: D into C, C into B, and B into A. One cleanup makes
+them one: the plan sends B, C and D into A in turn, and saves what A holds after each. When one of them can't be merged, the ones behind it stay too.
+
+## Long runs
+
+One cleanup makes every merge with a yes, on one yes, however many. What keeps that safe is not a number:
+
+- **A trial is suggested, never required.** With more than 10 merges the last question also shows `TRY 10`: some of each
+  kind of record, picked so that none depends on a merge that still waits. The rest then need their own yes. A run may go
+  on for 7 days after its plan (`GO_ON_DAYS`), and only while its files, the settings and the account are the same and no
+  answer became a no.
+- **Every pair is read again just before its merge**, so a record someone changed on day two of a long run is left alone.
+- **It stops when something is off:** a merge that can't be read back whole, an answer that can't be settled, or 3
+  refusals in a row. One refusal alone is named in `result.csv`, and the run goes on.
+- **It waits for a CRM that is full or away**, between two merges and with nothing half sent. It leaves 10% of the calls
+  of a day to the business's other tools, tries again for up to 26 hours, then stops and can go on later. A lost answer
+  to a merge is settled by reading both records, never by sending it again.
+- **`merged.jsonl`** gets each merged record as it was read back, one line per merge. A group of three or four goes on
+  from there, also after a crash.
 
 ## Contacts, leads and deals
 
@@ -194,7 +211,8 @@ command line and a page), `twins.py` (which people
 and deals look like one), `csv_clean.py`, `csv_twins.py` and `csv_desk.py` (the clean copies of files, and their steps),
 `hubspot.py` and `salesforce.py` (the calls). Its writes are `merge_companies`, `merge_contacts` and `merge_deals` for
 HubSpot and `merge_companies`, `merge_contacts` and `merge_leads` for Salesforce; they and the reads HubSpot takes only as
-POST (`hubspot-write.links_*`) are in `writes.toml`. Merging is off until `max_merges` is set (at most 100 a run).
+POST (`hubspot-write.links_*`) are in `writes.toml`. Merging is off until `max_merges` is set: `all`, or the most one run may
+make. `pace.py` is how a long run waits.
 Migration 015 adds `crm_cleanups` and `crm_merges`, one row per pair with its state, and 018 the kind of record.
 
 ## Tests
@@ -224,7 +242,8 @@ python -m tests.crm_writeback.csv_people_stress --runs 40000 [--seed 1000000]
 ```
 
 `tests/scale/merges.py` is the whole job at the size of a real customer: an old CRM of 40,000 leads, with the same record
-kept two, three, four and more times, is cleaned 100 merges at a time until nothing is left, while people edit and calls fail or crash.
+kept two, three, four and more times, is cleaned in one run
+after a trial of 10, while people edit, the calls of the day run out, and calls fail or crash.
 Then every record there ever was is looked up again: whole here or in a saved file, still linked to all it was linked to,
 never joined with a different one, and every "leave me alone" kept (`make stress-merges`; `test_merges.py` plants mistakes).
 

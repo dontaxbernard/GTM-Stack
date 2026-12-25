@@ -359,8 +359,9 @@ def stamp(days: int) -> int:
 def test_sendgrid_lists_are_read_page_by_page_and_only_once(conn: sqlite3.Connection, monkeypatch: Any) -> None:
     monkeypatch.setattr(health, "PAGE", 2)
     on(conn, "sendgrid", **LIVE)
+    bounced = stamp(1)  # read once: SendGrid gives the same time for the same bounce every time
     fake = Fake({
-        "/v3/suppression/bounces": [(200, [{"email": "a@x.example", "created": stamp(1)}, {"email": "b@x.example",
+        "/v3/suppression/bounces": [(200, [{"email": "a@x.example", "created": bounced}, {"email": "b@x.example",
                                                                                          "created": stamp(400)}]),
                                     (200, [{"email": "not-an-address", "created": 1}, "junk", {"email": 7}])],
         "/v3/suppression/spam_reports": [(200, {"unexpected": "shape"})],
@@ -375,7 +376,7 @@ def test_sendgrid_lists_are_read_page_by_page_and_only_once(conn: sqlite3.Connec
     assert rows[mail.email_hash("c@x.example")]["cleared"] == 1  # no usable time: suppressed, never counted for a pause
     assert conn.execute("SELECT COUNT(*) FROM email_suppressions").fetchone()[0] == 3
     assert ig.events(conn, "acme")[-1]["event"] == "email synced"
-    again = Fake({**EMPTY, "/v3/suppression/bounces": [(200, [{"email": "a@x.example", "created": stamp(1)}])]})
+    again = Fake({**EMPTY, "/v3/suppression/bounces": [(200, [{"email": "a@x.example", "created": bounced}])]})
     assert health.sync(conn, "acme", factory(again))["bounce_hard"] == 0
 
 

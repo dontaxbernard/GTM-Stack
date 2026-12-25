@@ -28,7 +28,9 @@ def test_every_record_is_right_after_every_merge(tmp_path: Path, crm: str) -> No
     t = trial(tmp_path, crm)
     assert t.wrong == [] and len(t.w.merged) > 100
     assert any(n > 0 for k, n in t.count.items() if "kept 4 times" in k), t.count
-    for mess in ("groups where one copy said leave me alone", "cleanups died"):
+    assert t.count["biggest cleanup, merges in one plan"] > 100 and t.count["cleanup tried"] > 0
+    for mess in ("groups where one copy said leave me alone", "cleanup died, and went on", "edits by staff meanwhile",
+                 "hours it waited for the CRM (not really waited here)"):  # fmt: skip
         assert t.count[mess] > 0, mess
 
 
@@ -77,6 +79,8 @@ def circle(pairs: Any) -> Any:
     ("cleanup.asks", lambda field, value: False, "leave me alone is never lost"),
     ("cleanup.LAST_LOOK", "somewhere-else.jsonl", "both records are saved before a merge"),
     ("cleanup.in_turn", circle, "a plan is only refused when nothing is left"),
+    ("max_merges", lambda settings: 100, "one plan has every pair with a yes"),
+    ("cleanup.a_few", lambda todo, found, n, later: todo, "a trial merges no more than it says"),
     ("twins._person", lambda a, b: Twin(a, b, True, "one name"), "a merge called safe joins one company, person or deal"),
 ])  # fmt: skip
 def test_a_cleanup_that_misbehaves_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, bad: Any,

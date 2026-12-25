@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
@@ -13,10 +14,10 @@ import pytest
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import crm_cleanup as cli
 from gtm_stack.core.client import Request, Response
-from gtm_stack.crm_writeback import cleanup, hubspot, pace, worklist
+from gtm_stack.crm_writeback import cleanup, hubspot, pace, twins, worklist
 from gtm_stack.crm_writeback import desk as api
 from tests.crm_writeback.test_cleanup import CONFIRM, SETTINGS, Desk, cut_off, only, seed
-from tests.crm_writeback.test_writeback import _json
+from tests.crm_writeback.test_writeback import ENV, _json
 
 ALL = {**SETTINGS, "max_merges": "all"}
 
@@ -27,6 +28,10 @@ def desk(tmp_path: Path) -> Iterator[Desk]:
     d.on(ALL)
     seed(d.out, "hubspot", d.fake.records["companies"], ("51",))
     yield d
+
+
+def _opened(desk: Desk) -> AbstractContextManager[api.Desk]:
+    return api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake, sleep=lambda s: None)
 
 
 def pairs(desk: Desk, n: int) -> str:
@@ -372,6 +377,27 @@ def test_ctrl_c_between_the_questions_and_in_the_run_says_what_to_do(desk: Desk)
 
 
 # --- where a merged record opens -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stop", [EOFError, KeyboardInterrupt])
+def test_no_answer_to_a_question_means_no(desk: Desk, stop: type[BaseException]) -> None:
+    run = desk.planned()
+
+    def ask(words: str) -> str:
+        raise stop
+
+    with _opened(desk) as d, pytest.raises(wb.WritebackError, match="stopped, and nothing was sent"):
+        cli.ask_twice(d.confirmation(run), "acme", desk.lines.append, ask, "the command")
+    assert desk.fake.merges == 0
+
+
+@pytest.mark.parametrize(("reply", "then"), [(_json(429, {}), "the CRM is busy or away, so try again later"),
+                                             (_json(403, {}), "give the connection that access")])  # fmt: skip
+def test_a_list_that_could_not_be_read_says_what_to_do(desk: Desk, reply: Response, then: str) -> None:
+    desk.fake.send = lambda request, timeout: reply  # type: ignore[method-assign]
+    with _opened(desk) as d, pytest.raises(wb.WritebackError) as err:
+        twins.read(d.adapter, d.client, "contacts", ["51"], {}, lambda i: (i, ""))
+    assert str(err.value).startswith(f"the contacts could not be read (HTTP {reply.status}): {then}")
 
 
 def test_a_result_file_a_spreadsheet_spoiled_gives_no_links_and_no_crash(desk: Desk) -> None:
