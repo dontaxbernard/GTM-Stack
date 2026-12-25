@@ -140,9 +140,15 @@ lead-check:
 # Deals gone quiet, lost deals worth another try and leads nobody followed up with, as a call list ranked by what each
 # deal is worth, from the last import or sync. Sends and changes nothing. See docs/missed-revenue.md and
 # src/gtm_stack/cli/missed_revenue.py. Example: make missed-revenue TENANT=acme CRM=hubspot ARGS="--quiet-days 45"
-.PHONY: missed-revenue
+.PHONY: missed-revenue slipping
 missed-revenue:
 	$(PY) -m gtm_stack.cli.missed_revenue --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
+# Customers who stopped ordering or order less than they did, in dollars, from the invoices the accounting system exports.
+# Reads files only; sends and changes nothing. FILES is one file, or a folder that holds several. See docs/slipping.md and
+# src/gtm_stack/cli/slipping.py. Example: make slipping TENANT=acme FILES=invoices.csv ARGS="--dates mdy"
+slipping:
+	$(PY) -m gtm_stack.cli.slipping --tenant "$(TENANT)" --files "$(FILES)" $(ARGS)
 
 # LinkedIn notes and calls done by a person: today's list with the text, a log of what happened, and results per test
 # version. Nothing is sent. See src/gtm_stack/cli/by_hand.py. Example: make by-hand TENANT=acme ARGS="list --copy emails.toml"
