@@ -766,6 +766,8 @@ def test_a_crash_in_a_contact_merge_is_settled_by_a_check(hs: Office[Hub]) -> No
     real, hits = hs.w.answer, list[int]()
 
     def dark(request: Any) -> Response:
+        if hits:
+            return Response(401, {}, b"")
         out = real(request)
         if hs.w.merge_asked(request):
             hits.append(1)
@@ -775,6 +777,7 @@ def test_a_crash_in_a_contact_merge_is_settled_by_a_check(hs: Office[Hub]) -> No
     hs.w.answer = dark  # type: ignore[method-assign]
     done = hs.apply(plan)
     assert done.status == "stopped" and "unknown" in done.reason and hits == [1]
+    hs.w.answer = real  # type: ignore[method-assign]
     with hs.open() as d:
         after = d.check(plan.run_id, now=LATER)
     assert after.merges == {"merged": 1, "planned": 1}

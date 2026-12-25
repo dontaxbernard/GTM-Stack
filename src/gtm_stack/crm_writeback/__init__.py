@@ -19,6 +19,7 @@ import json
 import math
 import re
 import sqlite3
+import sys
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -39,7 +40,7 @@ MAX_RECORDS = 1_000  # planned fields a preview may hold, whatever the setting s
 PREVIEW_HOURS = 24
 MAX_TEXT = 1_000
 MAX_ADDS = 100_000  # records one load may add or change; loading is off until `max_adds` is set
-MAX_MERGES = 100  # merges one cleanup may hold, whatever the setting says; merging is off until `max_merges` is set
+ALL = sys.maxsize  # `max_merges=all`: one cleanup merges every pair with a yes
 # Contact details are never written, whatever the allow-list says (lower-case parts of a field name).
 CONTACT_WORDS = ("email", "phone", "mobile", "fax", "linkedin", "address", "street", "zip", "postal")
 # Each CRM's record-keeping fields, which no allow-list may name (compared in lower case).
@@ -156,10 +157,13 @@ def max_records(settings: Mapping[str, str]) -> int:
 
 
 def max_merges(settings: Mapping[str, str]) -> int:
-    """How many pairs one cleanup may merge. Not set means none: a merge can't be undone, so it is asked for."""
+    """How many pairs one cleanup may merge: `all` of them, or as many as the business says. Not set means none: a
+    merge can't be undone, so it is asked for."""
     raw = settings.get("max_merges", "0")
-    if not (raw.isascii() and raw.isdigit() and int(raw) <= MAX_MERGES):
-        raise ig.IntegrationError(f"max_merges must be a whole number from 0 to {MAX_MERGES}")
+    if raw == "all":
+        return ALL
+    if not (raw.isascii() and raw.isdigit() and len(raw) < 10):
+        raise ig.IntegrationError("max_merges must be all, or a whole number (0 turns merging off)")
     return int(raw)
 
 
@@ -538,8 +542,10 @@ def batches(adapter: Adapter, planned: Sequence[Mapping[str, Any]]) -> list[tupl
 
 
 def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, now: datetime | None = None,
-                cleanup: bool = False, load: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
-    """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError."""
+                cleanup: bool = False, load: bool = False,
+                hours: int = PREVIEW_HOURS) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+    """The run and its planned rows, if it may be applied now (before anyone is asked); else WritebackError. `hours` is
+    how old it may be."""
     now = now or datetime.now(UTC)
     r = run(conn, tenant, run_id)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
@@ -553,8 +559,8 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
         raise WritebackError(f"run {run_id} loads a file: apply it with make crm-load")
     if r["status"] != "previewed":
         raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
-    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=PREVIEW_HOURS):
-        raise WritebackError(f"run {run_id} is older than {PREVIEW_HOURS} hours: make a new preview")
+    if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=hours):
+        raise WritebackError(f"run {run_id} is older than {hours} hours: make a new preview")
     if r["dropped"]:
         raise WritebackError(f"run {run_id} left out {r['dropped']} change(s) it could not write: fix the input "
                              "and make a new preview")  # fmt: skip
@@ -565,9 +571,9 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
 
 def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, *, client: Client,
           who: str, now: Callable[[], datetime] = lambda: datetime.now(UTC),
-          cleanup: bool = False, load: bool = False) -> Applied:  # fmt: skip
+          cleanup: bool = False, load: bool = False, hours: int = PREVIEW_HOURS) -> Applied:  # fmt: skip
     """Send a stored preview's planned rows. `client` carries the person's yes (`approver`)."""
-    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup, load=load)
+    r, planned = check_apply(conn, tenant, adapter, run_id, now=now(), cleanup=cleanup, load=load, hours=hours)
     c = connection(conn, tenant, adapter.crm, undo=r["kind"] == "undo")
     if adapter.account(client, c.settings) != r["account"]:
         raise WritebackError(f"run {run_id} was previewed on another {adapter.crm} account than this connection "

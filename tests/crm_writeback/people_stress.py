@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -22,12 +23,14 @@ from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client, Monitor
 from gtm_stack.crm_writeback import cleanup, desk, twins, worklist
+from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
 from tests.crm_writeback.people_world import WORLDS, Force, Hub, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, Died, need
@@ -200,6 +203,7 @@ def database() -> sqlite3.Connection:
     return _CONN
 
 
+@patch.object(desk, "TRY", 1)  # so that a small CRM gets a trial too
 def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     """One whole cleanup. Returns how it ended; raises Broken when a promise did not hold."""
     r = random.Random(f"people:{attack}:{seed}")
@@ -218,10 +222,12 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     c = ig.get(conn, "acme", f"{crm}-write")
 
     def client(ops: set[str], calls: int, **kw: Any) -> Client:
-        return ig.client(c, transport=w, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
+        return ig.client(c, transport=send, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
                          approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
-    d = Quick("acme", crm, home, folder, conn, c, client(set(), 0), client, {"sleep": lambda s: None}, audit)
+    send = Meter(w)
+    pace = Pace(send if w.patient else None, sleep=lambda s: None)
+    d = Quick("acme", crm, home, folder, conn, c, client(set(), 0), client, pace, audit)
     d.synced = sync(w)
     known = {(o, i): dict(v) for o, rows in w.recs.items() for i, v in rows.items()}
     try:
@@ -254,8 +260,13 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     need(len(plan.pairs) <= limit, "never more than the limit")
     where = folder / "runs" / plan.run_id
     before, data = cleanup.load(where)
+    into = {(x.object, x.merge): x.asked.keep for x in plan.pairs}
     for x in plan.pairs:
-        need((x.object, x.keep, x.merge) in yes, "only a typed yes is planned", x)
+        need((x.object, x.asked.keep, x.merge) in yes, "only a typed yes is planned", x)
+        at = x.merge
+        while (x.object, at) in into:
+            at = into[x.object, at]
+        need(at == x.keep, "a record goes where its yes, and the yeses after it, lead", x)
         need(attack != "hides" or crm == "hubspot" or x.object == "accounts", "nobody merges with their opt-out hidden", x)
     for obj, rows in before.items() if attack != "everything" else ():
         for i, s in rows.items():
@@ -286,8 +297,11 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     w.armed = attack in ("faults", "crash", "edits", "everything")
     done, ended = None, "died"
     try:
+        if not wrong and shown.trial and r.random() < 0.5:
+            phrase = shown.trial
         done = d.apply(plan.run_id, name=shown.approver, phrase=phrase, digest=shown.digest, user="stress")
         ended = done.status
+        need(phrase != shown.trial or len(w.asked) <= desk.TRY, "a trial merges no more than it says", w.asked)
     except wb.WritebackError as err:
         need(wrong and w.writes == 0, "an honest yes is carried out, and a wrong one sends nothing", err)
         return "yes refused"
@@ -305,6 +319,42 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     d.save_result(plan.run_id)
     need(w.writes == sent, "a check sends nothing")
     journal(w, conn, plan, after)
+    while after.merges["planned"] and (attack == "calm" or r.random() < 0.7):  # after a trial, or when it was stopped
+        w.armed = attack in ("faults", "crash", "edits", "everything")
+        w.stop_at = None if not w.lossy else w.stop_at
+        done, was, sent = None, after.merges["planned"], len(w.asked)
+        now_id = cleanup.now_ids(conn, "acme", crm)
+        for x in plan.pairs if not w.edits else ():
+            need(now_id(x.object, x.merge) == w.now(x.object, x.merge), "the journal knows where each record is now", x)
+        if r.random() < 0.3:  # a no typed since
+            m = r.choice([m for m in cleanup.merges(conn, "acme", plan.run_id) if m["status"] == "planned"])
+            x = next(p for p in plan.pairs if (p.object, p.merge) == (m["object"], m["merge_id"]))
+            row = listed.get((x.object, x.asked.keep, x.merge)) or listed[x.object, x.merge, x.asked.keep]
+            d.answer({row.id: worklist.Answer("no")})
+            try:
+                d.confirmation(plan.run_id)
+            except wb.WritebackError:
+                d.answer({row.id: worklist.Answer("yes")})
+            else:
+                need(False, "a no after the trial counts", x)
+        try:
+            shown = d.confirmation(plan.run_id)
+            need(len(shown.merges) == was, "going on asks about what is left, all of it", shown.merges, after)
+            done = d.apply(plan.run_id, name=shown.approver, phrase=r.choice((shown.phrase, shown.trial or shown.phrase)),
+                           digest=shown.digest, user="stress")  # fmt: skip
+            ended = f"{ended}, then {done.status}"
+            need(attack != "calm" or len(w.asked) > sent, "going on gets further", plan)
+        except wb.WritebackError as err:
+            need(attack != "calm" and re.search("needs a look|not every correction", str(err)),
+                 "a cleanup that stopped can go on", err)  # fmt: skip
+            break
+        except Died:
+            conn.rollback()
+        promises(w, plan, before, where, done)
+        w.armed, w.hidden, w.unsure = False, 0, ""
+        after = d.check(plan.run_id, now=LATER)
+        d.save_result(plan.run_id)
+        journal(w, conn, plan, after)
     if attack == "calm":
         calm(w, d, plan, yes)
     return ended
@@ -350,9 +400,10 @@ def promises(w: World, plan: cleanup.Plan, before: dict[str, dict[str, cleanup.S
         root[m["obj"], m["result"]] = root.get((m["obj"], m["keep"]), m["keep"])
     for obj, keep, gone in w.asked:
         need((obj, root.get((obj, keep), keep), gone) in approved, "only approved pairs merge", obj, keep, gone)
-    if w.trouble_at is not None:
-        need(len(w.merged) <= w.trouble_at and len(w.asked) <= len(w.merged) + 1, "nothing merges after trouble")
-        need(done is None or done.status == "stopped" or not w.merged, "a run with trouble never reads as finished")
+    need(not w.rash, "no merge is sent before a lost answer is settled", w.asked)
+    if w.stop_at is not None:
+        need(len(w.asked) <= w.stop_at, "nothing merges after trouble", w.asked)
+        need(done is None or done.status == "stopped", "a run with trouble never reads as finished")
     fixes = {(x["object"], x["record_id"], x["field"]): x["after"] for x in plan.fixes}
     for obj, i, f, v in w.written:
         need(fixes.get((obj, i, f)) == v and v, "only approved values are written", obj, i, f, v)

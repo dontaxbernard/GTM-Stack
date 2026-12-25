@@ -19,6 +19,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import CallFailed, Client
 from gtm_stack.crm import person_ids
 from gtm_stack.crm_writeback import cleanup
+from gtm_stack.crm_writeback.pace import passing
 from gtm_stack.quality import dedupe
 
 # More different names than this on one address, and it is a shared or made-up one ("info@", "none@") that says nothing.
@@ -226,8 +227,9 @@ def read(adapter: wb.Adapter, client: Client, obj: str, rids: Sequence[str], com
         for i in range(0, len(rids), adapter.batch):
             found |= adapter.read(client, obj, rids[i:i + adapter.batch], names)
     except CallFailed as err:
-        raise wb.WritebackError(f"the {cleanup.PLURAL[obj]} could not be read ({wb.error_code(err)}): give "
-                                "the connection that access, or name the records to merge in merge_records") from None
+        then = ("the CRM is busy or away, so try again later" if passing(err) else
+                "give the connection that access, or name the records to merge in merge_records")
+        raise wb.WritebackError(f"the {cleanup.PLURAL[obj]} could not be read ({wb.error_code(err)}): {then}") from None
     make = _deal_of if obj == "opportunities" else _person_of
     return [make(rid, {n: str(v) for n, v in r.items() if v not in (None, "")}, look, company.get(rid, ""), at, obj)
             for rid, r in found.items()]  # fmt: skip

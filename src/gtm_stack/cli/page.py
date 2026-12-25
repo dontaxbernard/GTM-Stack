@@ -52,7 +52,7 @@ FORM_BYTES = 64_000
 FILES_BYTES = 200_000_000
 PER_PAGE = 20  # duplicates, or details, on one screen
 FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
-         cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE)  # fmt: skip
+         cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE, desk.PLANNED)  # fmt: skip
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
                                "frame-ancestors 'none'",
@@ -95,6 +95,7 @@ class App:
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
             "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close,
+            "/go-on": self._go_on,
             "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
             "/load/go": self._load_go, "/load/check": self._load_check}  # fmt: skip
 
@@ -176,7 +177,7 @@ class App:
         far = f" {at[0]} of {at[1]} changes done." if at else ""
         return _page(200, "Working", f'<div class="step"><h2>{w.job.doing}</h2><p>This can take a few minutes.'
                      f"{far} {int(self.clock() - w.job.started)} seconds so far. Keep this computer awake."
-                     "</p></div>",
+                     f"</p>{view.message(w.job.note, bad=False)}</div>",
                      refresh=True, close=False)  # fmt: skip
 
     def _said(self) -> str:
@@ -213,9 +214,11 @@ class App:
         if files and last and (last.newer or last.open):
             return [("Clean", view.clean_files(self._copies(crm, last.run_id)), True)]
         if last and (last.open or last.newer):
+            why = ("Or leave those, for example when you changed your mind about one: read your CRM in again and start "
+                   "a new round." if last.rest else "Your CRM has changed since these lists were made. Read it in "
+                   "again to see it as it is now and start the next round.")
             again = "" if last.open else (
-                '<p class="note">Your CRM has changed since these lists were made. Read it in again to see it as it is '
-                f'now and start the next round.</p><p><a class="button" href="/?from={crm}">Read {NAMES[crm]} again</a>'
+                f'<p class="note">{why}</p><p><a class="button" href="/?from={crm}">Read {NAMES[crm]} again</a>'
                 "</p>")  # fmt: skip
             return [("Clean", view.result(crm, last, key=key, asked=names) + again, True)]
         asked = worklist.proposals(w.folder(crm))
@@ -406,6 +409,17 @@ class App:
             raise Refused(400, "Checking reads your CRM, so it needs the cleaning key. Read your CRM in again first.")
         self.work.settle(crm, last.run_id)
         return HOME
+
+    def _go_on(self, form: Mapping[str, str]) -> Reply:
+        crm = self._crm()
+        last = self.work.last(crm)
+        if last is None or form.get("run") != last.run_id or not last.rest:
+            raise Refused(400, "There is no such cleanup to go on with.")
+        if not self.work.keys(crm)[1]:
+            raise Refused(400, "Going on needs the cleaning key. Paste it first.")
+        self.approved = None  # both screens again, whatever was read before
+        self.work.go_on(crm, last.run_id)
+        return Reply(303, b"", {"Location": "/confirm"})
 
     def _saved(self, content_type: str, body: bytes) -> tuple[dict[str, str], Path]:
         """What was typed beside the files, and the folder they are saved in."""

@@ -56,8 +56,6 @@ Side = tuple[str, str, str, str]
 OWN_ID = re.compile(r"id ([^;]+)")  # how a row's own id starts what a person or a deal is known by
 ALIKE_HEADER = ("record", "one", "one_name", "one_known_by", "other", "other_name", "other_known_by", "why_two_rows")
 CHANGES_HEADER = ("file", "row", "column", "before", "after", "why")
-NEXT_TIME = ("another is merged into the one that goes first: put these clean files in the place of yours, then clean "
-             "once more")  # fmt: skip
 AGAIN = "the files were imported again after the list was made: make the list again"
 
 
@@ -209,20 +207,17 @@ class CsvDesk:
         cleanup.check_pairs(yes, [*no, *self._older_noes()], changes, CRM, len(yes), bool)
         files = self._files()
         cleaner = csv_clean.Cleaner(files)
-        yes = [p for obj in cleanup.RECORD for p in cleanup.in_turn([p for p in yes if p.object == obj])]
-        companies = [p for p in yes if p.object == "accounts"]
+        yes = [p for obj in cleanup.RECORD for p in cleanup.from_the_top([p for p in yes if p.object == obj])]
         stop: list[tuple[cleanup.Pair, str]] = []
         go: dict[str, list[cleanup.Pair]] = {}
-        later: set[tuple[str, str]] = set()  # the records that take another in, now or next time
-        for p in companies:
+        gone: dict[str, dict[str, cleanup.Pair]] = {obj: {} for obj in cleanup.RECORD}  # by the record merged away
+        for p in (cleanup.going_with(p, gone["accounts"]) for p in yes if p.object == "accounts"):
             others = [x.merge for x in go.get(p.keep, [])]
-            if p.merge in go or (p.object, p.merge) in later:
-                stop.append((p, NEXT_TIME))
-                later.add((p.object, p.keep))
-            elif why := cleaner.cannot(p.keep, p.merge, others, (p.keep_name, p.merge_name)):
+            if why := cleaner.cannot(p.keep, p.merge, others, (p.keep_name, p.merge_name)):
                 stop.append((p, why))
             else:
                 go.setdefault(p.keep, []).append(p)
+                gone["accounts"][p.merge] = p
         fixes, left_out = [], []
         for c in changes:
             rid = c.record_id.removeprefix(OWN)
@@ -240,14 +235,13 @@ class CsvDesk:
             rows.differ(p.object, p.keep, p.merge)
         for p in yes:
             if p.object != "accounts":
-                about |= {i: rows.about(i) for i in (p.keep, p.merge)}
-                if (p.object, p.merge) in later or any((x.object, x.keep) == (p.object, p.merge) for x in pairs):
-                    stop.append((p, NEXT_TIME))
-                    later.add((p.object, p.keep))
-                elif why := rows.join(p.object, p.keep, p.merge, (p.keep_name, p.merge_name)):
+                p = cleanup.going_with(p, gone[p.object])
+                about = {i: rows.about(i) for i in (p.keep, p.merge) if i not in about} | about
+                if why := rows.join(p.object, p.keep, p.merge, (p.keep_name, p.merge_name)):
                     stop.append((p, why))
                 else:
                     pairs.append(p)
+                    gone[p.object][p.merge] = p
         run = wb.new_run_id(now)
         folder = self.run_folder(run)
         doubts = self._save(folder, files, cleaner, same)

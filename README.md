@@ -158,11 +158,14 @@ What catching bad rows in files costs in rows that are right:
 - The monthly CRM cleanup (`make crm-cleanup`, runbook section 3e) corrects fields and merges duplicate companies, contacts,
   leads and deals in HubSpot and Salesforce after a named person confirms (Salesforce has no way to merge deals). For CSV files it makes a clean copy of each and never changes the originals. A merge can't be undone, so everything is saved first. It has run
   live only on a HubSpot test account (22 merges) and a Salesforce test org (32), both with made-up records.
-- Salesforce import and cleanup have run live only on one free test org with made-up records; the rest only against
-  made-up replies in its API's format. It needs an edition
+- One cleanup merges every duplicate with a yes, with no limit. It has done so for 40,000 made-up leads only on simulated
+  CRMs. Merging is one pair at a time, so thousands of merges take days (HubSpot about 160 an hour, Salesforce about 450):
+  the computer has to stay on, and it goes on where it stopped when it was not.
+- HubSpot has said it stops supporting the address this reads linked records from on March 30, 2027. It has to move before then.
 - Loading a file into HubSpot or Salesforce (`make crm-load`, runbook section 3g) has run only on simulated CRMs, up to
   40,000 leads. On a messy list about one row in eighteen waits for a person to say whether it is someone the CRM has.
-- Salesforce has been tested only against made-up replies in its API's format, never a live org. It needs an edition
+- Salesforce import and cleanup have run live only on one free test org with made-up records; the rest only against
+  made-up replies in its API's format. It needs an edition
   with API access; Salesforce sells that as an add-on, or not at all, on some smaller plans.
 - `make outbound-send` sends the first email of each planned lead after a person reads the batch and types yes. It is
   tested against each provider's published API and has sent one live email, through Gmail. Follow-ups

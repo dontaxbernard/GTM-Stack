@@ -370,7 +370,7 @@ def test_merging_is_off_until_a_limit_is_set_and_never_passes_it(desk: Desk) -> 
         run = desk.lines[0].split("plan ")[1].split(":")[0]
         assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
     assert desk.fake.merges == 2 and desk.go("--plan") == 1 and desk.said("no row says yes")
-    for bad in ("101", "-1", "x"):
+    for bad in ("-1", "x", "ALL", "1" * 10, "²"):
         with desk.conn() as conn, pytest.raises(ig.IntegrationError, match="max_merges"):
             ig.connect(conn, "acme", "hubspot-write", HS, settings={**SETTINGS, "max_merges": bad})
 
@@ -397,7 +397,7 @@ def test_a_refused_approval_stops_the_run(desk: Desk) -> None:
     run = desk.planned()
     with desk.conn() as conn:
         c = client_for(conn, "hubspot", desk.fake)
-        done = cleanup.apply(conn, "acme", HSA, run, client=c, once=c, folder=desk.run_dir(run), who="x")
+        done = cleanup.apply(conn, "acme", HSA, run, client=c, once=lambda n: c, folder=desk.run_dir(run), who="x")
         assert (done.status, done.reason) == ("stopped", "not approved by a person") and desk.fake.merges == 0
         assert [m["detail"] for m in cleanup.merges(conn, "acme", run)] == ["GG6", None]
 
@@ -506,17 +506,16 @@ def only(desk: Desk, **companies: tuple[str, str]) -> None:
     seed(desk.out, "hubspot", desk.fake.records["companies"])
 
 
-def test_a_company_kept_four_times_becomes_one_from_the_far_end(desk: Desk) -> None:
-    """The list asks 4 into 3, 3 into 2 and 2 into 1. The one at the end keeps the name its yes was given for."""
+def test_a_company_kept_four_times_becomes_one_in_one_run(desk: Desk) -> None:
+    """The list asks 4 into 3, 3 into 2 and 2 into 1. All go into 1, whose values win, then those of 2, then of 3."""
     only(desk, c1=("Acme Inc", "acme.example"), c2=("Acme, Inc.", "acme.test"), c3=("Acme Europe", "acme.test"),
          c4=("ACME Europe", "acme.test"))  # fmt: skip
     run = desk.planned()
-    for waits in (2, 1, 0):
-        assert desk.said(f"{waits} more merge(s) with a yes wait") is (waits > 0), desk.lines
-        assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
-        if waits:
-            assert desk.go("--plan") == 0, desk.lines
-            run = desk.lines[0].split("plan ")[1].split(":")[0]
+    assert not desk.said("with a yes wait")
+    assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 3")) == 0, desk.lines
+    assert desk.said("merge company 'ACME Europe'") and desk.said("You said it is the same as Acme Europe")
+    order = [(json.loads(r.body or b"{}")["objectIdToMerge"]) for r in desk.fake.sent if r.url.endswith("/merge")]
+    assert order == ["2", "3", "4"]
     [(i, left)] = desk.fake.records["companies"].items()
     assert left["name"] == "Acme Inc" and sorted(desk.fake.links[i]["notes"]) == ["91", "92", "93", "94"]
 
@@ -585,27 +584,34 @@ def test_turning_write_back_off_stops_before_the_next_merge(desk: Desk) -> None:
 
 
 @pytest.mark.parametrize(("trouble", "why", "merges"), [
-    ("400", "refused a merge (VALIDATION_ERROR)", 0), ("503", "whether it landed is unknown", 0),
+    ("503", "whether it landed is unknown", 0),
     ("503-landed", "whether it landed is unknown", 1), ("text", "unreadable", 1), ("no-id", "unreadable", 1),
-    ("loses", "1 field(s) and 2 link(s) are not as expected", 1), ("429", "taking no more calls", 0),
 ])  # fmt: skip
-def test_the_first_merge_that_goes_wrong_stops_the_run_and_is_sent_once(desk: Desk, trouble: str, why: str,
-                                                                        merges: int) -> None:  # fmt: skip
-    run = desk.planned()
+def test_a_merge_with_no_answer_while_the_crm_is_gone_stops_the_run_and_is_sent_once(desk: Desk, trouble: str, why: str,
+                                                                                     merges: int) -> None:  # fmt: skip
+    run, real = desk.planned(), desk.fake.send
     desk.fake.trouble = trouble
+
+    def dark(request: Request, timeout: float) -> Response:  # nothing can be read once it was sent
+        return _json(401, {}) if any(r.url.endswith("/merge") for r in desk.fake.sent) else real(request, timeout)
+
+    desk.fake.send = dark  # type: ignore[method-assign]
     assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said(why), desk.lines
     assert desk.fake.merges == merges
     assert sum(r.url.endswith("/merge") for r in desk.fake.sent) == 1  # never retried, and the second never tried
-    desk.fake.trouble = None
+    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said("needs a look before it goes on")
+    desk.fake.trouble, desk.fake.send = None, real  # type: ignore[method-assign]
     code = desk.go("--check", run)
     result = {r["record_id"]: r for r in desk.rows(desk.run_dir(run) / "result.csv")}
     assert result["3"]["outcome"] == "not reached"
-    want = {"400": "failed", "503": "unknown", "429": "not reached", "loses": "merged, needs a look"}.get(trouble, "merged")
+    want = {"503": "unknown"}.get(trouble, "merged")
     assert result["1"]["outcome"] == want and code == 1  # a run that stopped never reads as finished
     if trouble == "503":  # it may still be on its way: only after a while is it called failed
         with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
             assert d.check(run, now=LATER).merges["failed"] == 1
-    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.fake.merges == merges
+    # What is settled is not sent again, and the other one can go on.
+    assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == (trouble == "503"), desk.lines
+    assert desk.fake.merges == merges + 1
 
 
 @pytest.mark.parametrize(("times", "waited", "settled"), [
@@ -679,18 +685,31 @@ def test_a_run_whose_first_reads_fail_can_be_tried_again(desk: Desk, portal: int
     assert desk.fake.writes() == 0 and desk.go("--apply", run, answers=CONFIRM) == 0
 
 
+def cut_off(desk: Desk, run: str, answers: tuple[str, ...] = CONFIRM, *, landed: bool = True) -> None:
+    """The program is stopped just as the first merge is sent."""
+    def die(request: Request, timeout: float) -> Response:
+        if request.url.endswith("/merge"):
+            if landed:
+                real(request, timeout)
+            raise KeyboardInterrupt
+        return real(request, timeout)
+
+    real, desk.fake.send = desk.fake.send, die  # type: ignore[method-assign]
+    assert desk.go("--apply", run, answers=answers) == 1
+    assert desk.said("stopped part way") and desk.said(f"--check {run}") and desk.said(f"--apply {run}")
+    desk.fake.send = real  # type: ignore[method-assign]
+
+
 def test_a_company_merge_an_earlier_version_left_open_is_settled(desk: Desk) -> None:
     """The before file of a run from when only companies were merged had no kinds in it."""
     run = desk.planned()
-    desk.fake.trouble = "503-landed"
-    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said("whether it landed is unknown")
+    cut_off(desk, run)
     path = desk.run_dir(run) / "before.json"
     data = json.loads(path.read_text())
     data |= data.pop("parts")["accounts"]
     for m in data["merges"]:
-        del m["object"]
+        del m["object"], m["via"], m["via_name"]
     path.write_text(json.dumps(data))
-    desk.fake.trouble = None
     desk.go("--check", run)
     assert desk.said("1 merged"), desk.lines
 
@@ -698,14 +717,8 @@ def test_a_company_merge_an_earlier_version_left_open_is_settled(desk: Desk) -> 
 def test_check_settles_a_run_whose_process_died(desk: Desk) -> None:
     run = desk.planned(c5="Ely")
     assert desk.go("--check", run) == 1 and desk.said("was not applied")
-
-    def die() -> None:
-        raise KeyboardInterrupt
-
-    desk.fake.on_merge = die
-    with pytest.raises(KeyboardInterrupt):
-        desk.go("--apply", run, answers=BOTH)
-    desk.fake.on_merge = None
+    cut_off(desk, run, BOTH)
+    assert desk.go("--apply", run, answers=BOTH) == 1 and desk.said("was cut off")
     assert desk.go("--check", run) == 1 and desk.said("stopped") and desk.said("1 corrected, 1 merged")
     with desk.conn() as conn:
         assert cleanup._cleanup(conn, "acme", run)["status"] == "stopped"
@@ -713,8 +726,7 @@ def test_check_settles_a_run_whose_process_died(desk: Desk) -> None:
 
 def test_a_merge_that_vanished_stays_unknown(desk: Desk) -> None:
     run = desk.planned()
-    desk.fake.trouble = "503"
-    desk.go("--apply", run, answers=CONFIRM)
+    cut_off(desk, run, landed=False)
     del desk.fake.records["companies"]["2"]
     assert desk.go("--check", run) == 1 and desk.said("1 change(s) need a look")
 
@@ -883,8 +895,7 @@ def test_a_merge_nobody_read_back_is_never_called_checked(desk: Desk) -> None:
         return real(request, timeout)
 
     desk.fake.send = die  # type: ignore[method-assign]
-    with pytest.raises(KeyboardInterrupt):
-        desk.go("--apply", run, answers=CONFIRM)
+    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said("stopped part way")
     assert api.progress(desk.db, "acme", run)[2] == {"merged_check": 1, "planned": 1}
     desk.fake.send, desk.fake.links["1001"]["notes"] = real, []  # type: ignore[method-assign]
     assert desk.go("--check", run) == 1 and desk.said("need a look")
@@ -1116,9 +1127,9 @@ def test_a_passing_error_is_not_taken_for_a_kind_the_key_cannot_read(status: int
 def test_a_timeout_answered_by_the_crm_is_unknown_not_failed(desk: Desk) -> None:
     run = desk.planned()
     desk.fake.trouble = "408-landed"
-    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said("whether it landed is unknown")
-    assert desk.go("--check", run) == 1
-    assert api.progress(desk.db, "acme", run)[2] == {"merged": 1, "planned": 1}
+    assert desk.go("--apply", run, answers=CONFIRM) == 0 and desk.said("Waiting 10 minutes, then looking"), desk.lines
+    assert desk.go("--check", run) == 0
+    assert api.progress(desk.db, "acme", run)[2] == {"merged": 2}
 
 
 def test_a_company_left_out_of_a_links_answer_is_asked_for_by_itself(desk: Desk) -> None:
@@ -1393,11 +1404,11 @@ def test_only_the_named_link_reads_and_the_merge_are_allowed(desk: Desk) -> None
     """A read that goes as POST is allowed at its own address only, so it can't be used to change or remove a link."""
     with desk.conn() as conn:
         c = client_for(conn, "hubspot", desk.fake, approve=lambda a: True)
-        for op, path, rule in (("links_contacts", "/crm/v4/associations/companies/contacts/batch/archive", "GG7"),
+        for op, path, rule in (("links_of_companies", "/crm/v4/associations/companies/contacts/batch/archive", "GG7"),
                                ("one_companies", "/crm/v3/objects/companies/1", "GG4"),
                                ("delete_company", "/crm/v3/objects/companies/1", "GG3")):  # fmt: skip
             with pytest.raises(guard.GuardRefused) as err:
-                c.call(op, "DELETE" if op != "links_contacts" else "POST", path)
+                c.call(op, "DELETE" if op != "links_of_companies" else "POST", path)
             assert err.value.result.rule_id == rule
     assert desk.fake.writes() == 0
 

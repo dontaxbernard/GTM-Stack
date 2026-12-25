@@ -294,6 +294,14 @@ def result(crm: str, last: work.Last, *, key: bool, asked: Iterable[str] = ()) -
                      and (n := last.fixes.get(status, 0) + last.merges.get(status, 0)))  # fmt: skip
     look = message(f"{last.unsettled} change(s) need a look. If {work.NAMES[crm]} never answered, wait "
                    f"{wb.SETTLE_MINUTES} minutes, then check.", bad=True) + check if last.unsettled else ""
+    if last.rest:
+        seen = "".join(f'<li><a href="{html.escape(page)}" rel="noreferrer">{text(name)}</a></li>'
+                       for name, page in last.pages[:LISTED])  # fmt: skip
+        look += (f"<h3>{last.rest} merge{'s' * (last.rest != 1)} still to do</h3>"
+                 f"<p>Open what was merged in {work.NAMES[crm]}, and see whether it is as you want it.</p>"
+                 f"<ul>{seen}</ul>"
+                 + (button("/go-on", f"Go on with the other {last.rest}", run=last.run_id) if key else
+                    key_box(crm, asked)))  # fmt: skip
     return (f"<h3>The last cleanup</h3><table><tr><th>What happened</th><th>Changes</th></tr>{counts}</table>{look}"
             f'<p><a href="/file/{cleanup.RESULT_CSV}">What happened to each change</a>, '
             f'<a href="/file/{cleanup.BEFORE_CSV}">the records before</a> and '
@@ -312,6 +320,7 @@ def doing(crm: str, merges: Mapping[str, int], changes: int) -> str:
 STOP = '<p><a class="button" href="/">Stop, change nothing</a></p>'
 
 
+LISTED = 500  # merges shown on the screen; with more, the doubtful ones come first and a file has them all
 CELLS = 500  # changed cells shown on the screen; more would make it too slow to scroll, and the list has them all
 
 
@@ -343,9 +352,9 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
     """The first of the approver's two screens: everything that will change."""
     fixes = "".join(f"<tr><td>{text(x['name'] or x['record_id'])}</td><td>{text(x['field'])}</td>"
                     f"<td>{text(x['before'])}</td><td>{text(x['after'])}</td></tr>" for x in c.corrections)  # fmt: skip
+    gone = [x for x in after if x["value_replaced"] and x["from_record_id"] not in (x["record_id"], "")]
     lost = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_after'])}</td>"
-                   f"<td>{text(x['value_replaced'])}</td></tr>" for x in after
-                   if x["value_replaced"] and x["from_record_id"] not in (x["record_id"], ""))  # fmt: skip
+                   f"<td>{text(x['value_replaced'])}</td></tr>" for x in gone[:CELLS])  # fmt: skip
     changed = [x for x in after if x["what"] == "cell"]
     cells = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_replaced'])}</td>"
                     f"<td>{text(x['value_after'])}</td></tr>" for x in changed[:CELLS])  # fmt: skip
@@ -353,11 +362,17 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
             f"{copies(names[csv_desk.DRAFT], csv_desk.DRAFT)}" if names else
             f"<p>This changes {work.NAMES[r.crm]} account <b>{text(c.account)}</b>.</p>")  # fmt: skip
     if c.merges:
+        first = c.merges if len(c.merges) <= LISTED else sorted(c.merges, key=lambda m: desk.DOUBT not in m)[:LISTED]
         body += ("<h3>Records that become one</h3><ul>"
-                 + "".join(f"<li>{text(m, WARNING)}</li>" for m in c.merges) + "</ul>")  # fmt: skip
+                 + "".join(f"<li>{text(m, WARNING)}</li>" for m in first) + "</ul>")  # fmt: skip
+        if c.listed:
+            more = f"And {len(c.merges) - LISTED} more. " if len(c.merges) > LISTED else ""
+            body += f'<p>{more}<a href="/file/{desk.PLANNED}">Every merge in one list</a>, for a spreadsheet.</p>'
     if lost:
         body += ("<h3>Values that will not be kept</h3><table><tr><th>Record</th><th>Detail</th><th>Stays</th>"
                  f"<th>Not kept</th></tr>{lost}</table>")  # fmt: skip
+        if len(gone) > CELLS:
+            body += f"<p>And {len(gone) - CELLS} more, all in the records after, below.</p>"
     if cells:
         body += ("<h3>Every cell that changes</h3><table><tr><th>Where</th><th>Column</th><th>Now</th><th>After</th>"
                  f"</tr>{cells}</table>")  # fmt: skip
@@ -392,7 +407,10 @@ def sure(r: work.Ready, c: desk.Confirmation) -> str:
     lines = "".join(f"<li>{text(line, WARNING)}</li>" for line in c.warning)
     if any(csv_desk.LOOK in line for line in c.warning):
         lines += f'<li><a href="/file/{csv_desk.LOOK}">Every row to look at</a>, in full.</li>'
-    return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul><p><b>Nothing has changed yet.</b></p>'
+    trial = (f'<p class="note">We suggest a small trial first. Type {html.escape(c.trial)} instead, and only '
+             f"{desk.TRY} merges are made. Look at them in your CRM, then go on with the rest from this page. You can "
+             "try any number, or skip this.</p>") if c.trial else ""  # fmt: skip
+    return (f'<div class="step"><h2>Are you sure?</h2><ul>{lines}</ul>{trial}<p><b>Nothing has changed yet.</b></p>'
             f'<form method="post" action="/clean" autocomplete="off"><input type="hidden" name="digest" '
             f'value="{c.digest}">{_field("phrase", f"To go ahead, type {html.escape(c.phrase)}")}<p>'
             f'<button class="danger">{doing(r.crm, c.pairs, len(c.corrections))}</button></p></form>{STOP}</div>')
