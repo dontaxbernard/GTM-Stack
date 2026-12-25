@@ -40,7 +40,9 @@ class World:
         self.hidden = 0  # reads left before a merged record is shown whole
         self.short: Key | None = None
         self.lossy: set[Key] = set()
-        self.trouble_at: int | None = None
+        self.stop_at: int | None = None  # as in `stress.Account`, with the three below
+        self.patient = self.r.random() < 0.5
+        self.unsure, self.rash = "", False
         self.on_merge: Callable[[], None] = lambda: None
 
     # what a CRM has to say for itself
@@ -124,7 +126,7 @@ class World:
                 self.recs[obj][new][self.r.choice(full)], lost = "", True
             if lost and not unseen:
                 self.lossy.add((obj, new))
-                self.trouble_at = len(self.merged) + 1
+                self.stop_at = len(self.asked)
         if a in ("slow", "everything"):
             self.hidden, self.short = self.r.choice((0, 0, 3, 9, 90)), (obj, new)
         self.merged.append({"obj": obj, "keep": keep, "gone": gone, "result": new, "sides": sides, "unseen": unseen})
@@ -141,7 +143,10 @@ class World:
         asked = self.merge_asked(request)
         write = asked is not None or request.method == "PATCH" or request.url.endswith("/batch/update")
         self.writes += write
+        if self.unsure and not write and self.unsure in request.url:
+            self.unsure = ""
         if asked:
+            self.rash |= bool(self.unsure)
             self.asked.append(asked[:3])
         if self.armed:
             if a in ("edits", "everything") and r.random() < 0.04:
@@ -159,7 +164,13 @@ class World:
         if write and kind in ("503-landed", "text", "list", "empty", "silent"):
             self.answer(request)
         if merge:
-            self.trouble_at = len(self.merged)
+            if kind == "429":
+                self.asked.pop()
+            if kind not in ("400", "403"):
+                if not self.patient:
+                    self.stop_at = len(self.asked)
+                elif kind != "429":
+                    self.unsure = self.asked[-1][2]
         if kind == "silent":
             raise TransientError("network: reset")
         code = {"503": 503, "503-landed": 503, "429": 429, "400": 400, "403": 403}.get(kind, 200)
@@ -314,7 +325,7 @@ class Hub(World):
         if parts[1:3] == ["v4", "associations"]:
             rows, errors = [], []
             for x in body["inputs"]:
-                to, more = self._to("accounts", x["id"], parts[4], int(x.get("after", 0)))
+                to, more = self._to(obj[parts[3]], x["id"], parts[4], int(x.get("after", 0)))
                 if to:
                     rows.append({"from": {"id": x["id"]}, "to": to, **more})
                 else:

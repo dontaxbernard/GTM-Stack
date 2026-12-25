@@ -895,8 +895,7 @@ def test_a_merge_nobody_read_back_is_never_called_checked(desk: Desk) -> None:
         return real(request, timeout)
 
     desk.fake.send = die  # type: ignore[method-assign]
-    with pytest.raises(KeyboardInterrupt):
-        desk.go("--apply", run, answers=CONFIRM)
+    assert desk.go("--apply", run, answers=CONFIRM) == 1 and desk.said("stopped part way")
     assert api.progress(desk.db, "acme", run)[2] == {"merged_check": 1, "planned": 1}
     desk.fake.send, desk.fake.links["1001"]["notes"] = real, []  # type: ignore[method-assign]
     assert desk.go("--check", run) == 1 and desk.said("need a look")
@@ -1129,8 +1128,8 @@ def test_a_timeout_answered_by_the_crm_is_unknown_not_failed(desk: Desk) -> None
     run = desk.planned()
     desk.fake.trouble = "408-landed"
     assert desk.go("--apply", run, answers=CONFIRM) == 0 and desk.said("Waiting 10 minutes, then looking"), desk.lines
-    assert desk.go("--check", run) == 1
-    assert api.progress(desk.db, "acme", run)[2] == {"merged": 1, "planned": 1}
+    assert desk.go("--check", run) == 0
+    assert api.progress(desk.db, "acme", run)[2] == {"merged": 2}
 
 
 def test_a_company_left_out_of_a_links_answer_is_asked_for_by_itself(desk: Desk) -> None:

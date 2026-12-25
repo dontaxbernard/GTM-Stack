@@ -27,6 +27,7 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
@@ -35,7 +36,7 @@ from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Request, Response, TransientError
 from gtm_stack.crm_writeback import cleanup, desk, hubspot, salesforce, worklist
-from gtm_stack.crm_writeback.pace import Pace
+from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
 
 ENV = {"GTM_ACME_HS": "made-up"}
@@ -127,7 +128,10 @@ class Account:
         self.hidden: dict[str, int] = {}  # a merged record not shown whole yet: reads left
         self.lossy: set[str] = set()
         self.calls = self.writes_seen = 0
-        self.trouble_at: int | None = None  # the merge count when a merge first went wrong
+        self.stop_at: int | None = None  # how many merges had been sent when one went wrong in a way that ends a run
+        self.patient = r.random() < 0.5  # whether the run waits for the CRM, and asks what became of a lost answer
+        self.unsure = ""  # a record whose merge got no answer, until someone reads what became of it
+        self.rash = False  # whether another merge was sent before that
 
     def _company(self) -> dict[str, str]:
         r = self.r
@@ -184,7 +188,10 @@ class Account:
         path, body = urlsplit(request.url).path, self.body(request)
         write = self.is_merge(path) or path.endswith("/update")
         self.writes_seen += write
+        if self.unsure and not write and self.unsure in request.url:
+            self.unsure = ""
         if self.is_merge(path):
+            self.rash |= bool(self.unsure)
             self.asked.append((body["primaryObjectId"], body["objectIdToMerge"]))
         if self.armed:
             if a in ("edits", "everything") and r.random() < 0.06:
@@ -211,7 +218,13 @@ class Account:
         if write and kind in ("503-landed", "text", "list", "empty", "silent"):
             self._answer(path, body)
         if self.is_merge(path):
-            self.trouble_at = len(self.merged)
+            if kind == "429":
+                self.asked.pop()  # turned away unseen, so it may be sent again
+            if kind not in ("400", "403"):  # refused in plain words: that pair stays two, and the next can go
+                if not self.patient:
+                    self.stop_at = len(self.asked)
+                elif kind != "429":
+                    self.unsure = body["objectIdToMerge"]
         if kind in ("silent", "late"):
             raise TransientError("network: reset")
         code = {"503": 503, "503-landed": 503, "429": 429, "400": 400, "403": 403}.get(kind, 200)
@@ -305,7 +318,7 @@ class Account:
                 lost = True
         if lost:
             self.lossy.add(new)
-            self.trouble_at = len(self.merged) + 1
+            self.stop_at = len(self.asked)
         if self.attack in ("slow", "everything"):
             self.hidden[new] = self.r.choice((0, 0, 3, 9, 40, 200))
 
@@ -722,6 +735,7 @@ def spoil(r: random.Random, path: Path) -> None:
         csv.writer(f).writerows([head, *rows])
 
 
+@patch.object(desk, "TRY", 1)  # so that a small CRM gets a trial too
 def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     """One whole cleanup. Returns how it ended; raises Broken when a promise did not hold."""
     r = random.Random(f"{attack}:{seed}")
@@ -735,11 +749,17 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     c = ig.get(conn, "acme", f"{crm}-write")
 
     def approved(ops: set[str], calls: int, **kw: Any) -> Client:
-        return ig.client(c, transport=a, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
+        return ig.client(c, transport=send, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
                          approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
-    d = desk.Desk("acme", crm, home, folder, conn, c, approved(set(), 0), approved,
-                  Pace(sleep=lambda s: None), audit)  # fmt: skip
+    def sleep(seconds: float) -> None:
+        if a.late is not None and seconds >= wb.SETTLE_MINUTES * 60:  # by then the CRM has finished it
+            a._merge(*a.late)
+            a.late = None
+
+    send = Meter(a)
+    pace = Pace(send, lambda: None, sleep) if a.patient else Pace(sleep=sleep)
+    d = desk.Desk("acme", crm, home, folder, conn, c, approved(set(), 0), approved, pace, audit)
     listed = {i: dict(v) for i, v in a.co.items()}
     truly = lists(r, a, folder)
     names_ok = {frozenset((x[1].split(":")[1], x[3].split(":")[1])) for x in
@@ -826,8 +846,11 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     a.armed = attack in ("faults", "crash", "edits", "everything")
     ended, done = "", None
     try:
+        if not refused and shown.trial and r.random() < 0.5:
+            phrase = shown.trial
         done = d.apply(plan.run_id, name=name, phrase=phrase, digest=digest, user="stress")
         ended = done.status
+        need(phrase != shown.trial or len(a.asked) <= desk.TRY, "a trial merges no more than it says", a.asked)
     except wb.WritebackError as err:
         need(refused, "an honest yes is carried out", err)
         need(a.writes_seen == 0, "a refused yes sends nothing", err)
@@ -863,6 +886,28 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     truth(a, plan, conn, after, where)
     if not a.edits and not a.lossy:
         told_true(a, d.after(plan.run_id), conn, plan.run_id)
+    while after.merges["planned"] and (attack == "calm" or r.random() < 0.7):  # after a trial, or when it was stopped
+        a.armed = attack in ("faults", "crash", "edits", "everything")
+        a.stop_at = None if not a.lossy else a.stop_at
+        done, was = None, after.merges["planned"]
+        try:
+            shown = d.confirmation(plan.run_id)
+            need(len(shown.merges) == was, "going on asks about what is left, all of it", shown.merges, after)
+            done = d.apply(plan.run_id, name=shown.approver, phrase=r.choice((shown.phrase, shown.trial or shown.phrase)),
+                           digest=shown.digest, user="stress")  # fmt: skip
+            ended = f"{ended}, then {done.status}"
+        except wb.WritebackError as err:
+            need(attack != "calm" and re.search("needs a look|not every correction|answered no", str(err)),
+                 "a cleanup that stopped can go on", err)  # fmt: skip
+            break
+        except Died:
+            conn.rollback()
+        promises(a, plan, before, where, done)
+        a.armed = False
+        a.unsure = ""
+        after = d.check(plan.run_id, now=LATER)
+        d.save_result(plan.run_id)
+        truth(a, plan, conn, after, where)
     if attack == "calm":
         # The same list, planned again, gets to every yes. A blocked pair can come free when its two parents merge.
         for _ in range(plan.waiting + len(plan.blocked)):
@@ -935,11 +980,11 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
     for m in a.merged:
         root[m["result"]] = root.get(m["keep"], m["keep"])
     need(len(set(a.asked)) == len(a.asked), "no merge is ever sent twice", a.asked)
+    need(not a.rash, "no merge is sent before a lost answer is settled", a.asked)
     need(len(a.asked) <= len(yes), "never more merges than approved", a.asked)
     for keep, gone in a.asked:
         need((root.get(keep, keep), gone) in yes, "only approved pairs are merged", keep, gone, yes)
-    if a.trouble_at is not None:
-        need(len(a.merged) <= a.trouble_at and len(a.asked) <= len(a.merged) + 1, "nothing merges after trouble")
+    need(a.stop_at is None or len(a.asked) <= a.stop_at, "nothing merges after trouble", a.asked)
     fixed = {("companies" if x["object"] == "accounts" else x["object"], x["record_id"],
               a.spelled(x["field"])): x for x in plan.fixes}  # fmt: skip
     for obj, rid, f, was, now, unseen in a.updated:
@@ -972,7 +1017,7 @@ def promises(a: Account, plan: cleanup.Plan, before: dict[str, cleanup.Snapshot]
                 need(k in late or then <= seen, "every link a merge moves was saved", i, k)
         made.add(m["result"])
     if done is not None and done.status == "applied":
-        need(a.trouble_at is None or not a.merged, "a run with trouble never reads as finished", done)
+        need(a.stop_at is None, "a run with trouble never reads as finished", done)
 
 
 def truth(a: Account, plan: cleanup.Plan, conn: sqlite3.Connection, after: cleanup.Outcome, where: Path) -> None:
