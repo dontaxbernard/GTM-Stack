@@ -6,7 +6,8 @@ CREATE TABLE trigger_sightings (
     site TEXT NOT NULL,
     kind TEXT NOT NULL,        -- one of outbound.triggers.KINDS, or 'none': looked, and nothing was there
     source_url TEXT NOT NULL,  -- empty when no page shows it, which earns no points
-    who TEXT NOT NULL,         -- which rep left, by job or territory; empty for the other kinds
+    who TEXT NOT NULL,         -- which rep left, by job or territory, in lower case; empty for the other kinds
+    who_shown TEXT NOT NULL,   -- the same as the file wrote it
     account TEXT NOT NULL,
     happened_on TEXT NOT NULL, -- empty when the page gives no date
     first_seen_on TEXT NOT NULL,

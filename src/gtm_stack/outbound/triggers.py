@@ -144,8 +144,8 @@ def read(path: Path, today: date) -> list[dict[str, Any]]:
             continue
         rows[key] = row.number
         out[key] = {
-            "site": key[0], "kind": kind, "source_url": key[2], "who": key[3], "account": row["account"],
-            "happened_on": row["happened"], "seen_on": row["seen"], "what": row["what"],
+            "site": key[0], "kind": kind, "source_url": key[2], "who": key[3], "who_shown": row["who"],
+            "account": row["account"], "happened_on": row["happened"], "seen_on": row["seen"], "what": row["what"],
             "years_there": int(row["years"]) if row["years"] else None, "ruled_out": row["out"],
         }  # fmt: skip
     if bad:
@@ -160,10 +160,11 @@ def add(conn: sqlite3.Connection, tenant: str, rows: Iterable[Mapping[str, Any]]
     kept = late = 0
     for r in rows:
         n = conn.execute(
-            "INSERT INTO trigger_sightings (tenant, site, kind, source_url, who, account, happened_on, first_seen_on, "
-            "seen_on, what, years_there, ruled_out, added_at) VALUES (:tenant, :site, :kind, :source_url, :who, "
-            ":account, :happened_on, :seen_on, :seen_on, :what, :years_there, :ruled_out, :now) "
+            "INSERT INTO trigger_sightings (tenant, site, kind, source_url, who, who_shown, account, happened_on, "
+            "first_seen_on, seen_on, what, years_there, ruled_out, added_at) VALUES (:tenant, :site, :kind, :source_url, :who, "
+            ":who_shown, :account, :happened_on, :seen_on, :seen_on, :what, :years_there, :ruled_out, :now) "
             "ON CONFLICT (tenant, site, kind, source_url, who) DO UPDATE SET account = excluded.account, "
+            "who_shown = excluded.who_shown, "
             # Another date on the same page is another change, so it is new again to someone who called before it.
             "added_at = CASE WHEN happened_on = excluded.happened_on THEN added_at ELSE excluded.added_at END, "
             "happened_on = excluded.happened_on, seen_on = excluded.seen_on, what = excluded.what, "
@@ -288,7 +289,8 @@ def _usable(c: Company, rows: Sequence[Mapping[str, Any]], kind: str, today: dat
             continue
         lacks = [x for x, has in (("the date", r["happened_on"]), ("a page that shows it", r["source_url"])) if not has]
         if lacks:
-            missing[r["who"]].add(f"{r['who'] and r['who'] + ': '}{r['what'].rstrip('.')}: find {' and '.join(lacks)}")
+            about = r["who_shown"] and f"{r['who_shown']}: "
+            missing[r["who"]].add(f"{about}{r['what'].rstrip('.')}: find {' and '.join(lacks)}")
         else:
             out.append(r)
     unsettled = missing.keys() - {r["who"] for r in out}

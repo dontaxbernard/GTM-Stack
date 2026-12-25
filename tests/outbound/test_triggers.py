@@ -202,7 +202,7 @@ def test_one_rep_on_two_pages_is_one_rep_and_two_without_dates_are_to_check(conn
     # One of them settled: the other may still make two.
     put(conn, tmp_path, left("Mesa", "2026-09-01", url="https://news.example/c") | {"Website": "birch.example"})
     birch = next(x for x in t.rank(conn, "acme", TODAY)[0] if x.site == "birch.example")
-    assert (birch.could, birch.check) == (3, ["tucson: The Tucson rep left: find the date"])
+    assert (birch.could, birch.check) == (3, ["Tucson: The Tucson rep left: find the date"])
 
 
 # --- the order ---
