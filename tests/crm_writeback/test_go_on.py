@@ -245,6 +245,8 @@ def test_a_crm_that_is_away_does_not_use_up_the_yes(desk: Desk, away: int) -> No
 
 def test_a_plan_nobody_said_yes_to_still_ends_after_a_day(desk: Desk) -> None:
     run = pairs(desk, 12)
+    with desk.conn() as conn:
+        assert api.rest(conn, "acme", "hubspot", run) == 0  # there is nothing to go on with before the first yes
     aged(desk, run, 25)
     assert desk.go("--apply", run, answers=approve(12)) == 1 and desk.said("older than 24 hours")
 

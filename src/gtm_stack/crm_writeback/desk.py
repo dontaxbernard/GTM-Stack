@@ -347,8 +347,8 @@ class Desk:
     def _still_yes(self, todo: Sequence[tuple[str, str, str]]) -> None:
         """A pair answered no or not sure after the plan was made is never merged, nor one whose two sides were swapped
         since: the last answer is the one that counts. A pair with no answer is on a newer list, which says nothing."""
-        if not (self.folder / worklist.MADE).is_file():  # no list to say otherwise; the plan itself is checked whole
-            return
+        if not all((self.folder / n).is_file() for n in (worklist.MADE, worklist.MERGES)):
+            return  # no list to say otherwise; the plan itself is checked whole
         asked = [p for p in worklist.proposals(self.folder) if p.kind == "merge"]
         now_id = cleanup.now_ids(self.conn, self.tenant, self.crm)
         last: dict[tuple[str, str, str], set[str]] = defaultdict(set)  # two rows can be one pair by now

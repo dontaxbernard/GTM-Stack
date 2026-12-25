@@ -80,7 +80,7 @@ def circle(pairs: Any) -> Any:
     ("cleanup.LAST_LOOK", "somewhere-else.jsonl", "both records are saved before a merge"),
     ("cleanup.in_turn", circle, "a plan is only refused when nothing is left"),
     ("max_merges", lambda settings: 100, "one plan has every pair with a yes"),
-    ("cleanup.a_few", lambda todo, found, n, later: todo, "a trial merges no more than it says"),
+    ("cleanup.a_few", lambda todo, found, n: todo, "a trial merges no more than it says"),
     ("twins._person", lambda a, b: Twin(a, b, True, "one name"), "a merge called safe joins one company, person or deal"),
 ])  # fmt: skip
 def test_a_cleanup_that_misbehaves_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, bad: Any,
