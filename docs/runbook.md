@@ -546,8 +546,8 @@ run on a live HubSpot test account and a live Salesforce test org with made-up r
    `.write` for contacts and deals too, and read access to what they are linked to (tickets; line items, quotes, invoices and
    custom objects if you use them). A kind the
    key can't read is named in the last question, because the before file won't list it.
-2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the person at the business who may
-   say the last yes. `max_merges` is how many pairs one cleanup may merge, all kinds together, at most 100; merging is off without it.
+2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the sales manager who
+   approves every merge. `max_merges` is how many pairs one cleanup may merge, all kinds together, at most 100; merging is off without it.
    `merge_records` is optional: it names the kinds to look for (`accounts,contacts,opportunities`; for Salesforce
    `accounts,contacts,leads`). Without it, all of them.
    `fields` lists the fields to clean:
@@ -572,16 +572,27 @@ HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads a
    the value, so you need not type it.
 3. `ARGS=--plan` saves the before and after files and prints where. Read `after.csv`: `value_replaced` is what the CRM
    will no longer hold. Give the business its copy of the run's folder now.
-4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
+4. `ARGS="--ask <run> --by 'Ray Pike'"` writes `merge-request.html` in the run's folder. Email it to the manager from your
+   own mailbox. They open it on a computer, approve or skip each merge, and reply with a signed code. Paste the reply into
+   a text file, then `ARGS="--answer <run> --file answer.txt"`. Nothing can be merged before that.
+5. `ARGS="--apply <run>"`, at a terminal, within 7 days of the plan. Type your full name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
    A mistyped name is asked for again, three times in all. Any other refusal ends the command and says how to start it again.
    Each merge took about 23 seconds on a live HubSpot test account (16 to 54) and 7 to 9 seconds on a live Salesforce test org, so 100 take about 40 minutes or 15. Leave the terminal open:
    it says which merge it is on.
-5. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones. A company kept three or four times
+6. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones. A company kept three or four times
    can take two or three cleanups: a record that others go into waits for its own turn.
+
+`ARGS=--approvals` saves `approvals.csv`: who asked for each change, who approved or skipped it and when, who started it,
+and what came of it.
 
 | It says | Do this |
 |---|---|
+| `your manager has not been asked`, `has not answered yet` | Step 4 |
+| `cut off or changed` | Copy the whole reply again, from `GTM-REVIEW` to `END` |
+| `the answer to another request` | They answered an older page. Send them the newest one, or ask again |
+| `that is not the passcode` | They mistyped it: ask them to answer again. If they lost it, `ARGS=--forget-passcode`, then ask again. The next page tells them it was cleared |
+| `this is not what ... approved` | The plan is not the one they saw. Ask them again |
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
 | `need a look` | Open `result.csv` in the run's folder and compare the record in the CRM with `before.csv` |
 | `what the list said of them no longer holds` | Something they were matched by changed, or their companies were not merged. List again and answer again |

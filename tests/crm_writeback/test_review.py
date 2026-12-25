@@ -200,7 +200,7 @@ def test_an_answer_with_the_wrong_parts_is_refused_even_when_signed(office: Offi
     page = office.ask()
     for wrong in ({"d": "0" * 64}, {"d": ""}, {"a": "maybe"}, {"a": ""}):
         office.no("not the one that was sent", manager.answer(page, **wrong))
-    for bits in ("", "AA", "AAAA", "AAQA", "A", "_____w"):  # too few, too many, or a merge past the last one
+    for bits in ("", "AA", "AAAA", "AAQ", "AIA", "A"):  # too few, too many, or a merge past the last one
         office.no("cut off or changed", manager.answer(page, s=bits))
     office.no("cut off or changed", manager.answer(page, k="zz"))
     office.no("it was cleared since", manager.answer(page, k="abcd"))

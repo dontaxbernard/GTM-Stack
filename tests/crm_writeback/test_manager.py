@@ -85,6 +85,16 @@ def test_a_plan_changed_under_the_yes_is_not_sent(office: Desk, spoil: str, why:
     assert office.fake.writes() == 0
 
 
+def test_other_merges_under_the_same_run_are_not_sent(office: Desk) -> None:
+    run = office.planned()
+    office.yes(run)
+    with opened(office) as d:
+        _, data = cleanup.load(d.run_folder(run))
+        _rewrite(d, run, [m | {"why": "the same one, honestly"} for m in data["merges"]])
+        with pytest.raises(wb.WritebackError, match="this is not what Ana Ruiz approved"):
+            d.confirmation(run)
+
+
 def test_a_changed_before_file_can_be_neither_asked_about_nor_answered(office: Desk) -> None:
     run = office.planned()
     with opened(office) as d, manager.quick():
@@ -145,6 +155,15 @@ def test_a_skipped_merge_is_left_out_everywhere_and_asked_again_next_month(offic
     assert office.go("--list") == 0
     (again,) = [r for r in office.rows(office.work / worklist.MERGES) if r["merge_record_id"] == "hubspot:4"]
     assert again["decision"] == ""  # a skip is not a no
+
+
+def test_merges_marked_in_a_request_that_is_sent_back_stay_in_it(office: Desk) -> None:
+    run = office.planned()
+    with opened(office) as d, manager.quick():
+        _, page = d.ask(run, "Ray Pike")
+        d.hear(run, manager.answer(page.read_text(), skip=(0,), back="Look again"))
+        r, _ = d.ask(run, "Ray Pike")
+        assert len(r.items) == 2
 
 
 def test_with_every_merge_skipped_only_the_corrections_are_left(office: Desk) -> None:

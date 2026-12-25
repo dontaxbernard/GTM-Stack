@@ -3,7 +3,8 @@
     read, read_files    `crm_import` (or `crm_sync`, for a CRM kept by the schedule), then the lists to answer
     say                 one answer, saved to the cleanup's own lists as it is given
     get_ready           `crm_cleanup --plan`: every affected record saved before and after; the CRM is only read
-    question, clean     `crm_cleanup --apply`: what the approver reads and types, then the change itself
+    ask, hear           `crm_cleanup --ask` and `--answer`: the page the manager gets, and what they said
+    question, clean     `crm_cleanup --apply`: what whoever starts it reads and types, then the change itself
     settle              `crm_cleanup --check`
 
 Anything that reads or changes a CRM runs in the background, one at a time. A key pasted into the page is held in

@@ -54,6 +54,7 @@ def test_the_manager_is_asked_before_anything_can_be_looked_over(biz: Business) 
     r = biz.p.get("/review/request")
     assert re.fullmatch(r'attachment; filename="merge-request-acme-hubspot-\d{4}-\d\d-\d\d\.html"', r.headers["Content-Disposition"])
     assert reply(biz.p, manager.answer(r.body.decode(), skip=(1,))).status == 303
+    assert refused(biz.p.get("/review/request"), 404, "No request is waiting")  # it is answered
     seen = biz.p.see()
     assert "Ana Ruiz answered: 1 approved, 1 skipped." in seen.text and "Ana Ruiz approved 1 merge, and skipped 1, on" in seen.text
     assert biz.p.see("/confirm").text.count("merge company '") == 1
@@ -134,6 +135,7 @@ def test_the_request_outlives_the_page_being_closed(biz: Business) -> None:
     assert len(biz.sent()) == 2
     biz.start()
     assert "Ana Ruiz approved" not in biz.p.see().text  # it is done: nothing of it waits
+    assert biz.work.asked("hubspot") is None and biz.work.ready is None
 
 
 def test_a_request_about_other_answers_is_not_picked_up_again(biz: Business) -> None:
