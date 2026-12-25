@@ -7,10 +7,12 @@ import datetime as dt
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import Request, Response
 from gtm_stack.crm_writeback import cleanup, worklist
@@ -76,6 +78,7 @@ def test_a_no_between_two_that_would_be_one_through_a_third_counts(desk: Desk) -
     with pytest.raises(wb.WritebackError, match="keeps the other record"):
         _yes(desk, [("1", "2")], c2_1="yes")
     _yes(desk, [("1", "2"), ("1", "3")], c1_2="yes", c2_4="no", c3_5="no", c4_5="not sure")
+    _yes(desk, [("1", "1"), ("1", "3")], c1_4="no")  # 2 went into 1 in another cleanup since
 
 
 @pytest.mark.parametrize("name", [worklist.MERGES, worklist.FIXES])
@@ -122,6 +125,15 @@ def test_an_edit_to_a_field_this_run_corrected_counts(desk: Desk, city: str, sta
     kept["city"] = city
     assert desk.go("--apply", run, answers=approve(10)) == 0, desk.lines
     assert {m["keep_id"]: m["status"] for m in _merges(desk, run)}["91012"] == status
+
+
+def test_a_day_written_to_a_field_with_a_time_is_no_edit(desk: Desk) -> None:
+    f = {"renews": ("2026-12-31", wb.Field("renews", "date", True))}
+    held = [("2026-12-31T00:00:00Z", {"renews"}), ("2026-12-31", {"renews"}), ("2026-12-31T09:30:00Z", set()), ("", set())]
+    m = cleanup._Merging.__new__(cleanup._Merging)
+    m.ours, m.sights = {("accounts", "1"): f}, {"accounts": SimpleNamespace(editable={"renews": True})}  # type: ignore[dict-item]
+    for value, ours in held:
+        assert m.still_ours("accounts", "1", cleanup.Snapshot({"renews": value} if value else {}, {})) == ours
 
 
 # --- what a trial takes ------------------------------------------------------------------------------------------------
@@ -316,6 +328,39 @@ def test_the_page_offers_to_go_on_only_while_it_can(tmp_path: Path, why: str) ->
         biz.desk.on({**SETTINGS, "max_merges": "all", "max_records": "7"})
     home = biz.p.see()
     assert "Go on with" not in home.text and "Read HubSpot again" in home.text
+    with biz.desk.conn() as conn:
+        ig.disconnect(conn, "acme", "hubspot-write")
+    assert "Go on with" not in biz.p.see().text  # nor does the page fall over
+
+
+def test_a_mind_changed_after_the_trial_has_a_way_out_on_the_page(tmp_path: Path) -> None:
+    biz = _many(tmp_path, 12)
+    biz.p.see("/confirm")
+    biz.p.press(biz.sure().form("/clean"), phrase="TRY 10")
+    seen = biz.p.wait()
+    assert "Go on with the other 2" in seen.text and "Read HubSpot again" in seen.text
+
+
+def test_going_on_asks_for_both_screens_again(tmp_path: Path) -> None:
+    biz = _many(tmp_path, 12)
+    biz.p.see("/confirm")
+    biz.p.press(biz.sure().form("/clean"), phrase="TRY 10")
+    go_on = biz.p.wait().form("/go-on")
+    biz.p.press(go_on)
+    last = biz.sure().form("/clean")
+    biz.p.press(go_on)
+    assert biz.p.press(last, phrase="MERGE 2").status == 409 and biz.fake.merges == 10
+
+
+def test_a_field_added_to_the_crm_since_ends_the_run_and_says_so(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The saved files don't have it, so only a new plan helps: going on is not offered."""
+    run = pairs(desk, 12)
+    assert desk.go("--apply", run, answers=approve("TRY 10")) == 0
+    real = cleanup._Sight.part
+    monkeypatch.setattr(cleanup._Sight, "part", lambda self: {**real(self), "editable": {**self.editable, "new": True}})
+    assert desk.go("--apply", run, answers=approve(2)) == 1 and desk.said("plan the cleanup again")
+    assert desk.said("10 merged, 2 skipped (changed since approval)") and not desk.said("To go on with")
+    assert desk.go("--check", run) in (0, 1) and not desk.said("To go on with") and desk.fake.merges == 10
 
 
 def test_a_list_open_in_a_spreadsheet_is_no_crash(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:

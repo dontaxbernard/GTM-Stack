@@ -356,7 +356,8 @@ class Desk:
             obj = worklist.OBJECT[p.record]
             last[obj, now_id(obj, _bare(p.record_id)), now_id(obj, _bare(p.merge_record_id))].add(p.decision)
         # By the ids of today, like `last`: a trial may have moved the record that the rest of a group goes into.
-        into = {(obj, now_id(obj, gone)): now_id(obj, keep) for obj, keep, gone in todo}
+        into = {(obj, now_id(obj, gone)): now_id(obj, keep) for obj, keep, gone in todo
+                if now_id(obj, gone) != now_id(obj, keep)}  # another cleanup may have made the two one
 
         def ends(obj: str, i: str) -> str:
             while (obj, i) in into:

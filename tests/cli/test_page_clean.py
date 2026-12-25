@@ -613,7 +613,7 @@ def test_a_trial_from_the_page_then_the_rest(tmp_path: Path) -> None:
     assert biz.p.press(seen.form("/clean"), phrase="TRY 10").status == 303
     seen = biz.p.wait()
     assert "The trial is done. Open the merged records in your CRM" in seen.text and biz.fake.merges == 10
-    assert "2 merges still to do" in seen.text and "Read HubSpot again" not in seen.text
+    assert "2 merges still to do" in seen.text and "Or leave those" in seen.text
     page_ = biz.p.get("/").body.decode()
     assert page_.count('<a href="https://app.hubspot.com/contacts/4242/record/0-2/') == 10
     old = seen.form("/go-on")

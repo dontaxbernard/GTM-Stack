@@ -789,7 +789,7 @@ def rest(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: str
         return 0
     try:
         return len(_check_all(conn, tenant, adapter, run_id, merges(conn, tenant, run_id), datetime.now(UTC))[2])
-    except wb.WritebackError:
+    except (wb.WritebackError, ig.IntegrationError):  # the second: the connection is gone
         return 0
 
 
@@ -914,6 +914,8 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
     except CallFailed as err:
         return stopped(f"the CRM could not be read ({wb.error_code(err)})")
     except wb.WritebackError as err:
+        for m in todo if isinstance(err, _NewSight) else ():
+            _set(conn, m, "skipped_changed", "what the connection may see or edit changed")
         return stopped(str(err))
     done = Outcome(run_id, "applied", fixed.counts)
     if fixed.status != "applied" or fixed.counts.get("failed") or fixed.counts.get("sending"):
@@ -984,13 +986,17 @@ def a_few(todo: Sequence[dict[str, Any]], found: Mapping[str, Mapping[str, Snaps
     return [m for m in todo if (m["object"], m["merge_id"]) in picked]
 
 
+class _NewSight(wb.WritebackError):
+    """The saved files no longer show all there is, so only a new plan helps."""
+
+
 def _same_sight(merger: Merger, client: Client, obj: str, data: Mapping[str, Any],
                 todo: Sequence[Mapping[str, Any]]) -> _Sight:  # fmt: skip
     """What we see of one kind of record, once we know it is still what the files were made with: a field or a kind of
     link that came into sight since is in no file, and a merge could drop it."""
     sight = _Sight(merger, client, obj, [Pair(m["keep_id"], m["merge_id"]) for m in todo if m["object"] == obj])
     if any(data["parts"][obj][k] != v for k, v in sight.part().items()):
-        raise wb.WritebackError("what this connection may see or edit in the CRM changed after the before file was "
+        raise _NewSight("what this connection may see or edit in the CRM changed after the before file was "
                                 "saved, so nothing was sent: plan the cleanup again")  # fmt: skip
     return sight
 
@@ -1027,7 +1033,9 @@ class _Merging:
     def still_ours(self, obj: str, i: str, now: Snapshot) -> set[str]:
         """The fields of a record that hold what this run wrote there."""
         some = {_spelled(n, self.sights[obj].editable): x for n, x in self.ours.get((obj, i), {}).items()}
-        return {n for n, (after, f) in some.items() if wb.canonical(now.values.get(n), f) == after}
+        # A field that holds a time as well gets one from the CRM when a day is written to it.
+        return {n for n, (after, f) in some.items()
+                if after and (wb.canonical(now.values.get(n), f) or "").removesuffix("T00:00:00Z") == after}
 
     def all(self, todo: Sequence[dict[str, Any]]) -> str:
         """Merge each pair in turn. Returns why it stopped, or "" when it reached the end."""
