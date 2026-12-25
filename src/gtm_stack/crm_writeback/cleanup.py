@@ -670,8 +670,9 @@ def now_ids(conn: sqlite3.Connection, tenant: str, crm: str) -> NowId:
     for r in conn.execute("SELECT run_id, object, keep_id, merge_id, result_id FROM crm_merges WHERE tenant = ? AND "
                           "crm = ? AND result_id IS NOT NULL ORDER BY run_id, position", (tenant, crm)):  # fmt: skip
         group, obj = (r["run_id"], r["object"], r["keep_id"]), r["object"]
-        for i in (r["keep_id"], r["merge_id"], at.get(group, r["keep_id"])):
-            moved[key(obj, i)] = r["result_id"]
+        # An id that stayed is left out: runs are in the order they were planned, and a later one may have moved it.
+        moved |= {key(obj, i): r["result_id"] for i in (r["keep_id"], r["merge_id"], at.get(group, r["keep_id"]))
+                  if i != r["result_id"]}  # fmt: skip
         at[group] = r["result_id"]
 
     def now_id(obj: str, i: str) -> str:

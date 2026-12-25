@@ -223,7 +223,7 @@ class Old:
                 "phone": _word(r, f"(415) 555-01{r.randrange(100):02}"), "createdate": f"{c['Create Date'][:10] or '2019-01-01'}T00:00:00Z",
                 "lifecyclestage": _word(r, "lead", "customer")})  # fmt: skip
         else:
-            self.put("accounts", i, who, {"Name": c["Company name"].strip(), "Website": c["Company Domain Name"],
+            self.put("accounts", i, who, {"Name": c["Company name"].strip() or "[not provided]", "Website": c["Company Domain Name"],
                                           "BillingCity": city, "ParentId": "", "Description": _word(r, "old account", "see notes")})  # fmt: skip
 
     def person(self, i: str, who: str, c: Mapping[str, str], copy: int, mail: str) -> None:
@@ -483,6 +483,9 @@ class Cleanup:
                 x = json.loads(line)
                 for i, s in x["records"].items():
                     saved[x["object"], i] |= set(s["values"].items())
+        bosses: dict[str, set[str]] = defaultdict(set)  # a person -> every boss a copy of them had, by the saved files
+        for (obj, i), values in saved.items():
+            bosses[w.now(obj, i)] |= {v for f, v in values if (obj, f) == ("contacts", "ReportsToId") and v}
         asked = Counter(w.asked)
         self.need(max(asked.values(), default=0) <= 1, "no merge is sent twice", asked.most_common(1))
         self.need(sum(map(len, w.recs.values())) == len(old.who) - len(w.merged), "only a merge takes a record away")
@@ -525,9 +528,11 @@ class Cleanup:
                     v = self.want[obj, i].get(f, "")
                     if v not in ("", "false"):
                         self.need(here.get(f, "") not in ("", "false"), "leave me alone is never lost", obj, i, f, here)
-            self.need({(k, x) for k, x in self.now(obj, self.links[obj, i]) if x != now} <= old.linked(obj, now),
-                      "everything linked to a record is still linked to it", obj, i,
-                      self.now(obj, self.links[obj, i]) - old.linked(obj, now))  # fmt: skip
+            off = {(k, x) for k, x in self.now(obj, self.links[obj, i]) if x != now} - old.linked(obj, now)
+            # Two copies of a person can each name another boss, and there is room for one. The saved file has both.
+            off = {(k, x) for k, x in off if k != "people reporting to them" or not (
+                   w.recs["contacts"][x].get("ReportsToId") and any(w.now("contacts", b) == now for b in bosses[x]))}  # fmt: skip
+            self.need(not off, "everything linked to a record is still linked to it", obj, i, off)
         for key, some in groups.items():
             self.need(len(some) == 1, "two that are different are never one", key, some)
         for key, n in size.items():

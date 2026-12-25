@@ -607,3 +607,15 @@ def test_a_call_has_one_kind_of_body(shop: Shop, two: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="not two of them"):
         client(shop).call("merge_companies", "POST", salesforce.SOAP, **two)
     assert not shop.sent
+
+
+def test_a_record_is_followed_whichever_plan_was_carried_out_first() -> None:
+    """B went into A under the plan made first; C had gone into B before that, under a plan made after it."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE crm_merges (tenant, crm, run_id, position, object, keep_id, merge_id, result_id)")
+    conn.executemany("INSERT INTO crm_merges VALUES ('acme', 'salesforce', ?, 0, 'accounts', ?, ?, ?)",
+                     [("1", "A", "B", "A"), ("2", "B", "C", "B")])  # fmt: skip
+    now_id = cleanup.now_ids(conn, "acme", "salesforce")
+    assert [now_id("accounts", i) for i in "ABC"] == ["A", "A", "A"]
+    conn.close()

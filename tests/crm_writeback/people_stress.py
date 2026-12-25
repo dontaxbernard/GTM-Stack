@@ -442,9 +442,9 @@ def calm(w: World, d: Quick, plan: cleanup.Plan, yes: set[tuple[str, str, str]])
             break
         shown = d.confirmation(plan.run_id)
         d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
-    joined = {(m["obj"], m["gone"]) for m in w.merged}
+    named_ |= {(o, w.now(o, i)) for o, i in named_}  # a chain's later pairs are named by the ids they have by then
     for obj, keep, gone in yes:
-        need((obj, gone) in joined | named_, "a yes is merged or named as blocked", obj, keep, gone)
+        need(w.now(obj, keep) == w.now(obj, gone) or {(obj, gone), (obj, w.now(obj, gone))} & named_, "a yes is merged or named as blocked", obj, keep, gone)
 
 
 def batch(job: tuple[int, int, str | None, str]) -> tuple[Counter[str], list[str]]:
