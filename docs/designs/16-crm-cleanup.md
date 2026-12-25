@@ -25,18 +25,20 @@ disk before the merge is sent, and the approver was told it would go.
 2. **Plan.** Reads the CRM, sends nothing. It saves `before.json` and `before.csv` (every field of each record, and the
    id and label of each record linked to it), works out `after.csv` (each value the change leaves, beside the one it
    replaces), and reads the before file back from the disk.
-3. **Are you sure.** The approver named in the connection types their name, reads what becomes permanent, each merge with
+3. **The manager says yes** to each merge, or skips it, on a page of their own ([21](21-manager-approval.md)). What they
+   skip leaves the run, and `after.csv` is written again without it.
+4. **Are you sure.** Whoever starts it types their full name, reads what becomes permanent, each merge with
    how many values it drops and any doubt, where the old values are saved, and what the files don't hold. Then they type
    the exact change, such as `MERGE 2 AND CHANGE 40`. A before or after file that is missing or changed by one byte
-   refuses the run. A plan is good for 24 hours. It
-   stops working sooner if a pair in it is answered no or not sure, or its two sides are swapped, after it was made.
-4. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
+   refuses the run. A plan is good for 7 days, because every
+   record is read again just before it changes. It stops working sooner if a pair in it is answered no or not sure, or its two sides are swapped, after it was made.
+5. **Apply.** If the connection can now see or edit something it couldn't when the files were saved, nothing is sent: a
    new field is in no file. Corrections come first, through write-back: a value someone changed since the list is left
    alone. Then one merge at a time: read both records again; skip the pair if anything a person can change did, except
    for a new note, call or email, or if the CRM's own reasons not to merge (below) now apply; save both to
    `before-merge.jsonl`, on the disk; send once, never twice; read the merged record back until it holds what both held.
    The first merge that fails, isn't answered or comes back short stops the run.
-5. **Check.** `--check` settles what a stopped run left unknown, by reading. A merge that was never answered is called
+6. **Check.** `--check` settles what a stopped run left unknown, by reading. A merge that was never answered is called
    failed only after 10 minutes. `result.csv` says what happened to each approved change, and `after-live.csv` holds the
    changed records as the CRM has them now.
 
@@ -271,4 +273,5 @@ never joined with a different one, and every "leave me alone" kept (`make stress
   the CRM if it was on the kept company, except in Salesforce when it was typed into a field that was empty: the merge
   writes the other company's value there. The last question asks that nobody edits these companies meanwhile.
 - Links this key can't read. The approver is told which kinds; a loss there can't be seen.
-- Proof of who typed the approver's name. The computer's user name is recorded beside it.
+- Proof of who typed the name that starts it. The computer's user name is recorded beside it. What the manager's passcode
+  proves is in [21](21-manager-approval.md).

@@ -546,8 +546,8 @@ run on a live HubSpot test account and a live Salesforce test org with made-up r
    `.write` for contacts and deals too, and read access to what they are linked to (tickets; line items, quotes, invoices and
    custom objects if you use them). A kind the
    key can't read is named in the last question, because the before file won't list it.
-2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the person at the business who may
-   say the last yes. `max_merges=all` turns merging on, with no limit: one cleanup
+2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the sales manager who
+   approves every merge. `max_merges=all` turns merging on, with no limit: one cleanup
    makes every merge with a yes. A number instead of `all` is the most one cleanup may make. Merging is off without it.
    `merge_records` is optional: it names the kinds to look for (`accounts,contacts,opportunities`; for Salesforce
    `accounts,contacts,leads`). Without it, all of them.
@@ -573,21 +573,32 @@ HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads a
    the value, so you need not type it.
 3. `ARGS=--plan` saves the before and after files and prints where. Read `after.csv`: `value_replaced` is what the CRM
    will no longer hold. Give the business its copy of the run's folder now.
-4. `ARGS="--apply <run>"`, with the approver at the terminal, within 24 hours. They type their name, read what becomes
+4. `ARGS="--ask <run> --by 'Ray Pike'"` writes `merge-request.html` in the run's folder. Email it to the manager from your
+   own mailbox. They open it on a computer, approve or skip each merge, and reply with a signed code. Paste the reply into
+   a text file, then `ARGS="--answer <run> --file answer.txt"`. Nothing can be merged before that.
+5. `ARGS="--apply <run>"`, at a terminal, within 7 days of the plan. Type your full name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
    A mistyped name is asked for again, three times in all. Any other refusal ends the command and says how to start it again.
    `merges-planned.csv` in the run's folder has every merge on a line of its own.
-5. **We suggest a small trial first.** With more than 10 merges it also shows a phrase such as `TRY 10 AND CHANGE 40`: typing
+6. **We suggest a small trial first.** With more than 10 merges it also shows a phrase such as `TRY 10 AND CHANGE 40`: typing
    that makes 10 merges, some of each kind, and stops. Any smaller number works too. Look at those records in the CRM, then
    give the same `--apply <run>` for the rest, within 7 days of the plan. Nobody has to: the full phrase does them all at once.
-6. Leave the terminal open: it says which merge it is on. Each took about 23 seconds on a live HubSpot test account (16 to
+7. Leave the terminal open: it says which merge it is on. Each took about 23 seconds on a live HubSpot test account (16 to
    54) and 7 to 9 seconds on a live Salesforce test org, so 100 take about 40 minutes or 15, and 1,000 about 6 hours or 2.
    The last question says how long yours takes. When the CRM is down to 10% of its calls for the day, it waits and carries
    on by itself, so your other tools keep working. If it is cut off, `ARGS="--check <run>"`, then the same `--apply <run>`
    goes on with what is left.
 
+`ARGS=--approvals` saves `approvals.csv`: who asked for each change, who approved or skipped it and when, who started it,
+and what came of it.
+
 | It says | Do this |
 |---|---|
+| `your manager has not been asked`, `has not answered yet` | Step 4 |
+| `cut off or changed` | Copy the whole reply again, from `GTM-REVIEW` to `END` |
+| `the answer to another request` | They answered an older page. Send them the newest one, or ask again |
+| `that is not the passcode` | They mistyped it: ask them to answer again. If they lost it, `ARGS=--forget-passcode`, then ask again. The next page tells them it was cleared |
+| `this is not what ... approved` | The plan is not the one they saw. Ask them again |
 | `was cut off: check what it did first` | `ARGS="--check <run>"`, then the same `--apply <run>` for the rest |
 | `of its calls for a day left`, `takes no more calls for now` | Nothing: it waits and carries on. If you stop it, go on later with `--apply <run>` |
 | `the CRM refused 3 merges in a row` | It stopped to be safe. `result.csv` says why for each. Settle that, then `--apply <run>` for the rest |

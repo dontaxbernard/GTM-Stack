@@ -42,7 +42,7 @@ treated as personal data.
 | Encryption in transit | The client refuses any non-HTTPS URL |
 | Encryption at rest | **Required:** full-disk encryption on the host (FileVault, BitLocker or LUKS), and on wherever backups are copied |
 | Least privilege | CRM connectors declare reads only, so a write is refused before it is sent. Tokens need read scopes only |
-| Approvals | Every write to a CRM, calendar or mailbox waits for a person's yes. A CRM merge waits for the business's named approver, after both companies are saved to disk. Live sending is off by default |
+| Approvals | Every write to a CRM, calendar or mailbox waits for a person's yes. A CRM merge waits for the business's named manager, who signs with a passcode ([what that proves](designs/21-manager-approval.md#what-the-signature-proves)), after both records are saved to disk. Live sending is off by default |
 | Secrets | Keys are never stored, logged or accepted on the command line. gitleaks scans the full history on every PR |
 | Privacy requests | `make data ARGS="erase ..."` removes one person and writes a receipt. `offboard` deletes a business's data and writes a receipt |
 | Email compliance | Opt-out and postal address in every message, one-click unsubscribe header, suppression, automatic pause at 2% bounces or 0.1% complaints |

@@ -560,7 +560,8 @@ def check_apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id:
     if r["status"] != "previewed":
         raise WritebackError(f"run {run_id} is {r['status']}: a preview is applied once; make a new one")
     if datetime.fromisoformat(r["made_at"].replace("Z", "+00:00")) < now - timedelta(hours=hours):
-        raise WritebackError(f"run {run_id} is older than {hours} hours: make a new preview")
+        said = f"{hours} hours" if hours <= PREVIEW_HOURS else f"{hours // 24} days"
+        raise WritebackError(f"run {run_id} is older than {said}: make a new preview")
     if r["dropped"]:
         raise WritebackError(f"run {run_id} left out {r['dropped']} change(s) it could not write: fix the input "
                              "and make a new preview")  # fmt: skip

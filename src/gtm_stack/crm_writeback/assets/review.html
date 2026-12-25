@@ -1,0 +1,28 @@
+<main><noscript><p class="win">This page needs a full browser on a computer. Save the file, then open it in Chrome, Edge,
+Safari or Firefox. A preview inside an email or on a phone can't show it.</p></noscript>
+<div id="work" hidden><div class="win"><h1 id="title"></h1><p id="who"></p>
+<p id="warning"></p>
+<p>Nothing happens until you approve it here, and what you skip stays as it is.</p></div><br>
+<div class="win" id="merges"><h2 id="each"></h2><div class="tiles">
+<button type="button" id="t-all"><b id="n-all"></b>in all</button>
+<button type="button" id="t-doubt"><b id="n-doubt"></b>to check first</button>
+<button type="button" id="t-open"><b id="n-open"></b>still to answer</button>
+<button type="button" id="t-skipped"><b id="n-skipped"></b>skipped</button></div>
+<div class="row"><button type="button" id="safe">Approve all that look safe</button>
+<button type="button" id="rest-yes">Approve all that are left</button>
+<button type="button" id="rest-no">Skip all that are left</button></div>
+<div id="list"></div><div class="row" id="turn"><button type="button" id="back">Back</button><span id="where"></span>
+<button type="button" id="more">More</button></div></div><br>
+<div class="win" id="fixes" hidden><h2 id="fixes-title"></h2><p>These are covered by the same yes, and can be put back.</p>
+<details id="fixes-list"><summary>See each one</summary></details></div><br>
+<div class="win"><h2 id="signer"></h2><p id="set"></p>
+<label><span id="pass-words"></span><input id="pass" type="password" autocomplete="off"></label>
+<label id="again-box">The same passcode again<input id="again" type="password" autocomplete="off"></label>
+<p id="left" role="status"></p><p id="problem" class="note bad" role="alert" hidden></p>
+<div class="row"><button type="button" class="go" id="yes"></button></div>
+<details><summary>Or send it back</summary><label>What should change?<textarea id="why" rows="3" maxlength="500"></textarea>
+</label><p><button type="button" id="send-back">Send it all back</button></p></details></div></div>
+<div class="win" id="done" hidden><h1>One step left: send your answer</h1>
+<p>Copy this, then reply to the email this page came with and paste it. Nothing happens until it arrives.</p>
+<label>Your signed answer<textarea id="code" readonly></textarea></label>
+<div class="row"><button type="button" class="go" id="copy">Copy my answer</button></div></div></main>

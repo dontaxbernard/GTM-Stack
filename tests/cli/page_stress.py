@@ -42,21 +42,22 @@ from gtm_stack import core as guard
 from gtm_stack.cli import page, page_work
 from gtm_stack.cli import page_view as view
 from gtm_stack.core.client import Monitor
-from gtm_stack.crm_writeback import desk, worklist
+from gtm_stack.crm_writeback import desk, review, worklist
 from gtm_stack.data import warehouse
 from tests.cli.page_browser import FORM, ORIGIN, Person, Seen, upload
+from tests.crm_writeback import manager as boss
 from tests.crm_writeback import stress as crm
 from tests.crm_writeback.stress import Account, Died, need
 
 KINDS = ("clicks", *("door", "text", "upload") * 6, "door")
 KEY = crm.ENV["GTM_ACME_HS"] + "-key-7Q"
-NAME, NO_ONE = "Ana Ruiz", ("", "Ana", "yes", "Ana Ruiz Jr", "Bo Fern")
+NAME, NO_ONE = "Ana Ruiz", ("", "Ana", "yes", " x ")
 ODD = [*"<>&\"'`=\\/ \t\n;", "\u202e", "\u200b", "\u2066", "\ufeff", "\x00", "\x1b", "\ud800", "\u00ad", "\u3164", "\u115f",
        "\u2800", "\u034f", "\ufe0f", "\ufe00", "\U000e0041", "\U000e0101", "é", "e\u0301", "東", "😀", "</bdi>", "</td>",
        "<script>", "<!--", "-->", "&lt;", "&#x3c;", "]]>", "[hidden character 202E]", "(not kept)", " [cut: 9 characters]",
        "\" onfocus=\"x", "' x='", "{0}", "%s", "a", "Birch", "x" * 280]  # fmt: skip
 TAGS = {"html", "head", "meta", "title", "link", "body", "main", "header", "h1", "h2", "h3", "form", "input", "button", "p",
-        "b", "a", "table", "tr", "td", "th", "div", "details", "summary", "ul", "li", "label", "select", "option", "bdi",
+        "b", "a", "table", "tr", "td", "th", "div", "details", "summary", "ul", "ol", "li", "br", "textarea", "label", "select", "option", "bdi",
         "span"}  # fmt: skip
 # Characters that show as nothing or as a plain space (Unicode's Default_Ignorable_Code_Point, and two blanks).
 UNSEEN = {0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10),
@@ -224,6 +225,8 @@ class Visit:
         self.shown: set[tuple[str, str]] | None = None  # the merges read on the last /confirm, while nothing changed
         self.named = self.warned = False  # the approver's name was taken; they then read "Are you sure?"
         self.phrase = self.trial = ""
+        self.yes: tuple[str, set[str]] | None = None  # the run the manager approved, and the records they kept apart
+        self.replies: list[tuple[str, str, set[str], bool]] = []  # each answer they gave: its run, its text, the same, a yes
         self.old: list[tuple[dict[str, Any], str, dict[str, str]]] = []  # presses that can be made again, stale or not
         self.kept: dict[int, tuple[str, str]] = {}  # by such a form, the two records as they stood on that screen
         self.cleaned = 0
@@ -343,13 +346,52 @@ class Visit:
             k: (v[0], v[1].removeprefix("'")) for k, v in self.said.items()}  # fmt: skip
         need(same, "the files hold each answer as it was pressed, and no other", which, value, ok)
 
+    def manager(self, seen: Seen) -> None:
+        """What stands on the first page before a cleanup may be looked over: ask the manager, and read their answer."""
+        r = self.r
+        for form in [f for f in seen.forms if f["action"] == "/review/ask"][:1]:
+            if not self.waiting() or r.random() < 0.1:
+                self.press(form, by=r.choice(("Ray Pike", "Ray Pike", "Ray Pike", "Ray", "")))
+        run = self.waiting()
+        if not run or r.random() < 0.1:
+            return
+        got = self.p.get("/review/request")
+        need(got.status == 200 and KEY.encode() not in got.body, "the page for the manager can be sent")
+        page = got.body.decode("ascii")
+        items = boss.shown(page)["items"]
+        no = {i for i in range(len(items)) if r.random() < 0.2} if r.random() < 0.5 else set()
+        back = "Not these" if r.random() < 0.1 else ""
+        text = boss.answer(page, skip=no, back=back)
+        self.replies.append((run, text, {re.findall(r", id (\d+), ", items[i]["goes"])[-1] for i in no}, not back))
+        if r.random() < 0.2:  # cut off, changed on the way, or an older one
+            i = r.randrange(len(text))
+            self.reply(r.choice((text[:i], text[:i] + r.choice("AZ09") + text[i + 1:], r.choice(self.replies)[1], "yes", "")))
+        self.reply(f"Hi Ray,\r\n> {text[:70]}\r\n> {text[70:]}\r\nAna")
+
+    def waiting(self) -> str:
+        asked = self.work.asked("hubspot")
+        return asked.run_id if asked and asked.status == "asked" else ""
+
+    def reply(self, text: str) -> None:
+        run = self.waiting()
+        ok = self.p.post("/review/answer", {"answer": text}).status == 303
+        sent = [x for x in self.replies if x[1] in re.sub(r"[\s>]", "", text)]
+        need(not ok or (sent and sent[-1][0] == run), "only the manager's own answer to this request is taken", text, run)
+        if ok:
+            self.yes = (run, sent[-1][2]) if sent[-1][3] else None
+
     def confirm(self) -> dict[str, Any] | None:
+        if self.r.random() < 0.9 and (home := self.look()):
+            self.manager(home)
         seen = self.look("/confirm")
         if seen is None:
             return None
+        ready = self.work.ready
+        need(self.yes and ready and ready.run_id == self.yes[0], "nothing is looked over before the manager said yes", self.yes)
         lines = seen.text.split("merge ")[1:] if "Records that become one" in seen.text else []
         ids = [re.findall(r", id (\d+), ", x) for x in lines]
         self.shown = {(x[1], x[0]) for x in ids if len(x) >= 2}
+        need(not self.yes or not {gone for _, gone in self.shown} & self.yes[1], "what the manager skipped is left out", self.yes)
         return seen.form("/approve")
 
     def clean(self, form: dict[str, Any], phrase: str) -> None:
@@ -395,13 +437,14 @@ class Visit:
         for which, given in answers.items():
             if which.startswith("merge company "):
                 for keep in (value for yes, value in given if yes == "yes"):
-                    for i in {*which.split(" ")[2:]} - {keep}:
+                    for i in {*which.split(" ")[2:]} - {keep}:  # none, once an earlier run made the two one
                         goes.setdefault(i, set()).add(keep)
         root: dict[str, str] = {}
         for m in a.merged[merged:]:
             root[m["result"]] = root.get(m["keep"], m["keep"])
         for keep, gone in a.asked[asked:]:
             pair = root.get(keep, keep), gone
+            need(self.yes and gone not in self.yes[1], "nothing is merged that the manager did not approve", pair, self.yes)
             need(pair in shown, "only the merges on the screen are sent", pair, shown)
             two = sorted(f"hubspot:{i}" for i in pair)
             given, ends = answers.get("merge company " + " ".join(two), []), {f"hubspot:{gone}"}
@@ -533,9 +576,9 @@ def approve(v: Visit, r: random.Random) -> None:
     form = v.confirm()
     if form is None or r.random() < 0.1:
         return
-    name = NAME if r.random() < 0.9 else r.choice(NO_ONE)
+    name = r.choice((NAME, "Ray Pike")) if r.random() < 0.9 else r.choice(NO_ONE)
     ok = v.press(form, name=name) == 303
-    need(ok == (name == NAME), "only the approver's own name is taken", name, ok)
+    need(ok == (name not in NO_ONE), "only a full name is taken", name, ok)
     v.named = v.named or ok
     v.warned = False
     seen = v.look("/sure")
@@ -581,6 +624,7 @@ def door(r: random.Random, home: Path) -> tuple[str, object]:
     cookie = good["cookie"]
     asks = {"/clean": last, "/close": {}, "/plan": {}, "/key": {"key": "x"}, "/read": {"crm": "hubspot"},
             "/approve": {"digest": last["digest"], "name": NAME}, "/check": {"run": "x"}, "/go-on": {"run": "x"},
+            "/review/ask": {"by": NAME}, "/review/answer": {"answer": "GTM-REVIEW"},
             "/answer": {"id": next(iter(v.said)), "seen": "", "answer": "no"}, "/files": {}}  # fmt: skip
     method, target = r.choice(("POST", "POST", "GET")), r.choice(list(asks))
     junk = hostile(r).encode("utf-8", "replace").decode()
@@ -633,6 +677,7 @@ def _state(v: Visit) -> tuple[object, ...]:
 
 
 @patch.object(desk, "TRY", 1)  # so that a small CRM gets a trial too
+@patch.object(review, "ROUNDS", 1)  # a passcode is slow on purpose
 def run(seed: int, kind: str, home: Path) -> tuple[str, object]:
     """How it ended, and what was thrown, to count how many cases were different."""
     r = random.Random(f"{kind}:{seed}")

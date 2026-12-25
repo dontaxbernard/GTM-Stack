@@ -28,13 +28,28 @@ the page reads, shows and saves answers, and changes nothing.
    *Different* or *Not sure*, or keep the other one instead. Each answer is saved as you click.
 4. **Fill in details.** Empty or oddly spelled values, with a box for the right one. For a CRM, this step appears where
    cleaning is turned on.
-5. **Clean.** *Get it ready* saves a copy of every record that would change. Then the approver reads every change and types
-   their full name, reads what is permanent, and types the words on the screen. Only then does the CRM change.
+5. **Clean.** *Get it ready* saves a copy of every record that would change. Then your manager approves it (below). Then
+   you read every change and type your full name, read what is permanent, and type the words on the screen. Only then
+   does the CRM change.
    With more than 10 merges we suggest a small trial first: type the shorter words, 10 merges are made, you look at them
    in your CRM, and then you go on with the rest from this page. You can skip that and do them all at once. A long
    cleanup waits by itself when your CRM has few calls left for the day, and the page says so.
    For files, *Make clean copies* makes a clean copy of each one. After the same two screens you download them, with a
    list of every cell that changed and every row left out. Your own files are never changed.
+
+**Your manager says yes first.** The manager is the `approver` in the write-back settings.
+
+1. Type your full name and press *Make the request*. Download the page it makes.
+2. *Write the email* opens a message to them in your own mail program. Attach the page and send it. GTM Stack sends nothing.
+3. They save the page and open it on a computer. It works with no internet and nothing installed. They approve or skip each
+   merge, with buttons for all that look safe and all that are left. Their answers stay in that browser if they close it.
+4. They sign with a passcode, which their first answer sets, and send you back the code it gives them. They can also send it
+   all back, with the reason.
+5. Paste their reply. What they skipped is left out, and asked about again next month.
+
+Is your manager at your computer? *Open the page here* shows them the same page, and there is nothing to email.
+One yes lasts 7 days, and covers a trial and the rest of the same cleanup. Get it ready again, and they are asked again.
+*Who approved what* lists every change with who asked, who approved it, when, and what came of it, and downloads as a file.
 
 **Put a file in your CRM.** Where loading is turned on, the first page offers this too. Choose the files, answer the rows
 that may be someone your CRM has, read what is added and what changes, and confirm on the same two screens. The last page
@@ -54,13 +69,19 @@ cleaning is turned on, the key is held until the page closes. You paste it again
 ## Who can open it
 
 The page listens on this computer only (`127.0.0.1`), not the network. Its address works once, for the browser it
-opened in. Another web site can't press its buttons or read it. It runs no JavaScript and loads nothing from the
-internet. Anyone who can use your computer account while the page is open can use the page: lock the screen when you
+opened in. Another web site can't press its buttons or read it. It loads nothing from the internet, and runs no
+JavaScript, except on the manager's page: the browser runs that page's one script and no other. Anyone who can use your computer account while the page is open can use the page: lock the screen when you
 step away.
 
 ## Known limits
 
-- The approver's typed name records who said yes. It doesn't prove who is typing.
+- The manager's passcode stops a mistake and a shortcut, not a thief. The first answer sets it, so whoever answers first is
+  taken for the manager: each later page tells them the day it was set. The key to check it is on this computer, so someone
+  who can change its database could sign too. The name typed to start a cleanup records who did, and proves nothing.
+- The page you email holds the names and details of the records in it. Send it to your manager only.
+- The manager's page needs a computer with Chrome, Edge, Safari or Firefox. It has been tried in Chromium only.
+- Cleaning files and loading a file into the CRM don't ask the manager: the first changes none of your files, and the second
+  merges nothing and waits for the approver's name.
 - It can't merge two deals in Salesforce, because Salesforce has no way to.
 - A yes to two people or deals stands only while the reason for it does. If their companies stay apart, or an amount or
   address changed since, they are not merged, and the last screen or the result says why.

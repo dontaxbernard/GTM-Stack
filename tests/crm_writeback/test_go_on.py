@@ -19,6 +19,7 @@ from gtm_stack.crm_writeback import cleanup, worklist
 from gtm_stack.crm_writeback import desk as api
 from gtm_stack.quality import review_lists
 from tests.cli.test_page_clean import _many
+from tests.crm_writeback.manager import confirmed
 from tests.crm_writeback.people_world import Hub
 from tests.crm_writeback.test_cleanup import SETTINGS, Desk, cut_off, only, seed
 from tests.crm_writeback.test_people import Office, deal, person
@@ -84,6 +85,7 @@ def test_a_no_between_two_that_would_be_one_through_a_third_counts(desk: Desk) -
 @pytest.mark.parametrize("name", [worklist.MERGES, worklist.FIXES])
 def test_a_spoiled_kind_of_record_is_refused_in_plain_words(desk: Desk, name: str) -> None:
     run = desk.planned()
+    desk.yes(run)
     desk.edit(name, lambda r: r.update(record="Company "))
     assert desk.go("--apply", run, answers=approve(1)) == 1 and desk.fake.merges == 0
     assert desk.said(f"{name} row 2: its record column must say company")
@@ -154,7 +156,7 @@ def test_a_trial_keeps_the_order_inside_a_group(tmp_path: Path) -> None:
     run = office.plan().run_id
     for typed in ("TRY 10", ""):
         with office.open() as d:
-            shown = d.confirmation(run)
+            shown = confirmed(d, run)
             done = d.apply(run, name=shown.approver, phrase=typed or shown.phrase, digest=shown.digest, user="t")
             now = cleanup.now_ids(d.conn, "acme", "hubspot")
         assert all(now("contacts", i) == w.now("contacts", i) for i in ids), typed
@@ -176,7 +178,7 @@ def test_people_and_deals_that_name_each_other_can_be_tried(tmp_path: Path) -> N
     run = office.plan().run_id
     for made in (10, 20):
         with office.open() as d:
-            shown = d.confirmation(run)
+            shown = confirmed(d, run)
             done = d.apply(run, name=shown.approver, phrase=shown.trial, digest=shown.digest, user="t")
         assert done.status == "tried" and len(w.merged) == made
 
@@ -255,12 +257,12 @@ def test_a_crm_that_is_away_does_not_use_up_the_yes(desk: Desk, away: int) -> No
     assert code == 0 and desk.fake.merges == 12, desk.lines
 
 
-def test_a_plan_nobody_said_yes_to_still_ends_after_a_day(desk: Desk) -> None:
+def test_a_plan_nobody_started_still_ends_after_a_week(desk: Desk) -> None:
     run = pairs(desk, 12)
     with desk.conn() as conn:
         assert api.rest(conn, "acme", "hubspot", run) == 0  # there is nothing to go on with before the first yes
-    aged(desk, run, 25)
-    assert desk.go("--apply", run, answers=approve(12)) == 1 and desk.said("older than 24 hours")
+    aged(desk, run, 7 * 24 + 1)
+    assert desk.go("--apply", run, answers=approve(12)) == 1 and desk.said("older than 7 days")
 
 
 def test_a_plan_that_waited_a_day_for_calls_is_a_new_plan(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -20,6 +20,7 @@ from gtm_stack.core.client import CallFailed, Client, Monitor, Response
 from gtm_stack.crm_writeback import cleanup, desk, hubspot, salesforce, twins, worklist
 from gtm_stack.data import warehouse
 from tests.crm_writeback import people_stress
+from tests.crm_writeback.manager import confirmed
 from tests.crm_writeback.people_world import Force, Hub, World, closed, named, sf
 from tests.crm_writeback.stress import ENV, LATER, _json
 
@@ -85,7 +86,7 @@ class Office(Generic[W]):
 
     def apply(self, plan: cleanup.Plan) -> cleanup.Outcome:
         with self.open() as d:
-            shown = d.confirmation(plan.run_id)
+            shown = confirmed(d, plan.run_id)
             return d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
 
     def folder(self, plan: cleanup.Plan) -> Path:
@@ -168,7 +169,7 @@ def test_hubspot_contacts_and_deals_are_found_saved_and_merged(hs: Office[Hub]) 
         "companies": ["1"], "companies labelled Primary": ["1"], "deals": ["1"], "deals labelled Decision maker": ["1"],
         "notes": ["801"]}  # fmt: skip
     with hs.open() as d:
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
     said = " ".join(shown.warning)
     assert shown.phrase == "MERGE 2" and shown.pairs == {"contacts": 1, "opportunities": 1}
     assert "1 pair(s) of contacts and 1 pair(s) of deals become one record each" in said
@@ -198,7 +199,7 @@ def test_salesforce_contacts_and_leads_are_found_saved_and_merged(org: Office[Fo
     assert data["contacts"]["records"][ONE]["links"]["CampaignMembers labelled Sent"] == [sf("", 900)]
     assert data["contacts"]["links_not_read"] == ["TopicAssignments"]
     with org.open() as d:
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
     said = " ".join(shown.warning)
     assert "1 pair(s) of contacts and 1 pair(s) of leads become" in said and "in one campaign" in said
     assert org.apply(plan).status == "applied"
@@ -453,7 +454,7 @@ def test_a_link_of_a_kind_nobody_told_us_of_is_said_not_to_be_saved(hs: Office[H
     hs.w.tie(("contacts", "1"), (hs.w.unknown, "9"))
     plan = hs.plan()
     with hs.open() as d:
-        shown = d.confirmation(plan.run_id)
+        shown = confirmed(d, plan.run_id)
     assert "widgets" not in (hs.folder(plan) / "before.json").read_text()
     assert "A link of a kind we don't know is not in it." in " ".join(shown.warning)
 
@@ -537,7 +538,7 @@ def test_a_run_may_only_merge_the_kinds_it_shows(hs: Office[Hub]) -> None:
     with hs.open() as d:
         d.answer({found["contact", "2", "1"].id: worklist.Answer("yes")})
         plan = d.plan()
-        shown, real = d.confirmation(plan.run_id), d.approved
+        shown, real = confirmed(d, plan.run_id), d.approved
         d.approved = client
         d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
     assert asked[-1] == {"merge_contacts"}
@@ -547,7 +548,7 @@ def test_the_question_names_a_company_by_its_id_once_the_synced_copy_is_gone(hs:
     plan = hs.plan()
     (hs.out / "crm" / "hubspot" / "warehouse.db").unlink()
     with hs.open() as d:
-        assert "(at company 1, ana@a.example, id 1," in d.confirmation(plan.run_id).merges[0]
+        assert "(at company 1, ana@a.example, id 1," in confirmed(d, plan.run_id).merges[0]
 
 
 def test_a_long_list_of_values_left_out_is_cut_with_where_the_rest_is() -> None:

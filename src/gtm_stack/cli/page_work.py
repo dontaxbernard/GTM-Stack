@@ -3,7 +3,8 @@
     read, read_files    `crm_import` (or `crm_sync`, for a CRM kept by the schedule), then the lists to answer
     say                 one answer, saved to the cleanup's own lists as it is given
     get_ready           `crm_cleanup --plan`: every affected record saved before and after; the CRM is only read
-    question, clean     `crm_cleanup --apply`: what the approver reads and types, then the change itself
+    ask, hear           `crm_cleanup --ask` and `--answer`: the page the manager gets, and what they said
+    question, clean     `crm_cleanup --apply`: what whoever starts it reads and types, then the change itself
     settle              `crm_cleanup --check`
 
 Anything that reads or changes a CRM runs in the background, one at a time. A key pasted into the page is held in
@@ -32,7 +33,7 @@ from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import crm_import, crm_sync, run_health
 from gtm_stack.core.client import Monitor, Transport
 from gtm_stack.crm import sync
-from gtm_stack.crm_writeback import cleanup, csv_desk, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_desk, desk, review, trail, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 
@@ -296,8 +297,7 @@ class Work:
             raise wb.WritebackError("another program is using the lists: try again in a minute") from None
 
     def mark(self, crm: str) -> str:
-        return hashlib.sha256(b"\0".join((self.folder(crm) / n).read_bytes() for n in
-                                         (worklist.MERGES, worklist.FIXES))).hexdigest()  # fmt: skip
+        return review.lists_mark(self.folder(crm) / n for n in (worklist.MERGES, worklist.FIXES))
 
     # --- the cleanup ---
 
@@ -348,14 +348,65 @@ class Work:
         """Ask about what is left of a cleanup, after a trial or when it was stopped."""
         self.ready = Ready(crm, run_id, self.mark(crm), ())
 
+    # --- the manager's yes ---
+
+    def ask(self, crm: str, by: str) -> None:
+        """Write the page that asks the manager about the cleanup that is ready."""
+        r = self._current()
+        with self._desk(crm) as d:
+            assert isinstance(d, desk.Desk)  # nosec B101 - `page_review` asks about a CRM only
+            d.ask(r.run_id, by)
+
+    def hear(self, crm: str, pasted: str) -> None:
+        r = self._current()
+        with self._desk(crm) as d:
+            assert isinstance(d, desk.Desk)  # nosec B101 - as above
+            heard = d.hear(r.run_id, pasted)
+        self.said = f"{heard.manager} sent it back" if heard.status == "returned" else (
+            f"{heard.manager} answered: {heard.approved} approved, {len(heard.skipped)} skipped")  # fmt: skip
+        self.said, self.bad = self.said + ".", heard.status == "returned"
+
+    def asked(self, crm: str) -> review.Review | None:
+        """The request about the cleanup that is ready. One that was asked about before the page was last closed is
+        ready again, while the answers it was made from are the same."""
+        if crm not in wb.ADAPTERS or not self.db.is_file():
+            return None
+        conn = warehouse.connect(self.db)
+        try:
+            warehouse.migrate(conn)
+            if self.ready is not None:
+                return review.last(conn, self.tenant, desk.KIND, run_id=self.ready.run_id)
+            r = review.last(conn, self.tenant, desk.KIND, crm=crm)
+            if r is None or r.lists != self.mark(crm) or cleanup.run_status(conn, self.tenant, r.run_id) != "planned":
+                return None
+            stop = [(f"{m['merge_id']} into {m['keep_id']}", str(m["detail"]))
+                    for m in cleanup.merges(conn, self.tenant, r.run_id) if m["status"] == "blocked"]  # fmt: skip
+            self.ready = Ready(crm, r.run_id, r.lists, stop)
+            return r
+        finally:
+            conn.close()
+
+    def trail(self, crm: str) -> tuple[Path, list[dict[str, str]]]:
+        conn = warehouse.connect(self.db)
+        try:
+            warehouse.migrate(conn)
+            return (trail.save(conn, self.tenant, crm, self.folder(crm)),
+                    trail.rows(conn, self.tenant, crm, self.folder(crm) / "runs"))  # fmt: skip
+        finally:
+            conn.close()
+
     def question(self) -> tuple[Ready, desk.Confirmation, list[dict[str, object]]]:
         """What the approver has to read, while it still matches the answers."""
+        r = self._current()
+        with self._open(r.crm) as d:
+            return r, d.confirmation(r.run_id), d.after(r.run_id)
+
+    def _current(self) -> Ready:
         r = self.ready
         if r is None or r.answers != self.mark(r.crm):
             self.ready = None
             raise wb.WritebackError("the answers changed, so this cleanup is out of date: get it ready again")
-        with self._open(r.crm) as d:
-            return r, d.confirmation(r.run_id), d.after(r.run_id)
+        return r
 
     def clean(self, crm: str, run_id: str, *, name: str, phrase: str, digest: str) -> None:
         """Change the CRM. `name` and `phrase` are what a person typed; `desk` checks both, and the digest, again."""

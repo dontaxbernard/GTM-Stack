@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from gtm_stack.crm import sync
 from gtm_stack.crm_writeback import cleanup, hubspot, worklist
 from gtm_stack.crm_writeback import desk as api
 from gtm_stack.data import lifecycle, warehouse
+from tests.crm_writeback.manager import confirmed
 from tests.crm_writeback.test_writeback import ENV, HS, SF, SF_ID, SF_SETTINGS, FakeHubSpot, FakeSalesforce, _json
 from tests.crm_writeback.test_writeback import client as client_for
 
@@ -179,6 +181,7 @@ class Desk:
         self.lines: list[str] = []
         self.work = self.out / "cleanup" / "acme" / "hubspot"
         self.waited: list[float] = []
+        self.manager = True  # says yes to whatever is applied
 
     def on(self, settings: dict[str, str] | None = None) -> None:
         with self.conn() as conn:
@@ -196,6 +199,8 @@ class Desk:
     def go(self, *args: str, answers: tuple[str, ...] = (), tty: bool = True, crm: str = "hubspot",
            fake: Any = None) -> int:  # fmt: skip
         left = list(answers)
+        if "--apply" in args and self.manager:
+            self.yes(args[-1], crm, fake)
         self.lines = []
 
         def ask(question: str) -> str:
@@ -205,6 +210,12 @@ class Desk:
         return cli.main(["--tenant", "acme", "--crm", crm, "--db", str(self.db), "--out", str(self.out), *args],
                         env=ENV, transport=fake or self.fake, say=self.lines.append, ask=ask,
                         interactive=lambda: tty, sleep=self.waited.append)  # fmt: skip
+
+    def yes(self, run: str, crm: str = "hubspot", fake: Any = None) -> None:
+        """The manager approves a run, unless they did, or it can't be asked about: then applying it says why."""
+        with suppress(wb.WritebackError), api.opened("acme", crm, db=self.db, out=self.out, env=ENV,
+                                                     transport=fake or self.fake) as d:  # fmt: skip
+            confirmed(d, run)
 
     def said(self, text: str) -> bool:
         return any(text in line for line in self.lines)
@@ -315,7 +326,8 @@ def test_three_of_one_company_merge_one_after_another(desk: Desk) -> None:
 
 
 @pytest.mark.parametrize(("answers", "why"), [
-    (("Someone Else", "Some One", "Else"), "not the approver"), (("Someone Else", " "), "not the approver"), (("",), "not the approver"), (("Ana Ruiz", ""), "not confirmed"),
+    (("Ana", "Someone", "Else"), "your full name"), (("Ana", " "), "your full name"), (("",), "your full name"),
+    (("Ana Ruiz", ""), "not confirmed"),
     (("Ana Ruiz", "yes"), "not confirmed"), (("Ana Ruiz", "merge 2"), "not confirmed"),
     (("Ana Ruiz", "MERGE 1"), "not confirmed"),
 ])  # fmt: skip
@@ -330,7 +342,7 @@ def test_a_wrong_name_or_phrase_changes_nothing(desk: Desk, answers: tuple[str, 
 
 def test_a_mistyped_name_can_be_typed_again(desk: Desk) -> None:
     run = desk.planned()
-    assert desk.go("--apply", run, answers=("Ana Wade", "Ann Ruiz", *CONFIRM)) == 0, desk.lines
+    assert desk.go("--apply", run, answers=("Ana", "Ruiz", *CONFIRM)) == 0, desk.lines
     assert sum("nothing changed. Try again, or press Enter to stop." in line for line in desk.lines) == 2
 
 
@@ -1301,12 +1313,12 @@ def test_a_page_can_do_every_step_without_a_file_or_a_terminal(desk: Desk) -> No
         d.answer({"correct contact hubspot:51 jobtitle": A("not sure")})
         assert {p.id: p.decision for p in d.proposals()}["correct contact hubspot:51 jobtitle"] == "not sure"
         run = d.plan().run_id
-        c = d.confirmation(run)
+        c = confirmed(d, run)
         assert c.phrase == "MERGE 1 AND CHANGE 2" and c.before.is_file() and c.after.is_file() and len(c.corrections) == 2
         gone = [(r["field"], r["value_after"], r["value_replaced"]) for r in d.after(run) if r["value_replaced"]]
         assert ("city", "Sparks", "Reno") in gone and d.folder.stat().st_mode & 0o077 == 0
         assert "PERMANENT" in " ".join(c.warning) and api.progress(desk.db, "acme", run)[0] == "planned"
-        for name, phrase, digest, why in (("Ana", c.phrase, c.digest, "not the approver"), (c.approver, "", c.digest, "not confirmed"),
+        for name, phrase, digest, why in (("Ana", c.phrase, c.digest, "your full name"), (c.approver, "", c.digest, "not confirmed"),
                                           (c.approver, c.phrase, "0" * 64, "not what the approver was shown")):  # fmt: skip
             with pytest.raises(wb.WritebackError, match=why):
                 d.apply(run, name=name, phrase=phrase, digest=digest, user="page")
@@ -1329,7 +1341,7 @@ def test_no_change_to_the_records_shown_can_slip_under_the_confirmation(desk: De
     """Two plans never share a digest, and one plan's stays the same until something in it changes."""
     a, b = desk.planned(), desk.planned(merges="", c5="Ely")
     with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
-        one, two = d.confirmation(a), d.confirmation(b)
+        one, two = confirmed(d, a), confirmed(d, b)
         assert one.digest == d.confirmation(a).digest != two.digest
         with pytest.raises(wb.WritebackError, match="not what the approver was shown"):
             d.apply(b, name=one.approver, phrase=two.phrase, digest=one.digest, user="page")
@@ -1342,7 +1354,7 @@ def test_an_answer_changed_after_the_plan_stops_it(desk: Desk, last: worklist.An
     """The last answer is the one that counts, and a list that is gone says nothing either way."""
     run = desk.planned()
     with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
-        c = d.confirmation(run)
+        c = confirmed(d, run)
         d.answer({"merge company hubspot:1 hubspot:2": last})
         for step in (lambda: d.confirmation(run),
                      lambda: d.apply(run, name=c.approver, phrase=c.phrase, digest=c.digest, user="page")):  # fmt: skip
@@ -1356,7 +1368,7 @@ def test_an_answer_changed_after_the_plan_stops_it(desk: Desk, last: worklist.An
 def test_a_new_list_with_no_answers_yet_leaves_the_plan_as_it_was(desk: Desk) -> None:
     run = desk.planned()
     with api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d:
-        digest = d.confirmation(run).digest
+        digest = confirmed(d, run).digest
         d.answer({"merge company hubspot:1 hubspot:2": worklist.Answer("", swap=True)})
         assert d.confirmation(run).digest == digest
 
@@ -1437,8 +1449,8 @@ def test_unreadable_before_files_unknown_runs_and_old_plans_are_refused(desk: De
         p = wb.preview(conn, "acme", HSA, [], client=client_for(conn, "hubspot", desk.fake))
         with pytest.raises(wb.WritebackError, match="is not a cleanup"):
             cleanup.check_files(conn, "acme", p.run_id, tmp_path)
-        with pytest.raises(wb.WritebackError, match="older than 24 hours"):
-            cleanup.check_apply(conn, "acme", HSA, run, desk.run_dir(run), now=datetime.now(UTC) + timedelta(hours=25))
+        with pytest.raises(wb.WritebackError, match="older than 7 days"):
+            cleanup.check_apply(conn, "acme", HSA, run, desk.run_dir(run), now=datetime.now(UTC) + timedelta(days=cleanup.GO_ON_DAYS, hours=1))
     assert desk.go("--apply", "../../etc", answers=CONFIRM) == 1 and desk.said("looks like")
     assert desk.go("--apply", "20260101T000000Z-abcdef", answers=CONFIRM) == 1 and desk.said("no write-back run")
 

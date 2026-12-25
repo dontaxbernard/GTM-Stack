@@ -38,6 +38,7 @@ from gtm_stack.core.client import TOKEN_HERE, CallFailed, Client, Monitor, Reque
 from gtm_stack.crm_writeback import cleanup, desk, hubspot, salesforce, worklist
 from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
+from tests.crm_writeback import manager
 
 ENV = {"GTM_ACME_HS": "made-up"}
 FIELDS = ("city", "country", "tier", "score", "note")
@@ -676,6 +677,7 @@ def database() -> sqlite3.Connection:
         conn.commit()
         _CONN = conn
     _CONN.rollback()
+    _CONN.execute("DELETE FROM reviews")
     _CONN.execute("DELETE FROM crm_merges")
     _CONN.execute("DELETE FROM crm_cleanups")
     _CONN.execute("DELETE FROM crm_writes")
@@ -815,10 +817,11 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     a.armed = attack in ("edits", "everything")
     for _ in range(r.choice((0, 0, 1, 2)) if a.armed else 0):
         a.edit()
+    skipped = manager.sometimes(r, d, plan) if attack in ("answers", "everything") else set()
     try:
-        shown = d.confirmation(plan.run_id)
+        shown = manager.confirmed(d, plan.run_id)
     except wb.WritebackError:
-        need(not plan.fixes and not plan.pairs, "a plan with something to do can be confirmed")
+        need(not plan.fixes and not {("accounts", g) for g in goes} - skipped, "a plan with something to do can be confirmed")
         return "nothing to do"
     name, phrase, digest = shown.approver, shown.phrase, shown.digest
     refused = False
@@ -835,7 +838,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         elif how == 2:
             path.write_bytes(path.read_bytes()[:-1])
         elif how == 3:
-            name = r.choice(("", "Ana", "Ana Ruiz Jr", "yes", "Ana\nRuiz x"))
+            name = r.choice(("", "Ana", " Ana \n", "yes", "Ana " + "x" * 120))
         elif how == 4:
             n = len(plan.pairs)
             phrase = r.choice(("", "yes", phrase.lower(), f"MERGE {n + 1}", "MERGE", phrase + "0", "Y"))
@@ -858,7 +861,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     except Died:
         ended = "died"
     need(not refused, "a wrong yes or a changed file sends nothing", ended)
-    need(not (wider and plan.pairs and a.writes_seen), "nothing is sent once more is seen than was saved")
+    need(not (wider and {("accounts", g) for g in goes} - skipped and a.writes_seen), "nothing is sent once more is seen than was saved")
     promises(a, plan, before, where, done)
     for m in cleanup.merges(conn, "acme", plan.run_id):
         landed = [x["at"] for x in a.merged if x["gone"] == m["merge_id"]]
@@ -918,7 +921,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
             need(not any("no longer" in why for _, why in plan.blocked), "nobody deletes in a calm run", plan.blocked)
             if not plan.pairs:
                 break
-            shown = d.confirmation(plan.run_id)
+            shown = manager.confirmed(d, plan.run_id)
             end = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="stress")
             need(a.refused or (end.status == "applied" and end.merges["merged"] + len(
                 looped(conn, plan.run_id)) == len(plan.pairs)),
@@ -928,6 +931,7 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
         joined = {m["gone"] for m in a.merged}
         for keep, merge in truly or ():
             need(a.refused or merge in joined or merge in stuck or merge in looped(conn), "a yes is merged or named as blocked", keep, merge)
+    need(not {("accounts", g) for _, g in a.asked} & skipped, "what the manager skipped is never sent", skipped)
     return ended
 
 

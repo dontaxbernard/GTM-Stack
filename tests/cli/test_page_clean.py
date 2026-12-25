@@ -74,6 +74,7 @@ class Business:
         self.answer(*said, **details)
         assert self.p.press(self.p.see().form("/plan")).status == 303
         assert "Ready to look over" in self.p.wait().text
+        self.p.approved()
         return self.p.see("/confirm")
 
     def sure(self, name: str = "Ana Ruiz") -> Seen:
@@ -189,9 +190,9 @@ def test_each_screen_needs_the_one_before(biz: Business) -> None:
     digest = seen.form("/approve")["fields"]["digest"]
     assert refused(biz.p.post("/clean", {"digest": digest, "phrase": "MERGE 1"}), 409, "not what the approver")
     assert refused(biz.p.post("/approve", {"digest": "0" * 64, "name": "Ana Ruiz"}), 409, "not the list you were")
-    for name in ("", "Bo Fern", "Ana"):
+    for name in ("", "yes", "Ana"):
         r = biz.p.press(seen.form("/approve"), name=name)
-        assert refused(r, 409, "not the approver") and b"Ana Ruiz" not in r.body
+        assert refused(r, 409, "your full name")
     clean = biz.sure("  ana   ruiz ").form("/clean")
     for typed in ("", "yes", "merge 1", "MERGE 2"):
         assert refused(biz.p.press(clean, phrase=typed), 409, "not confirmed")
@@ -222,6 +223,8 @@ def test_getting_it_ready_again_needs_the_approver_again(biz: Business) -> None:
     clean = biz.sure().form("/clean")
     biz.p.press(biz.p.see().form("/plan"))
     biz.p.wait()
+    assert refused(biz.p.press(clean, phrase="MERGE 1"), 409, "has not been asked about this") and biz.fake.writes() == 0
+    biz.p.approved()
     assert refused(biz.p.press(clean, phrase="MERGE 1"), 409, "not what the approver") and biz.fake.writes() == 0
 
 
@@ -254,6 +257,7 @@ def test_a_value_someone_changed_since_and_merges_over_the_limit_are_told(tmp_pa
     biz.fake.records["companies"]["5"]["city"] = "Henderson"
     biz.p.press(biz.p.see().form("/plan"))
     biz.p.wait()
+    biz.p.approved()
     seen = biz.p.see("/confirm")
     assert "Not changed, although you said yes" in seen.text and "Cobalt Foods (id 5), city" in seen.text
     assert "1 more merge(s) with a yes wait for the next cleanup" in seen.text and seen.text.count("merge company '") == 1
@@ -449,6 +453,7 @@ def test_salesforce_is_cleaned_from_the_page_too(tmp_path: Path) -> None:
     p.press(p.see().questions()[0][1], "yes")
     p.press(p.see().form("/plan"))
     p.wait()
+    p.approved()
     r = p.press(p.see("/confirm").form("/approve"), name="Ana Ruiz")
     seen = p.see(r.headers["Location"])
     assert "salesforce can't separate them" in seen.text and "hubspot" not in seen.text.lower()
@@ -488,7 +493,7 @@ def test_an_app_that_signs_in_itself_is_asked_for_by_both_its_names(tmp_path: Pa
     assert work.env == {"GTM_ACME_ID": "app-id", "GTM_ACME_PASS": "app-pass"} and work.keys("salesforce")[1]
     p.press(p.see().questions()[0][1], "yes")
     p.press(p.see().form("/plan"))
-    assert "Look over every change" in p.wait().text
+    assert "Ask Ana Ruiz" in p.wait().text and "Look over every change" in p.approved().text
 
 
 def test_the_app_pasted_to_read_salesforce_also_cleans_it(tmp_path: Path) -> None:
@@ -580,6 +585,7 @@ def test_people_and_deals_are_asked_about_and_merged(
         assert who.press(who.see().questions()[n][1], "yes").status == 303
     who.press(who.see().form("/plan"))
     who.wait()
+    who.approved()
     seen = who.see("/confirm")
     assert "Records that become one" in seen.text and seen.text.count("merge contact ") == 1
     who.press(seen.form("/approve"), name="Ana Ruiz")
@@ -603,6 +609,7 @@ def _many(tmp_path: Path, n: int, **more: tuple[str, str]) -> Business:
     biz.desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
     biz.p.press(biz.p.see().form("/plan"))
     biz.p.wait()
+    biz.p.approved()
     return biz
 
 

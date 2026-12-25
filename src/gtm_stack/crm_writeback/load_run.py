@@ -98,6 +98,10 @@ class Confirmation(desk.Confirmation):
     adds: Mapping[str, int] = field(default_factory=dict)
     some: Sequence[str] = ()
 
+    def check_name(self, typed: str) -> None:
+        if " ".join(typed.split()).casefold() != self.approver.casefold():
+            raise wb.WritebackError("that is not the approver this business named; nothing changed")
+
 
 @dataclass
 class Outcome:

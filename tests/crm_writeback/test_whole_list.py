@@ -16,6 +16,7 @@ from gtm_stack.cli import crm_cleanup as cli
 from gtm_stack.core.client import Request, Response
 from gtm_stack.crm_writeback import cleanup, hubspot, pace, twins, worklist
 from gtm_stack.crm_writeback import desk as api
+from tests.crm_writeback.manager import confirmed
 from tests.crm_writeback.test_cleanup import CONFIRM, SETTINGS, Desk, cut_off, only, seed
 from tests.crm_writeback.test_writeback import ENV, _json
 
@@ -387,7 +388,7 @@ def test_no_answer_to_a_question_means_no(desk: Desk, stop: type[BaseException])
         raise stop
 
     with _opened(desk) as d, pytest.raises(wb.WritebackError, match="stopped, and nothing was sent"):
-        cli.ask_twice(d.confirmation(run), "acme", desk.lines.append, ask, "the command")
+        cli.ask_twice(confirmed(d, run), "acme", desk.lines.append, ask, "the command")
     assert desk.fake.merges == 0
 
 
