@@ -2,6 +2,7 @@
 The 40,000-lead run itself is `make stress-lists`, and CI runs one on every pull request."""
 
 from collections import Counter
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -50,6 +51,7 @@ def _written_over(w: load.World, items: Any, *_: Any) -> list[load.Diff]:
      "load: everyone is at their own company"),
     ("crm_writeback.load.Known.near", lambda *a: [], ["load"], "load: nobody is added twice"),
     ("crm_writeback.load.differences", _written_over, ["load"], "load: what the CRM had stays as it was"),
+    ("outbound.triggers.LATELY", timedelta(days=500), ["changed"], "each company is in its group"),
     ("cli.data_ops._erase", lambda *a: {"action": "erase", "deleted": {}}, ["hubspot", "erase"], "the person is gone"),
 ])  # fmt: skip
 def test_a_planted_mistake_is_noticed(at: str, bad: Any, parts: list[str], seen: str,

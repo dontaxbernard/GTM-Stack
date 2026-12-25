@@ -43,6 +43,7 @@ from gtm_stack.cli import (
     page,
     page_work,
     results,
+    triggers,
 )
 from gtm_stack.cli import connect as integrations
 from gtm_stack.core.client import Monitor
@@ -111,6 +112,7 @@ class Trial:
 
     def __init__(self, seed: int, leads: int, out: Path) -> None:
         self.made, self.out, self.seed = old_crm.make(seed, leads), out, seed
+        self.leads = leads
         self.wrong: list[str] = []
         self.asked: dict[str, tuple[int, int]] = {}  # rows of a load a person has to answer, and all of them
         self.later = 0  # duplicates that only the next cleanup would list
@@ -367,6 +369,43 @@ class Trial:
         want = {(c, " ".join(n)) for (c, n), p in first.items() if p.id not in gone}
         self.need(named and got <= want, "nobody who left is bought", len(got - want))
         self.need(len(got) >= 0.97 * len(want), "and the good leads pass", len(got), len(want))
+
+    def changed(self) -> None:
+        """What was seen at as many companies as there are leads: who to contact first, with traps for each rule."""
+        today = datetime.now(UTC).date()
+
+        def ago(days: int) -> str:
+            return (today - timedelta(days=days)).isoformat()
+
+        bought, leader = "bought a company", "new leader"
+        # What was seen, as (trigger, days ago, who), and whether they are to be contacted.
+        cases: list[tuple[list[tuple[str, int, str]], str]] = [
+            ([(bought, 90, "")], "Contact next"), ([(bought, 90, ""), (leader, 30, "")], "Contact first"),
+            ([("sales job open", 80, "")], "Contact next"), ([("rep left", 40, "Mesa"), ("rep left", 90, "Yuma")], "Contact next"),
+            ([(leader, 200, ""), ("service trouble", 5, "")], "Contact first"),
+            ([(bought, 400, ""), (leader, 380, "")], "Wait"), ([("sales job open", 20, "")], "Wait"),
+            ([(leader, 90, ""), (leader, 80, "")], "Wait"), ([("rep left", 10, "Mesa"), ("rep left", 250, "Yuma")], "Wait"),
+            ([(bought, 0, "")], "Check first"), ([("none", 0, "")], "Wait"), ([("price increase", 9, "")], "Wait")]
+        rows, want = [("Account", "Website", "Trigger", "Happened On", "Seen On", "Source URL", "What We Saw", "Who")], {}
+        for n in range(max(1, self.leads)):
+            seen, group = cases[n % len(cases)]
+            site = f"firm{n}.example"
+            want[site] = group
+            for m, (kind, days, who) in enumerate(seen):
+                rows.append((f"Firm {n}, Inc.", f"https://www.{site}/", kind, ago(days) if days else "", ago(1),
+                             f"https://news.example/{n}/{m}", "Seen on the page.", who))  # fmt: skip
+        with (self.out / "seen.csv").open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(rows)
+        base = ["--tenant", "acme", "--out", str(self.out)]
+        add = [*base, "--add", str(self.out / "seen.csv")]
+        for name in ("rank what changed at every company", "add the same file again"):
+            self.step(name, lambda say: triggers.main(add, say=say))
+            with (self.out / "triggers" / "contact-first.csv").open(encoding="utf-8-sig", newline="") as f:
+                got = {r["Website"]: r["Group"] for r in csv.DictReader(f)}
+            off = [(site, group, got.get(site)) for site, group in want.items() if got.get(site) != group]
+            self.need(not off and len(got) == len(want), f"{name}: each company is in its group", len(off), off[:2])
+        self.need((self.out / "triggers" / "contact-first.html").stat().st_size < CONFIRM, "the trigger page opens")
+        self.step("contact one", lambda say: triggers.main([*base, "--contacted", "firm1.example"], say=say))
 
     def hubspot(self) -> None:
         crm = fake_crm.HubSpot(self.made)
@@ -644,7 +683,7 @@ class Trial:
 # In order: the later ones use what the earlier ones left.
 PARTS: dict[str, Callable[[Trial], None]] = {
     "files": Trial.files, "cleanup": Trial.cleanup, "outreach": Trial.outreach, "hand": Trial.hand, "paid": Trial.paid,
-    "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
+    "changed": Trial.changed, "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
     "page": Trial.page, "load": Trial.loads, "erase": Trial.people_erased}  # fmt: skip
 
 

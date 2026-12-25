@@ -8,7 +8,7 @@ ENGINE_COMMIT := ebd4373dbd15e36184ac678b06a99b535b2daee4
 ENGINE_SRC ?= git+https://github.com/dontaxbernard/gtm-platform@$(ENGINE_COMMIT)
 export PYTHONPATH := src
 
-.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup crm-load outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results stress-lists stress-merges customer-package
+.PHONY: setup setup-crm test lint deps-audit demo eval audit outbound reliability copilot eval-results eval-accept inbound crm-import crm-sync crm-writeback crm-cleanup crm-load outbound-run outbound-send by-hand metrics-launcher page page-launcher inbound-run integrations data dns-check results triggers stress-lists stress-merges customer-package
 
 # All that reading a CRM needs (crm-import, crm-sync, data): no engine. An older python3? PYTHON=python3.13
 setup-crm:
@@ -136,6 +136,12 @@ outbound-send:
 .PHONY: lead-check
 lead-check:
 	$(PY) -m gtm_stack.cli.lead_check --leads "$(LEADS)" $(ARGS)
+
+# Which companies to contact first, from what changed there lately (a purchase, a new order system, an empty territory):
+# out/triggers/contact-first.html. Contacts nobody, opens no page. See docs/triggers.md and src/gtm_stack/cli/triggers.py.
+# Example: make triggers TENANT=acme ARGS="--add seen.csv"
+triggers:
+	$(PY) -m gtm_stack.cli.triggers --tenant $(TENANT) $(ARGS)
 
 # Deals gone quiet, lost deals worth another try and leads nobody followed up with, as a call list ranked by what each
 # deal is worth, from the last import or sync. Sends and changes nothing. See docs/missed-revenue.md and
