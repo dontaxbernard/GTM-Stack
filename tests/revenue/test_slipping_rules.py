@@ -232,7 +232,7 @@ def test_a_doubt_is_said_and_keeps_the_row_out_of_the_totals(bills: list[Invoice
 
 def test_a_row_that_could_not_be_counted_puts_its_customer_in_doubt() -> None:
     r = only(every("Birch, Inc.", 30, stop=150), unclear=("birch", "Nobody Known"))
-    assert r.check == ("a row of theirs couldn't be counted, so an order may be missing",)
+    assert r.check == ("a row of theirs couldn't be counted or is there twice, so the amount may be wrong",)
 
 
 @pytest.mark.parametrize("other", ["Birch Dental Holdings", "Birch Dentl", "Birch"])

@@ -63,6 +63,11 @@ It would rather stop than show a wrong list, and a run refused for its files lea
 
 The page also shows a warning at the top when it had to guess, such as when an invoice's rows all have the same amount.
 
+**Rows that are exactly alike on one invoice.** When the file has a column for what was sold (item, part, quantity, price,
+hours), or an invoice shows two different amounts, each row is a line and equal lines are added up. So a row pasted in
+twice by mistake counts twice there; the page warns when it is over 4 rows in 10. In any other file the second row is left
+out, counted on the page, and that customer goes to "check first".
+
 ## Changing the rules
 
 `--quiet-days 45`, `--drop 40` (percent) and `--oldest-days 730`. Fewer quiet days find a stopped customer sooner and list

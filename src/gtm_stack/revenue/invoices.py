@@ -58,8 +58,9 @@ COLUMNS: dict[str, tuple[str, ...]] = {
 LINE = frozenset({"lineamount", "linetotal", "extendedamount", "extendedprice"})  # always one line's, never repeated
 TOTAL = frozenset({"total", "invoicetotal", "grandtotal", "totalamount", "invoiceamount"})  # may be, on every line
 # A column of the things sold: each row is then a line of an invoice, not the whole of it.
-SOLD = re.compile(r"qty|quantity|unitprice|salesprice|unitcost|rate|sku"
-                  r"|(?:line)?(?:item|description|product|service|memo).*")  # fmt: skip
+SOLD = re.compile(r"qty|quantity|price(?!level|list|group|tier|book)|(?<!business)unit|hours|item|descri|product"
+                  r"|sku|stockcode|uom|service(?!address|area|location|cent|rep)"
+                  r"|\A(?:rate|parts?|part(?:no|num|number|code|id))\Z")  # fmt: skip
 SALE = frozenset({"invoice", "salesreceipt", "salesinvoice", "taxinvoice", "cashsale", "sale", "sales", "charge",
                   "order", "statementcharge", "accrec", "inv", "si"})  # fmt: skip
 CREDIT = frozenset({"creditmemo", "creditnote", "salescreditnote", "salescredit", "credit", "refund", "refundreceipt",
@@ -260,8 +261,9 @@ def _rows(path: Path, named: Mapping[str, str]) -> tuple[list[_Row], frozenset[s
     if grouped and out and not any(r.customer for r in out):
         raise refuse(path.name, "no column names the customer; name it with --column customer=...")
     header = csv_files.squash(rows[at][column])
-    lines = grouped or any(SOLD.fullmatch(csv_files.squash(h)) for h in rows[at])
-    kind = LINE if grouped else next((k for k in (LINE, TOTAL) if header in k), LINE if lines else frozenset())
+    lines = grouped or any(SOLD.search(csv_files.squash(h)) for i, h in enumerate(rows[at])
+                           if not any(i in ix for ix in cols.values()))  # fmt: skip
+    kind = LINE if grouped else next((k for k in (LINE, TOTAL) if header in k), frozenset())
     return out, kind, lines or kind == LINE
 
 
@@ -299,7 +301,12 @@ def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapp
     parts: dict[tuple[str, str, date], list[tuple[Invoice, int]]] = defaultdict(list)
     billed = {r.cells.get("number") for r in rows if r.cells["amount"]}  # invoices with an amount on some row
     days: dict[str, date | None] = {}
+    first: dict[tuple[str, str, str], str] = {}
+    # An invoice with two amounts has lines, whatever the columns are called.
+    lines = lines or any(first.setdefault((r.cells.get("number", ""), r.customer, r.cells["date"]), r.cells["amount"])
+                         != r.cells["amount"] for r in rows if r.cells.get("number") and r.cells["amount"])  # fmt: skip
     before: set[tuple[str, ...]] = set()
+    same_lines = 0
     alone: list[Invoice] = []  # no number, so each row is an invoice
 
     def skip(why: str, r: _Row) -> None:
@@ -338,10 +345,13 @@ def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapp
         customer, cid = customer_of(r.customer or r.cells["id"]), r.cells.get("id", "")
         one = Invoice(customer, cid, day, -abs(value) if kind in CREDIT else value,
                       book.coin(r.cells.get("currency") or symbol), number)  # fmt: skip
-        if number and not lines:
-            if r.whole in before:  # one row for each invoice, and this one is there again
+        if number and r.whole in before:
+            if not lines:  # one row for each invoice, and this one is there again, or two lines nobody can tell apart
                 skip(TWICE, r)
+                book.unclear.add(customer)
                 continue
+            same_lines += 1
+        elif number:
             before.add(r.whole)
         refund = abs(back[0]) if one.cents > 0 else 0
         if number:
@@ -352,6 +362,9 @@ def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapp
     if repeats > max(SOME, SHARE * len(alone)):
         book.notes.append(f"{path.name}: {repeats:,} rows repeat another's customer, day and amount, and no column has "
                           "invoice numbers; name it with --column number=...")  # fmt: skip
+    if same_lines > 0.4 * len(rows):
+        book.notes.append(f"{path.name}: {same_lines:,} rows are the same as another one of their invoice, and "
+                          "were added up; check that nothing was pasted in twice")  # fmt: skip
     if len(bad[AHEAD]) > max(SOME, SHARE * len(rows)):
         book.notes.append(f"{path.name}: {len(bad[AHEAD]):,} rows are dated after today and were not counted")
     unread = [n for why in UNREAD for n in bad[why]]

@@ -118,14 +118,48 @@ def test_a_total_written_on_every_line_counts_once(tmp_path: Path) -> None:
 
 def test_equal_lines_are_added_up_unless_the_column_says_it_is_a_total(tmp_path: Path) -> None:
     b = book(tmp_path, a="Customer,Num,Date,Amount,Item,Qty\nBirch,1,2026-03-05,30,Eggs,2\nBirch,1,2026-03-05,30,Eggs,2\n")
-    assert sold(b) == [("Birch", "2026-03-05", 6000)] and not b.notes and not b.left_out  # the same thing on two lines
+    assert sold(b) == [("Birch", "2026-03-05", 6000)] and not b.left_out  # the same thing on two lines
+    assert "1 rows are the same as another one of their invoice" in b.notes[0]
     b = book(tmp_path, a="Customer,Num,Date,Amount,Rep\nBirch,1,2026-03-05,30,Ana\nBirch,1,2026-03-05,30,Lee\n")
     assert sold(b) == [("Birch", "2026-03-05", 6000)] and "added up, as its lines" in b.notes[0]
 
 
+@pytest.mark.parametrize("sold_by", ["Part No", "Qty Shipped", "Price", "Stock Code", "Units", "Hours", "Part Number", "Description"])
+@pytest.mark.parametrize("amount", ["Amount", "Net Amount", "Total", "Sales", "Subtotal"])
+def test_two_equal_lines_and_another(sold_by: str, amount: str, tmp_path: Path) -> None:
+    b = book(tmp_path, a=f"Customer,Invoice No,Date,{sold_by},{amount}\nBirch,1,2026-03-05,1,800\nBirch,1,2026-03-05,1,800\n"
+             "Birch,1,2026-03-05,2,50\n")  # fmt: skip
+    assert sold(b) == [("Birch", "2026-03-05", 165000)] and not b.unclear
+
+
+@pytest.mark.parametrize("sold_by", ["Part No", "Price", "Stock Code", "Item", "Description"])
+def test_a_total_that_may_be_written_on_every_line_is_added_up_with_a_warning(sold_by: str, tmp_path: Path) -> None:
+    b = book(tmp_path, a=f"Customer,Invoice No,Date,{sold_by},Amount\nBirch,1,2026-03-05,A,800\nBirch,1,2026-03-05,B,800\n")
+    assert sold(b) == [("Birch", "2026-03-05", 160000)]
+    assert "one amount on all of them; it was added up, as its lines" in b.notes[0]
+
+
+@pytest.mark.parametrize("about", ["Business Unit", "Price Level", "Service Address", "Service Center"])
+def test_a_column_about_the_customer_does_not_make_rows_lines(about: str, tmp_path: Path) -> None:
+    b = book(tmp_path, a=f"Customer,Invoice No,Date,{about},Amount\n" + "Birch,1,2026-03-05,A,800\n" * 2)
+    assert sold(b) == [("Birch", "2026-03-05", 80000)] and b.unclear == {"Birch"}
+
+
+def test_the_column_named_as_the_amount_does_not_make_rows_lines(tmp_path: Path) -> None:
+    f = tmp_path / "a.csv"
+    f.write_text("Customer,Invoice No,Date,Price\n" + "Birch,1,2026-03-05,800\n" * 2)
+    b = invoices.read([f], today=date(2026, 12, 1), named={"amount": "Price"})
+    assert sold(b) == [("Birch", "2026-03-05", 80000)] and b.unclear == {"Birch"}
+
+
+def test_lines_are_told_by_two_amounts_on_one_invoice_when_no_column_says_so(tmp_path: Path) -> None:
+    rows_ = "Birch,1,2026-03-05,800\nBirch,1,2026-03-05,800\nElm,2,2026-03-05,5\nElm,2,2026-03-05,6\n"
+    assert ("Birch", "2026-03-05", 160000) in sold(book(tmp_path, a="Customer,Invoice No,Date,Amount\n" + rows_))
+
+
 def test_a_row_that_is_in_the_file_twice_counts_once(tmp_path: Path) -> None:
     b = book(tmp_path, a="Customer,Num,Date,Amount\nBirch,1,2026-03-05,30\nBirch,1,2026-03-05,30\n")
-    assert sold(b) == [("Birch", "2026-03-05", 3000)] and b.left_out == {invoices.TWICE: 1}
+    assert sold(b) == [("Birch", "2026-03-05", 3000)] and b.left_out == {invoices.TWICE: 1} and b.unclear == {"Birch"}
 
 
 def test_rows_with_no_number_that_repeat_are_said(tmp_path: Path) -> None:

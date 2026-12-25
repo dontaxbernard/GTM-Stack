@@ -154,7 +154,7 @@ def customers(book: Book) -> list[_Customer]:
         c.invoices.append(i)
     for name in sorted(book.unclear):
         if (k := find(key(name))) in out and not out[k].check:
-            out[k].check.append("a row of theirs couldn't be counted, so an order may be missing")
+            out[k].check.append("a row of theirs couldn't be counted or is there twice, so the amount may be wrong")
     for k, c in out.items():
         plain = k.split("|")[0]
         if k.endswith("|") and len(forms[plain]) > 1:

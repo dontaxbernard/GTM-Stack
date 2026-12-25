@@ -31,6 +31,9 @@ customers is thrown away after one look, so a doubt keeps a row out of the total
 - **The longest gap of two years, and the lowest earlier stretch.** Both already hold last year's quiet season.
 - **The numbers came from simulation**: customers who order evenly, unevenly and at random, with the thresholds moved until
   steady ones stayed off. They are not fitted to real invoices, because there are none yet.
+- **Equal rows on one invoice.** Two hours of the same labor and a row pasted twice look the same. A column of things sold,
+  or an invoice with two amounts, says the rows are lines, so they are added. With neither, the second is left out and the
+  customer is marked "check first".
 - **No database.** The files are read, the list is written, nothing is kept. So there is nothing to migrate or to leak.
 - **Nothing estimated.** No "revenue at risk next year": the amounts are what was billed.
 
