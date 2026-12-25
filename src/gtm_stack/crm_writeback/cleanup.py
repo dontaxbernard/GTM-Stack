@@ -201,8 +201,9 @@ def _check_kind(obj: str, pairs: Sequence[Pair], declined: Sequence[Pair], corre
             end = into[end]
         into[i] = end
     if odd := [p for p in declined if p.keep in into and into[p.keep] == into.get(p.merge)]:
-        raise wb.WritebackError(f"{PLURAL[obj]} {odd[0].keep} and {odd[0].merge} got a no, but the yeses would make "
-                                f"them one record, {into[odd[0].keep]}: change one of the answers")  # fmt: skip
+        raise wb.WritebackError(f"{PLURAL[obj]} {odd[0].keep} and {odd[0].merge} got a no, now or in an earlier month, "
+                                f"but the yeses would make them one record, {into[odd[0].keep]}: change one of the "
+                                "answers")  # fmt: skip
     if lost := sorted(corrected[i] for i in set(corrected) & set(gone)):
         raise wb.WritebackError(f"{lost[0]} would be corrected and then merged away: correct the record that is kept")
 
@@ -459,7 +460,8 @@ class _Sight:
         """The pairs to merge, those never to be, with why, and how many are left for the next plan."""
         go: list[Pair] = []
         stop: list[tuple[Pair, str]] = []
-        later, waiting = 0, in_turn(waiting)
+        later: list[Pair] = []
+        waiting = in_turn(waiting)
         while waiting and len(go) < room:
             # A blocked pair doesn't use up the limit: the next one takes its place.
             some, waiting = waiting[:room - len(go)], waiting[room - len(go):]
@@ -469,8 +471,8 @@ class _Sight:
             # A company's own parents are compared as they are now, since the CRM would refuse the merge as it is now.
             now = self.found if self.obj == "accounts" else seen
             for p in some:
-                if any(x.keep == p.merge for x in go):  # it takes another in now: its own turn comes with the next plan
-                    later += 1
+                if any(x.keep == p.merge for x in (*go, *later)):  # it takes another in first: its turn is next
+                    later.append(p)
                     continue
                 group = [x.merge for x in go if x.keep == p.keep]
                 why = blocked(p, seen, group) or next(
@@ -480,7 +482,7 @@ class _Sight:
                     go.append(p)
                 else:
                     stop.append((p, why))
-        return go, stop, later + len(waiting)
+        return go, stop, len(later) + len(waiting)
 
 
 def _kinds(merger: Merger, client: Client, obj: str, pairs: Sequence[Pair]) -> tuple[list[str], list[str]]:

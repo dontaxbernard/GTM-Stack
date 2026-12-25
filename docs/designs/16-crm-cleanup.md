@@ -46,11 +46,11 @@ disk before the merge is sent, and the approver was told it would go.
 - They are parent and child, or have different parents. This holds for a whole group, and after a merge gives a company
   a new id.
 - The one merged away syncs with Salesforce: a merge would stop its sync.
-- A typed `no` and the yeses would still make the two one company, through a third.
+- A typed `no` and the yeses would still make the two one company, through a third. A `no` from an earlier month counts too.
 - One company merged into two others, or yeses that go round in a circle.
 
-A company kept three or four times gives a chain of yeses: C into B, and B into A. C goes into B now, and B into A with the
-next cleanup, under the same answers. For CSV files the plan names the row that waits.
+A company kept three or four times gives a chain of yeses: D into C, C into B, and B into A. It is merged from the far end,
+one link with each cleanup, under the same answers. For CSV files the plan names the row that waits.
 
 ## Contacts, leads and deals
 

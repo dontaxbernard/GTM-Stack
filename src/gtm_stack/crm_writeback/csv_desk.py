@@ -160,6 +160,16 @@ class CsvDesk:
             no = no | {pair} if p.decision == "no" else no - {pair}
         return no
 
+    def _older_noes(self) -> list[cleanup.Pair]:
+        """The noes of earlier months, between the records of this list: it may offer each with a third record only, and
+        the yeses would then join the two. Like on the list, a no that could be about several pairs is about none."""
+        ids: dict[Side, set[str]] = defaultdict(set)
+        for p in (p for p in self.proposals() if p.kind == "merge"):
+            for i, name, x in ((p.record_id, p.name, "keep"), (p.merge_record_id, p.merge_name, "merge")):
+                ids[_side(p.record, i, name, p.details[f"{x}_domain"] or p.details[f"{x}_about"])].add(_bare(i))
+        return [cleanup.Pair(min(ids[a]), min(ids[b]), object=worklist.OBJECT[a[0]])
+                for a, b in sorted(self._said_no()) if len(ids[a]) == 1 and len(ids[b]) == 1]  # fmt: skip
+
     def _fields(self) -> fieldmap.Mapping_:
         """The columns and stages the files were last imported with."""
         named = (csv_send.last(self.imported) or {}).get("mapping")
@@ -196,17 +206,19 @@ class CsvDesk:
             raise wb.WritebackError(AGAIN)
         if not yes and not changes:
             raise wb.WritebackError("no row says yes, so there is nothing to clean")
-        cleanup.check_pairs(yes, no, changes, CRM, len(yes), bool)
+        cleanup.check_pairs(yes, [*no, *self._older_noes()], changes, CRM, len(yes), bool)
         files = self._files()
         cleaner = csv_clean.Cleaner(files)
         yes = [p for obj in cleanup.RECORD for p in cleanup.in_turn([p for p in yes if p.object == obj])]
         companies = [p for p in yes if p.object == "accounts"]
         stop: list[tuple[cleanup.Pair, str]] = []
         go: dict[str, list[cleanup.Pair]] = {}
+        later: set[tuple[str, str]] = set()  # the records that take another in, now or next time
         for p in companies:
             others = [x.merge for x in go.get(p.keep, [])]
-            if p.merge in go:
+            if p.merge in go or (p.object, p.merge) in later:
                 stop.append((p, NEXT_TIME))
+                later.add((p.object, p.keep))
             elif why := cleaner.cannot(p.keep, p.merge, others, (p.keep_name, p.merge_name)):
                 stop.append((p, why))
             else:
@@ -229,8 +241,9 @@ class CsvDesk:
         for p in yes:
             if p.object != "accounts":
                 about |= {i: rows.about(i) for i in (p.keep, p.merge)}
-                if any((x.object, x.keep) == (p.object, p.merge) for x in pairs):
+                if (p.object, p.merge) in later or any((x.object, x.keep) == (p.object, p.merge) for x in pairs):
                     stop.append((p, NEXT_TIME))
+                    later.add((p.object, p.keep))
                 elif why := rows.join(p.object, p.keep, p.merge, (p.keep_name, p.merge_name)):
                     stop.append((p, why))
                 else:

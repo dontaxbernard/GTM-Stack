@@ -450,7 +450,7 @@ P = cleanup.Pair
 
 
 def test_two_companies_called_different_never_end_up_as_one(desk: Desk) -> None:
-    with desk.conn() as conn, pytest.raises(wb.WritebackError, match="companies 2 and 3 got a no, but the yeses would"):
+    with desk.conn() as conn, pytest.raises(wb.WritebackError, match="companies 2 and 3 got a no, .*but the yeses would"):
         cleanup.plan(conn, "acme", HSA, [P("1", "2"), P("1", "3")], [P("2", "3")], [],
                      client=client_for(conn, "hubspot", desk.fake), runs=desk.work / "runs")  # fmt: skip
 
@@ -497,16 +497,48 @@ def test_yeses_that_cannot_be_carried_out_refuse_the_plan(desk: Desk, pairs: lis
                      runs=desk.work / "runs")  # fmt: skip
 
 
-def test_a_company_kept_four_times_becomes_one_over_two_cleanups(desk: Desk) -> None:
-    """Yes to 4 into 3, 3 into 2 and 2 into 1: two at once, and the one between them with the next cleanup."""
-    desk.fake.records["companies"] |= {i: dict(desk.fake.records["companies"]["2"]) for i in "34"}
-    names = {i: str(c["name"]) for i, c in desk.fake.records["companies"].items()}
-    pairs = [P(a, b, names[a], names[b]) for a, b in ("12", "34", "23")]
-    with desk.conn() as conn:
-        plan = cleanup.plan(conn, "acme", HSA, pairs, [], [],
-                            client=client_for(conn, "hubspot", desk.fake), runs=desk.work / "runs")  # fmt: skip
-    assert ([(p.keep, p.merge) for p in plan.pairs], plan.waiting, plan.blocked) == (
-        [("3", "4"), ("1", "2")], 1, [])  # fmt: skip
+def only(desk: Desk, **companies: tuple[str, str]) -> None:
+    """These companies are all the CRM has: c<id>=(name, domain). What it had before stays merged or gone."""
+    desk.fake.records["companies"] = {i[1:]: {"name": n, "domain": d} for i, (n, d) in companies.items()}
+    desk.fake.links = {i[1:]: {"notes": [f"9{i[1:]}"]} for i in companies}
+    path = desk.out / "crm" / "hubspot" / "warehouse.db"
+    path.unlink(missing_ok=True)
+    seed(desk.out, "hubspot", desk.fake.records["companies"])
+
+
+def test_a_company_kept_four_times_becomes_one_from_the_far_end(desk: Desk) -> None:
+    """The list asks 4 into 3, 3 into 2 and 2 into 1. The one at the end keeps the name its yes was given for."""
+    only(desk, c1=("Acme Inc", "acme.example"), c2=("Acme, Inc.", "acme.test"), c3=("Acme Europe", "acme.test"),
+         c4=("ACME Europe", "acme.test"))  # fmt: skip
+    run = desk.planned()
+    for waits in (2, 1, 0):
+        assert desk.said(f"{waits} more merge(s) with a yes wait") is (waits > 0), desk.lines
+        assert desk.go("--apply", run, answers=("Ana Ruiz", "MERGE 1")) == 0, desk.lines
+        if waits:
+            assert desk.go("--plan") == 0, desk.lines
+            run = desk.lines[0].split("plan ")[1].split(":")[0]
+    [(i, left)] = desk.fake.records["companies"].items()
+    assert left["name"] == "Acme Inc" and sorted(desk.fake.links[i]["notes"]) == ["91", "92", "93", "94"]
+
+
+@pytest.mark.parametrize("third", ["1", "2"])
+def test_a_no_from_an_earlier_month_holds_when_a_third_company_links_the_two(desk: Desk, third: str) -> None:
+    """The list offers each of the two with the new one only: as a chain when that is 2, into one record when it is 1."""
+    old = "2" if third == "1" else "1"
+    two = {f"c{old}": ("Birch", "birch.example"), "c3": ("Birch", "birch.test")}
+    zed = {"c8": ("Zed", "zed.example"), "c9": ("Zed", "zed.example")}
+    only(desk, **two, **zed)
+    assert desk.go("--list") == 0
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes" if r["keep_name"] == "Zed" else "no"))
+    assert desk.go("--plan") == 0
+    only(desk, **two, **{f"c{third}": ("Birch", "birch.test")})
+    assert desk.go("--list") == 0
+    pairs = {frozenset((r["keep_record_id"], r["merge_record_id"])) for r in desk.rows(desk.work / worklist.MERGES)}
+    assert len(pairs) == 2 and frozenset((f"hubspot:{old}", "hubspot:3")) not in pairs
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
+    assert desk.go("--plan") == 1 and desk.said(f"companies {old} and 3 got a no, now or in an earlier month"), desk.lines
+    desk.edit(worklist.MERGES, lambda r: r.update(decision="no" if f"hubspot:{old}" in r.values() else "yes"))
+    assert desk.go("--plan") == 0 and desk.said("1 merge(s)")
 
 
 def test_a_no_holds_through_every_company_in_between(desk: Desk) -> None:
