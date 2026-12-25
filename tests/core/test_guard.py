@@ -245,6 +245,22 @@ def test_targets_bind_each_operation_to_its_host_and_path(target: str, decision:
     assert (got.decision, got.rule_id) == (decision, rule)
 
 
+@pytest.mark.parametrize(("path", "ok"), [
+    ("companies/notes/batch/read", True), ("companies/2-77/batch/read", True), ("companies/a_b/batch/read", True),
+    ("companies/notes/batch/archive", False), ("companies/notes/batch/read/more", False), ("companies/notes/batch", False),
+    ("companies/batch/read", False), ("companies//batch/read", False), ("companies/notes/x/batch/read", False),
+    ("companies/notes%2Fbatch%2Farchive/batch/read", False), ("companies/../batch/read", False),
+    ("companies/notes/batch/read%0A", False), ("companies/notes/batch/read/", False), ("deals/notes/batch/read", False),
+    ("companies/*/batch/archive", False), ("companiesx/notes/batch/read", False),
+])  # fmt: skip
+def test_a_star_in_a_target_is_one_plain_name_and_the_rest_is_exact(path: str, ok: bool) -> None:
+    """A read that is sent as a POST must never reach the address of a write."""
+    policy = g.Policy(reads={"crm": frozenset({"links"})}, post_reads={"crm": frozenset({"links"})},
+                      targets={"crm.links": "https://crm.test/v4/companies/*/batch/read"})  # fmt: skip
+    got = g.decide(g.Action("crm", "links", "POST", f"https://crm.test/v4/{path}"), policy)
+    assert (got.decision, got.rule_id) == ((g.Decision.ALLOW, "GG8") if ok else (g.Decision.DENY, "GG7"))
+
+
 def test_targets_cover_writes_and_undeclared_targets_and_leave_old_policies_alone() -> None:
     assert g.decide(g.Action("crm", "merge_accounts", "POST", "https://crm.test/v1/merge"), TARGETED).rule_id == "GG6"
     assert g.decide(g.Action("crm", "merge_accounts", "POST", "https://x.test/v1/merge"), TARGETED).rule_id == "GG7"

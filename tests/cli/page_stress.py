@@ -395,7 +395,8 @@ class Visit:
         for which, given in answers.items():
             if which.startswith("merge company "):
                 for keep in (value for yes, value in given if yes == "yes"):
-                    goes.setdefault(next(i for i in which.split(" ")[2:] if i != keep), set()).add(keep)
+                    for i in {*which.split(" ")[2:]} - {keep}:
+                        goes.setdefault(i, set()).add(keep)
         root: dict[str, str] = {}
         for m in a.merged[merged:]:
             root[m["result"]] = root.get(m["keep"], m["keep"])

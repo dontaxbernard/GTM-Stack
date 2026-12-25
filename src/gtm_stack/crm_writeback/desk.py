@@ -473,8 +473,9 @@ def _label(s: cleanup.Snapshot, obj: str, rid: str, names: Mapping[str, str]) ->
 def left_by(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path) -> list[tuple[str, str]]:
     """The records a run's merges left, from its result file: what became one, and where that opens in the CRM."""
     run, kinds = wb.run(conn, tenant, run_id), {name: obj for obj, name in cleanup.RECORD.items()}
-    with (folder / cleanup.RESULT_CSV).open(encoding="utf-8", newline="") as f:
-        rows = [r for r in csv.DictReader(f) if r["change"] == "merge" and r["outcome"] == cleanup.OUTCOMES["merged"]]
+    with (folder / cleanup.RESULT_CSV).open(encoding="utf-8-sig", errors="replace", newline="") as f:
+        rows = [r for r in csv.DictReader(f) if r.get("change") == "merge" and r.get("record") in kinds
+                and r.get("outcome") == cleanup.OUTCOMES["merged"] and r.get("result_record_id")]  # fmt: skip
     last = {(r["record"], r["record_id"]): r for r in rows}  # of those that went into one record, the last
     return [(f"{r['record']} {r['name']}", cleanup.MERGERS[run["crm"]].page(
         run["account"], kinds[r["record"]], r["result_record_id"])) for r in last.values()]  # fmt: skip

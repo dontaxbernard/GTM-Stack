@@ -19,7 +19,7 @@ LOOK_AGAIN = 15 * 60.0
 WAITS = (60.0, 5 * 60.0)  # after the first two refusals; then every `LOOK_AGAIN`
 GIVE_UP = 26 * 3600.0  # both CRMs count a day's calls, so by then there is room again, or something else is wrong
 # https://developer.salesforce.com/docs/platform/api-rest/guide/headers-api-usage.html
-USED = re.compile(r"\bapi-usage=(\d{1,12})/(\d{1,12})")
+USED = re.compile(r"(?<![\w-])api-usage=(\d{1,12})/(\d{1,12})")
 # https://developers.hubspot.com/docs/developer-tooling/platform/usage-guidelines
 DAILY, REMAINING = "x-hubspot-ratelimit-daily", "x-hubspot-ratelimit-daily-remaining"
 NO_CALLS = "REQUEST_LIMIT_EXCEEDED"  # Salesforce says so with a 403
