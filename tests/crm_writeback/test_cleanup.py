@@ -450,7 +450,7 @@ P = cleanup.Pair
 
 
 def test_two_companies_called_different_never_end_up_as_one(desk: Desk) -> None:
-    with desk.conn() as conn, pytest.raises(wb.WritebackError, match="companies 2 and 3 got a no, .*but the yeses would"):
+    with desk.conn() as conn, pytest.raises(wb.WritebackError, match=r"companies 2 and 3 got a no, .*but the yeses would"):
         cleanup.plan(conn, "acme", HSA, [P("1", "2"), P("1", "3")], [P("2", "3")], [],
                      client=client_for(conn, "hubspot", desk.fake), runs=desk.work / "runs")  # fmt: skip
 
