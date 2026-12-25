@@ -14,7 +14,12 @@ import pytest
 
 GATE = Path(__file__).resolve().parents[2] / "tools" / "buy-gate" / "gate.py"
 TODAY = date.today()
-AGO = lambda n: (TODAY - timedelta(days=n)).isoformat()  # noqa: E731
+
+
+def ago(days: int) -> str:
+    return (TODAY - timedelta(days=days)).isoformat()
+
+
 OWN = "https://acme.example/about"
 
 
@@ -22,7 +27,8 @@ OWN = "https://acme.example/about"
 def g(tmp_path: Any, monkeypatch: Any) -> Any:
     monkeypatch.setenv("BUY_GATE_HOME", str(tmp_path / "home"))
     spec = importlib.util.spec_from_file_location("gate", GATE)
-    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    mod: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "LOCKED", "")
     (tmp_path / "home/.local/bin").mkdir(parents=True)
@@ -32,37 +38,52 @@ def g(tmp_path: Any, monkeypatch: Any) -> Any:
     return mod
 
 
-def good() -> Any:
-    ev = lambda check, value, url=OWN, who="", quote="", when="", why="": {  # noqa: E731
-        "Website": "acme.example", "Check": check, "Contact Name": who, "Value": value, "Quote": quote,
-        "Source URL": url, "Checked On": AGO(0), "Happened On": when, "Why It Matters": why}
-    why = "Orders from the empty territory may be slipping; show Sam who stopped ordering"
-    lead = lambda name, title, page: {  # noqa: E731
-        "Account": "Acme", "Website": "acme.example", "Contact Name": name, "Contact Title": title,
-        "Contact LinkedIn URL": f"https://www.linkedin.com/in/{page}", "Work Email": "", "Phone": ""}
-    pf = lambda name, title, url: {  # noqa: E731
-        "Account": "Acme", "Contact Name": name, "Source": "page" if url else "Clay people search", "Source URL": url, "Checked On": AGO(1),
-        "Name Seen": name, "Company Website Seen": "acme.example", "Title Seen": title, "Still There": "yes"}
+WHY = "Orders from the empty territory may be slipping; show Sam who stopped ordering"
+SITE = "acme.example"
+
+
+def ev(check: str, value: str, url: str = OWN, **more: str) -> dict[str, str]:
+    return {"Website": SITE, "Check": check, "Contact Name": "", "Value": value, "Quote": "", "Source": "", "Source URL": url,
+            "Checked On": ago(0), "Happened On": "", "Cause": "", "Why It Matters": "",
+            **{k.replace("_", " "): v for k, v in more.items()}}
+
+
+def good() -> dict[str, list[dict[str, str]]]:
+    """A made-up $30M company with full proof."""
+    def lead(name: str, title: str, page: str) -> dict[str, str]:
+        return {"Account": "Acme", "Website": SITE, "Contact Name": name, "Contact Title": title,
+                "Contact LinkedIn URL": f"https://www.linkedin.com/in/{page}", "Work Email": "", "Phone": ""}
+
+    def seen(name: str, title: str, url: str) -> dict[str, str]:
+        return {"Account": "Acme", "Contact Name": name, "Source": "page" if url else "Clay people search",
+                "Source URL": url, "Checked On": ago(1), "Name Seen": name, "Company Website Seen": SITE,
+                "Title Seen": title, "Still There": "yes"}
     return {
-        "companies.csv": [{"Account": "Acme", "Website": "acme.example"}],
+        "companies.csv": [{"Account": "Acme", "Website": SITE}],
         "evidence.csv": [
-            ev("owner", "family", quote="owned by the Reed family"),
-            ev("sales", "20-40", "https://one.example/a"), ev("sales", "31.5", "https://two.example/a"),
-            ev("staff", "60", "https://one.example/a"), ev("staff", "50-100", "https://two.example/a"),
-            ev("sales team", "9", "https://one.example/a"),
-            ev("software team", "none found"), ev("software team", "none found", "https://two.example/a"),
-            ev("reorders", "yes", quote="parts for every shop"), ev("state", "TX"),
-            ev("signal", "sales job open", "https://jobs.example/1", "Sam Reed", "outside sales Houston", AGO(80), why),
-            ev("signal", "sales job open", "https://jobs.example/1", "Kim Lott", "outside sales Houston", AGO(80), why),
-            ev("signal", "new owner or leader", OWN, "Kim Lott", "Kim Lott joined as VP", AGO(100), why)],
+            ev("owner", "family owned", Quote="owned by the Reed family"),  # 0
+            ev("deal search", "none found", "https://news.example/search?q=acme"),
+            ev("sales", "30", "https://www.zoominfo.com/c/acme", Source="ZoomInfo"),  # 2
+            ev("sales", "20-40", "https://www.leadiq.com/c/acme", Source="LeadIQ"),
+            ev("staff", "60", "https://www.zoominfo.com/c/acme", Source="ZoomInfo"),  # 4
+            ev("staff", "50-100", "", Source="Clay"),
+            ev("sales team", "9", "https://www.zoominfo.com/c/acme"),  # 6
+            ev("job titles", "none found", "", Source="Clay"), ev("staff list", "none found"),  # 7, 8
+            ev("careers page", "none found", "https://acme.example/jobs"),
+            ev("reorders", "yes", Quote="parts for every shop"),  # 10
+            ev("head office", "TX"),
+            ev("signal", "bought a company", "https://press.example/1", Contact_Name="Sam Reed", Cause="Bolt deal",
+               Quote="Acme buys Bolt Supply", Happened_On=ago(80), Why_It_Matters=WHY),  # 12
+            ev("signal", "job open 60 days", "https://jobs.example/1", Contact_Name="Kim Lott", Cause="Houston rep gone",
+               Quote="outside sales Houston", Happened_On=ago(80), Why_It_Matters=WHY)],
         "leads.csv": [lead("Sam Reed", "President", "samreed"), lead("Kim Lott", "VP Sales", "kimlott")],
-        "proof.csv": [pf("Sam Reed", "President", OWN), pf("Sam Reed", "President", "https://two.example/s"),
-                      pf("Kim Lott", "Vice President of Sales", "https://three.example/k"),
-                      pf("Kim Lott", "VP Sales", ""),
-                      pf("Kim Lott", "VP Sales", "https://two.example/k")]}
+        "proof.csv": [seen("Sam Reed", "President", OWN), seen("Sam Reed", "President", "https://two.example/s"),
+                      seen("Kim Lott", "Vice President of Sales", "https://two.example/k"),
+                      seen("Kim Lott", "VP Sales", "")]}
 
 
-PAGES = {OWN: "owned by reed family parts for every shop kim lott joined as vice president", "https://jobs.example/1": "outside sales houston"}
+PAGES = {OWN: "owned by reed family parts for every shop", "https://press.example/1": "acme buys bolt supply",
+         "https://jobs.example/1": "outside sales houston"}
 
 
 def write(g: Any, folder: Any, data: Any, **council: Any) -> Any:
@@ -81,8 +102,8 @@ def write(g: Any, folder: Any, data: Any, **council: Any) -> Any:
     return folder
 
 
-def check(g, folder, pages=PAGES):
-    said = []
+def check(g: Any, folder: Any, pages: Any = PAGES) -> tuple[int, str]:
+    said: list[str] = []
     return g.check(folder, said.append, pages.get), "\n".join(said)
 
 
@@ -92,72 +113,126 @@ def test_a_finished_batch_passes_and_names_the_price(g: Any, tmp_path: Any) -> N
     assert "The most it can cost: $0.52" in said
 
 
-# One thing wrong at a time: (file, row, column, value, what must be said)
+# One thing wrong at a time: (file, row, column, value, HOLD or FAIL, what must be said)
+E, L, P = "evidence.csv", "leads.csv", "proof.csv"
 WRONG = [
-    ("evidence.csv", 0, "Value", "bigger group", "owner is 'bigger group'"),
-    ("evidence.csv", 0, "Quote", "owned by someone else entirely", "owner: I opened its page"),
-    ("evidence.csv", 0, "Quote", "", "at least 3 words"),
-    ("evidence.csv", 0, "Source URL", "", "no https page"),
-    ("evidence.csv", 0, "Checked On", AGO(9), "over 7 days ago"),
-    ("evidence.csv", 0, "Checked On", "soon", "isn't a past day"),
-    ("evidence.csv", 0, "Check", "vibes", "isn't a check I know"),
-    ("evidence.csv", 1, "Value", "big", "isn't a number"),
-    ("evidence.csv", 1, "Value", "40-20", "isn't a number"),
-    ("evidence.csv", 1, "Value", "25-75", "not settled: 1 source(s) inside"),
-    ("evidence.csv", 1, "Value", "120", "1 inside 10-50, 1 outside, 3 inside needed".replace("1 inside", "1 source(s) inside")),
-    ("evidence.csv", 2, "Source URL", "https://www.one.example/b", "not settled: 1 source(s)"),
-    ("evidence.csv", 3, "Value", "900", "staff not settled"),
-    ("evidence.csv", 5, "Value", "1", "no confirmed sales team"),
-    ("evidence.csv", 6, "Value", "two developers", "own software"),
-    ("evidence.csv", 7, "Source URL", OWN, "two different places"),
-    ("evidence.csv", 8, "Source URL", "https://two.example/a", "businesses reorder"),
-    ("evidence.csv", 9, "Value", "NY", "state we sell in"),
-    ("evidence.csv", 10, "Value", "nice website", "isn't one of our signals"),
-    ("evidence.csv", 10, "Happened On", "", "no confirmed date"),
-    ("evidence.csv", 10, "Happened On", AGO(-3), "no confirmed date"),
-    ("evidence.csv", 10, "Happened On", AGO(400), "over a year old"),
-    ("evidence.csv", 10, "Happened On", AGO(52), "counts from"),
-    ("evidence.csv", 10, "Why It Matters", "good fit", "why it matters to them"),
-    ("evidence.csv", 10, "Contact Name", "Ann Other", "Sam Reed: no dated signal"),
-    ("evidence.csv", 12, "Value", "price increase", "signals too weak: 2 different, 4 points"),
-    ("evidence.csv", 12, "Value", "sales job open", "signals too weak: 1 different, 3 points"),
-    ("evidence.csv", 12, "Quote", "Kim Lott became CEO", "signal 'new owner or leader': I opened"),
-    ("evidence.csv", 10, "Website", "other.example", "isn't in companies.csv"),
-    ("leads.csv", 0, "Contact Title", "", "no job title"),
-    ("leads.csv", 0, "Contact LinkedIn URL", "https://linkedin.com/company/acme", "no LinkedIn page of their own"),
-    ("leads.csv", 1, "Contact LinkedIn URL", "https://linkedin.com/in/SamReed/", "needs 2 different people"),
-    ("leads.csv", 0, "Contact Name", "Sam R.", "no full name"),
-    ("leads.csv", 0, "Contact Title", "Vice President", "nobody on it is the owner"),
-    ("proof.csv", 0, "Still There", "no", "still working there"),
-    ("proof.csv", 0, "Title Seen", "Former President", "still working there"),
-    ("proof.csv", 1, "Title Seen", "Vice President", "shows another job title"),
-    ("proof.csv", 0, "Name Seen", "Sam Reid", "shows another name"),
-    ("proof.csv", 0, "Company Website Seen", "acme.test", "this company's website"),
-    ("proof.csv", 0, "Checked On", AGO(30), "over 7 days ago"),
-    ("proof.csv", 0, "Source URL", "", "has no page address"),
-    ("proof.csv", 0, "Source URL", "https://three.example/s", "isn't proven"),
-    ("proof.csv", 2, "Source URL", "https://linkedin.com/in/kimlott", "never opened"),
-    ("proof.csv", 3, "Source", "guess", "has no page address"),
-    ("proof.csv", 4, "Source URL", "https://www.three.example/k2", "Kim Lott: still working there isn't proven"),
-    ("proof.csv", 0, "Contact Name", "Sam Read", "fits nobody"),
-    ("companies.csv", 0, "Website", "", "no website"),
+    (E, 0, "Value", "founder", "HOLD", "no page names"), (E, 0, "Value", "investment firm", "FAIL", "outside owner"),
+    (E, 0, "Quote", "owned by someone else", "HOLD", "owner: I opened"), (E, 0, "Quote", "", "HOLD", "at least 3 words"),
+    (E, 0, "Source URL", "", "HOLD", "no https page"), (E, 0, "Checked On", ago(9), "HOLD", "over 7 days ago"),
+    (E, 0, "Checked On", "", "HOLD", "isn't a past day"), (E, 0, "Check", "vibes", "HOLD", "isn't a check I know"),
+    (E, 1, "Value", "venture firm", "FAIL", "outside owner"), (E, 1, "Value", "", "HOLD", "no search from the last 7"),
+    (E, 2, "Value", "big", "HOLD", "isn't a size"), (E, 2, "Value", "40-20", "HOLD", "isn't a size"),
+    (E, 2, "Source", "LeadIQ", "HOLD", "isn't a size"), (E, 2, "Source", "a friend", "HOLD", "isn't a size"),
+    (E, 2, "Happened On", ago(600), "HOLD", "last 18 months"), (E, 2, "Value", "120", "HOLD", "1 different figure(s) inside"),
+    (E, 2, "Value", "25-75", "HOLD", "sales not proven"), (E, 4, "Value", "260", "HOLD", "staff not proven"),
+    (E, 5, "Value", "150-255", "HOLD", "staff not proven"), (E, 6, "Value", "", "HOLD", "counted by name"),
+    (E, 6, "Value", "4-20", "HOLD", "counted by name"), (E, 6, "Value", "2", "FAIL", "sales team isn't"),
+    (E, 7, "Value", "one developer", "HOLD", "one developer"), (E, 7, "Value", "two developers", "FAIL", "its own"),
+    (E, 8, "Value", "revenue operations manager", "FAIL", "its own developers"),
+    (E, 10, "Value", "one-time", "FAIL", "one-time sales"), (E, 10, "Value", "maybe", "HOLD", "again and again"),
+    (E, 11, "Value", "NY", "FAIL", "outside the states"),
+    (E, 12, "Value", "nice website", "FAIL", "2 points, 5 needed"), (E, 12, "Happened On", "", "FAIL", "2 points"),
+    (E, 12, "Happened On", ago(400), "FAIL", "2 points"), (E, 12, "Happened On", ago(-3), "FAIL", "2 points"),
+    (E, 12, "Source URL", "https://app.clay.com/x", "FAIL", "2 points"), (E, 12, "Cause", "", "FAIL", "2 points"),
+    (E, 12, "Cause", "Houston rep gone", "HOLD", "3 points from 1"),
+    (E, 12, "Source URL", "https://jobs.example/1", "HOLD", "3 points from 1"),
+    (E, 12, "Value", "new site", "HOLD", "4 points from 2"), (E, 13, "Value", "new site", "HOLD", "3 points from 1"),
+    (E, 13, "Happened On", ago(30), "HOLD", "4 points from 2"),
+    (E, 12, "Quote", "Acme sells Bolt", "HOLD", "signal 'bought a company': I opened"),
+    (E, 12, "Why It Matters", "good fit", "HOLD", "Sam Reed: no signal says why"),
+    (E, 12, "Contact Name", "Ann Other", "HOLD", "Sam Reed: no signal says why"),
+    (E, 12, "Website", "other.example", "FAIL", "isn't in companies.csv"),
+    (L, 0, "Contact Title", "", "HOLD", "no job title"), (L, 0, "Contact Name", "Sam R.", "HOLD", "no full name"),
+    (L, 0, "Contact LinkedIn URL", "https://linkedin.com/company/acme", "HOLD", "no LinkedIn link of their own"),
+    (L, 1, "Contact LinkedIn URL", "https://linkedin.com/in/SamReed/", "HOLD", "needs 2 different people"),
+    (L, 0, "Contact Title", "Vice President", "HOLD", "nobody on it is the owner"),
+    (P, 0, "Still There", "no", "FAIL", "says they left"), (P, 0, "Title Seen", "Former President", "FAIL", "they left"),
+    (P, 0, "Still There", "", "HOLD", "still working there"), (P, 1, "Title Seen", "Owner", "HOLD", "another job title"),
+    (P, 0, "Name Seen", "Sam Reid", "HOLD", "another name"), (P, 0, "Checked On", ago(30), "HOLD", "over 7 days ago"),
+    (P, 0, "Company Website Seen", "acme.test", "HOLD", "this company's website"),
+    (P, 0, "Source URL", "", "HOLD", "has no page address"),
+    (P, 0, "Source URL", "https://www.two.example/x", "HOLD", "isn't proven"),
+    (P, 2, "Source URL", "https://linkedin.com/in/kimlott", "HOLD", "never opened"),
+    (P, 0, "Contact Name", "Sam Read", "HOLD", "fits nobody"), ("companies.csv", 0, "Website", "", "FAIL", "no website"),
 ]
 
 
-@pytest.mark.parametrize("name,row,column,value,expected", WRONG, ids=range(len(WRONG)))
-def test_one_thing_wrong_blocks_the_batch(g: Any, tmp_path: Any, name: Any, row: Any, column: Any, value: Any, expected: Any) -> None:
+@pytest.mark.parametrize("name,row,column,value,verdict,expected", WRONG, ids=range(len(WRONG)))
+def test_one_thing_wrong_blocks_the_batch(g: Any, tmp_path: Any, name: str, row: int, column: str, value: str,
+                                          verdict: str, expected: str) -> None:
     data = good()
     data[name][row][column] = value
     code, said = check(g, write(g, tmp_path / "b", data))
-    assert code == 1 and expected in said and "BLOCKED" in said, said
+    assert code == 1 and expected in said and "BLOCKED" in said and said.startswith((verdict, "FAIL  whole")), said
     assert g.passed() == {}
 
 
-@pytest.mark.parametrize("row", [n for n in range(13) if n != 11])
-def test_leaving_out_any_piece_of_company_research_blocks(g: Any, tmp_path: Any, row: Any) -> None:
+@pytest.mark.parametrize("row", range(14))
+def test_leaving_out_any_piece_of_company_research_blocks(g: Any, tmp_path: Any, row: int) -> None:
     data = good()
     del data["evidence.csv"][row]
     assert check(g, write(g, tmp_path / "b", data))[0] == 1
+
+
+def sized(g: Any, *given: tuple[str, str]) -> str:
+    urls = {"company": OWN, "press": "https://press.example/"}
+    rows = [ev("sales", v, urls.get(who, f"https://{g.SOURCES.get(who)}/x"), Source=who, Happened_On=ago(90)) for who, v in given]
+    found = g.size(rows, SITE, TODAY)
+    return str(found[0][0]) if found else "PASS"
+
+
+@pytest.mark.parametrize("given,expected", [
+    ([("company", "30"), ("zoominfo", "200"), ("growjo", "300")], "PASS"),  # a named figure decides alone
+    ([("press", "146"), ("zoominfo", "30"), ("growjo", "31")], "FAIL"),
+    ([("company", "30"), ("press", "146")], "HOLD"),
+    ([("zoominfo", "40.3"), ("contactout", "40.3")], "HOLD"),  # one figure, copied
+    ([("zoominfo", "40.3"), ("contactout", "41")], "PASS"),
+    ([("zoominfo", "40.3"), ("contactout", "40.3"), ("growjo", "46.4"), ("clay", "10-30"),
+      ("leadiq", "100-250")], "PASS"),
+    ([("zoominfo", "40.3"), ("growjo", "46.4"), ("leadiq", "100-250")], "HOLD"),
+    ([("leadiq", "10-25"), ("clay", "25-75"), ("contactout", "6.4"), ("zoominfo", "62.2")], "HOLD"),
+    ([("zoominfo", "30"), ("clay", "25-75")], "PASS"),  # the one exception: an exact figure within a crossing range
+    ([("zoominfo", "45"), ("clay", "25-75")], "HOLD"), ([("zoominfo", "20-35"), ("clay", "10-100")], "HOLD"),
+    ([("zoominfo", "30"), ("clay", "25-75"), ("growjo", "80")], "HOLD"),
+    ([("zoominfo", "80"), ("growjo", "90")], "FAIL"), ([("zoominfo", "30"), ("zoominfo", "31")], "HOLD"),
+    ([("zoominfo", "30"), ("clay", "80"), ("growjo", "90"), ("leadiq", "3")], "FAIL"), ([], "HOLD")])
+def test_the_size_rule(g: Any, given: Any, expected: str) -> None:
+    assert sized(g, *given) == expected
+
+
+def test_the_staff_rule_fails_when_two_sources_are_outside(g: Any) -> None:
+    rows = [ev("staff", "900", "https://zoominfo.com/x", Source="ZoomInfo"), ev("staff", "5", "", Source="Clay")]
+    assert g.headcount(rows, SITE, TODAY)[0][0] == "FAIL"
+    assert g.headcount([ev("staff", "?", "", Source="Clay")], SITE, TODAY)[0][0] == "HOLD"
+
+
+def test_five_points_from_the_wrong_mix_are_held(g: Any, tmp_path: Any) -> None:
+    data = good()
+    data[E][12]["Value"] = "new site"
+    data[E].append({**data[E][12], "Value": "new leader", "Cause": "a new president", "Source URL": OWN,
+                    "Quote": "parts for every shop"})  # fmt: skip
+    assert "6 points from 3 kind(s)" in check(g, write(g, tmp_path / "b", data))[1]
+
+
+def test_a_hold_fails_after_thirty_days_and_a_pass_clears_it(g: Any, tmp_path: Any) -> None:
+    data = good()
+    data[E][6]["Value"] = ""
+    b = write(g, tmp_path / "b", data)
+    assert check(g, b)[1].startswith("HOLD")
+    g.save(g.SEEN, {SITE: {"verdict": "HOLD", "held since": ago(31)}})
+    assert check(g, b)[1].startswith("FAIL")
+    assert check(g, write(g, tmp_path / "c", good()))[0] == 0
+    assert json.loads(g.SEEN.read_text())[SITE] == {"verdict": "PASS", "held since": ""}
+    g.SEEN.write_text("oops")
+    with pytest.raises(g.Refused, match="can't be read"):
+        check(g, b)
+
+
+def test_twenty_companies_with_none_passing_says_stop(g: Any, tmp_path: Any) -> None:
+    g.save(g.SEEN, {f"s{n}.example": {"verdict": "FAIL", "held since": ""} for n in range(20)})
+    data = good()
+    data[E][11]["Value"] = "NY"
+    assert "21 researched and none passed: stop" in check(g, write(g, tmp_path / "b", data))[1]
 
 
 @pytest.mark.parametrize("change,expected", [
@@ -192,30 +267,23 @@ def test_council_and_batch_files_must_be_there(g: Any, tmp_path: Any) -> None:
 
 def test_pages_that_dont_open_block(g: Any, tmp_path: Any) -> None:
     code, said = check(g, write(g, tmp_path / "b", good()), {})
-    assert code == 1 and "signal 'sales job open': I opened" in said and "owner: I opened" in said
+    assert code == 1 and "signal 'bought a company': I opened" in said and "owner: I opened" in said
     assert g.open_page("https://127.0.0.1:9/") is None
 
 
 def test_a_page_is_read_as_a_person_sees_it(g: Any, monkeypatch: Any) -> None:
     class Page:
-        def __enter__(self): return self
-        def __exit__(self, *_): return False
-        def read(self, _): return b"<script>hidden words</script><p>Owned by the <b>Reed</b> family &amp; sons</p>"
+        def __enter__(self) -> Any: return self
+        def __exit__(self, *_: Any) -> None: return None
+        def read(self, _: int) -> bytes: return b"<script>hidden words</script><p>Owned by the <b>Reed</b> family &amp; sons</p>"
     monkeypatch.setattr(g.urllib.request, "urlopen", lambda *_, **__: Page())
     text = g.open_page("https://acme.example/")
     assert g.words("owned by the Reed family") in text and "hidden" not in text
 
 
-def test_the_size_rule_gives_the_councils_own_two_rulings(g: Any) -> None:
-    rows = lambda *v: [{"Value": x, "Source URL": f"https://s{n}.example/"} for n, x in enumerate(v)]  # noqa: E731
-    # Passed: three sources agree, one stands alone. Held: $6.4M to $62.2M.
-    assert g.in_range(rows("40.3", "40.3", "46.4", "25-75", "100-250"), g.SALES, "sales") == []
-    assert g.in_range(rows("10-25", "25-75", "10-100", "6.4", "62.2"), g.SALES, "sales")
-
-
 # ---- buying ----
-def approved(g, tmp_path, data=None):
-    b = write(g, tmp_path / "b", data or good())
+def approved(g: Any, tmp_path: Any) -> tuple[Any, str]:
+    b = write(g, tmp_path / "b", good())
     assert check(g, b)[0] == 0
     digest = g.passed()["digest"]
     answer = ask(g, f"python3 {g.SELF} run {b} {digest}")
@@ -223,7 +291,7 @@ def approved(g, tmp_path, data=None):
     return b, digest
 
 
-def ask(g, command, tool="Bash", mode="auto", **given):
+def ask(g: Any, command: str, tool: str = "Bash", mode: str = "auto", **given: str) -> Any:
     raw = g.hook(json.dumps({"tool_name": tool, "permission_mode": mode, "cwd": str(g.HOME),
                              "tool_input": {"command": command, **given}}))
     out = json.loads(raw)["hookSpecificOutput"] if raw else None
@@ -232,8 +300,11 @@ def ask(g, command, tool="Bash", mode="auto", **given):
 
 def test_an_approved_batch_is_bought_once(g: Any, tmp_path: Any) -> None:
     b, digest = approved(g, tmp_path)
-    calls = []
-    buyer = lambda item, x: (calls.append((item, x["Contact Name"])), (f"{item}-found", 0.02))[1]  # noqa: E731
+    calls: list[tuple[str, str]] = []
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[str, float]:
+        calls.append((item, x["Contact Name"]))
+        return f"{item}-found", 0.02
     assert g.run(b, digest, lambda _: None, buyer) == 0
     assert [c[0] for c in calls] == ["email", "email", "phone", "phone"]
     assert "phone-found" in (b / "bought.csv").read_text()
@@ -244,8 +315,12 @@ def test_an_approved_batch_is_bought_once(g: Any, tmp_path: Any) -> None:
 
 def test_no_phones_when_an_email_is_missing(g: Any, tmp_path: Any) -> None:
     b, digest = approved(g, tmp_path)
-    calls = []
-    g.run(b, digest, lambda _: None, lambda item, x: (calls.append(item), (None, 0.01))[1])
+    calls: list[str] = []
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[None, float]:
+        calls.append(item)
+        return None, 0.01
+    g.run(b, digest, lambda _: None, buyer)
     assert calls == ["email", "email"]
 
 
@@ -283,7 +358,8 @@ def seller(g: Any, answer: Any) -> Any:
     g.REAL.chmod(0o755)
 
 
-def reply(item, verdict, cost=9000, outcome="hit", checked=True, match=True, **more):
+def reply(item: str, verdict: str, cost: Any = 9000, outcome: str = "hit", checked: bool = True, match: bool = True,
+          **more: str) -> str:
     return json.dumps({"result": {"output": {item: "it", **more}, "_treg": {"outcome": outcome, "domain_match": match,
                        "verification": {"verdict": verdict, "checked": checked}}}, "_treg": {"charged_micro": cost}})
 
@@ -402,7 +478,7 @@ def test_install_keeps_other_settings_and_uninstall_puts_everything_back(g: Any)
 
 def test_an_update_of_the_command_is_seen_and_install_repairs_it(g: Any) -> None:
     g.TREG.write_text("#!/bin/sh\necho newer \"$@\"\n")
-    said = []
+    said: list[str] = []
     assert g.status(said.append) == 1 and "may have replaced it" in said[0]
     assert g.install(lambda _: None) == 0 and "newer" in g.REAL.read_text()
 
@@ -468,8 +544,12 @@ def test_only_missing_details_are_bought(g: Any, tmp_path: Any) -> None:
     check(g, b)
     digest = g.passed()["digest"]
     ask(g, f"python3 {g.SELF} run {b} {digest}")
-    calls = []
-    g.run(b, digest, lambda _: None, lambda item, x: (calls.append((item, x["Contact Name"])), ("v", 0.01))[1])
+    calls: list[tuple[str, str]] = []
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[str, float]:
+        calls.append((item, x["Contact Name"]))
+        return "v", 0.01
+    g.run(b, digest, lambda _: None, buyer)
     assert calls == [("email", "Kim Lott"), ("phone", "Sam Reed"), ("phone", "Kim Lott")]
 
 
@@ -505,3 +585,48 @@ def test_nothing_is_bought_while_the_gate_is_locked(g: Any, tmp_path: Any, monke
     assert ask(g, f"python3 {g.SELF} run {b} {digest}")[0] == "deny"
     with pytest.raises(g.Refused, match="locked for now"):
         g.run(b, digest)
+
+
+# The kinds of company that got through before there was a gate. Everything else about each one is perfect.
+STAKE = {"Value": "investment firm"}
+SLIPPED = {
+    "software company with an investor and its own engineers": [(1, STAKE), (8, {"Value": "software engineers"})],
+    "about $100 million a year, by the press": [(2, {"Value": "100", "Source": "press", "Happened On": ago(200),
+                                                    "Source URL": "https://news.example/a"})],
+    "$146 million in its own press release": [(2, {"Value": "146", "Source": "press", "Happened On": ago(200),
+                                                  "Source URL": "https://wire.example/a"})],
+    "mostly bought by an investment firm, sales under $5 million": [(0, STAKE), (2, {"Value": "4"}), (3, {"Value": "3-5"})],
+    "sold to a bigger supplier": [(1, {"Value": "another company"})],
+    "a holding of an investment firm, date and size unknown": [(1, STAKE)],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("story", SLIPPED)
+def test_companies_that_slipped_through_before_now_fail(g: Any, tmp_path: Any, story: str) -> None:
+    data = good()
+    for row, changes in SLIPPED[story]:
+        data[E][row].update(changes)
+    code, said = check(g, write(g, tmp_path / "b", data))
+    assert code == 1 and said.startswith("FAIL  Acme"), said
+
+
+def test_the_stand_in_lets_only_free_looks_through(g: Any, monkeypatch: Any) -> None:
+    ran: list[Any] = []
+    monkeypatch.setattr(g.os, "execv", lambda *a: ran.append(a))
+    g.main(["stand-in", "balance"])
+    assert ran == [(str(g.REAL), ["treg", "balance"])]
+    assert g.main(["stand-in", "call", "treg.people.email.find"]) == 1 and len(ran) == 1
+
+
+def test_install_works_where_the_command_was_never_installed(g: Any) -> None:
+    g.uninstall(lambda _: None)
+    g.TREG.unlink()
+    said: list[str] = []
+    assert g.install(said.append) == 1 and "isn't behind the gate" in said[0]
+    assert not g.TREG.exists() and g.profile("https://acme.example/in/sam") == ""
+
+
+def test_installing_again_from_the_installed_copy(g: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(g, "__file__", str(g.SELF))
+    assert g.install(lambda _: None) == 0
+    assert ask(g, f"/tmp/python9 {g.SELF} status")[0] == "deny"  # only python3 may start the gate

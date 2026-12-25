@@ -28,13 +28,14 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 Row = dict[str, str]
 Numbered = Sequence[tuple[int, Row]]
+Found = list[tuple[str, str]]  # what is wrong: HOLD or FAIL, and why. Both block a purchase
 Opener = Callable[[str], Optional[str]]
 Say = Callable[[str], None]
 Buyer = Callable[[str, Row], tuple[Optional[str], Optional[float]]]
@@ -42,46 +43,61 @@ Answer = Optional[tuple[str, str]]  # ("deny" or "ask", why), or None to let Cla
 
 HOME = Path(os.environ.get("BUY_GATE_HOME") or Path.home())  # tests point it at a made-up home folder
 BASE = HOME / ".hilkane" / "buy-gate"
-SELF, REAL, PASSED, LEDGER = BASE / "gate.py", BASE / "treg-real", BASE / "passed.json", BASE / "ledger.jsonl"
+SELF, REAL, PASSED = BASE / "gate.py", BASE / "treg-real", BASE / "passed.json"
+LEDGER, SEEN = BASE / "ledger.jsonl", BASE / "seen.json"
 TREG, SETTINGS = HOME / ".local" / "bin" / "treg", HOME / ".claude" / "settings.json"
 
-# ---- Donta's bar (project notes: icp-challenge, supplier-swaps, treg-to-clay) ----
+# ---- The settings: the council chairman's final checklist, December 25, 2026. Only Donta changes one. ----
 SALES = (10.0, 50.0)  # yearly sales, $ millions
-STAFF = (20.0, 200.0)
-REPS = (4.0, 20.0)
+CLEAR = (10.0, 40.0)  # an exact figure in here can turn a range that crosses a limit into a second vote
+STAFF, STAFF_LIMIT = (20.0, 200.0), 250.0
+REPS = (4.0, 20.0)  # named salespeople
 STATES = {"CA", "OR", "WA", "AZ", "CO", "NV", "TX"}
-OWNERS = {"family", "founder", "employees", "owner-run"}
-SIGNALS = {"bought a company": 3, "switched systems": 3, "sales job open": 3, "two salespeople left": 3,
-           "new owner or leader": 2, "service trouble": 2, "long-time salesperson left": 1, "price increase": 1}  # fmt: skip
-STRONG = 5  # points a company needs, from at least two different signals, one of them worth 3. PROVISIONAL until the
-#             council rules on it (December 25, 2026)
-JOB_OPEN = 60  # a sales job counts as a signal once it has been open this many days
-RECENT = 365  # only a signal from the last 12 months counts
-FRESH = 7  # days since a page was looked at: "still works there" must be about now
+OWNERS = {"family owned", "founder owned", "private owners", "employee owned"}  # "founder" alone doesn't say who owns
+OUTSIDERS = {"investment firm", "venture firm", "another company"}  # any stake at all
+SOURCES = {"zoominfo": "zoominfo.com", "leadiq": "leadiq.com", "clay": "clay.com", "prospeo": "prospeo.io",
+           "growjo": "growjo.com", "contactout": "contactout.com"}  # fmt: skip
+EVENTS = {  # what happened: its kind and its points. Only the best event of each kind counts
+    "bought a company": ("expansion", 3), "new site": ("expansion", 2), "new product line": ("expansion", 2),
+    "sister company": ("expansion", 2), "switched system": ("systems", 3),
+    "job open 60 days in 2 territories": ("sales gap", 3), "job open 60 days": ("sales gap", 2),
+    "sales job or hire": ("sales gap", 1), "long-time rep left": ("sales gap", 1), "new leader": ("leadership", 2),
+    "service complaints": ("customer risk", 2), "price increase": ("customer risk", 1)}  # fmt: skip
+STRONG, KINDS, BEST = 5, 2, 3  # points in all, different kinds, and what one of them must be worth
+WEAK = 3  # fewer points than this fails; from here to STRONG it is held
+JOB_OPEN = 60  # days, for the two "job open 60 days" events; a newer one counts as an ordinary sales job
+RECENT = 365  # days an event counts for
+FIGURE = 548  # days a size figure counts for: 18 months
+FRESH = 7  # days since a page was looked at
 PEOPLE = 2  # confirmed people per company
+HELD = 30  # days a hold may stand before it fails
+ENOUGH_TRIED = 20  # companies researched with none passing: stop and look at the evidence rules
+BUILDERS = ("job titles", "staff list", "careers page")  # each looked at for in-house developers and operations people
 MAX = {"email": 0.06, "phone": 0.20}  # the most one lookup may cost, in dollars; passed to the seller as its cap
 BATCH_MAX = 5.00
 PASS_HOURS = 24
 ASK_MINUTES = 30
-# While this says anything, no batch can be bought, whatever it scores. Empty it once the final rules are in and shown.
-LOCKED = "Buying is locked until the council's final rules are in the gate and Donta has seen the test results."
+# While this says anything, no batch can be bought, whatever it scores. Empty it once Donta has seen the test results.
+LOCKED = "Buying is locked until Donta has seen the gate's test results and says to unlock it."
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 NOT_LEADER = re.compile(r"\bvice president\b|\bassistant to (president|ceo|owner)\b")
-GONE = re.compile(r"\b(former|formerly|ex|previous|previously|past|retired|until|interim|acting)\b")
+GONE = re.compile(r"\b(former|formerly|ex|previous|previously|past|retired|until)\b")
 SHORT = {"vp": "vice president", "svp": "senior vice president", "ceo": "chief executive officer", "gm":
          "general manager", "cro": "chief revenue officer", "coo": "chief operating officer", "dir": "director",
          "mgr": "manager"}  # fmt: skip
 FILES = {
     "companies.csv": ("Account", "Website"),
-    "evidence.csv": ("Website", "Check", "Contact Name", "Value", "Quote", "Source URL", "Checked On", "Happened On",
-                     "Why It Matters"),
+    "evidence.csv": ("Website", "Check", "Contact Name", "Value", "Quote", "Source",
+                     "Source URL", "Checked On", "Happened On", "Cause", "Why It Matters"),
     "leads.csv": ("Account", "Website", "Contact Name", "Contact Title", "Contact LinkedIn URL", "Work Email",
                   "Phone"),
     "proof.csv": ("Account", "Contact Name", "Source", "Source URL", "Checked On", "Name Seen",
                   "Company Website Seen", "Title Seen", "Still There"),
 }  # fmt: skip
-CHECKS = {"owner", "sales", "staff", "sales team", "software team", "reorders", "state", "signal"}
+CHECKS = {"owner", "deal search", "sales", "staff", "sales team", "reorders", "head office", "signal", *BUILDERS}
+QUOTED = ("owner", "reorders", "signal")  # the gate opens these pages itself and looks for the quoted words
 COUNCIL = ("responses-named.md", "reviews.md", "verdict.md")
+HOLD, FAIL, PASS = "HOLD", "FAIL", "PASS"
 
 
 class Refused(Exception):
@@ -182,25 +198,75 @@ def span(text: str) -> tuple[float, float] | None:
     return (low, high) if low <= high else None
 
 
-def in_range(rows: Sequence[Row], limits: tuple[float, float], name: str) -> list[str]:
-    """Two different sources fully inside the range. One source outside it needs three inside; two outside never pass."""
-    inside: set[str] = set()
-    outside: set[str] = set()
-    wrong = []
+def inside(got: tuple[float, float], limits: tuple[float, float]) -> bool:
+    return limits[0] <= got[0] and got[1] <= limits[1]
+
+
+def outside(got: tuple[float, float], limits: tuple[float, float]) -> bool:
+    return got[1] < limits[0] or got[0] > limits[1]
+
+
+def size_source(r: Row, home: str) -> str | None:
+    """Who gives this size: "company", "press" or one of SOURCES. None when its page isn't theirs."""
+    name, host = r["Source"].casefold(), host_key(r["Source URL"])
+    if name == "company":
+        return name if host == host_key(home) else None
+    if name == "press":
+        return name if host and host != host_key(home) and host not in SOURCES.values() else None
+    return name if name in SOURCES and host in (SOURCES[name], *([""] if name == "clay" else [])) else None
+
+
+def votes(rows: Sequence[Row], home: str, today: date, name: str) -> tuple[dict[str, tuple[float, float]], Found]:
+    """One size per source. A source that contradicts itself, or a figure too old or unreadable, is a hold."""
+    out: dict[str, tuple[float, float]] = {}
+    wrong: Found = []
     for r in rows:
-        got = span(r["Value"])
-        if got is None:
-            wrong.append(f"{name}: '{r['Value']}' isn't a number or a range like 10-25")
-        elif limits[0] <= got[0] and got[1] <= limits[1]:
-            inside.add(host_key(r["Source URL"]))
-        elif got[1] < limits[0] or got[0] > limits[1]:
-            outside.add(host_key(r["Source URL"]))
-    inside -= outside
-    need = 3 if outside else 2
-    if len(outside) > 1 or len(inside) < need:
-        wrong.append(f"{name} not settled: {len(inside)} source(s) inside {limits[0]:g}-{limits[1]:g}, "
-                     f"{len(outside)} outside, {need} inside needed")  # fmt: skip
-    return wrong
+        who, got = size_source(r, home), span(r["Value"])
+        dated = day(r["Happened On"]) or (day(r["Checked On"]) if who in SOURCES else None)
+        if who is None or got is None:
+            wrong.append((HOLD, f"{name}: '{r['Value']}' from '{r['Source']}' isn't a size from a source we accept"))
+        elif dated is None or not 0 <= (today - dated).days <= FIGURE:
+            wrong.append((HOLD, f"{name}: the figure from {who} has no date in the last 18 months"))
+        elif out.setdefault(who, got) != got:
+            wrong.append((HOLD, f"{name}: {who} gives two different figures"))
+    return out, wrong
+
+
+def size(rows: Sequence[Row], home: str, today: date) -> Found:
+    got, wrong = votes(rows, home, today, "sales")
+    if wrong:
+        return wrong
+    if named := {k: v for k, v in got.items() if k in ("company", "press")}:
+        if all(inside(v, SALES) for v in named.values()):
+            return []
+        if all(outside(v, SALES) for v in named.values()):
+            who = " and ".join(sorted(named))
+            return [(FAIL, f"sales are outside ${SALES[0]:g}M-${SALES[1]:g}M by the {who} figure")]
+        return [(HOLD, "sales: the named figures don't settle it")]
+    figures = [v for n, v in enumerate(got.values()) if v[0] < v[1] or v not in list(got.values())[:n]]  # copies: once
+    yes = [v for v in figures if inside(v, SALES)]
+    no = [v for v in figures if outside(v, SALES)]
+    crossing = [v for v in figures if v not in yes and v not in no]
+    # One exact, clear figure within a range that crosses a limit: the range counts as the second vote.
+    paired = any(v[0] == v[1] and inside(v, CLEAR) and any(inside(v, c) for c in crossing) for v in yes)
+    if (not no and (len(yes) >= 2 or paired)) or (len(no) == 1 and len(yes) >= 3):
+        return []
+    verdict = FAIL if len(no) >= 3 or (len(no) == 2 and not yes) else HOLD
+    return [(verdict, f"sales not proven: {len(yes)} different figure(s) inside ${SALES[0]:g}M-${SALES[1]:g}M, "
+                      f"{len(no)} outside")]  # fmt: skip
+
+
+def headcount(rows: Sequence[Row], home: str, today: date) -> Found:
+    got, wrong = votes(rows, home, today, "staff")
+    if wrong:
+        return wrong
+    yes = [v for v in got.values() if inside(v, STAFF)]
+    no = [v for v in got.values() if outside(v, STAFF)]
+    if len(yes) >= 2 and not any(v[1] > STAFF_LIMIT for v in got.values()):
+        return []
+    return [(FAIL if len(no) >= 2 and not yes else HOLD,
+             f"staff not proven: {len(yes)} source(s) inside {STAFF[0]:g}-{STAFF[1]:g}, {len(no)} "
+             "outside")]  # fmt: skip
 
 
 def open_page(url: str) -> str | None:
@@ -215,128 +281,150 @@ def open_page(url: str) -> str | None:
     return words(html.unescape(re.sub(r"<[^>]+>", " ", text)))
 
 
-def quoted(rows: Sequence[Row], opener: Opener, name: str) -> list[str]:
-    """At least one of these rows must have a page that opens now and holds the words copied from it."""
-    for r in rows:
-        page = opener(r["Source URL"])
-        if page is not None and f" {words(r['Quote'])} " in f" {page} ":
-            return []
-    return [f"{name}: I opened its page(s) and couldn't find the quoted words"]
+def quoted(r: Row, opener: Opener) -> bool:
+    """The page opens now and holds the words copied from it."""
+    page = opener(r["Source URL"])
+    return page is not None and f" {words(r['Quote'])} " in f" {page} "
+
+
+def readable(n: int, r: Row, today: date) -> Found:
+    """What stops an evidence row from counting at all."""
+    where = f"evidence row {n} ({r['Check']})"
+    if r["Check"] not in CHECKS:
+        return [(HOLD, f"{where} isn't a check I know")]
+    from_clay = r["Source"].casefold() == "clay" and r["Check"] in ("sales", "staff", *BUILDERS)
+    a_page = r["Source URL"].startswith("https://") and site(r["Source URL"])
+    if not a_page and not (from_clay and not r["Source URL"]):
+        return [(HOLD, f"{where} has no https page to prove it")]
+    if r["Check"] in QUOTED and len(words(r["Quote"]).split()) < 3:
+        return [(HOLD, f"{where} needs at least 3 words copied from its page")]
+    stale = fresh(r, today, where)
+    return [(HOLD, stale)] if stale else []
 
 
 def judge_company(home: str, evidence: Numbered, leads: Sequence[Row], proof: Numbered, today: date,
-                  opener: Opener) -> list[str]:
-    why: list[str] = []
+                  opener: Opener) -> Found:  # fmt: skip
+    why: Found = []
     good: dict[str, list[Row]] = {c: [] for c in CHECKS}
     for n, r in evidence:
-        where = f"evidence row {n}"
-        if r["Check"] not in CHECKS:
-            why.append(f"{where}: '{r['Check']}' isn't a check I know")
-        elif not r["Source URL"].startswith("https://") or not host_key(r["Source URL"]):
-            why.append(f"{where} ({r['Check']}) has no https page to prove it")
-        elif len(words(r["Quote"]).split()) < 3 and r["Check"] in ("owner", "signal", "reorders"):
-            why.append(f"{where} ({r['Check']}) needs at least 3 words copied from its page")
-        elif stale := fresh(r, today, f"{where} ({r['Check']})"):
-            why.append(stale)
+        if wrong := readable(n, r, today):
+            why += wrong
+        elif r["Check"] in ("owner", "reorders") and not quoted(r, opener):
+            why.append((HOLD, f"{r['Check']}: I opened its page and couldn't find the quoted words"))
         else:
             good[r["Check"]].append(r)
+    values = {c: {r["Value"].casefold() for r in rows} for c, rows in good.items()}
 
-    owners = {r["Value"].casefold() for r in good["owner"]}
-    if not owners:
-        why.append("who owns it isn't confirmed")
-    elif bad := owners - OWNERS:
-        why.append(f"owner is '{sorted(bad)[0]}', not a family, a founder or its employees")
-    else:
-        why += quoted(good["owner"], opener, "owner")
-    why += in_range(good["sales"], SALES, "yearly sales ($ millions)")
-    why += in_range(good["staff"], STAFF, "staff")
+    if stake := (values["owner"] | values["deal search"]) & OUTSIDERS:
+        why.append((FAIL, f"part of it belongs to an outside owner ({sorted(stake)[0]})"))
+    elif not values["owner"] or values["owner"] - OWNERS:
+        why.append((HOLD, "no page names a founder, family, private people or employees as its owners"))
+    elif values["deal search"] != {"none found"}:
+        why.append((HOLD, "no search from the last 7 days shows it hasn't sold a stake"))
+    why += size(good["sales"], home, today)
+    why += headcount(good["staff"], home, today)
     reps = [span(r["Value"]) for r in good["sales team"]]
-    if not reps or any(g is None or g[0] < REPS[0] or g[1] > REPS[1] for g in reps):
-        why.append(f"no confirmed sales team of {REPS[0]:g} to {REPS[1]:g} people")
-    if any(r["Value"].casefold() != "none found" for r in good["software team"]):
-        why.append("it has, or may have, its own software or sales-systems people")
-    if len({host_key(r["Source URL"]) for r in good["software team"]}) < 2:
-        why.append("in-house software people not looked for in two different places")
-    if not any(r["Value"].casefold() == "yes" and host_key(r["Source URL"]) == host_key(home)
-               for r in good["reorders"]):  # fmt: skip
-        why.append("no page of its own shows it sells things businesses reorder")
-    if not good["state"] or any(r["Value"].upper() not in STATES for r in good["state"]):
-        why.append("not confirmed in a state we sell in")
+    if not reps or any(g is None or g[0] != g[1] for g in reps):
+        why.append((HOLD, "its salespeople haven't been counted by name"))
+    elif any(g and not inside(g, REPS) for g in reps):
+        why.append((FAIL, f"its sales team isn't {REPS[0]:g} to {REPS[1]:g} people"))
+    if "one-time" in values["reorders"]:
+        why.append((FAIL, "it only makes one-time sales"))
+    elif not any(r["Value"].casefold() == "yes" and host_key(r["Source URL"]) == host_key(home)
+                 for r in good["reorders"]):  # fmt: skip
+        why.append((HOLD, "no page of its own shows things businesses buy again and again"))
+    builders = set().union(*(values[c] for c in BUILDERS))
+    if builders - {"none found", "one developer"}:
+        why.append((FAIL, "it has its own developers or operations people"))
+    elif "one developer" in builders:
+        why.append((HOLD, "it has one developer of its own"))
+    elif missing := [c for c in BUILDERS if not values[c]]:
+        why.append((HOLD, f"in-house builders: {' and '.join(missing)} not checked"))
+    if not values["head office"]:
+        why.append((HOLD, "head office not confirmed"))
+    elif any(v.upper() not in STATES for v in values["head office"]):
+        why.append((FAIL, "its head office is outside the states we sell in"))
 
     if len({profile(x["Contact LinkedIn URL"]) for x in leads} - {""}) < PEOPLE:
-        why.append(f"needs {PEOPLE} different people, each with their own LinkedIn page")
-    titles = [words(x["Contact Title"]) for x in leads]
-    if not any(LEADER.search(NOT_LEADER.sub("", t)) for t in titles):
-        why.append("nobody on it is the owner, president or CEO")
-    signals: list[Row] = []
+        why.append((HOLD, f"needs {PEOPLE} different people, each with their own LinkedIn link"))
+    if not any(LEADER.search(NOT_LEADER.sub("", words(x["Contact Title"]))) for x in leads):
+        why.append((HOLD, "nobody on it is the owner, president or CEO"))
     for x in leads:
-        who = x["Contact Name"]
-        why += judge_person(x, home, [(n, p) for n, p in proof if words(p["Contact Name"]) == words(who)], today)
-        mine = [r for r in good["signal"] if words(r["Contact Name"]) == words(who)]
-        held = [s for r in mine if (s := signal_wrong(r, today))]
-        ok = [r for r in mine if not signal_wrong(r, today)]
-        signals += ok
-        if not ok:
-            why.append(f"{who}: " + (held[0] if held else "no dated signal that matters to them"))
-    kinds = {r["Value"].casefold() for r in signals}
-    points = sum(SIGNALS[k] for k in kinds)
-    if len(kinds) < 2 or points < STRONG or max(SIGNALS[k] for k in kinds) < 3:
-        why.append(f"signals too weak: {len(kinds)} different, {points} points. It takes 2 different ones, {STRONG} "
-                   "points, and one worth 3")  # fmt: skip
-    for kind in sorted(kinds):
-        why += quoted([r for r in signals if r["Value"].casefold() == kind], opener, f"signal '{kind}'")
+        why += judge_person(x, home, [(n, p) for n, p in proof if words(p["Contact Name"]) == words(x["Contact Name"])],
+                            today)  # fmt: skip
+    return why + judge_signals(good["signal"], leads, today, opener)
+
+
+def worth(r: Row, today: date) -> tuple[str, int]:
+    """An event's kind and points: 0 when it isn't on the list, has no date, is too old or is known only from Clay."""
+    kind, points = EVENTS.get(r["Value"].casefold(), ("", 0))
+    happened = day(r["Happened On"])
+    if happened is None or not 0 <= (today - happened).days < RECENT or host_key(r["Source URL"]) == SOURCES["clay"]:
+        return kind, 0
+    if r["Value"].casefold().startswith("job open") and (today - happened).days < JOB_OPEN:
+        return EVENTS["sales job or hire"]
+    return kind, points
+
+
+def judge_signals(rows: Sequence[Row], leads: Sequence[Row], today: date, opener: Opener) -> Found:
+    why: Found = []
+    best: dict[str, int] = {}
+    causes: set[str] = set()
+    # Best first, so of two events with one cause, or told by one page, the stronger is the one that counts.
+    for r in sorted(rows, key=lambda r: -worth(r, today)[1]):
+        kind, points = worth(r, today)
+        about = {f"cause {words(r['Cause'])}", f"page {r['Source URL']}"}
+        if not points or not r["Cause"] or about & causes:
+            continue
+        causes |= about
+        best.setdefault(kind, points)
+        if not quoted(r, opener):
+            why.append((HOLD, f"signal '{r['Value']}': I opened its page and couldn't find the quoted words"))
+    total = sum(best.values())
+    if total < WEAK:
+        why.append((FAIL, f"signals too weak: {total} points, {STRONG} needed"))
+    elif total < STRONG or len(best) < KINDS or max(best.values()) < BEST:
+        why.append((HOLD, f"signals not strong enough: {total} points from {len(best)} kind(s). It takes {STRONG} "
+                          f"points from {KINDS} kinds, one worth {BEST}"))  # fmt: skip
+    for x in leads:
+        mine = [r for r in rows if words(r["Contact Name"]) == words(x["Contact Name"]) and worth(r, today)[1]]
+        if not any(len(r["Why It Matters"].split()) >= 6 for r in mine):
+            why.append((HOLD, f"{x['Contact Name']}: no signal says why it matters to them and what we'd offer"))
     return why
 
 
-def signal_wrong(r: Row, today: date) -> str:
-    happened = day(r["Happened On"])
-    if r["Value"].casefold() not in SIGNALS:
-        return f"'{r['Value']}' isn't one of our signals"
-    if happened is None or happened > today:
-        return "the signal has no confirmed date"
-    age = (today - happened).days
-    if age > RECENT:
-        return "the signal is over a year old"
-    if r["Value"].casefold() == "sales job open" and age < JOB_OPEN:
-        return f"the sales job counts from {happened + timedelta(days=JOB_OPEN)}, not yet"
-    if len(r["Why It Matters"].split()) < 6:
-        return "the signal doesn't say why it matters to them and what we'd offer"
-    return ""
-
-
-def judge_person(x: Row, home: str, proof: Numbered, today: date) -> list[str]:
-    who, own, clay = x["Contact Name"], False, False
-    why: list[str] = []
+def judge_person(x: Row, home: str, proof: Numbered, today: date) -> Found:
+    who = x["Contact Name"]
+    why: Found = []
     sources: set[str] = set()
     if len(words(who).split()) < 2 or len(words(who).split()[-1]) < 2:
-        return [f"{who or 'someone'}: no full name"]
+        return [(HOLD, f"{who or 'someone'}: no full name")]
     if not x["Contact Title"] or not profile(x["Contact LinkedIn URL"]):
-        return [f"{who}: no job title or no LinkedIn page of their own"]
+        return [(HOLD, f"{who}: no job title or no LinkedIn link of their own")]
     for n, p in proof:
-        where = f"{who}, proof row {n}"
-        searched = not p["Source URL"] and p["Source"].casefold().startswith("clay")  # a search has no page of its own
+        where, host = f"{who}, proof row {n}", host_key(p["Source URL"])
         if stale := fresh(p, today, where):
-            why.append(stale)
-        elif p["Still There"].casefold() != "yes" or GONE.search(words(p["Title Seen"])):
-            why.append(f"{where}: doesn't show them still working there")
+            why.append((HOLD, stale))
+        elif p["Still There"].casefold() == "no" or GONE.search(words(p["Title Seen"])):
+            why.append((FAIL, f"{where}: says they left"))
+        elif p["Still There"].casefold() != "yes":
+            why.append((HOLD, f"{where}: doesn't show them still working there"))
         elif words(p["Name Seen"]) != words(who):
-            why.append(f"{where}: shows another name")
+            why.append((HOLD, f"{where}: shows another name"))
         elif host_key(p["Company Website Seen"]) != host_key(home):
-            why.append(f"{where}: doesn't show this company's website")
+            why.append((HOLD, f"{where}: doesn't show this company's website"))
         elif words(p["Title Seen"]) != words(x["Contact Title"]):
-            why.append(f"{where}: shows another job title ({p['Title Seen']})")
-        elif searched:
-            clay = True
-        elif not p["Source URL"].startswith("https://"):
-            why.append(f"{where}: has no page address")
-        elif host_key(p["Source URL"]) == "linkedin.com":
-            why.append(f"{where}: LinkedIn pages are never opened, so one can't be proof")
+            why.append((HOLD, f"{where}: shows another job title ({p['Title Seen']})"))
+        elif host == "linkedin.com":
+            why.append((HOLD, f"{where}: LinkedIn pages are never opened, so one can't be proof"))
+        elif p["Source URL"].startswith("https://") and host:
+            sources.add(host)
+        elif not p["Source URL"] and p["Source"].casefold().startswith("clay"):
+            sources.add(SOURCES["clay"])  # a Clay search has no page of its own
         else:
-            sources.add(host_key(p["Source URL"]))
-            own = own or host_key(p["Source URL"]) == host_key(home)
-    if len(sources) + clay < (2 if own else 3) or not (own or clay):
-        why.append(f"{who}: still working there isn't proven. It takes the company's own site and one more source, or "
-                   "a Clay search and two other sites")  # fmt: skip
+            why.append((HOLD, f"{where}: has no page address"))
+    if len(sources) < 2:
+        why.append((HOLD, f"{who}: still working there isn't proven by two different sources"))
     return why
 
 
@@ -349,7 +437,7 @@ def most(leads: Sequence[Row]) -> float:
 
 
 def judge(batch: Path, today: date, opener: Opener = open_page
-          ) -> tuple[dict[str, list[str]], list[str], dict[str, list[Row]], str]:
+          ) -> tuple[dict[str, Found], list[str], dict[str, list[Row]], str]:
     """Every company's failures (none means it passed), the batch's own failures, its files and its digest."""
     data, digest = load(batch)
     homes = [site(c["Website"]) for c in data["companies.csv"]]
@@ -377,13 +465,13 @@ def judge(batch: Path, today: date, opener: Opener = open_page
     found = {}
     for company, home in zip(data["companies.csv"], homes):
         leads = [x for x in data["leads.csv"] if site(x["Website"]) == home]
-        why = judge_company(
-            home, [(n, r) for n, r in enumerate(data["evidence.csv"], 2) if site(r["Website"]) == home], leads,
-            [(n, p) for n, p in enumerate(data["proof.csv"], 2) if p["Account"] == company["Account"]], today, opener)  # fmt: skip
+        evidence = [(n, r) for n, r in enumerate(data["evidence.csv"], 2) if site(r["Website"]) == home]
+        proof = [(n, p) for n, p in enumerate(data["proof.csv"], 2) if p["Account"] == company["Account"]]
+        why = judge_company(home, evidence, leads, proof, today, opener)
         ruling = rulings.get(home)
         if not wrong and (ruling is None or ruling.get("ruling") != "buy" or ruling["holds"]):
-            why.append("the council didn't clear it: " + (
-                "no ruling" if ruling is None else f"ruling '{ruling.get('ruling')}', {len(ruling['holds'])} open hold(s)"))
+            why.append((HOLD, "the council didn't clear it: " + ("no ruling" if ruling is None else
+                        f"ruling '{ruling.get('ruling')}', {len(ruling['holds'])} open hold(s)")))  # fmt: skip
         found[company["Account"]] = why
     return found, whole, data, digest
 
@@ -395,7 +483,8 @@ def ledger() -> list[dict[str, Any]]:
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
-        raise Refused(f"the list of past purchases ({LEDGER}) can't be read, so I can't tell what was already bought") from None
+        raise Refused(f"the list of past purchases ({LEDGER}) can't be read, so I can't tell what was already "
+                      "bought") from None  # fmt: skip
 
 
 def note(**entry: object) -> None:
@@ -418,13 +507,39 @@ def passed() -> dict[str, Any]:
         return {}
 
 
+def remember(found: Mapping[str, Found], homes: Mapping[str, str], today: date) -> dict[str, tuple[str, Found]]:
+    """Each company's verdict. A hold that has stood for HELD days is a fail."""
+    try:
+        seen: dict[str, dict[str, str]] = json.loads(SEEN.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        seen = {}
+    except (OSError, ValueError):
+        raise Refused(f"the list of companies already researched ({SEEN}) can't be read") from None
+    out = {}
+    for name, why in found.items():
+        verdict = PASS if not why else FAIL if any(level == FAIL for level, _ in why) else HOLD
+        since = seen.get(homes[name], {}).get("held since", "") if verdict != PASS else ""
+        if verdict == HOLD and (started := day(since)) and (today - started).days >= HELD:
+            verdict, why = FAIL, [*why, (FAIL, f"on hold since {since}, over {HELD} days")]
+        seen[homes[name]] = {"verdict": verdict, "held since": since or ("" if verdict == PASS else today.isoformat())}
+        out[name] = (verdict, why)
+    if SELF.is_file():
+        save(SEEN, seen)
+    if len(seen) >= ENOUGH_TRIED and not any(v["verdict"] == PASS for v in seen.values()):
+        stop = (f"{len(seen)} researched and none passed: stop, and show Donta which checks block them. Look again at "
+                "the evidence, not the fit")  # fmt: skip
+        out["All companies so far"] = (FAIL, [(FAIL, stop)])
+    return out
+
+
 def check(batch: Path, say: Say = print, opener: Opener | None = None) -> int:
     found, whole, data, digest = judge(batch, date.today(), opener or open_page)
     good = [name for name, why in found.items() if not why]
-    for name, why in found.items():
-        say(f"{'PASS' if not why else 'FAIL'}  {name}")
-        for w in why:
-            say(f"        - {w}")
+    homes = {c["Account"]: site(c["Website"]) for c in data["companies.csv"]}
+    for name, (verdict, why) in remember(found, homes, date.today()).items():
+        say(f"{verdict}  {name}")
+        for level, w in why:
+            say(f"        - {level}: {w}")
     for w in whole:
         say(f"FAIL  whole batch: {w}")
     say(f"Research digest for the council: {digest}")
@@ -440,7 +555,8 @@ def check(batch: Path, say: Say = print, opener: Opener | None = None) -> int:
     if SELF.is_file():
         save(PASSED, {"digest": digest, "at": time.time(), "companies": good, "people": people,
                       "most": most(data["leads.csv"]), "shown": 0})  # fmt: skip
-        say(f"Next, on its own line, with a 10-minute limit: python3 {SELF} run {shlex.quote(str(batch.resolve()))} {digest}")
+        folder = shlex.quote(str(batch.resolve()))
+        say(f"Next, on its own line, with a 10-minute limit: python3 {SELF} run {folder} {digest}")
     else:
         say("The gate isn't installed on this computer, so nothing can be bought from here.")
     return 0
@@ -466,8 +582,8 @@ def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) 
     for home in dict.fromkeys(site(x["Website"]) for x in data["leads.csv"]):
         leads = [x for x in data["leads.csv"] if site(x["Website"]) == home]
         for item in ("email", "phone"):  # every email first: a company with one missing isn't worth its phones
-            if item == "phone" and any(not (x["Work Email"] or results.get((profile(x["Contact LinkedIn URL"]), "email")))
-                                       for x in leads):  # fmt: skip
+            mailed = [x["Work Email"] or results.get((profile(x["Contact LinkedIn URL"]), "email")) for x in leads]
+            if item == "phone" and not all(mailed):
                 say(f"{leads[0]['Account']}: an email is missing or not valid, so its phones were not bought")
                 continue
             for x in leads:
@@ -504,7 +620,8 @@ def keep(batch: Path, leads: Sequence[Row], results: Mapping[tuple[str, str], st
 
 def buy(item: str, lead: Row) -> tuple[str | None, float]:
     """One paid lookup: what it found (None unless every check on it holds) and what it cost in dollars."""
-    asked = {"linkedin_url": lead["Contact LinkedIn URL"], "full_name": lead["Contact Name"], "domain": site(lead["Website"])}
+    asked = {"linkedin_url": lead["Contact LinkedIn URL"], "full_name": lead["Contact Name"],
+             "domain": site(lead["Website"])}  # fmt: skip
     command = [str(REAL), "--json", "call", f"treg.people.{item}.find", "--data", json.dumps(asked),
                "-H", f"X-Treg-Route-Max-Cost: {MAX[item]}", "-H", "X-Treg-Route-Domain-Match: strict"]  # fmt: skip
     try:
@@ -534,8 +651,8 @@ FREE_TOOLS = {"balance", "catalog_search", "catalog_get", "my_tools", "resources
 CLAY_PAID = re.compile(r"(?i)clay.*__(add-(company|contact)-data-points|run_subroutine(_direct)?)\Z")
 RUNNERS = re.compile(r"(?:.*/)?(?:python[\d.]*|bash|sh|zsh|dash|node|deno|bun|ruby|perl|osascript|uv|source|\.|env|"
                      r"nohup|time|xargs|exec|command|sudo)\Z")  # fmt: skip
-NO = ("Lead buying is blocked. Put the research in a batch folder and run `python3 %s check <folder>`; the README beside "
-      "the gate says what it needs. Don't look for a way around this: tell Donta what is missing.")  # fmt: skip
+NO = ("Lead buying is blocked. Put the research in a batch folder and run `python3 %s check <folder>`; the README "
+      "beside the gate says what it needs. Don't look for a way around this: tell Donta what is missing.")  # fmt: skip
 
 
 def deny(why: str) -> tuple[str, str]:
@@ -605,8 +722,9 @@ def own_command(command: str) -> list[str] | None:
     except ValueError:
         return None
     shapes = {"check": 1, "run": 2, "log": 0, "status": 0}
-    if (len(tokens) < 3 or not re.fullmatch(r"(?:/usr/bin/|/opt/homebrew/bin/|/usr/local/bin/)?python3", tokens[0])
-            or tokens[1].replace("~", str(HOME), 1) != str(SELF) or shapes.get(tokens[2]) != len(tokens) - 3):  # fmt: skip
+    if len(tokens) < 3 or tokens[1].replace("~", str(HOME), 1) != str(SELF) or shapes.get(tokens[2]) != len(tokens) - 3:
+        return None
+    if not re.fullmatch(r"(?:/usr/bin/|/opt/homebrew/bin/|/usr/local/bin/)?python3", tokens[0]):
         return None
     return tokens[2:]
 
@@ -656,7 +774,8 @@ def decide(event: dict[str, Any]) -> Answer:
     if any(g in plain for g in GUARDED):
         return deny("That is part of the buy gate.")
     if SWITCHES.search(plain):
-        return "ask", "This touches a settings file that can switch off the lead-buying gate, or holds its token. Allow it?"
+        return "ask", ("This touches a settings file that can switch off the lead-buying gate, or holds its token. "
+                       "Allow it?")  # fmt: skip
     if SELLER.search(plain) and not free_command(command):
         return deny("This can reach the paid lead seller.")
     if any(SELLER.search(text) for text in scripts(command, event.get("cwd"))):
