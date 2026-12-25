@@ -33,7 +33,7 @@ It opens no page, contacts nobody, sends nothing and buys nothing. For a busines
 | --- | --- |
 | Contact first | 5 points or more, or two different triggers worth 2 or more each |
 | Contact next | 3 or 4 points |
-| Check first | Would reach 3 points if a missing date or page were found |
+| Check first | On hold, or would reach 3 points if a missing date or page were found |
 | Wait | Everyone else |
 | Already contacted | Contacted, with nothing new recorded since |
 
@@ -67,11 +67,13 @@ at the page again and add the row with the new Seen On.
 ```
 make triggers TENANT=acme ARGS="--contacted firm.example"
 make triggers TENANT=acme ARGS="--contacted firm.example --on 2026-12-20"
+make triggers TENANT=acme ARGS="--hold firm.example --why 'confirm their size'"
 make triggers TENANT=acme ARGS="--leave-alone firm.example"
 make triggers TENANT=acme ARGS="--put-back firm.example"
 ```
 
-A contacted company leaves the top until something new that counts is recorded after you wrote that down. One left alone isn't listed
+A contacted company leaves the top until something new that counts is recorded after you wrote that down. One on hold keeps its
+points and is listed under Check first with the reason. One left alone isn't listed
 again, whatever happens there, until you put it back.
 
 ## What you get

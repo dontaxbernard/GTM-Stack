@@ -66,6 +66,13 @@ def test_contacted_left_alone_and_put_back(tmp_path: Path) -> None:
     assert "Made-up companies" in (tmp_path / "out" / "triggers" / "contact-first.html").read_text(encoding="utf-8")
 
 
+def test_on_hold_with_a_reason(tmp_path: Path) -> None:
+    run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
+    _, said = run(tmp_path, "--hold", "alder.example", "--why", "confirm their size")
+    (got,) = table(tmp_path)
+    assert "1 check first" in said and (got["Points"], got["Also"]) == ("3", "on hold: confirm their size")
+
+
 def test_a_refused_run_keeps_nothing_and_leaves_the_last_list(tmp_path: Path) -> None:
     run(tmp_path, "--add", str(save(tmp_path / "seen.csv", [row()])))
     before = table(tmp_path)
@@ -94,10 +101,13 @@ def test_it_waits_for_other_runs_and_names_no_file_when_the_disk_fails(tmp_path:
 @pytest.mark.parametrize("argv, why", [
     (["--on", "2026-12-24"], "goes with --contacted"),
     (["--contacted", "alder.example", "--on", "2026-12-27"], "the past day they were contacted"),
+    (["--hold", "alder.example"], "--hold and --why go together"),
+    (["--hold", "alder.example", "--why", " "], "--hold and --why go together"),
+    (["--why", "their size"], "--hold and --why go together"),
     (["--contacted", "alder.example", "--on", "yesterday"], "write the day like 2026-12-31"),
 ])  # fmt: skip
-def test_a_day_that_makes_no_sense_is_refused(tmp_path: Path, argv: list[str], why: str,
-                                              capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
+def test_options_that_make_no_sense_are_refused(tmp_path: Path, argv: list[str], why: str,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
     with pytest.raises(SystemExit):
         run(tmp_path, *argv)
     assert why in capsys.readouterr().err and not (tmp_path / "out").exists()

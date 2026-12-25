@@ -3,8 +3,10 @@
     ARGS="--add seen.csv"              keep what was seen, one row for each change (docs/triggers.md has the columns)
     ARGS="--contacted acme.example"    they were contacted today, or on the day in --on 2026-12-31: they leave the top
                                        of the list until something new is recorded
+    ARGS="--hold acme.example --why 'confirm their size'"
+                                       listed under Check first with the reason, whatever its points
     ARGS="--leave-alone acme.example"  not a fit, or they asked not to be contacted: off the list for good
-    ARGS="--put-back acme.example"     undo both
+    ARGS="--put-back acme.example"     undo all of these
     ARGS=--made-up                     a banner saying the companies aren't real, for practice
 
 Every run writes the list again, to `out/triggers/`: `contact-first.html` to read and `contact-first.csv` with every
@@ -38,6 +40,8 @@ HEADER = ("Order", "Group", "Points", "Account", "Website", "What Changed", "Whe
 def _marks(args: argparse.Namespace, conn: sqlite3.Connection, today: date, now: datetime) -> None:
     for site in args.contacted:
         triggers.mark(conn, args.tenant, site, now, contacted=args.on or today)
+    for site in args.hold:
+        triggers.mark(conn, args.tenant, site, now, held=args.why.strip())
     for site in args.leave_alone:
         triggers.mark(conn, args.tenant, site, now, alone=today)
     for site in args.put_back:
@@ -92,6 +96,8 @@ def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = prin
     ap.add_argument("--add", type=Path, action="append", default=[], metavar="FILE")
     ap.add_argument("--contacted", action="append", default=[], metavar="WEBSITE")
     ap.add_argument("--on", type=_day, metavar="DAY")
+    ap.add_argument("--hold", action="append", default=[], metavar="WEBSITE")
+    ap.add_argument("--why", default="", metavar="REASON")
     ap.add_argument("--leave-alone", action="append", default=[], metavar="WEBSITE")
     ap.add_argument("--put-back", action="append", default=[], metavar="WEBSITE")
     ap.add_argument("--made-up", action="store_true")
@@ -102,6 +108,8 @@ def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = prin
         ap.error("--tenant names the business")
     if args.on and (not args.contacted or args.on > now.astimezone().date()):
         ap.error("--on is the past day they were contacted, and goes with --contacted")
+    if bool(args.hold) != bool(args.why.strip()):
+        ap.error("--hold and --why go together: say what has to be settled first")
     args.out.mkdir(parents=True, exist_ok=True)
     try:
         with sync.lock(args.out / "exports.lock"):

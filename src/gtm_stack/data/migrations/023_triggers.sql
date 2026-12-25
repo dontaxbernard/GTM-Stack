@@ -25,6 +25,7 @@ CREATE TABLE trigger_accounts (
     site TEXT NOT NULL,
     contacted_on TEXT,
     contact_noted_at TEXT,     -- when that was written down: what is recorded later is new to them
+    held_why TEXT,             -- on hold until a person settles this
     left_alone_on TEXT,        -- not a fit, or they asked not to be contacted
     PRIMARY KEY (tenant, site)
 );

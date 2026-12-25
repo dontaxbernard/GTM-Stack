@@ -270,6 +270,18 @@ def test_left_alone_and_put_back(conn: sqlite3.Connection, tmp_path: Path) -> No
             t.mark(conn, "acme", site, NOW, contacted=TODAY)
 
 
+def test_one_on_hold_is_to_check_whatever_its_points_until_put_back(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    put(conn, tmp_path, row(), row("new leader"))
+    t.mark(conn, "acme", "alder.example", NOW, held="confirm their size")
+    (c,), _ = t.rank(conn, "acme", TODAY)
+    assert (c.points, c.group, t.notes(c)) == (5, t.CHECK, ["on hold: confirm their size"])
+    t.mark(conn, "acme", "alder.example", NOW, contacted=TODAY)
+    (c,), _ = t.rank(conn, "acme", TODAY)
+    assert (c.group, c.held) == (t.DONE, "confirm their size")
+    t.mark(conn, "acme", "alder.example", NOW)
+    assert t.rank(conn, "acme", TODAY)[0][0].group == t.FIRST
+
+
 def test_an_erased_persons_own_page_is_forgotten_and_nothing_else(conn: sqlite3.Connection, tmp_path: Path) -> None:
     url = "https://www.linkedin.com/in/ann-alder-1/"
     rows = [left("Tucson", "2026-09-01", "6", url), left("Mesa", "2026-09-02", "6", "https://www.linkedin.com/in/bo-birch-2")]

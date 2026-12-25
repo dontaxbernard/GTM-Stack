@@ -81,7 +81,7 @@ FIRST, NEXT, CHECK, WAIT, DONE = "Contact first", "Contact next", "Check first",
 GROUPS = {
     FIRST: "5 points or more, or two real changes in the last 12 months.",
     NEXT: "One strong change.",
-    CHECK: "Something was seen, but a date or a page that shows it is missing. Find it before you count on it.",
+    CHECK: "On hold, or a date or a page that shows the change is missing. Settle it before you contact them.",
     WAIT: "Nothing strong enough yet.",
     DONE: "They come back up when something new is recorded.",
 }
@@ -176,24 +176,25 @@ def add(conn: sqlite3.Connection, tenant: str, rows: Iterable[Mapping[str, Any]]
 
 
 def mark(conn: sqlite3.Connection, tenant: str, website: str, now: datetime, *,
-         contacted: date | None = None, alone: date | None = None) -> None:  # fmt: skip
-    """Note that a company was contacted, or is to be left alone; neither undoes the other. With neither, both are
-    undone. The caller commits."""
+         contacted: date | None = None, held: str = "", alone: date | None = None) -> None:  # fmt: skip
+    """Note that a company was contacted, is on hold and why, or is to be left alone; none undoes another. With none
+    of them, all are undone. The caller commits."""
     # shortcut: a person says who was contacted; read it from the send and by-hand logs once those keep the website.
     site = _site(website)
     if not conn.execute("SELECT 1 FROM trigger_sightings WHERE tenant = ? AND site = ?", (tenant, site)).fetchone():
         raise UnknownCompany(f"no company with the website {website!r} is in the trigger database")
-    if not contacted and not alone:
+    if not contacted and not held and not alone:
         conn.execute("DELETE FROM trigger_accounts WHERE tenant = ? AND site = ?", (tenant, site))
         return
-    conn.execute("INSERT INTO trigger_accounts (tenant, site, contacted_on, contact_noted_at, left_alone_on) "
-                 "VALUES (?, ?, ?, ?, ?) "
+    conn.execute("INSERT INTO trigger_accounts (tenant, site, contacted_on, contact_noted_at, held_why, "
+                 "left_alone_on) VALUES (?, ?, ?, ?, ?, ?) "
                  "ON CONFLICT (tenant, site) DO UPDATE SET "
                  "contacted_on = coalesce(excluded.contacted_on, contacted_on), "
                  "contact_noted_at = coalesce(excluded.contact_noted_at, contact_noted_at), "
+                 "held_why = coalesce(excluded.held_why, held_why), "
                  "left_alone_on = coalesce(excluded.left_alone_on, left_alone_on)",
                  (tenant, site, contacted and contacted.isoformat(), contacted and stamp(now),
-                  alone and alone.isoformat()))  # fmt: skip
+                  held or None, alone and alone.isoformat()))  # fmt: skip
 
 
 def forget(conn: sqlite3.Connection, tenant: str) -> int:
@@ -229,6 +230,7 @@ class Company:
     could: int = 0  # points still to be checked
     contacted: str = ""
     noted: str = ""  # when that was written down
+    held: str = ""  # why it is on hold
     group: str = WAIT
 
     @property
@@ -315,7 +317,8 @@ def rank(conn: sqlite3.Connection, tenant: str, today: date) -> tuple[list[Compa
             alone += 1
             continue
         c = Company(site, every[-1]["account"], every[-1]["seen_on"], contacted=(noted and noted["contacted_on"]) or "",
-                    noted=(noted and noted["contact_noted_at"]) or "")  # fmt: skip
+                    noted=(noted and noted["contact_noted_at"]) or "",
+                    held=(noted and noted["held_why"]) or "")  # fmt: skip
         rows = [r for r in every if not r["ruled_out"]]
         for kind in (k for k in KINDS if k not in (EMPTY, REP)):
             if found := _usable(c, rows, kind, today)[0]:
@@ -339,6 +342,8 @@ def news(c: Company) -> bool:
 def _group(c: Company) -> str:
     if c.contacted and not news(c):
         return DONE
+    if c.held:
+        return CHECK
     if c.points >= FIRST_AT or sum(KINDS[x.kind].points >= STRONG for x in c.changes) > 1:
         return FIRST
     if c.points >= NEXT_AT:
@@ -348,7 +353,8 @@ def _group(c: Company) -> str:
 
 def notes(c: Company) -> list[str]:
     """What else to know about a company, for the list and the page."""
-    return [*([f"new since you contacted them on {_day(c.contacted)}"] if news(c) else []), *c.check, *c.watch]
+    return [*([f"new since you contacted them on {_day(c.contacted)}"] if news(c) else []),
+            *([f"on hold: {c.held}"] if c.held else []), *c.check, *c.watch]
 
 
 def _day(text: str) -> str:
