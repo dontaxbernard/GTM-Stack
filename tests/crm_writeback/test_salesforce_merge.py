@@ -322,8 +322,8 @@ def test_what_goes_together_is_read_from_the_description(shop: Shop) -> None:
 
 @pytest.mark.parametrize(("change", "status", "why"), [
     (lambda s: s.co[B].update(Locked__c="held"), "skipped_changed", "may not edit Locked__c"),
-    (lambda s: s.names.update(Locked__c=True), "planned", "may see or edit in the CRM changed"),
-    (lambda s: s.closed.update(Orders=400), "planned", "may see or edit in the CRM changed"),
+    (lambda s: s.names.update(Locked__c=True), "skipped_changed", "may see or edit in the CRM changed"),
+    (lambda s: s.closed.update(Orders=400), "skipped_changed", "may see or edit in the CRM changed"),
 ])  # fmt: skip
 def test_a_change_no_person_made_still_stops_the_merge(shop: Shop, work: Any, change: Callable[[Shop], Any],
                                                        status: str, why: str) -> None:  # fmt: skip
