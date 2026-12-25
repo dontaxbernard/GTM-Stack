@@ -162,7 +162,8 @@ def add(conn: sqlite3.Connection, tenant: str, rows: Iterable[Mapping[str, Any]]
         n = conn.execute(
             "INSERT INTO trigger_sightings (tenant, site, kind, source_url, who, who_shown, account, happened_on, "
             "first_seen_on, seen_on, what, years_there, ruled_out, added_at) VALUES (:tenant, :site, :kind, "
-            ":source_url, :who, :who_shown, :account, :happened_on, :seen_on, :seen_on, :what, :years_there, :ruled_out, :now) "
+            ":source_url, :who, :who_shown, :account, :happened_on, :seen_on, :seen_on, :what, :years_there, "
+            ":ruled_out, :now) "
             "ON CONFLICT (tenant, site, kind, source_url, who) DO UPDATE SET account = excluded.account, "
             "who_shown = excluded.who_shown, "
             # Another date on the same page is another change, so it is new again to someone who called before it.
