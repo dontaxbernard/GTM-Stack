@@ -692,3 +692,17 @@ def test_a_long_salesforce_list_is_read_to_its_end(tmp_path: Path) -> None:
     o.w.page = 2  # type: ignore[attr-defined]
     o.load(people(5))
     assert not o.plan(people(5)).answers["accounts", "add"]
+
+
+def test_a_lost_answer_never_claims_the_record_someone_called_another(o: Office) -> None:
+    o.firm("Birch Labs", "")
+    text = "Company,Website\nBirch Labs,\n"
+    o.plan(text)
+    (q,) = load_run.questions(o.checks.parent)
+    load_run.answer(o.checks.parent, q.id, "new")
+    p = o.plan(text)
+    o.w.trouble = lambda what, rows: "lost"
+    assert o.go(p).status == "stopped"
+    with o.desk() as d:
+        later = datetime.now(UTC) + timedelta(minutes=wb.SETTLE_MINUTES + 1)
+        assert load_run.check(d, p.run_id, now=later).adds == {"failed": 1}

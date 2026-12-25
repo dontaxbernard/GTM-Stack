@@ -542,18 +542,18 @@ class Trial:
             self.load(Office(crm, home), self.fill_half(crm))
 
     def fill_half(self, crm: str) -> Callable[[Office], None]:
-        """Every other company, person and deal of the files, as the CRM would hold it."""
+        """Every other company, person and deal of the files, as the CRM would hold it: some with a rep's own title."""
         t = self.made.tables
 
         def fill(o: Office) -> None:
             at: dict[str, str] = {}
             for i, name, site, trade, *_ in t["companies.csv"][1::2]:
                 at[i] = o.put("accounts", name=name.strip(), site=site, trade=trade)
-            for r in self.contacts[::2]:
+            for n, r in enumerate(self.contacts[::2]):
                 no = ("do_not_contact", "do_not_call") if crm == "hubspot" else ("HasOptedOutOfEmail", "DoNotCall")
                 marks = {no[0]: r["Unsubscribed from all email"] == "true", no[1]: r["Do Not Call"] == "Yes"}
                 o.put("contacts", at.get(r["Associated Company IDs (Primary)"], ""), first=r["First Name"],
-                      last=r["Last Name"], title=r["Job Title"], phone=r["Phone Number"],
+                      last=r["Last Name"], title="Kept by a rep" if n % 5 == 0 else r["Job Title"], phone=r["Phone Number"],
                       email=fake_crm.address(r["Email"]).lower(),
                       **{k: str(v).lower() if crm == "hubspot" else v for k, v in marks.items() if v})  # fmt: skip
 
@@ -617,6 +617,10 @@ class Trial:
         astray = [(v[mail], firm.get(at)) for i, v in o.w.recs["contacts"].items() if i not in before["contacts"]
                   and (at := o.w.at["contacts"][i]) and (who := by_mail.get(str(v.get(mail, "")).lower()))
                   and dedupe.split_name(firm.get(at, ""))[0] != dedupe.split_name(who.company.name)[0]]  # fmt: skip
+        sites = {i: dedupe.base_domain(v[field["site"]]) for i, v in o.w.recs["accounts"].items() if v.get(field["site"])}
+        astray += [(v[mail], sites[at]) for i, v in o.w.recs["contacts"].items() if i not in before["contacts"]
+                   and (at := o.w.at["contacts"][i]) in sites and (who := by_mail.get(str(v.get(mail, "")).lower()))
+                   and who.company.site and sites[at] != dedupe.base_domain(who.company.site)]  # fmt: skip
         self.need(not astray, f"{crm} load: everyone is at their own company", len(astray), astray[:2])
 
     def people_erased(self) -> None:

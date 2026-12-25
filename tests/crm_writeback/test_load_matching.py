@@ -274,15 +274,23 @@ def test_a_ticked_name_is_replaced_whole_or_not_at_all(hub: Office) -> None:
 
 
 def test_two_rows_of_one_record_do_not_take_turns(hub: Office) -> None:
-    hub.firm(trade="Foods")
-    text = csv_text(ANA | {"Industry": "Steel"}, ANA | {"Company": "Birch Labs LLC", "Industry": "Foods"})
-    hub.firm("Birch Labs LLC", trade="Foods")
-    tick = {"replace": ("accounts.industry",)}
-    for _ in range(3):
-        p = hub.plan(text, **tick)
-        if p.changes:
-            hub.go(p)
-    assert p.changes == 0
+    rid = hub.firm(trade="Steel")
+    text = csv_text(ANA | {"Industry": "Steel"}, {"Company": "Alder", "Website": "birch.example", "Industry": "Foods"})
+    hub.plan(text)
+    say(hub, rid)
+    p = hub.plan(text, replace=("accounts.industry",))
+    assert (p.answers["accounts", "fill"], p.changes) == (2, 0)
+    assert "another row says something else, and came first" in [
+        r["why_not_loaded"] for r in hub.table(p, load_run.DIFFERENT_CSV)]  # fmt: skip
+
+
+def test_a_loaded_row_stays_its_own_record_when_a_copy_turns_up(force: Office) -> None:
+    force.load(csv_text(ANA))
+    (mine,) = force.w.recs["contacts"]
+    force.person(email="ana@birch.example", at=force.w.at["contacts"][mine])
+    p = force.plan(csv_text(ANA))
+    assert [(r["answer"], r["record_id"]) for r in force.table(p, load_run.ROWS_CSV) if r["record"] == "contact"] == [
+        ("fill", mine)]  # fmt: skip
 
 
 @BOTH
