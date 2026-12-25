@@ -219,9 +219,11 @@ class App:
         if files and last and (last.newer or last.open):
             return [("Clean", view.clean_files(self._copies(crm, last.run_id)), True)]
         if last and (last.open or last.newer):
-            again = "" if last.open or last.rest else (
-                '<p class="note">Your CRM has changed since these lists were made. Read it in again to see it as it is '
-                f'now and start the next round.</p><p><a class="button" href="/?from={crm}">Read {NAMES[crm]} again</a>'
+            why = ("Or leave those, for example when you changed your mind about one: read your CRM in again and start "
+                   "a new round." if last.rest else "Your CRM has changed since these lists were made. Read it in "
+                   "again to see it as it is now and start the next round.")
+            again = "" if last.open else (
+                f'<p class="note">{why}</p><p><a class="button" href="/?from={crm}">Read {NAMES[crm]} again</a>'
                 "</p>")  # fmt: skip
             return [("Clean", view.result(crm, last, key=key, asked=names) + again, True)]
         asked = worklist.proposals(w.folder(crm))
@@ -426,6 +428,7 @@ class App:
             raise Refused(400, "There is no such cleanup to go on with.")
         if not self.work.keys(crm)[1]:
             raise Refused(400, "Going on needs the cleaning key. Paste it first.")
+        self.approved = None  # both screens again, whatever was read before
         self.work.go_on(crm, last.run_id)
         return Reply(303, b"", {"Location": "/confirm"})
 

@@ -547,14 +547,15 @@ run on a live HubSpot test account and a live Salesforce test org with made-up r
    custom objects if you use them). A kind the
    key can't read is named in the last question, because the before file won't list it.
 2. Connect again with every setting, the two new ones too, then test and enable as before. `approver` is the sales manager who
-   approves every merge. `max_merges` is how many pairs one cleanup may merge, all kinds together, at most 100; merging is off without it.
+   approves every merge. `max_merges=all` turns merging on, with no limit: one cleanup
+   makes every merge with a yes. A number instead of `all` is the most one cleanup may make. Merging is off without it.
    `merge_records` is optional: it names the kinds to look for (`accounts,contacts,opportunities`; for Salesforce
    `accounts,contacts,leads`). Without it, all of them.
    `fields` lists the fields to clean:
 
 ```sh
 make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:GTM_ACME_HUBSPOT_WRITE \
-  --setting fields=accounts:city,country,industry --setting approver='Ana Ruiz' --setting max_merges=25"
+  --setting fields=accounts:city,country,industry --setting approver='Ana Ruiz' --setting max_merges=all"
 ```
 
 For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
@@ -578,10 +579,15 @@ HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads a
 5. `ARGS="--apply <run>"`, at a terminal, within 7 days of the plan. Type your full name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
    A mistyped name is asked for again, three times in all. Any other refusal ends the command and says how to start it again.
-   Each merge took about 23 seconds on a live HubSpot test account (16 to 54) and 7 to 9 seconds on a live Salesforce test org, so 100 take about 40 minutes or 15. Leave the terminal open:
-   it says which merge it is on.
-6. More yeses than `max_merges`? Plan the same list again: it goes on with the next ones. A company kept three or four times
-   can take two or three cleanups: a record that others go into waits for its own turn.
+   `merges-planned.csv` in the run's folder has every merge on a line of its own.
+6. **We suggest a small trial first.** With more than 10 merges it also shows a phrase such as `TRY 10 AND CHANGE 40`: typing
+   that makes 10 merges, some of each kind, and stops. Any smaller number works too. Look at those records in the CRM, then
+   give the same `--apply <run>` for the rest, within 7 days of the plan. Nobody has to: the full phrase does them all at once.
+7. Leave the terminal open: it says which merge it is on. Each took about 23 seconds on a live HubSpot test account (16 to
+   54) and 7 to 9 seconds on a live Salesforce test org, so 100 take about 40 minutes or 15, and 1,000 about 6 hours or 2.
+   The last question says how long yours takes. When the CRM is down to 10% of its calls for the day, it waits and carries
+   on by itself, so your other tools keep working. If it is cut off, `ARGS="--check <run>"`, then the same `--apply <run>`
+   goes on with what is left.
 
 `ARGS=--approvals` saves `approvals.csv`: who asked for each change, who approved or skipped it and when, who started it,
 and what came of it.
@@ -593,6 +599,10 @@ and what came of it.
 | `the answer to another request` | They answered an older page. Send them the newest one, or ask again |
 | `that is not the passcode` | They mistyped it: ask them to answer again. If they lost it, `ARGS=--forget-passcode`, then ask again. The next page tells them it was cleared |
 | `this is not what ... approved` | The plan is not the one they saw. Ask them again |
+| `was cut off: check what it did first` | `ARGS="--check <run>"`, then the same `--apply <run>` for the rest |
+| `of its calls for a day left`, `takes no more calls for now` | Nothing: it waits and carries on. If you stop it, go on later with `--apply <run>` |
+| `the CRM refused 3 merges in a row` | It stopped to be safe. `result.csv` says why for each. Settle that, then `--apply <run>` for the rest |
+| `is older than 7 days` | The records have had time to change. List and plan again |
 | `whether it landed is unknown` | Wait 10 minutes, then `ARGS="--check <run>"`. It only reads. Never merge that pair by hand before |
 | `need a look` | Open `result.csv` in the run's folder and compare the record in the CRM with `before.csv` |
 | `what the list said of them no longer holds` | Something they were matched by changed, or their companies were not merged. List again and answer again |

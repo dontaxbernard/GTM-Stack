@@ -27,7 +27,7 @@ from tests.crm_writeback.people_world import Force, Hub, sf
 from tests.crm_writeback.stress import ENV as ORG_ENV
 from tests.crm_writeback.stress import SF_SETTINGS as ORG_SETTINGS
 from tests.crm_writeback.stress import _json
-from tests.crm_writeback.test_cleanup import Desk, seed
+from tests.crm_writeback.test_cleanup import SETTINGS, Desk, only, seed
 from tests.crm_writeback.test_people import FIRM, Office, deal, human, person
 from tests.crm_writeback.test_salesforce_merge import A, B, Shop
 from tests.crm_writeback.test_writeback import ENV, HS
@@ -594,3 +594,77 @@ def test_people_and_deals_are_asked_about_and_merged(
     assert who.press(seen.form("/clean"), phrase="MERGE 2").status == 303
     who.wait()
     assert [m["obj"] for m in office.w.merged] == ["contacts", "opportunities" if crm == "hubspot" else "leads"]
+
+
+# --- a long list, and a trial of it ------------------------------------------------------------------------------------
+
+
+def _many(tmp_path: Path, n: int, **more: tuple[str, str]) -> Business:
+    """`n` pairs of companies, all with a yes."""
+    biz = Business(tmp_path, key=False)
+    biz.desk.on({**SETTINGS, "max_merges": "all"})
+    only(biz.desk, **{f"c{i + 1000 * k}": (f"Firm {i}", f"firm{i}.example") for i in range(1, n + 1) for k in (0, 1)}, **more)
+    biz.start()
+    biz.lists()
+    biz.desk.edit(worklist.MERGES, lambda r: r.update(decision="yes"))
+    biz.p.press(biz.p.see().form("/plan"))
+    biz.p.wait()
+    biz.p.approved()
+    return biz
+
+
+def test_a_trial_from_the_page_then_the_rest(tmp_path: Path) -> None:
+    biz = _many(tmp_path, 12)
+    seen = biz.sure()
+    assert "We suggest a small trial first. Type TRY 10 instead, and only 10 merges are made" in seen.text
+    assert biz.p.press(seen.form("/clean"), phrase="TRY 10").status == 303
+    seen = biz.p.wait()
+    assert "The trial is done. Open the merged records in your CRM" in seen.text and biz.fake.merges == 10
+    assert "2 merges still to do" in seen.text and "Or leave those" in seen.text
+    page_ = biz.p.get("/").body.decode()
+    assert page_.count('<a href="https://app.hubspot.com/contacts/4242/record/0-2/') == 10
+    old = seen.form("/go-on")
+    assert refused(biz.p.post("/go-on", {"run": "other"}), 400, "no such cleanup to go on with")
+    biz.start(key=False)
+    assert refused(biz.p.post("/go-on", old["fields"]), 400, "needs the cleaning key")
+    assert biz.p.press(biz.p.see().form("/key"), token=TOKEN).status == 303
+    r = biz.p.press(biz.p.see().form("/go-on"))
+    assert (r.status, r.headers["Location"]) == (303, "/confirm")
+    seen = biz.p.see("/confirm")
+    assert seen.text.count("merge company '") == 2
+    seen = biz.sure()
+    assert "goes on with a cleanup that stopped: 10 of its 12 merges" in seen.text and "small trial" not in seen.text
+    assert biz.p.press(seen.form("/clean"), phrase="MERGE 2").status == 303
+    assert "HubSpot is cleaned" in biz.p.wait().text and biz.fake.merges == 12 and len(set(biz.sent())) == 12
+    assert refused(biz.p.post("/go-on", old["fields"]), 400, "no such cleanup to go on with")
+
+
+def test_a_long_list_is_cut_on_the_screen_and_whole_in_a_file(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    monkeypatch.setattr(page_view, "LISTED", 5)
+    monkeypatch.setattr(page_view, "CELLS", 1)
+    biz = _many(tmp_path, 6, c90=("Zed", "zed.example"), c91=("Zed Europe", "zed.example"), c92=("Yew", "yew.example"),
+                c93=("Yew Europe", "yew.example"))  # fmt: skip
+    seen = biz.p.see("/confirm")
+    assert seen.text.count("merge company '") == 5 and "CHECK FIRST" in seen.text and "And 3 more. " in seen.text
+    (lost,) = [t for t in seen.tables if t[0] == ["Record", "Detail", "Stays", "Not kept"]]
+    assert len(lost) == 2 and "And 1 more, all in the records after" in seen.text
+    assert biz.p.get(f"/file/{desk.PLANNED}").body.count(b"\r\n") == 9  # a line for each, and the names on top
+
+
+def test_the_page_says_why_it_waits(biz: Business) -> None:
+    seen: list[str] = []
+    biz.work.sleep = lambda s: seen.append(biz.p.see().text)
+    biz.ready("yes", "yes")
+    real, busy = biz.fake.send, [1]
+
+    def send(request: Any, timeout: float) -> Response:
+        if request.url.endswith("/merge") and busy:
+            return Response(429, {}, b"{}" if busy.pop() else b"")
+        return real(request, timeout)
+
+    biz.fake.send = send  # type: ignore[method-assign]
+    biz.p.press(biz.sure().form("/clean"), phrase="MERGE 2")
+    after = biz.p.wait()
+    assert any("The CRM takes no more calls for now" in x and "Trying again in 1 minute" in x for x in seen), seen
+    assert "HubSpot is cleaned" in after.text and biz.fake.merges == 2

@@ -323,8 +323,8 @@ def test_what_goes_together_is_read_from_the_description(shop: Shop) -> None:
 
 @pytest.mark.parametrize(("change", "status", "why"), [
     (lambda s: s.co[B].update(Locked__c="held"), "skipped_changed", "may not edit Locked__c"),
-    (lambda s: s.names.update(Locked__c=True), "planned", "may see or edit in the CRM changed"),
-    (lambda s: s.closed.update(Orders=400), "planned", "may see or edit in the CRM changed"),
+    (lambda s: s.names.update(Locked__c=True), "skipped_changed", "may see or edit in the CRM changed"),
+    (lambda s: s.closed.update(Orders=400), "skipped_changed", "may see or edit in the CRM changed"),
 ])  # fmt: skip
 def test_a_change_no_person_made_still_stops_the_merge(shop: Shop, work: Any, change: Callable[[Shop], Any],
                                                        status: str, why: str) -> None:  # fmt: skip
@@ -624,3 +624,27 @@ def test_a_record_is_followed_whichever_plan_was_carried_out_first() -> None:
     now_id = cleanup.now_ids(conn, "acme", "salesforce")
     assert [now_id("accounts", i) for i in "ABC"] == ["A", "A", "A"]
     conn.close()
+
+
+def test_a_long_run_waits_by_a_small_read_and_goes_on(shop: Shop, work: Any) -> None:
+    """The org is down to its last calls when the merge is due. The read that looks again shows that there is room."""
+    left, real, asked = [5], shop.send, list[str]()
+
+    def send(request: Request, timeout: float) -> Response:
+        if "Organization" in request.url:
+            asked.append(request.method)
+            left[0] = 90
+            return query([{"Id": "00D000000000001"}])
+        reply = real(request, timeout)
+        return Response(reply.status, {"Sforce-Limit-Info": f"api-usage={100 - left[0]}/100"}, reply.body)
+
+    with work() as d:
+        plan = d.plan()
+        shown = confirmed(d, plan.run_id)
+        shop.send = send  # type: ignore[method-assign]
+        done = d.apply(plan.run_id, name=shown.approver, phrase=shown.phrase, digest=shown.digest, user="test")
+    assert done.status == "applied" and done.merges["merged"] == 1 and asked == ["GET"]
+
+
+def test_each_record_has_its_own_page() -> None:
+    assert salesforce.ADAPTER.page("acme.my.salesforce.com", "leads", "00Q1") == "https://acme.my.salesforce.com/00Q1"

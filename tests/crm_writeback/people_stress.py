@@ -325,13 +325,28 @@ def run(seed: int, attack: str, home: Path, crm: str = "hubspot") -> str:
     while after.merges["planned"] and (attack == "calm" or r.random() < 0.7):  # after a trial, or when it was stopped
         w.armed = attack in ("faults", "crash", "edits", "everything")
         w.stop_at = None if not w.lossy else w.stop_at
-        done, was = None, after.merges["planned"]
+        done, was, sent = None, after.merges["planned"], len(w.asked)
+        now_id = cleanup.now_ids(conn, "acme", crm)
+        for x in plan.pairs if not w.edits else ():
+            need(now_id(x.object, x.merge) == w.now(x.object, x.merge), "the journal knows where each record is now", x)
+        if r.random() < 0.3:  # a no typed since
+            m = r.choice([m for m in cleanup.merges(conn, "acme", plan.run_id) if m["status"] == "planned"])
+            x = next(p for p in plan.pairs if (p.object, p.merge) == (m["object"], m["merge_id"]))
+            row = listed.get((x.object, x.asked.keep, x.merge)) or listed[x.object, x.merge, x.asked.keep]
+            d.answer({row.id: worklist.Answer("no")})
+            try:
+                d.confirmation(plan.run_id)
+            except wb.WritebackError:
+                d.answer({row.id: worklist.Answer("yes")})
+            else:
+                need(False, "a no after the trial counts", x)
         try:
             shown = d.confirmation(plan.run_id)
             need(len(shown.merges) == was, "going on asks about what is left, all of it", shown.merges, after)
             done = d.apply(plan.run_id, name=shown.approver, phrase=r.choice((shown.phrase, shown.trial or shown.phrase)),
                            digest=shown.digest, user="stress")  # fmt: skip
             ended = f"{ended}, then {done.status}"
+            need(attack != "calm" or len(w.asked) > sent, "going on gets further", plan)
         except wb.WritebackError as err:
             need(attack != "calm" and re.search("needs a look|not every correction", str(err)),
                  "a cleanup that stopped can go on", err)  # fmt: skip

@@ -31,6 +31,9 @@ the page reads, shows and saves answers, and changes nothing.
 5. **Clean.** *Get it ready* saves a copy of every record that would change. Then your manager approves it (below). Then
    you read every change and type your full name, read what is permanent, and type the words on the screen. Only then
    does the CRM change.
+   With more than 10 merges we suggest a small trial first: type the shorter words, 10 merges are made, you look at them
+   in your CRM, and then you go on with the rest from this page. You can skip that and do them all at once. A long
+   cleanup waits by itself when your CRM has few calls left for the day, and the page says so.
    For files, *Make clean copies* makes a clean copy of each one. After the same two screens you download them, with a
    list of every cell that changed and every row left out. Your own files are never changed.
 

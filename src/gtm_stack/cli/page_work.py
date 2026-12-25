@@ -88,13 +88,8 @@ class Last:
     open: bool = False  # it died part way, so what it did has to be read from the CRM first
     newer: bool = False  # it changed the CRM after the lists were made, so they are out of date
 
+    rest: int = 0  # merges with a yes that it can still go on with, after a trial or when it was stopped
     pages: Sequence[tuple[str, str]] = ()  # what its merges left, by name with where it opens in the CRM
-
-    @property
-    def rest(self) -> int:
-        """Merges with a yes that it can still go on with, after a trial or when it was stopped."""
-        written = all(self.fixes.get(s, 0) == 0 for s in ("planned", "failed"))
-        return self.merges.get("planned", 0) if written and not self.open and not self.unsettled else 0
 
     @property
     def unsettled(self) -> int:
@@ -179,13 +174,14 @@ class Work:
             fixes = Counter(x["status"] for x in wb.rows(conn, self.tenant, r["run_id"], *wb.STATUSES))
             merges = Counter(m["status"] for m in cleanup.merges(conn, self.tenant, r["run_id"]))
             there = (folder / cleanup.RESULT_CSV).is_file()
-            pages = desk.left_by(conn, self.tenant, r["run_id"], folder) if there and merges["planned"] else ()
+            rest = desk.rest(conn, self.tenant, crm, r["run_id"]) if there and crm in wb.ADAPTERS else 0
+            pages = desk.left_by(conn, self.tenant, r["run_id"], folder) if rest else ()
         finally:
             conn.close()
         result, made = folder / cleanup.RESULT_CSV, self.folder(crm) / worklist.MADE
         newer = there and made.is_file() and result.stat().st_mtime_ns > made.stat().st_mtime_ns
         return Last(r["run_id"], fixes, merges, open=r["status"] == "applying" or not there, newer=newer,
-                    pages=pages)  # fmt: skip
+                    rest=rest, pages=pages)  # fmt: skip
 
     # shortcut: the whole synced copy is read for every screen (0.1 s at 20,000 companies); read only the companies on
     # the screen when a business passes about 200,000.
@@ -424,6 +420,8 @@ class Work:
                 d.save_result(run_id)
                 if done.reason:
                     raise wb.WritebackError(f"it stopped early: {done.reason}")
+                if done.status == "tried" and not done.merges["merged"]:
+                    return "None of the merges you tried could be made. What happened to each change says why"
                 if done.status == "tried":
                     return "The trial is done. Open the merged records in your CRM, then go on with the rest below"
             return f"{NAMES[crm]} is cleaned"

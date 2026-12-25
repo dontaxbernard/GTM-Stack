@@ -200,17 +200,22 @@ def proposals(folder: Path) -> list[Proposal]:
     out = []
     for n, row in enumerate(_read(folder / MERGES, MERGE_HEADER), 2):
         r = {k: _unquote(v) for k, v in row.items()}
-        if r["record"] not in OBJECT:
-            raise wb.WritebackError(f"{MERGES} row {n}: the kind of record was changed: make the list "
-                                    "again")  # fmt: skip
+        _kind(MERGES, n, r)
         sides = {k: r[k] for k in MERGE_HEADER if k.endswith(("_domain", "_contacts", "_deals", "_about"))}
         out.append(Proposal(_merge_id(r), "merge", r["record"], r["keep_record_id"], r["keep_name"], r["why"], _said(r),
                             r["merge_record_id"], r["merge_name"], r["suggestion"], sides))  # fmt: skip
-    for row in _read(folder / FIXES, FIX_HEADER):
+    for n, row in enumerate(_read(folder / FIXES, FIX_HEADER), 2):
         r = {k: _unquote(v) for k, v in row.items()}
+        _kind(FIXES, n, r)
         out.append(Proposal(_fix_id(r), "correct", r["record"], r["record_id"], r["name"], r["why"], _said(r),
                             field=r["field"], value_now=r["value_now"], change_to=r["change_to"]))  # fmt: skip
     return out
+
+
+def _kind(name: str, n: int, row: Mapping[str, str]) -> None:
+    if row["record"] not in OBJECT:
+        raise wb.WritebackError(f"{name} row {n}: its record column must say {', '.join(OBJECT)}, as it did when the "
+                                "list was made")  # fmt: skip
 
 
 def answer(folder: Path, answers: Mapping[str, Answer]) -> None:

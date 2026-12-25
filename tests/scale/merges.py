@@ -4,9 +4,10 @@
 
 The CRM is one of `old_crm`'s companies: the same company, person and deal kept 2, 3 or 4 times, cells missing or
 disagreeing, and "leave me alone" on one copy that the others never heard of. The code under test lists the duplicates,
-a careful approver says yes to those that are the same, and it merges them, 100 at a time, until there is nothing left.
-Meanwhile people edit records, and a call fails, is cut off or kills the program half way. Then every record there ever
-was is looked up again, by code that shares nothing with the cleanup. Nothing leaves this computer: both CRMs are fakes.
+a careful approver says yes to those that are the same, tries a few, and one cleanup then merges all of them. Meanwhile
+people edit records, the CRM runs out of calls for the day, and a call fails, is cut off or kills the program half way:
+the same cleanup goes on. Then every record there ever was is looked up again, by code that shares nothing with the
+cleanup. Nothing leaves this computer: both CRMs are fakes, and the hours it waits for one are only counted.
 """
 
 from __future__ import annotations
@@ -28,8 +29,8 @@ from gtm_stack import core as guard
 from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import Client, Monitor, Request, Response, TransientError
-from gtm_stack.crm_writeback import cleanup, worklist
-from gtm_stack.crm_writeback.pace import Pace
+from gtm_stack.crm_writeback import cleanup, desk, worklist
+from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
 from tests.crm_writeback import manager
 from tests.crm_writeback import people_stress as ps
@@ -48,8 +49,27 @@ class Trouble(World):
 
     plan: dict[int, str]
     tries = 0
+    day = 0  # the calls it takes in a day; 0 is any number
+    used, clock, over = 0, 0.0, 0.0
 
     def send(self, request: Request, timeout: float) -> Response:
+        if self.day and self.clock >= self.over:
+            self.used, self.over = 0, self.clock + 24 * 3600
+        self.used += 1
+        if self.day and self.used > self.day:
+            return Response(429, {}, b"{}")
+        resp = self.reply(request, timeout)
+        if not self.day:
+            return resp
+        left = str(self.day - self.used)
+        limit = ({"sforce-limit-info": f"api-usage={self.used}/{self.day}"} if self.crm == "salesforce" else
+                 {"x-hubspot-ratelimit-daily": str(self.day), "x-hubspot-ratelimit-daily-remaining": left})  # fmt: skip
+        return Response(resp.status, {**resp.headers, **limit}, resp.body)
+
+    def wait(self, seconds: float) -> None:
+        self.clock += seconds
+
+    def reply(self, request: Request, timeout: float) -> Response:
         if not self.merge_asked(request):
             return super().send(request, timeout)
         self.tries += 1
@@ -338,7 +358,8 @@ class Old:
 
 
 class Cleanup:
-    """The whole CRM through as many monthly cleanups as it takes."""
+    """The whole CRM through as many monthly cleanups as it takes: one for all it can see, and one more for what that
+    brought to light."""
 
     def __init__(self, seed: int, leads: int, name: str, folder: Path) -> None:
         self.old, self.folder, self.seed = Old(seed, leads, name), folder, seed
@@ -349,6 +370,9 @@ class Cleanup:
         self.why: dict[frozenset[Key], str] = {}  # a pair that is one, and why the cleanup would not merge it
         self.want: dict[Key, dict[str, str]] = {(o, i): dict(v) for o, some in self.w.recs.items() for i, v in some.items()}
         self.links = {k: self.old.linked(*k) for k in self.want}
+        self.touched: set[Key] = set()  # records a merge had a part in, up to merge number `saw`
+        self.saw = 0
+        self.w.day = max(2_000, leads * {"hubspot": 6, "salesforce": 2}[name])  # so the calls of a day run out
         self.w.plan = {n: TROUBLE[k % len(TROUBLE)] for k, n in enumerate(range(20, 10**6, 700 if leads > 9000 else 60))}
 
     def need(self, ok: object, promise: str, *seen: object) -> None:
@@ -370,26 +394,28 @@ class Cleanup:
 
     def desk(self, conn: sqlite3.Connection) -> ps.Quick:
         name, audit = self.old.crm, guard.ListAudit()
-        c = ig.get(conn, "acme", f"{name}-write")
+        c, meter = ig.get(conn, "acme", f"{name}-write"), Meter(self.w)
 
         def client(ops: set[str], calls: int, **kw: Any) -> Client:
-            return ig.client(c, transport=self.w, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
+            return ig.client(c, transport=meter, audit=audit, monitor=Monitor(), env=ENV, sleep=lambda s: None,
                              approve=guard.approver(ops, calls), **kw)  # fmt: skip
 
         return ps.Quick("acme", name, self.folder, self.folder / "work", conn, c, client(set(), 0), client,
-                        Pace(sleep=lambda s: None), audit)  # fmt: skip
+                        Pace(meter, sleep=self.w.wait), audit)  # fmt: skip
 
     def run(self) -> None:
         conn = warehouse.connect(self.folder / "warehouse.db")
         warehouse.migrate(conn)
         name = self.old.crm
-        ig.connect(conn, "acme", f"{name}-write", {"token": "env:GTM_ACME_HS"}, settings=ps.SETTINGS[name])
+        ig.connect(conn, "acme", f"{name}-write", {"token": "env:GTM_ACME_HS"},
+                   settings={**ps.SETTINGS[name], "max_merges": "all"})  # fmt: skip
         ok, why = ig.test(conn, "acme", f"{name}-write", transport=self.w, audit=guard.ListAudit(), monitor=Monitor(), env=ENV)
         assert ok, why
         ig.enable(conn, "acme", f"{name}-write")
         self.inside: dict[Key, set[str]] = {}
         for _ in range(12):
             d, before = self.desk(conn), len(self.w.merged)
+            self.w.over = 0.0  # a month later: a new day's calls
             d.synced = self.timed("read the CRM", self.synced)
             self.timed("make the lists", d.make_lists)
             self.answer(d)
@@ -400,6 +426,7 @@ class Cleanup:
         else:
             self.need(False, "the cleanups come to an end")
         conn.close()
+        self.count["hours it waited for the CRM (not really waited here)"] = round(self.w.clock / 3600)
         self.timed("check every record", self.check)
 
     def synced(self) -> dict[str, list[dict[str, Any]]]:
@@ -431,46 +458,71 @@ class Cleanup:
         f = self.r.choice(sorted(self.w.plain(obj)))
         self.count["edits by staff meanwhile"] += 1
         self.w.recs[obj][i][f] = v = f"edited {self.count['edits by staff meanwhile']}"
-        self.want.setdefault((obj, i), {})[f] = v
+        self.want[obj, i][f] = v
+
+    def staff(self, plan: cleanup.Plan) -> None:
+        """Now and then someone edits a record no merge has touched yet: one that waits for its merge, or any other."""
+        if self.r.random() > 0.02:
+            return
+        for m in self.w.merged[self.saw:]:
+            self.touched |= {(m["obj"], m["keep"]), (m["obj"], m["gone"])}
+        self.saw = len(self.w.merged)
+        p = self.r.choice(plan.pairs)
+        obj = self.r.choice(sorted(self.w.recs))
+        for me in ((p.object, self.r.choice((p.keep, p.merge))), (obj, self.r.choice(list(self.w.recs[obj]) or [""]))):
+            if me in self.want and me not in self.touched and me[1] in self.w.recs[me[0]]:
+                self.edit(*me)
 
     def merge(self, d: ps.Quick) -> None:
-        while True:
+        """One cleanup: a plan of every pair with a yes, a few to try, then the rest, going on after each stop."""
+        try:
+            plan = self.timed("plan every merge", d.plan)
+        except wb.WritebackError as err:
+            self.need("nothing to clean" in str(err), "a plan is only refused when nothing is left", err)
+            return
+        for p, why in plan.blocked:
+            self.why[frozenset(((p.object, p.keep), (p.object, p.merge)))] = why
+        yes = len(worklist.read(d.folder, self.old.crm)[0])
+        self.need(len(plan.pairs) + len(plan.blocked) == yes, "one plan has every pair with a yes", len(plan.pairs), yes)
+        left, most = len(plan.pairs), self.count["biggest cleanup, merges in one plan"]
+        self.count["biggest cleanup, merges in one plan"] = max(most, left)
+        if not left:
+            return
+        skipped = self.manager(d, plan)
+        left = sum(m["status"] == "planned" for m in cleanup.merges(d.conn, "acme", plan.run_id))
+        self.need(left <= len(plan.pairs) - len(skipped), "what the manager skipped has left the plan", left)
+        trial = left > desk.TRY
+        while left:
             try:
-                plan = self.timed("plan 100 merges", d.plan)
+                shown = self.timed("show the last question", d.confirmation, plan.run_id)
             except wb.WritebackError as err:
-                self.need("nothing to clean" in str(err), "a plan is only refused when nothing is left", err)
-                return
-            for p, why in plan.blocked:
-                self.why[frozenset(((p.object, p.keep), (p.object, p.merge)))] = why
-            if not plan.pairs:
-                return
-            self.need(len(plan.pairs) <= 100, "never more than 100 merges in one go")
-            if self.r.random() < 0.3:
-                p = self.r.choice(plan.pairs)
-                self.edit(p.object, self.r.choice((p.keep, p.merge)))
-                obj = self.r.choice(sorted(self.w.recs))
-                self.edit(obj, self.r.choice(list(self.w.recs[obj])))
-            skipped = self.manager(d, plan)
-            if not plan.fixes and len(skipped) == len(plan.pairs):
-                continue
-            shown = self.timed("show the last question", d.confirmation, plan.run_id)
+                self.need("needs a look" in str(err), "a cleanup that stopped can go on", err)
+                break
+            self.need(len(shown.merges) == left, "the last question has every merge that is left", len(shown.merges), left)
+            sent = self.w.tries
             try:
-                done = self.timed("merge them", d.apply, plan.run_id, name=shown.approver, phrase=shown.phrase,
-                                  digest=shown.digest, user="stress")  # fmt: skip
-                self.count[f"cleanups {done.status}"] += 1
+                done = self.timed("merge them", d.apply, plan.run_id, name=shown.approver, digest=shown.digest,
+                                  phrase=shown.trial if trial else shown.phrase, user="stress",
+                                  tell=lambda n, of: self.staff(plan))  # fmt: skip
+                self.count[f"cleanup {done.status}"] += 1
+                self.need(done.status != "applied" or not done.merges["planned"], "a finished cleanup left nothing")
             except Died:
                 d.conn.rollback()
-                self.count["cleanups died"] += 1
-            self.timed("check the run", d.check, plan.run_id, now=LATER)
-            for m in cleanup.merges(d.conn, "acme", plan.run_id):
-                landed = m["status"] in ("merged", "merged_check")
-                self.count[f"merge {m['status']}"] += m["status"] not in ("blocked", "declined")
-                if m["status"] != "blocked" and m["status"] != "declined":
-                    self.need(landed == ((m["object"], m["merge_id"]) in self.gone()), "the journal says what happened", m)
-                if m["status"] == "skipped_changed":
-                    self.why[frozenset(((m["object"], m["keep_id"]), (m["object"], m["merge_id"])))] = m["detail"]
-            self.need(not skipped & self.gone(), "what the manager skipped is not merged", skipped & self.gone())
-            d.save_result(plan.run_id)
+                self.count["cleanup died, and went on"] += 1
+            self.need(not trial or self.w.tries - sent <= desk.TRY, "a trial merges no more than it says")
+            after = self.timed("check the run", d.check, plan.run_id, now=LATER)
+            self.need(trial or after.merges["planned"] < left, "each go gets further", left)
+            left, trial = after.merges["planned"], False
+        for m in cleanup.merges(d.conn, "acme", plan.run_id):
+            if m["status"] in ("blocked", "declined"):
+                continue
+            self.count[f"merge {m['status']}"] += 1
+            landed = m["status"] in ("merged", "merged_check")
+            self.need(landed == ((m["object"], m["merge_id"]) in self.gone()), "the journal says what happened", m)
+            if m["status"] == "skipped_changed":
+                self.why[frozenset(((m["object"], m["keep_id"]), (m["object"], m["merge_id"])))] = m["detail"]
+        self.need(not skipped & self.gone(), "what the manager skipped is not merged", skipped & self.gone())
+        self.timed("save the result", d.save_result, plan.run_id)
 
     def manager(self, d: ps.Quick, plan: cleanup.Plan) -> set[Key]:
         """They skip 1 in 50. The list still has a yes for each, so the next plan asks them again."""

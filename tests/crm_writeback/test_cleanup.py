@@ -1437,16 +1437,6 @@ def test_a_before_file_that_did_not_save_right_stops_the_plan(desk: Desk, monkey
         assert conn.execute("SELECT COUNT(*) FROM crm_cleanups").fetchone()[0] == 0
 
 
-def test_a_kind_of_record_changed_in_a_spreadsheet_is_refused_plainly(desk: Desk) -> None:
-    desk.planned()
-    desk.edit(worklist.MERGES, lambda r: r.update(record="firm"))
-    with (
-        api.opened("acme", "hubspot", db=desk.db, out=desk.out, env=ENV, transport=desk.fake) as d,
-        pytest.raises(wb.WritebackError, match=r"merges.csv row 2: the kind of record was changed"),
-    ):
-        d.proposals()
-
-
 def test_unreadable_before_files_unknown_runs_and_old_plans_are_refused(desk: Desk, tmp_path: Path) -> None:
     for text in ("{", "{}", '{"parts": {"accounts": {}}}', '{"parts": []}', '{"records": {}}', '{"merges": [{}]}'):
         (tmp_path / "before.json").write_text(text)
@@ -1460,7 +1450,7 @@ def test_unreadable_before_files_unknown_runs_and_old_plans_are_refused(desk: De
         with pytest.raises(wb.WritebackError, match="is not a cleanup"):
             cleanup.check_files(conn, "acme", p.run_id, tmp_path)
         with pytest.raises(wb.WritebackError, match="older than 7 days"):
-            cleanup.check_apply(conn, "acme", HSA, run, desk.run_dir(run), now=datetime.now(UTC) + timedelta(days=wb.CLEANUP_DAYS, hours=1))
+            cleanup.check_apply(conn, "acme", HSA, run, desk.run_dir(run), now=datetime.now(UTC) + timedelta(days=cleanup.GO_ON_DAYS, hours=1))
     assert desk.go("--apply", "../../etc", answers=CONFIRM) == 1 and desk.said("looks like")
     assert desk.go("--apply", "20260101T000000Z-abcdef", answers=CONFIRM) == 1 and desk.said("no write-back run")
 
