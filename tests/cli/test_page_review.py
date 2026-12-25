@@ -124,9 +124,9 @@ def test_the_request_outlives_the_page_being_closed(biz: Business) -> None:
     ready(biz, "yes", "yes")
     code = manager.answer(ask(biz.p))
     biz.start()
-    assert biz.work.ready is None
+    before = biz.work.ready
     seen = biz.p.see()
-    assert "Waiting for Ana Ruiz" in seen.text and biz.work.ready is not None
+    assert before is None and "Waiting for Ana Ruiz" in seen.text and biz.work.ready
     assert reply(biz.p, code).status == 303
     biz.start()
     assert "Look over every change" in biz.p.see().text

@@ -198,8 +198,10 @@ def test_every_single_character_changed_on_the_way_is_noticed(office: Office) ->
 
 def test_an_answer_with_the_wrong_parts_is_refused_even_when_signed(office: Office) -> None:
     page = office.ask()
-    for wrong in ({"d": "0" * 64}, {"d": ""}, {"a": "maybe"}, {"a": ""}):
-        office.no("not the one that was sent", manager.answer(page, **wrong))
+    for d in ("0" * 64, ""):
+        office.no("not the one that was sent", manager.answer(page, d=d))
+    for a in ("maybe", ""):
+        office.no("not the one that was sent", manager.answer(page, a=a))
     for bits in ("", "AA", "AAAA", "AAQ", "AIA", "A"):  # too few, too many, or a merge past the last one
         office.no("cut off or changed", manager.answer(page, s=bits))
     office.no("cut off or changed", manager.answer(page, k="zz"))

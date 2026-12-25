@@ -15,6 +15,7 @@ import pytest
 from gtm_stack import crm_writeback as wb
 from gtm_stack.crm_writeback import cleanup, trail, worklist
 from gtm_stack.crm_writeback import desk as api
+from gtm_stack.data.lifecycle import sha256_file
 from tests.crm_writeback import manager
 from tests.crm_writeback.test_cleanup import CONFIRM, Desk, desk, seed  # noqa: F401 (a fixture)
 from tests.crm_writeback.test_people import Office, hs, person  # noqa: F401 (a fixture)
@@ -202,7 +203,7 @@ def _rewrite(d: api.Desk, run: str, merges: list[dict[str, Any]]) -> None:
     """A before file with other merges in it, saved as the plan would have."""
     path = d.run_folder(run) / cleanup.BEFORE
     path.write_text(json.dumps(json.loads(path.read_text()) | {"merges": merges}))
-    files = cleanup.saved_files(d.conn, "acme", run) | {cleanup.BEFORE: cleanup.sha256_file(path)}
+    files = cleanup.saved_files(d.conn, "acme", run) | {cleanup.BEFORE: sha256_file(path)}
     with d.conn:
         d.conn.execute("UPDATE crm_cleanups SET files = ? WHERE run_id = ?", (json.dumps(files, sort_keys=True), run))
 

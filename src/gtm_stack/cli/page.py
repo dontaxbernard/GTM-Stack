@@ -2,8 +2,9 @@
 
 It reads the customers in (HubSpot, Salesforce or CSV files), shows what was found, takes an answer to each possible
 duplicate and missing detail, and, where cleaning is turned on, gets the cleanup ready, asks the manager
-(`page_review`), and carries it out once they approved it and a person confirmed it twice. Each button runs the same code as its command (`page_work`).
-`make page-launcher TENANT=<t> TO=~/Desktop/GTM-Stack.command` writes a file to double-click instead.
+(`page_review`), and carries it out once they approved it and a person confirmed it twice. Each button runs the same
+code as its command (`page_work`). `make page-launcher TENANT=<t> TO=~/Desktop/GTM-Stack.command` writes a
+file to double-click instead.
 
 Who can reach it: it listens on 127.0.0.1 only, and answers only the browser that opened its one-time link. A request
 must name this address (so another site can't point its own name here), and one that changes anything must come from

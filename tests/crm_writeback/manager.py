@@ -31,7 +31,7 @@ def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def answer(page: str, *, skip: Collection[int] = (), back: str = "", passcode: str = PASSCODE, **wrong: str) -> str:
+def answer(page: str, *, skip: Collection[int] = (), back: str = "", passcode: str = PASSCODE, **wrong: Any) -> str:
     """What the page gives the manager to send back. `wrong` replaces a part of it before it is signed."""
     text = review_page.shown_in(page)
     x, bits = json.loads(text), bytearray((len(json.loads(text)["items"]) + 7) // 8)
