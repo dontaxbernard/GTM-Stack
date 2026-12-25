@@ -693,10 +693,11 @@ def _verify(d: desk.Desk, run_id: str, data: Mapping[str, Any], now: datetime | 
         companies = {a["item"]: (ids.get(("accounts", at.removeprefix(NEW))) or "") if at.startswith(NEW) else at
                      for a in mine for at in [str(plan[obj, a["item"]]["company"])]}  # fmt: skip
         # Never answered: it is one of the records that were not there before, whole if possible, or else changed since.
-        fresh = [i for i in there if i not in {*ids.values(), *before.get(obj, ())}]
         lost = [a["item"] for a in mine if ids[obj, a["item"]] is None]
+        known = {*ids.values(), *before.get(obj, ())}
+        fresh = [i for i in there if i not in known] if lost else []
         by_value: dict[tuple[str, ...], list[str]] = defaultdict(list)
-        for i in fresh if lost else ():
+        for i in fresh:
             by_value[_name(words, there[i].values)].append(i)
         found: dict[str, str] = {}
         for item in lost:
