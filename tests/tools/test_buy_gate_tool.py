@@ -24,6 +24,7 @@ def g(tmp_path: Any, monkeypatch: Any) -> Any:
     spec = importlib.util.spec_from_file_location("gate", GATE)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "LOCKED", "")
     (tmp_path / "home/.local/bin").mkdir(parents=True)
     mod.TREG.write_text("#!/bin/sh\necho real \"$@\"\n")
     mod.TREG.chmod(0o755)
@@ -496,3 +497,11 @@ def test_uninstall_when_nothing_is_there(g: Any) -> None:
     g.SETTINGS.write_text('{"hooks": {"PreToolUse": 5}}')
     with pytest.raises(g.Refused):
         g.settings()
+
+
+def test_nothing_is_bought_while_the_gate_is_locked(g: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    b, digest = approved(g, tmp_path)
+    monkeypatch.setattr(g, "LOCKED", "locked for now")
+    assert ask(g, f"python3 {g.SELF} run {b} {digest}")[0] == "deny"
+    with pytest.raises(g.Refused, match="locked for now"):
+        g.run(b, digest)

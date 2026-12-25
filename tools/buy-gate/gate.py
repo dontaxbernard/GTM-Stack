@@ -63,6 +63,8 @@ MAX = {"email": 0.06, "phone": 0.20}  # the most one lookup may cost, in dollars
 BATCH_MAX = 5.00
 PASS_HOURS = 24
 ASK_MINUTES = 30
+# While this says anything, no batch can be bought, whatever it scores. Empty it once the final rules are in and shown.
+LOCKED = "Buying is locked until the council's final rules are in the gate and Donta has seen the test results."
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 NOT_LEADER = re.compile(r"\bvice president\b|\bassistant to (president|ceo|owner)\b")
 GONE = re.compile(r"\b(former|formerly|ex|previous|previously|past|retired|until|interim|acting)\b")
@@ -445,6 +447,8 @@ def check(batch: Path, say: Say = print, opener: Opener | None = None) -> int:
 
 
 def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) -> int:
+    if LOCKED:
+        raise Refused(LOCKED)
     record = passed()
     if record.get("digest") != digest or time.time() - record.get("at", 0) > PASS_HOURS * 3600:
         raise Refused("this batch has no pass from the last day: run check first")
@@ -608,6 +612,8 @@ def own_command(command: str) -> list[str] | None:
 
 
 def ask_run(digest: str, mode: str) -> tuple[str, str]:
+    if LOCKED:
+        return deny(LOCKED)
     record = passed()
     if record.get("digest") != digest or time.time() - record.get("at", 0) > PASS_HOURS * 3600:
         return deny("This batch hasn't passed the gate in the last day.")
