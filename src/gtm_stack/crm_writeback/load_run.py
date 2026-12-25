@@ -52,7 +52,10 @@ RESULT_HEADER = ("row", "record", "name", "outcome", "why", "record_id")
 KINDS = {v: k for k, v in cleanup.RECORD.items()}
 NEAR = 5  # records shown beside a row that needs an answer
 FIELDS_A_READ = 100  # a field's name can be 80 letters long, and Salesforce takes them in the address
-LOOK_EVERY = 20  # batches between two looks at the whole CRM for records somebody else added meanwhile
+# shortcut: batches between two looks at the whole CRM for records somebody else added meanwhile, and never more often
+# than reading it takes calls, so looking costs no more than sending. Search for each batch's own names and addresses
+# instead if a business has people typing in the same leads while a file loads.
+LOOK_EVERY = 20
 BUSY_WAITS = (10.0, 30.0, 60.0)  # seconds, when the CRM says it is taking no more calls
 STATUSES = ("planned", "sending", "added", "checked", "added_check", "failed", "blocked", "skipped_changed")
 OUTCOMES = {
@@ -148,7 +151,8 @@ def plan(d: desk.Desk, paths: Sequence[Path], options: Options = Options(), *,
                  if any(has in f.has for f in files)]  # fmt: skip
         world = load.read_world(_loader(d), d.client, kinds)
     lines = _answers(d.folder / CHECK_CSV)
-    sorter = load.Sorter(world, book, rows, mapping.stages, _picks(lines), options.currency)
+    sorter = load.Sorter(world, book, rows, mapping.stages, _picks(lines), options.currency,
+                         _added(d.conn, d.tenant, d.crm))  # fmt: skip
     items = sorter.run()
     diffs = load.differences(world, items, options.replace, options.details)
     changes = [x for x in diffs if x.written]
@@ -379,6 +383,12 @@ def adds_of(conn: sqlite3.Connection, tenant: str, run_id: str) -> list[dict[str
                                           (tenant, run_id))]  # fmt: skip
 
 
+def _added(conn: sqlite3.Connection, tenant: str, crm_name: str) -> set[str]:
+    """Every record an earlier load added to this CRM."""
+    return {str(r[0]) for r in conn.execute("SELECT record_id FROM crm_adds WHERE tenant = ? AND crm = ? AND status IN "
+                                            "('added', 'checked', 'added_check')", (tenant, crm_name))}
+
+
 def _settled(conn: sqlite3.Connection, tenant: str, crm_name: str) -> None:
     """Refuse while an earlier load may still have records on their way: they would be added twice."""
     row = conn.execute("SELECT run_id FROM crm_loads WHERE tenant = ? AND crm = ? AND (status = 'applying' OR run_id "
@@ -486,28 +496,31 @@ class _Sender:
     once: Client  # never sends a call twice
     plan: Mapping[Key, Mapping[str, Any]]
     ids: dict[Key, str] = field(default_factory=dict)  # what each new record became
+    ours: set[str] = field(default_factory=set)  # all of those
 
     def all(self, tell: Callable[[int, int], None]) -> None:
         done = 0
         for obj in wb.OBJECTS:
             todo = [x for (o, _), x in self.plan.items() if o == obj]
             size, loader = self.d.adapter.batch, _loader(self.d)
+            look = 0
             for n, i in enumerate(range(0, len(todo), size)):
                 tell(done, len(self.plan))
                 if not ig.get(self.d.conn, self.d.tenant, wb.provider_name(self.d.crm)).enabled:  # the kill switch
                     raise _Stop("write-back was turned off during the run")
-                if n % LOOK_EVERY == 0:
+                if n == look:
                     try:
                         with _said_plainly():
                             world = load.read_world(loader, self.client, (obj,))
                     except (CallFailed, wb.WritebackError) as err:
                         why = cleanup._why(err)
                         raise _Stop(f"the CRM could not be read before the next records ({why})") from None
+                    look = n + max(LOOK_EVERY, sum(map(len, world.found.values())) // size)
                 self._batch(obj, todo[i:i + size], world)
                 done += len(todo[i:i + size])
 
     def _batch(self, obj: str, some: Sequence[Mapping[str, Any]], world: load.World) -> None:
-        ours, send, marks = set(self.ids.values()), list[load.New](), list[Mark]()
+        ours, send, marks = self.ours, list[load.New](), list[Mark]()
         for x in some:
             at = str(x["company"])
             if at.startswith(NEW):
@@ -540,6 +553,7 @@ class _Sender:
             _set(self.d.conn, self.d.tenant, self.run_id, [
                 (obj, item, "added" if t.id else "failed", t.id, t.code) for item, t in told.items()])  # fmt: skip
             self.ids |= {(obj, item): t.id for item, t in told.items() if t.id}
+            self.ours |= {t.id for t in told.values() if t.id}
             if len(told) < len(now):
                 raise _Stop("the CRM did not say what became of every record it was sent")
 

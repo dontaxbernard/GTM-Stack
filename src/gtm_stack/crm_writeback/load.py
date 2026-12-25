@@ -420,9 +420,10 @@ class Sorter:
     """The files against the CRM."""
 
     def __init__(self, world: World, book: csv_files.Book, rows: Sequence[Row], stages: Mapping[str, str],
-                 picks: Picks, currency: str = "") -> None:  # fmt: skip
+                 picks: Picks, currency: str = "", ours: Collection[str] = ()) -> None:  # fmt: skip
+        """`ours`: the records earlier loads added. One that still says all a row says is that row, loaded before."""
         self.w, self.known, self.book, self.rows = world, world.known, book, rows
-        self.renamed, self.picks, self.currency = stages, picks, currency
+        self.renamed, self.picks, self.currency, self.ours = stages, picks, currency, frozenset(ours)
         self.items: list[Item] = []
         self.adding: dict[str, Item] = {}  # by the id each stands under until the CRM gives it one
         self.at: dict[str, Item] = {}  # each company of the files
@@ -478,6 +479,8 @@ class Sorter:
         base = _base(said["website"]) or x.mail
         x.about = "; ".join(v for v in (said["website"] or c.mail, said["country"]) if v)
         found, why = self.known.firm(name, base)
+        if why and (before := [f for f in found if self._loaded(x, f.id)]):
+            found, why = before[:1], ""
         if found and not why:
             # Copies the CRM has of one company: people are linked to the fullest, and no copy is filled.
             x.id = self.known.place(found[0].id)
@@ -605,14 +608,29 @@ class Sorter:
 
     # --- the answer ---
 
+    def _loaded(self, x: Item, i: str) -> bool:
+        """Whether an earlier load added this record from this very row, and nobody changed it since."""
+        r = self.w.found[x.object].get(i)
+        words = {c.fields[self.w.crm]: c.name for c in COLUMNS[x.object]}
+        return bool(r and i in self.ours and self.known.place(r.company) == x.company and all(
+            alike(words.get(n, ""), r.values.get(n, ""), v) for n, v in x.values.items()))  # fmt: skip
+
     def _sort(self, x: Item, one: twins.One) -> None:
-        found = self.known.near(x.object, one, x.employer)
+        if not Known._keys(x.object, one):  # it would be added again by every load of this file
+            x.why = "nothing to find them by later: give an email address, or a full name and a company or phone number"
+            return
+        found = [(o, "" if self._loaded(x, o.id) else why) for o, why in
+                 self.known.near(x.object, one, x.employer)]  # fmt: skip
         sure = [o for o, why in found if not why]
         if len(sure) == 1:
             x.answer, x.id = "fill", sure[0].id
         near = [(o.id, o.name, o.about, why) for o, why in found]
         if len(sure) > 1:
-            twice = f"{len(sure)} records are this one: clean those up first"
+            twice = f"your CRM has this one {len(sure)} times: clean those up first"
+            heard = all(x.noes <= told(self.w.found[x.object].get(o.id, Record({})).values) for o in sure)
+            if heard:
+                x.answer, x.why, x.id = "same", twice, sure[0].id
+                return
             near = [(i, n, a, why or twice) for i, n, a, why in near]
         self._decide(x, near)
         if x.answer == "add":

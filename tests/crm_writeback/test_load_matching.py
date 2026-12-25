@@ -128,7 +128,26 @@ def test_two_records_that_are_both_this_person_are_never_guessed_between(crm: st
     at = o.firm()
     o.person(email="ana@birch.example", at=at)
     o.person(email="ana@birch.example", at=at)
-    assert o.answers(csv_text(ANA)) == [("check", "2 records are this one: clean those up first")]
+    twice = "your CRM has this one 2 times: clean those up first"
+    p = o.plan(csv_text(ANA | {"Job Title": "CEO"}))
+    assert (o.table(p, load_run.ROWS_CSV)[1]["answer"], p.changes) == ("same", 0)
+    assert o.answers(csv_text(ANA | {"Do Not Contact": "yes"})) == [("check", twice)]  # neither has heard
+
+
+def test_what_an_earlier_load_added_is_known_again(hub: Office) -> None:
+    text = csv_text(DEAL | {"Amount": "", "Website": "", "First Name": "Bo", "Last Name": "Lee"})
+    hub.load(text)
+    p = hub.plan(text)
+    assert {k: n for k, n in p.answers.items() if n} == {
+        ("accounts", "fill"): 1, ("contacts", "fill"): 1, ("opportunities", "fill"): 1}  # fmt: skip
+    hub.w.recs["contacts"][next(iter(hub.w.recs["contacts"]))]["email"] = "bo@birch.example"
+    hub.w.recs["opportunities"][next(iter(hub.w.recs["opportunities"]))]["dealstage"] = "13"
+    assert hub.answers(text, "deal")[0][0] == "check"  # someone worked on it since
+
+
+def test_someone_nobody_could_find_again_is_not_loaded(hub: Office) -> None:
+    assert hub.answers(csv_text(without(ANA, "Last Name", "Email"))) == [
+        ("skip", "nothing to find them by later: give an email address, or a full name and a company or phone number")]
 
 
 def test_a_person_with_no_name_or_no_way_to_tell_is_left_out(hub: Office, tmp_path: Path) -> None:

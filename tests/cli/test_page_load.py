@@ -171,7 +171,7 @@ def test_many_questions_are_pages_and_each_answer_leads_to_the_next(tmp_path: Pa
     r = p.press(last, "new")
     assert "page=1#" in r.headers["Location"]  # round to the first with no answer
     seen = p.see(r.headers["Location"])
-    clear = [f for f in p.see("/load?crm=hubspot&page=2").forms if ("answer", "", False) in f["buttons"]][0]
+    clear = next(f for f in p.see("/load?crm=hubspot&page=2").forms if ("answer", "", False) in f["buttons"])
     r = p.post("/load/answer", {**clear["fields"], "answer": ""})
     assert "page=2#" in r.headers["Location"]  # not sure is no answer: it stays there
     assert f"(1 of {page.PER_PAGE + 2} answered)" in p.see("/load").text
