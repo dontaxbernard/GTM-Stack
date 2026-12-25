@@ -467,8 +467,9 @@ def confirmation(d: desk.Desk, run_id: str) -> Confirmation:
             f"({x['key']})" for x in data["adds"]]  # fmt: skip
     warning = ["You are about to change your live CRM."]
     if adds:
-        kinds = desk.listed([f"{adds[o]} new {cleanup.PLURAL[o]}" for o in wb.OBJECTS if adds[o]])
-        warning += [f"{kinds} are added. Nothing is deleted or merged.",
+        kinds = desk.listed([f"{n} new {(cleanup.RECORD if n == 1 else cleanup.PLURAL)[o]}" for o in wb.OBJECTS
+                              if (n := adds[o])])
+        warning += [f"{kinds} will be added. Nothing is deleted or merged.",
                     "There is no button to take them out again: we never delete a record. If you want them gone, "
                     f"{ADDED_CSV} lists each one, so you can delete them in your CRM.",
                     "Any workflow your CRM runs on new records runs on these too, such as a welcome email or a task "

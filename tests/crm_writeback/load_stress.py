@@ -21,7 +21,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from gtm_stack import crm_writeback as wb
 from gtm_stack.core.client import Response
 from gtm_stack.crm_writeback import load_run
 from tests.crm_writeback.load_desk import NAMES, Office, csv_text
@@ -37,7 +36,7 @@ STAGES = ("Discovery", "Proposal", "Closed Won", "closed lost", "Handshake", "")
 AMOUNTS = ("", "1200", "$1,200.00", "€50", "lots", "0")
 DAYS = ("2026-03-31", "2026-04-01", "")
 YES = ("", "", "", "yes", "TRUE", "x")
-LATER = datetime.now(UTC) + timedelta(minutes=wb.SETTLE_MINUTES + 5)
+LATER = datetime.now(UTC) + timedelta(days=1)  # far enough that a slow run never catches up with it
 
 
 class Died(BaseException):
@@ -114,7 +113,7 @@ def trouble(r: random.Random, o: Office, attack: str, typed: list[tuple[str, str
         if calls[0] != at:
             return None
         if attack == "lost":
-            return r.choice(("lost", "landed", "garbled"))
+            return r.choice(("lost", "landed", "garbled", "cut"))
         if attack == "dies":
             raise Died
         if attack == "busy":

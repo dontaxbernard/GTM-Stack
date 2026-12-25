@@ -20,7 +20,7 @@ from tests.crm_writeback.load_desk import Office, csv_text, table
 from tests.crm_writeback.load_world import reply
 from tests.crm_writeback.test_load_matching import ANA, BOTH, DEAL
 
-LATER = datetime.now(UTC) + timedelta(minutes=wb.SETTLE_MINUTES + 1)
+LATER = datetime.now(UTC) + timedelta(days=1)  # far enough that a slow run never catches up with it
 
 
 def people(n: int, start: int = 0) -> str:
@@ -156,7 +156,7 @@ def test_the_question_says_what_it_does_and_wants_the_exact_words(o: Office) -> 
     assert (c.phrase, c.approver, dict(c.adds)) == (
         "ADD 2 AND CHANGE 1", "Ana Diaz", {"contacts": 1, "opportunities": 1})  # fmt: skip
     said = " ".join(c.warning)
-    for words in ("live CRM", "1 new contacts and 1 new deals are added", "Nothing is deleted or merged",
+    for words in ("live CRM", "1 new contact and 1 new deal will be added", "Nothing is deleted or merged",
                   "no button to take them out", "Any workflow", "1 empty field(s) are filled", "can be undone"):
         assert words in said
     for typed, why in (({"name": "Bo Lee"}, "not the approver"), ({"phrase": "add 2 and change 1"}, "not confirmed"),
@@ -308,7 +308,7 @@ def test_a_row_the_crm_refuses_on_its_own_is_said_with_its_code(o: Office, monke
     assert said["accounts"][0] == said["opportunities"][0] == "checked"
 
 
-@pytest.mark.parametrize(("lost", "there"), [("landed", True), ("lost", False), ("garbled", True)])
+@pytest.mark.parametrize(("lost", "there"), [("landed", True), ("lost", False), ("garbled", True), ("cut", True)])
 @pytest.mark.parametrize("call", [1, 2, 3])
 def test_a_lost_answer_never_makes_a_second_record(o: Office, lost: str, there: bool, call: int) -> None:
     calls = [0]

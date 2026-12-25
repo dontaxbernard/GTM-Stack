@@ -20,7 +20,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from gtm_stack import crm
@@ -250,11 +250,15 @@ class Known:
                 if other.id not in seen and other.id != x.id:
                     seen.add(other.id)
                     if typed and other.company == typed:  # a company's name typed on a person, linked to none
-                        other = replace(other, company=x.company)
+                        other = _with(other, company=x.company)
                     why = _deal(other, x) if obj == "opportunities" else _person(other, x)
                     if why is not None:
                         out.append((other, why))
         return sorted(out, key=lambda f: bool(f[1]))
+
+
+def _with(one: twins.One, **other: Any) -> twins.One:
+    return twins.One(**{**vars(one), **other})
 
 
 def _base(site: object) -> str:
@@ -272,7 +276,7 @@ def _deal(there: twins.One, x: twins.One) -> str | None:
     if there.company and x.company and there.company != x.company:
         return None  # two customers can buy the same thing on the same day
     if not (there.terms[1] and x.terms[1]):  # one says no currency
-        there, x = (replace(o, terms=(o.terms[0], "", o.terms[2])) for o in (there, x))
+        there, x = (_with(o, terms=(o.terms[0], "", o.terms[2])) for o in (there, x))
     exact = (there.state, there.terms, twins.plain(there.stage)) == (x.state, x.terms, twins.plain(x.stage))
     if exact and x.company and there.company and x.terms[0] and x.terms[2] and not there.id.startswith(NEW):
         return ""  # a won deal too: a file loaded twice is not two sales

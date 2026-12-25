@@ -61,6 +61,8 @@ class World:
         done = do()
         if said == "landed":
             raise TransientError("no answer")
+        if said == "cut":  # not even JSON
+            return Response(200, {}, b'[{"id": "1')
         return reply("<html>", 200) if said == "garbled" else done
 
     def answer(self, method: str, path: str, query: dict[str, str], body: Any) -> Response:
