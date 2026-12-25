@@ -50,7 +50,6 @@ DIFFERENT_HEADER = ("record", "record_id", "name", "row", "field", "crm_has", "f
 ROWS_HEADER = ("row", "record", "name", "answer", "why", "record_id", "not_loaded")
 RESULT_HEADER = ("row", "record", "name", "outcome", "why", "record_id")
 KINDS = {v: k for k, v in cleanup.RECORD.items()}
-NEAR = 5  # records shown beside a row that needs an answer
 FIELDS_A_READ = 100  # a field's name can be 80 letters long, and Salesforce takes them in the address
 # shortcut: batches between two looks at the whole CRM for records somebody else added meanwhile, and never more often
 # than reading it takes calls, so looking costs no more than sending. Search for each batch's own names and addresses
@@ -181,9 +180,9 @@ def plan(d: desk.Desk, paths: Sequence[Path], options: Options = Options(), *,
     def also() -> None:
         d.conn.execute("INSERT INTO crm_loads (tenant, run_id, crm, status, files) VALUES (?, ?, ?, 'planned', ?)",
                        (d.tenant, p.run_id, d.crm, json.dumps(saved, sort_keys=True)))  # fmt: skip
-        d.conn.executemany("INSERT INTO crm_adds (tenant, run_id, crm, object, position, item, status, at) VALUES "
-                           "(?, ?, ?, ?, ?, ?, 'planned', ?)",
-                           [(d.tenant, p.run_id, d.crm, x.object, n, x.key, wb.stamp(now))
+        d.conn.executemany("INSERT INTO crm_adds (tenant, run_id, crm, object, position, item, marks, status, at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, 'planned', ?)",
+                           [(d.tenant, p.run_id, d.crm, x.object, n, x.key, " ".join(x.marks), wb.stamp(now))
                             for n, x in enumerate(adds)])  # fmt: skip
 
     wb._store(d.conn, d.tenant, c, p, account, now, None, also)
@@ -286,13 +285,16 @@ def _key(line: Mapping[str, str]) -> tuple[str, str, str]:
 
 def _picks(lines: Iterable[Mapping[str, str]]) -> dict[tuple[str, str, str], load.Pick]:
     out: dict[tuple[str, str, str], load.Pick] = {}
+    lines, shown = list(lines), defaultdict[tuple[str, str, str], set[str]](set)
+    for line in lines:
+        shown[_key(line)].add(line.get("crm_id", ""))
     for line in lines:
         said = line.get("decision", "").strip().lower()
         if not said:
             continue
         if said not in ("same", "new"):
             raise wb.WritebackError(f"{CHECK_CSV}: {line.get('row')}: the decision is same, new or nothing")
-        pick = load.Pick(said, line.get("crm_id", "") if said == "same" else "")
+        pick = load.Pick(said, line.get("crm_id", "") if said == "same" else "", frozenset(shown[_key(line)]))
         if out.setdefault(_key(line), pick) != pick:
             raise wb.WritebackError(f"{CHECK_CSV}: {line.get('row')} has two different answers: keep one")
     return out
@@ -302,7 +304,7 @@ def _save_checks(path: Path, items: Iterable[Item], old: Iterable[Mapping[str, s
                  used: set[tuple[str, str, str]]) -> None:  # fmt: skip
     """The rows still to answer, and below them the answers this plan went by, so the next one does too."""
     rows = [("", cleanup.RECORD[x.object], x.key, x.name, x.about, rid, name, about, x.why)
-            for x in items if x.answer == "check" for rid, name, about in x.near[:NEAR]]  # fmt: skip
+            for x in items if x.answer == "check" for rid, name, about in x.near[:load.NEAR]]  # fmt: skip
     kept = [tuple(line.get(h, "") for h in CHECK_HEADER) for line in old if _key(line) in used]
     _write_checks(path, [*rows, *kept])
 
@@ -383,10 +385,15 @@ def adds_of(conn: sqlite3.Connection, tenant: str, run_id: str) -> list[dict[str
                                           (tenant, run_id))]  # fmt: skip
 
 
-def _added(conn: sqlite3.Connection, tenant: str, crm_name: str) -> set[str]:
-    """Every record an earlier load added to this CRM."""
-    return {str(r[0]) for r in conn.execute("SELECT record_id FROM crm_adds WHERE tenant = ? AND crm = ? AND status IN "
-                                            "('added', 'checked', 'added_check')", (tenant, crm_name))}
+def _added(conn: sqlite3.Connection, tenant: str, crm_name: str) -> dict[str, list[str]]:
+    """Every record earlier loads added to this CRM, by the marks of its rows."""
+    out: dict[str, list[str]] = defaultdict(list)
+    rows = conn.execute("SELECT marks, record_id FROM crm_adds WHERE tenant = ? AND crm = ? AND status IN "
+                        "('added', 'checked', 'added_check') ORDER BY rowid", (tenant, crm_name))  # fmt: skip
+    for marks, rid in rows:
+        for mark in dict.fromkeys(marks.split()):
+            out[mark].append(str(rid))
+    return out
 
 
 def _settled(conn: sqlite3.Connection, tenant: str, crm_name: str) -> None:

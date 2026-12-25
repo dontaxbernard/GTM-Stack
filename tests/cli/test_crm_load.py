@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from gtm_stack.cli import crm_load
+from gtm_stack.cli import crm_cleanup, crm_load
 from gtm_stack.core.client import Response
 from gtm_stack.crm_writeback import load_run
 from tests.crm_writeback.load_desk import APPROVER, ENV, Office, csv_text
@@ -68,12 +68,12 @@ def test_a_plan_with_nothing_to_do_offers_no_next_step(tmp_path: Path) -> None:
 
 def test_a_long_list_is_cut_on_the_screen_only(tmp_path: Path) -> None:
     o = Office("hubspot", tmp_path)
-    odd = {f"Odd {i}": "x" for i in range(crm_load.SHOWN + 3)}
+    odd = {f"Odd {i}": "x" for i in range(crm_cleanup.SHOWN + 3)}
     _, said = planned(o, csv_text(ANA | odd))
     assert "and 3 more" in said
     run_id, _ = planned(o, people(40))
     _, said = run(o, "--apply", run_id)
-    assert f"... and {120 - crm_load.SHOWN} more in {load_run.ADD_CSV}" in said
+    assert f"... and {120 - crm_cleanup.SHOWN} more in {load_run.ADD_CSV}" in said
 
 
 def test_progress_is_told_on_a_long_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,7 +120,8 @@ def test_a_record_that_came_out_another_way_is_said(tmp_path: Path) -> None:
     o = Office("hubspot", tmp_path)
     run_id, _ = planned(o, csv_text(ANA))
     real = o.w.put
-    o.w.put = lambda kind, v, company="", i="": real(kind, v | {"name": "x"}, company, i)  # type: ignore[method-assign]
+    o.w.put = lambda kind, values, company="", i="": real(  # type: ignore[method-assign]
+        kind, values | {"name": "x"}, company, i)  # fmt: skip
     code, said = run(o, "--apply", run_id)
     assert (code, "1 added record(s) need a look" in said) == (1, True), said
 

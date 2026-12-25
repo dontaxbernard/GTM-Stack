@@ -15,7 +15,7 @@ CREATE TABLE crm_loads (
 -- Each record to add. `item` names it in the run's saved plan, which holds its values. planned -> sending (journaled
 -- before the call) -> added (told by the CRM) -> checked (read back whole), or `added_check` when the CRM holds something
 -- else; `failed` was refused, `blocked` waits for a company that was not added, and `skipped_changed` came into the CRM
--- another way after the plan.
+-- another way after the plan. `marks` are digests of what each of its rows said, so a later load knows them again.
 CREATE TABLE crm_adds (
     tenant TEXT NOT NULL,
     run_id TEXT NOT NULL,
@@ -23,6 +23,7 @@ CREATE TABLE crm_adds (
     object TEXT NOT NULL CHECK (object IN ('accounts', 'contacts', 'opportunities')),
     position INTEGER NOT NULL,
     item TEXT NOT NULL,
+    marks TEXT NOT NULL,
     record_id TEXT,
     status TEXT NOT NULL CHECK (status IN ('planned', 'sending', 'added', 'checked', 'added_check', 'failed', 'blocked',
                                            'skipped_changed')),

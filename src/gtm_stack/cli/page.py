@@ -39,6 +39,7 @@ from gtm_stack.cli import campaign_metrics, page_load
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
+from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -117,6 +118,9 @@ class App:
             return _page(409, "Not done", view.message(said, bad=True) + back, close=False)
         except (OSError, sqlite3.Error, csv.Error) as err:
             said = f"A file could not be read or saved ({type(err).__name__}). Your saved answers were not changed."
+            return _page(500, "Problem", view.message(said, bad=True) + back, close=False)
+        except warehouse.MigrationError:
+            said = "Your saved data was made by another version of GTM Stack. Nothing changed: open it with that one."
             return _page(500, "Problem", view.message(said, bad=True) + back, close=False)
 
     def check(self, method: str, target: str, headers: Mapping[str, str]) -> tuple[str, dict[str, str]]:

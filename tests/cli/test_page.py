@@ -481,8 +481,9 @@ def test_the_real_server_answers_this_computer_only(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(page, "CLOSING_S", 0.0)
     opened: list[str] = []
     said: list[str] = []
-    run = threading.Thread(target=lambda: page.main(["--tenant", "acme", "--out", str(tmp_path)], env={}, say=said.append,
-                                                    show=lambda a: opened.append(a)))  # fmt: skip
+    run = threading.Thread(target=lambda: page.main(
+        ["--tenant", "acme", "--db", str(tmp_path / "w.db"), "--out", str(tmp_path)], env={}, say=said.append,
+        show=lambda a: opened.append(a)))  # fmt: skip
     run.start()
     while not opened or len(said) < 2:
         time.sleep(0.01)

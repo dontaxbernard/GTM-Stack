@@ -15,6 +15,8 @@ sends.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -30,6 +32,7 @@ from gtm_stack.crm.csv_files import EMPTY, Row, squash
 from gtm_stack.crm_writeback import cleanup, csv_clean, twins
 from gtm_stack.quality import dedupe
 
+NEAR = 5  # records shown beside a row that needs an answer
 NEW = "+"  # starts the id of a record this load adds, before the CRM gives it one
 ANSWERS = ("add", "fill", "same", "check", "skip")
 MANY = 20  # of the records alike in one way, how many a row is held against
@@ -184,8 +187,8 @@ class Known:
 
     def add_firm(self, f: Firm) -> None:
         self.firms[f.id] = f
-        same, _ = self.firm(f.name, f.base) if f.base else ([], "")
-        self.one[f.id] = self.one[same[0].id] if same else f.id
+        same, unsure = self.firm(f.name, f.base) if f.base else ([], "")
+        self.one[f.id] = self.one[same[0].id] if same and not unsure else f.id
         if f.base:
             self.bases[f.base].append(f)
             self.labels[f.base.split(".")[0]].append(f)
@@ -344,6 +347,16 @@ def refusals(r: Row) -> set[str]:
     return out
 
 
+def _phones(r: Row) -> dict[str, str]:
+    return {c.name: csv_clean.named(r, c.headers) for c in COLUMNS["contacts"] if c.name in ("phone", "mobile")}
+
+
+def _no_one(r: Row) -> bool:
+    """Whether a row says nothing at all about a person."""
+    said = [*csv_clean.person(r), r.get("role") or "", *_phones(r).values(), *csv_files.email_cells(r)]
+    return not any(c.strip() for c in said)
+
+
 # --- the rows ------------------------------------------------------------------------------------------------------
 
 
@@ -368,6 +381,7 @@ class Item:
     near: list[tuple[str, str, str]] = field(default_factory=list)  # id, name and what is known of each it may be
     flags: dict[str, str] = field(default_factory=dict)  # a deal's state, in the CRM's own fields
     mail: str = ""  # the domain a company's people write from, when the files give it no website
+    marks: list[str] = field(default_factory=list)  # what each of its rows says, to know them again in a later load
 
 
 @dataclass(frozen=True)
@@ -376,6 +390,7 @@ class Pick:
 
     decision: str  # same or new
     id: str = ""
+    shown: frozenset[str] = frozenset()  # the records it was given about: "new" says nothing of any other
 
 
 Picks = Mapping[tuple[str, str, str], Pick]
@@ -420,12 +435,16 @@ class Sorter:
     """The files against the CRM."""
 
     def __init__(self, world: World, book: csv_files.Book, rows: Sequence[Row], stages: Mapping[str, str],
-                 picks: Picks, currency: str = "", ours: Collection[str] = ()) -> None:  # fmt: skip
-        """`ours`: the records earlier loads added. One that still says all a row says is that row, loaded before."""
+                 picks: Picks, currency: str = "",
+                 loaded: Mapping[str, Sequence[str]] | None = None) -> None:  # fmt: skip
+        """`loaded`: the records earlier loads added, by the mark of the row each came from."""
         self.w, self.known, self.book, self.rows = world, world.known, book, rows
-        self.renamed, self.picks, self.currency, self.ours = stages, picks, currency, frozenset(ours)
+        self.renamed, self.picks, self.currency = stages, picks, currency
+        self.loaded = loaded or {}
+        self.ours = {i for some in self.loaded.values() for i in some}
+        self.met: set[str] = set()  # those a row of these files was found to be
         self.items: list[Item] = []
-        self.adding: dict[str, Item] = {}  # by the id each stands under until the CRM gives it one
+        self.adding: dict[tuple[str, str], Item] = {}  # by kind, and the id each has until the CRM gives it one
         self.at: dict[str, Item] = {}  # each company of the files
         self.quiet: dict[str, set[str]] = defaultdict(set)  # address -> what someone with it said no to
         self.used: set[tuple[str, str, str]] = set()  # the picks that still answer something
@@ -442,6 +461,7 @@ class Sorter:
         for r in self.rows:
             if csv_clean.is_deal(r) and not r.listed:
                 self._deal(r)
+        self._look_again()
         self._leave_alone()
         return self.items
 
@@ -452,7 +472,11 @@ class Sorter:
         for r in self.rows:
             if r.listed and not r.account:
                 self.items.append(Item("accounts", r.here, "", [r.here], why="no name and no website"))
-            elif r.account in self.book.companies and (r.listed or r.account not in rows):
+            elif not r.account and _no_one(r) and not csv_clean.is_deal(r) and (r.company() or r.site()):
+                self.items.append(Item("accounts", r.here, r.company() or "", [r.here], noes=refusals(r),
+                                       why="more than one company in the files fits: give its website"))  # fmt: skip
+            elif r.account in self.book.companies and (
+                    r.listed or r.account not in rows or (_no_one(r) and not csv_clean.is_deal(r))):  # fmt: skip
                 first = rows[r.account][0] if rows[r.account] else r
                 if first is not r and not dedupe.same_name(first.company(), r.company()):
                     self.items.append(Item("accounts", r.here, r.company() or "", [r.here],
@@ -461,7 +485,7 @@ class Sorter:
                     rows[r.account].append(r)
         noes: dict[str, set[str]] = defaultdict(set)
         for r in self.rows:  # a no on a row with no person in it is the company's
-            if r.account and (r.listed or not any(csv_clean.person(r))):
+            if r.account and (r.listed or _no_one(r)):
                 noes[r.account] |= refusals(r)
         for key, c in self.book.companies.items():
             x = self.at[key] = self._company(c, rows[key], noes[key])
@@ -479,9 +503,9 @@ class Sorter:
         base = _base(said["website"]) or x.mail
         x.about = "; ".join(v for v in (said["website"] or c.mail, said["country"]) if v)
         found, why = self.known.firm(name, base)
-        if why and (before := [f for f in found if self._loaded(x, f.id)]):
-            found, why = before[:1], ""
-        if found and not why:
+        if self._loaded(x):
+            pass
+        elif found and not why:
             # Copies the CRM has of one company: people are linked to the fullest, and no copy is filled.
             x.id = self.known.place(found[0].id)
             x.answer = "fill" if len(found) == 1 else "same"
@@ -519,18 +543,17 @@ class Sorter:
         return self.known.place(at.id)
 
     def _person(self, r: Row, noes: set[str]) -> None:
+        if _no_one(r) and (r.account or r.company() or r.site() or csv_clean.is_deal(r)):
+            return  # the row is about its company or its deal
         name, mail = csv_clean.person(r)
         x = Item("contacts", r.here, name or mail, [r.here], noes=set(noes))
         first, last = csv_clean.named(r, ("firstname",)), csv_clean.named(r, ("lastname",))
         if not (first or last) and name != mail:
             first, _, last = name.rpartition(" ")
-        cells = {"first name": first, "last name": last, "email": mail, "job title": r.get("role") or ""}
-        cells |= {c.name: csv_clean.named(r, c.headers) for c in COLUMNS["contacts"] if c.name in ("phone", "mobile")}
+        cells = {"first name": first, "last name": last, "email": mail, "job title": r.get("role") or "", **_phones(r)}
         cells = {n: v for n, v in cells.items() if v}
         if not mail and any(c.strip() and c.strip().lower() not in EMPTY for c in csv_files.email_cells(r)):
             x.notes.append("email: not an address that can be read for sure")
-        if not cells and not x.notes and (r.account or csv_clean.is_deal(r)):
-            return  # the row is about its company or its deal, with nobody in it
         self._fill(x, cells)
         employer = x.employer = r.company() or ""
         x.about = "; ".join(filter(None, [mail, cells.get("job title"), f"at {employer}" if employer else ""]))
@@ -544,7 +567,7 @@ class Sorter:
         if r.account in self.at:
             x.noes |= self.at[r.account].noes
         one = self.known.read("contacts", NEW + x.key, self._as_read(x, name), at)
-        self._sort(x, one)
+        self._sort(x, one, r)
 
     def _deal(self, r: Row) -> None:
         name = csv_clean.named(r, csv_clean.DEAL_NAMES)
@@ -581,7 +604,7 @@ class Sorter:
         x.company = at
         closed, won = ("true" if yes else "false" for yes in (there.state != "open", there.state == "won"))
         x.flags = {"hs_is_closed": closed, "IsClosed": closed, "hs_is_closed_won": won, "IsWon": won}
-        self._sort(x, self.known.read("opportunities", NEW + x.key, {**x.values, **x.flags}, at))
+        self._sort(x, self.known.read("opportunities", NEW + x.key, {**x.values, **x.flags}, at), r)
 
     def _stage(self, r: Row, named: str) -> Stage | None:
         """The stage a deal's row names, in the pipeline it names, or else in the first that has it."""
@@ -608,19 +631,27 @@ class Sorter:
 
     # --- the answer ---
 
-    def _loaded(self, x: Item, i: str) -> bool:
-        """Whether an earlier load added this record from this very row, and nobody changed it since."""
-        r = self.w.found[x.object].get(i)
-        words = {c.fields[self.w.crm]: c.name for c in COLUMNS[x.object]}
-        return bool(r and i in self.ours and self.known.place(r.company) == x.company and all(
-            alike(words.get(n, ""), r.values.get(n, ""), v) for n, v in x.values.items()))  # fmt: skip
+    def _loaded(self, x: Item, r: Row | None = None) -> bool:
+        """Whether an earlier load added this very row: then it is that record, whatever has changed there since."""
+        at = self.at.get(r.account) if r else None
+        where = [at.name, at.about] if at else [x.employer]
+        said = json.dumps([x.object, x.name, x.about, x.mail, where, sorted(x.values.items())])
+        x.marks = [hashlib.sha256(said.encode()).hexdigest()[:16]]
+        there = [i for i in self.loaded.get(x.marks[0], ()) if i in self.w.found[x.object]]
+        if not there:
+            return False
+        x.id = next((i for i in there if i not in self.met), there[0])  # two rows alike may be two records
+        x.answer = "fill"
+        self.met.add(x.id)
+        return True
 
-    def _sort(self, x: Item, one: twins.One) -> None:
+    def _sort(self, x: Item, one: twins.One, r: Row) -> None:
+        if self._loaded(x, r):
+            return
         if not Known._keys(x.object, one):  # it would be added again by every load of this file
             x.why = "nothing to find them by later: give an email address, or a full name and a company or phone number"
             return
-        found = [(o, "" if self._loaded(x, o.id) else why) for o, why in
-                 self.known.near(x.object, one, x.employer)]  # fmt: skip
+        found = self.known.near(x.object, one, x.employer)
         sure = [o for o, why in found if not why]
         if len(sure) == 1:
             x.answer, x.id = "fill", sure[0].id
@@ -638,8 +669,11 @@ class Sorter:
 
     def _decide(self, x: Item, near: Sequence[tuple[str, str, str, str]]) -> None:
         """Settle what a row is, given what it may be and any answer a person gave."""
+        near = sorted(near, key=lambda n: n[0] not in self.ours)  # ours first: the list shows only so many
         x.seen = [i for i, *_ in near]
         pick = self.picks.get((x.object, x.key, x.name))
+        if pick and pick.decision == "new" and self._unseen(pick, x.seen):
+            pick = None  # it was given about others
         if pick:
             self.used.add((x.object, x.key, x.name))
         if x.answer == "skip":  # nothing is clearly the same
@@ -649,7 +683,16 @@ class Sorter:
                 return
             if pick and pick.decision == "same":
                 x.id, x.answer = pick.id, "fill"
-                if not (x.id in self.adding or x.id in self.w.found[x.object] or x.id in self.w.found.get("leads", ())):
+                if x.id.startswith(NEW):  # said to be the same as a row before it, which may be in the CRM by now
+                    first = self._item(x)
+                    if first and first.answer in ("check", "skip"):
+                        x.answer, x.why = "check", f"the same as {first.key}, which is not settled"
+                        x.near = [n[:3] for n in near]
+                        self._share_no(x)
+                        return
+                    x.id = first.id if first else x.id
+                there = (x.object, x.id) in self.adding or x.id in self.w.found[x.object]
+                if not there and x.id not in self.w.found.get("leads", ()):
                     raise wb.WritebackError(f"the record picked for {x.key} is not in the CRM (any more), or not in "
                                             "these files: look at check.csv again")  # fmt: skip
                 if x.id in self.w.found.get("leads", ()):
@@ -668,23 +711,56 @@ class Sorter:
                 x.why = f"no {' or '.join(needs)}"
                 return
             x.answer, x.id = "add", NEW + x.key
-            self.adding[x.id] = x
-        elif x.id in self.adding:
+            self.adding[x.object, x.id] = x
+        elif (x.object, x.id) in self.adding:
             # The same as a row before it: what only this one says is added too, and the first one's own values stay.
-            first = self.adding[x.id]
+            first = self.adding[x.object, x.id]
             crm_field = {c.fields[self.w.crm]: c.name for c in COLUMNS[x.object]}
+            other = _other_name(self.w.crm, x, first.values)
             for n, v in x.values.items():
-                if not alike(crm_field.get(n, ""), first.values.setdefault(n, v), v):
+                if n in other and n not in first.values:
+                    x.notes.append(f"{crm_field[n]}: {v!r} is not loaded, because {first.key} has another name")
+                elif not alike(crm_field.get(n, ""), first.values.setdefault(n, v), v):
                     x.notes.append(f"{crm_field.get(n, n)}: {v!r} is not loaded, because {first.key} says another")
-            first.rows.append(x.key)
+            first.marks += x.marks
             first.noes |= x.noes
             x.answer, x.why, x.company = "same", f"the same as {first.key}", first.company
+
+    def _item(self, x: Item) -> Item | None:
+        """The item before `x` that a `+` id stands for."""
+        return next((i for i in self.items if i is not x and i.object == x.object and NEW + i.key == x.id), None)
+
+    def _unseen(self, pick: Pick, near: Sequence[str]) -> bool:
+        """Whether a row may be a record that was not there to see when someone called it new."""
+        first = near[:NEAR]
+        if set(first) <= pick.shown:
+            return False
+        rows = {i.removeprefix(NEW) for i in pick.shown if i.startswith(NEW)}
+        return not set(first) <= pick.shown | {i.id for i in self.items if i.key in rows}
+
+    def _look_again(self) -> None:
+        """The rows of one new person or deal say more together than the first one did alone, and may be a record there
+        is. (A company is looked for by its name and website, and the first of its rows is one that has them.)"""
+        for x in [x for x in self.adding.values() if x.marks[1:] and x.object != "accounts"]:
+            near = [n for n in _alike(self.known, vars(x), x.company)
+                    if not n[0].startswith(NEW) and n[0] not in x.seen]  # fmt: skip
+            if not near:
+                continue
+            x.seen += [i for i, *_ in near]
+            pick = self.picks.get((x.object, x.key, x.name))
+            if pick and pick.decision == "new" and not self._unseen(pick, [i for i, *_ in near]):
+                continue
+            x.answer, x.near, x.why = "check", near, "its rows together look like this one"
+            del self.adding[x.object, x.id]
+            for other in self.items:
+                if other is not x and (other.object, other.id) == (x.object, x.id):
+                    other.answer, other.why = "check", f"the same as {x.key}, which is not settled"
 
     def _share_no(self, x: Item) -> None:
         """A row that may be someone we add, and says to leave them alone: it counts for them whatever the answer."""
         for i, *_ in x.near:
-            if i in self.adding:
-                self.adding[i].noes |= x.noes
+            if (x.object, i) in self.adding:
+                self.adding[x.object, i].noes |= x.noes
 
     def _leave_alone(self) -> None:
         for x in self.items:
@@ -700,9 +776,9 @@ class Sorter:
             if missing := [NO_IN_WORDS[kind] for kind in left if kind not in can]:
                 x.answer, x.why = ("skip" if x.answer == "add" else "check"), (
                     f"asks for no {' and no '.join(missing)}, and your CRM has no field we can mark for that")
-                if self.adding.pop(x.id, None):
+                if self.adding.pop((x.object, x.id), None):
                     for other in self.items:  # a later row of the same person goes where the first one does
-                        if other.id == x.id and other.answer == "same":
+                        if (other.object, other.id) == (x.object, x.id) and other.answer == "same":
                             other.answer, other.why = "skip", x.why
             else:
                 x.values |= dict(can[kind] for kind in left)
@@ -724,6 +800,15 @@ class Diff:
     why: str = ""
 
 
+def _other_name(crm_name: str, x: Item, there: Mapping[str, str], replaced: Collection[str] = ()) -> set[str]:
+    """The name columns of a person's row, when a part of the name is another one there: half of it would make up a
+    person. `replaced`: the columns that take the file's value anyway."""
+    names = {c.fields[crm_name]: c.name for c in COLUMNS[x.object] if x.object == "contacts" and " name" in c.name}
+    other = [n for n, word in names.items() if n not in replaced and there.get(n) and x.values.get(n)
+             and not alike(word, there[n], x.values[n])]  # fmt: skip
+    return set(names) if other else set()
+
+
 def differences(w: World, items: Iterable[Item], replace_: Collection[str], details: bool) -> list[Diff]:
     """Each empty field a load fills, each value it replaces because the approver ticked that column
     (`accounts.industry`), and each one that differs and stays."""
@@ -734,13 +819,19 @@ def differences(w: World, items: Iterable[Item], replace_: Collection[str], deta
             continue
         there = w.found[x.object][x.id].values
         columns = {c.fields[w.crm]: c for c in COLUMNS[x.object]}
+        ticked = {n for n, c in columns.items() if f"{x.object}.{c.name}" in replace_}
+        so_far = {**there, **{n: taken[k][1] for n in columns if (k := (x.object, x.id, n)) in taken}}
+        other = _other_name(w.crm, x, so_far, ticked)
         for n, new in x.values.items():
+            if n in other and not so_far.get(n):
+                out.append(Diff(x, columns[n].name, n, "", new, False, "the rest of the name is another one"))
+                continue
             c, was = columns.get(n), there.get(n, "")
             quiet = c is None and bool(kinds_of(n))
             word = c.name if c else "leave me alone" if quiet else "stage"
+            by, first = taken.setdefault((x.object, x.id, n), (x, new))
             if was and alike(word, was, new):
                 continue
-            by, first = taken.setdefault((x.object, x.id, n), (x, new))
             if by is not x and alike(word, first, new):
                 continue  # said already
             why = ""
@@ -748,7 +839,7 @@ def differences(w: World, items: Iterable[Item], replace_: Collection[str], deta
                 why = "another row says something else, and came first"
             elif quiet:  # never the other way: `new` is only ever a yes
                 pass
-            elif was and (c is None or c.detail or f"{x.object}.{word}" not in replace_):
+            elif was and (c is None or c.detail or n not in ticked or n in other):
                 why = "your CRM has a value"
             elif c and c.detail and not details:
                 why = "a contact detail: tick that these may be filled"
@@ -765,9 +856,14 @@ def dates(files: Sequence[csv_files.File], given: str | None) -> None:
 
 def like_it(known: Known, x: Mapping[str, Any], company: str) -> set[str]:
     """The records a planned one may be, looked for again just before it is sent."""
+    return {i for i, *_ in _alike(known, x, company)}
+
+
+def _alike(known: Known, x: Mapping[str, Any], company: str) -> list[tuple[str, str, str]]:
     if x["object"] == "accounts":
         site = next(c for c in COLUMNS["accounts"] if c.name == "website").fields[known.crm]
-        return {f.id for f in known.firm(x["name"], _base(x["values"].get(site)) or x["mail"])[0]}
+        found, _ = known.firm(x["name"], _base(x["values"].get(site)) or x["mail"])
+        return [(f.id, f.name, f.base) for f in found]
     values = {**x["values"], **x["flags"], **({"Name": x["name"]} if known.crm == "salesforce" else {})}
     one = known.read(x["object"], NEW + x["key"], values, known.place(company))
-    return {o.id for o, _ in known.near(x["object"], one, x["employer"])}
+    return [(o.id, o.name, o.about) for o, _ in known.near(x["object"], one, x["employer"])]

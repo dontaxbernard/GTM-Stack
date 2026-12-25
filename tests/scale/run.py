@@ -580,8 +580,11 @@ class Trial:
         self.step(f"{crm}: load the files", apply, code=None)
         self.loaded(o, before, rows)
         self.step(f"{crm}: match them again", plan, code=None)
-        again = plans[1].answers
-        self.need(not [k for k, n in again.items() if k[1] == "add" and n], f"{crm} load: nothing is added twice", again)
+        # One that waited for its company's answer may go in now, when that company is known from the first load.
+        waited = {(r["row"], r["record"]) for r in rows if r["answer"] == "check"}
+        twice = [r for r in o.table(plans[1], load_run.ROWS_CSV)
+                 if r["answer"] == "add" and (r["row"], r["record"]) not in waited]  # fmt: skip
+        self.need(not twice, f"{crm} load: nothing is added twice", len(twice), twice[:2])
 
     def loaded(self, o: Office, before: dict[str, Any], rows: Sequence[dict[str, str]]) -> None:
         crm, field = o.crm, NAMES[o.crm]

@@ -110,8 +110,8 @@ class Office:
     def go(self, p: load_run.Plan, **typed: str) -> load_run.Outcome:
         with self.desk() as d:
             c = load_run.confirmation(d, p.run_id)
-            return load_run.apply(d, p.run_id, **{"name": APPROVER, "phrase": c.phrase, "digest": c.digest,
-                                                  "user": "ana", **typed})  # fmt: skip
+            said: dict[str, Any] = {"name": APPROVER, "phrase": c.phrase, "digest": c.digest, "user": "ana", **typed}
+            return load_run.apply(d, p.run_id, **said)
 
     def load(self, text: str, **options: Any) -> load_run.Outcome:
         return self.go(self.plan(text, **options))

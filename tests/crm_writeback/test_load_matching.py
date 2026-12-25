@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from gtm_stack import crm_writeback as wb
+from gtm_stack.core.client import Response
 from gtm_stack.crm_writeback import load, load_run
 from tests.crm_writeback.load_desk import Office, csv_text, table
 
@@ -142,7 +144,159 @@ def test_what_an_earlier_load_added_is_known_again(hub: Office) -> None:
         ("accounts", "fill"): 1, ("contacts", "fill"): 1, ("opportunities", "fill"): 1}  # fmt: skip
     hub.w.recs["contacts"][next(iter(hub.w.recs["contacts"]))]["email"] = "bo@birch.example"
     hub.w.recs["opportunities"][next(iter(hub.w.recs["opportunities"]))]["dealstage"] = "13"
-    assert hub.answers(text, "deal")[0][0] == "check"  # someone worked on it since
+    again = hub.plan(text)  # someone worked on them since: still the same records, and their work stays
+    assert (again.answers["opportunities", "fill"], again.changes) == (1, 0)
+    assert [r["field"] for r in hub.table(again, load_run.DIFFERENT_CSV)] == ["stage"]
+
+
+def say(o: Office, *said: str) -> None:
+    """Answer the open questions in their order: "new", "", or the record each one is the same as."""
+    asked = load_run.questions(o.checks.parent)
+    for q, one in zip(asked, said, strict=True):
+        load_run.answer(o.checks.parent, q.id, one if one in ("new", "") else "same", one.replace("new", ""))
+
+
+@BOTH
+def test_what_a_person_called_new_is_added_once_however_often_it_is_loaded(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    o.firm("Birch Labs LLC")
+    text = csv_text(without(ANA, "Website") | {"Company": "Birch Labs Inc"})
+    o.plan(text)
+    say(o, "new")
+    o.load(text)
+    assert o.answers(text, "company") == [("fill", "")]
+    assert [x["name"] for x in o.all("accounts")] == ["Birch Labs LLC", "Birch Labs Inc"]
+    assert o.all("contacts")[0]["at"] == "Birch Labs Inc"
+
+
+def test_two_rows_alike_that_were_called_two_people_stay_two(hub: Office) -> None:
+    row = without(ANA, "Email") | {"Phone": "415-555-0101"}
+    text = csv_text(row, row)
+    hub.plan(text)
+    say(hub, "new")
+    hub.load(text)
+    p = hub.plan(text)
+    ids = [r["record_id"] for r in hub.table(p, load_run.ROWS_CSV) if r["record"] == "contact"]
+    assert (sorted(ids), p.answers["contacts", "fill"]) == (sorted(hub.w.recs["contacts"]), 2)
+
+
+def test_new_counts_only_for_the_records_that_were_shown(hub: Office) -> None:
+    hub.firm("Birch Labs", "cedar.example")
+    text = csv_text(without(ANA, "First Name", "Last Name", "Email"))
+    hub.plan(text)
+    say(hub, "new")
+    assert hub.answers(text, "company") == [("add", "")]
+    hub.firm("Birch Labs", "")  # a rep types it in
+    assert hub.answers(text, "company")[0][0] == "check"
+    say(hub, "new")
+    assert hub.answers(text, "company") == [("add", "")]
+
+
+def test_new_still_counts_when_the_row_it_was_held_against_is_loaded(hub: Office) -> None:
+    twin = ANA | {"First Name": "Bo", "Email": "bo@birch.example", "Phone": "415-555-0101"}
+    text = csv_text(twin, twin | {"Email": "b.ruiz@birch.example"})
+    hub.plan(text)
+    say(hub, "new")
+    hub.w.trouble = lambda what, rows: Response(400, {}, b"{}") if "b.ruiz" in str(rows) else None
+    hub.load(text)
+    assert hub.answers(text) == [("fill", ""), ("add", "")]
+
+
+def test_a_row_said_to_be_one_that_is_open_again_waits_with_it(hub: Office) -> None:
+    row = without(ANA, "Company", "Website") | {"Phone": "415-555-0101"}
+    text = csv_text(row, row | {"Email": "a.ruiz@birch.example", "Do Not Contact": "yes"})
+    hub.plan(text)
+    say(hub, "+leads-row-2")
+    assert hub.answers(text) == [("add", ""), ("same", "the same as leads-row-2")]
+    hub.person("Ana", "Ruiz", phone="415-555-0101")  # a rep types someone like them in
+    open_again = "same name and phone number; the email addresses differ or one is missing"
+    assert hub.answers(text) == [("check", open_again), ("check", "the same as leads-row-2, which is not settled")]
+
+
+@BOTH
+def test_a_won_deal_the_crm_has_is_not_a_second_sale(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    text = csv_text(DEAL | {"Deal Stage": "Closed Won"})
+    o.load(text)
+    conn = sqlite3.connect(tmp_path / "warehouse.db")  # as if a person had typed it in
+    with conn:
+        conn.execute("DELETE FROM crm_adds")
+    conn.close()
+    assert o.answers(text, "deal") == [("fill", "")]
+
+
+@BOTH
+def test_two_companies_of_one_name_are_never_taken_for_copies(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    mine = o.firm("Birch Labs", "birch.example")
+    o.firm("Birch Labs LLC", "birch-tx.example", trade="Steel")  # the fuller one, elsewhere
+    o.load(csv_text(ANA))
+    assert list(o.w.at["contacts"].values()) == [mine]
+
+
+def test_a_company_row_that_fits_two_companies_says_so(hub: Office) -> None:
+    text = csv_text(ANA, ANA | {"Website": "birch-tx.example", "Email": "ana@birch-tx.example"},
+                    {"Company": "Birch Labs"})  # fmt: skip
+    rows = hub.table(hub.plan(text), load_run.ROWS_CSV)
+    assert [(r["answer"], r["why"]) for r in rows if (r["row"], r["record"]) == ("leads-row-4", "company")] == [
+        ("skip", "more than one company in the files fits: give its website")]  # fmt: skip
+    assert not [r for r in rows if (r["row"], r["record"]) == ("leads-row-4", "contact")]
+
+
+# --- rows of the file that are one record ---
+
+
+@BOTH
+def test_half_a_name_is_never_added_to_another_one(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    oak = {"Last Name": "Oak", "Email": "shared@gmail.com"}
+    text = csv_text(oak, {"First Name": "Anna", "Last Name": "Ruiz", "Email": "shared@gmail.com", "Job Title": "CEO"})
+    o.plan(text)
+    say(o, "+leads-row-2")
+    p = o.plan(text)
+    assert "'Anna' is not loaded, because leads-row-2 has another name" in o.table(p, load_run.ROWS_CSV)[1]["not_loaded"]
+    o.go(p)
+    ((one),) = o.all("contacts")
+    assert (one.get("first"), one["last"], one["title"]) == (None, "Oak", "CEO")
+    q = o.plan(text)  # and not on the next load, when it is a record of the CRM
+    assert (q.answers["contacts", "fill"], q.changes) == (2, 0)
+    assert [r["field"] for r in o.table(q, load_run.DIFFERENT_CSV)] == ["first name", "last name"]
+
+
+def test_a_ticked_name_is_replaced_whole_or_not_at_all(hub: Office) -> None:
+    hub.person("", "Oak", "ana@birch.example", hub.firm())
+    text = csv_text(ANA)
+    hub.plan(text)
+    say(hub, next(iter(hub.w.recs["contacts"])))
+    assert hub.plan(text, replace=("contacts.first name",)).changes == 0
+    p = hub.plan(text, replace=("contacts.first name", "contacts.last name"))
+    assert [r["value_after"] for r in hub.table(p, load_run.AFTER_CSV)] == ["Ana", "Ruiz"]
+
+
+def test_two_rows_of_one_record_do_not_take_turns(hub: Office) -> None:
+    hub.firm(trade="Foods")
+    text = csv_text(ANA | {"Industry": "Steel"}, ANA | {"Company": "Birch Labs LLC", "Industry": "Foods"})
+    hub.firm("Birch Labs LLC", trade="Foods")
+    tick = {"replace": ("accounts.industry",)}
+    for _ in range(3):
+        p = hub.plan(text, **tick)
+        if p.changes:
+            hub.go(p)
+    assert p.changes == 0
+
+
+@BOTH
+def test_rows_that_are_a_known_record_only_together_are_asked_about(crm: str, tmp_path: Path) -> None:
+    o = Office(crm, tmp_path)
+    o.firm("Cedar Co", "cedar.example")
+    o.person("Ana", "Ruiz", "", "", phone="415-555-0101")
+    mail, phone = ({"First Name": "Ana", "Last Name": "Ruiz"} | x for x in (
+        {"Email": "ana@birch.example"}, {"Email": "ana@birch.example", "Phone": "415-555-0101"}))  # fmt: skip
+    text = csv_text(mail, phone)
+    assert o.answers(text) == [("check", "its rows together look like this one"),
+                    ("check", "the same as leads-row-2, which is not settled")]  # fmt: skip
+    say(o, "new")
+    assert o.answers(text) == [("add", ""), ("same", "the same as leads-row-2")]
 
 
 def test_someone_nobody_could_find_again_is_not_loaded(hub: Office) -> None:

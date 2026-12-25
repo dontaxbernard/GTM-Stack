@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,16 @@ def test_the_first_page_offers_it_only_where_it_is_turned_on(tmp_path: Path) -> 
     for r in (p.get("/load?crm=hubspot"), p.get("/load"), choose(p, csv_text(ANA), "hubspot"),
               choose(p, csv_text(ANA), "salesforce"), p.post("/load/check", {"crm": "../x"})):
         assert (r.status, b"is not turned on" in r.body) == (400, True)
+
+
+def test_saved_data_of_another_version_is_said_and_left_alone(tmp_path: Path) -> None:
+    o = Office("hubspot", tmp_path)
+    conn = sqlite3.connect(tmp_path / "warehouse.db")
+    with conn:
+        conn.execute("UPDATE schema_migrations SET sha256 = 'x'")
+    conn.close()
+    said = open_page(o).get("/")
+    assert (said.status, b"made by another version of GTM Stack" in said.body) == (500, True)
 
 
 @BOTH

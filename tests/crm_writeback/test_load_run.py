@@ -480,7 +480,11 @@ def test_a_company_that_went_away_holds_its_people_back(o: Office) -> None:
 
 def test_a_crm_that_cannot_be_read_again_stops_before_the_next_records(o: Office) -> None:
     p = o.plan(people(2))
-    o.w.trouble = lambda what, rows: o.w.hidden.update({"name", "Name"}) or None
+
+    def trouble(what: str, rows: Any) -> None:
+        o.w.hidden |= {"name", "Name"}
+
+    o.w.trouble = trouble
     real, calls = o.w.answer, [0]
 
     def answer(method: str, path: str, query: dict[str, str], body: Any) -> Response:
@@ -510,7 +514,7 @@ def test_new_records_that_cannot_be_read_back_are_said_to_be_unchecked(o: Office
     out = o.go(p)
     assert "could not be read back" in out.reason
     assert out.adds["added"] == 2
-    del o.w.answer  # type: ignore[method-assign]
+    del o.w.answer
     with o.desk() as d:
         assert dict(load_run.check(d, out.run_id).adds) == {"checked": 2}
 
@@ -536,7 +540,7 @@ def test_a_new_record_that_is_gone_again_needs_a_look(hub: Office) -> None:
     real = hub.w.create  # type: ignore[attr-defined]
 
     def create(kind: str, rows: Any) -> Response:
-        said = real(kind, rows)
+        said: Response = real(kind, rows)
         if kind == "contacts":
             hub.w.recs["contacts"].clear()
         return said
