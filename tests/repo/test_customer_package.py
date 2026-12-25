@@ -22,6 +22,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = "Install GTM Stack.command"
+INTERNAL = ("docs/triggers.md", "src/gtm_stack/cli/triggers.py")  # our own tool, not part of what customers buy
 MODULES = ("brain/index", "core/schema", "core/util", "experiments/prereg", "experiments/stats", "safety/validation")
 
 
@@ -291,6 +292,9 @@ def repos(tmp_path: Path) -> tuple[Path, Path]:
         (stack / name).mkdir(parents=True)
         (stack / name / "a.txt").write_text("a")
     (stack / "docs/page.md").write_text("a")
+    for name in INTERNAL:
+        (stack / name).parent.mkdir(parents=True, exist_ok=True)
+        (stack / name).write_text("ours")
     (stack / "Makefile").write_text(f"ENGINE_COMMIT := {git(engine, 'rev-parse', 'HEAD')}\n")
     git(stack, "add", ".")
     git(stack, "commit", "-qm", "stack")
@@ -329,7 +333,8 @@ def test_the_package_holds_what_a_customer_runs_and_no_more(repos: tuple[Path, P
         names = {n.removeprefix("./") for n in tar.getnames()}
     assert {"src/a.txt", "docs/page.md", "engine/requirements.txt", "engine/gtm_platform-0-py3-none-any.whl",
             "version"} <= names  # fmt: skip
-    assert not [n for n in names if n.startswith(("tests", "docs/designs", "packaging", ".git"))]
+    assert not [n for n in names if n.startswith(("tests", "docs/designs", "packaging", ".git", *INTERNAL))]
+    assert all((ROOT / name).is_file() for name in INTERNAL)  # a renamed file would slip into the package
 
 
 def test_a_package_is_never_built_from_uncommitted_work_or_another_engine(

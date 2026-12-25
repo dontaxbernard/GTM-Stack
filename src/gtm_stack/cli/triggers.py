@@ -1,5 +1,7 @@
 """`make triggers TENANT=<t>`: which companies to contact first, from what changed there lately.
 
+Internal: not part of what customers buy, and left out of the customer package (packaging/build.sh).
+
     ARGS="--add seen.csv"              keep what was seen, one row for each change (docs/triggers.md has the columns)
     ARGS="--contacted acme.example"    they were contacted today, or on the day in --on 2026-12-31: they leave the top
                                        of the list until something new is recorded

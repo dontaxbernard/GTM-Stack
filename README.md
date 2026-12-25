@@ -132,7 +132,8 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
 - Others by the same author, written afterwards and scored once: 45 of 70 fresh bad leads kept off. Missed: two outdated
   databases that agree, a last day, "open to work" or "in memoriam" added to a title, and two people in one name.
 
-**On who to contact first** (`make triggers`, `tests/outbound/test_triggers.py`; made-up companies, 5 of each kind):
+**On who to contact first** (`make triggers`, our own internal tool, not in the customer package;
+`tests/outbound/test_triggers.py`; made-up companies, 5 of each kind):
 
 - Rows that look like a strong change and aren't, such as an old purchase, one departure on two pages or a job posted last month:
   70 of 70 planted traps kept off the contact lists, and 25 of 25 real changes put on them. The rules and the traps have
@@ -200,8 +201,8 @@ What catching bad rows in files costs in rows that are right:
   rather than guess when a read failed or too much changed at once ([docs/crm-watch.md](docs/crm-watch.md)).
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
-- `make triggers` ranks what a person wrote down; it doesn't open the pages, find changes by itself or know who you emailed
-  or called, so say so with `--contacted`. The points are our judgment: no customer's results stand behind them yet
+- `make triggers` (internal, not part of what customers buy) ranks what a person wrote down; it doesn't open the
+  pages, find changes by itself or know who you emailed or called, so say so with `--contacted`. The points are our judgment: no customer's results stand behind them yet
   ([docs/triggers.md](docs/triggers.md)).
 - `make missed-revenue` knows only what was logged in the CRM or file: a call nobody wrote down looks like silence, so a deal with
   no activity date is marked to check first. HubSpot has no standard "do not call" field: map yours, or it warns. Lost
@@ -288,10 +289,6 @@ new and won deals that came after our outreach, and which messages won their tes
 ([docs/results.md](docs/results.md)). It reads only.
 
 ## Connect your own accounts
-
-To choose who to contact first, `make triggers TENANT=acme ARGS="--add seen.csv"` ranks the companies you watch by what
-changed there in the last 12 months: a purchase, a new order system, an empty sales territory, a new owner
-([docs/triggers.md](docs/triggers.md)). It contacts nobody.
 
 Before you pay anyone for emails or phone numbers, `make lead-check LEADS=leads.csv` says which leads are shown to be
 real, still at the company and in the job, and what the lookups would cost

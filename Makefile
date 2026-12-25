@@ -137,6 +137,7 @@ outbound-send:
 lead-check:
 	$(PY) -m gtm_stack.cli.lead_check --leads "$(LEADS)" $(ARGS)
 
+# Internal, not in the customer package.
 # Which companies to contact first, from what changed there lately (a purchase, a new order system, an empty territory):
 # out/triggers/contact-first.html. Contacts nobody, opens no page. See docs/triggers.md and src/gtm_stack/cli/triggers.py.
 # Example: make triggers TENANT=acme ARGS="--add seen.csv"

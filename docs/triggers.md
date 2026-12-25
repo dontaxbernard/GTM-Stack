@@ -1,5 +1,8 @@
 # Who to contact first
 
+**Internal, not part of what customers buy.** We use it to choose which companies we contact ourselves. The customer
+package (`packaging/build.sh`) leaves out this guide and the command.
+
 Companies are more likely to be losing customers right after something changes there. `make triggers` keeps the changes you
 see in the business's own database, adds up points for each company, and writes one page with the ones to contact first at
 the top.
