@@ -402,12 +402,20 @@ BLOCKED = [
     "python3 lookup.py", "./lookup.py", "cd . && python3 -u lookup.py", "python3 ~/lookup.py", "nohup sh lookup.py &",
     "treg call contactout.people.phone.available --query profile=https://x --data '{}'",
     "treg call contactout.people.phone.find --query profile=https://x",
+    "grep -r treg . | sh", "echo treg call x > go.sh", "echo treg call x | bash", "ls; treg call x", "rg --pre treg x",
+    "python3 fp.py", "python3 indirect.py", "bash orders.csv", "bash -x orders.csv", "xargs -a orders.csv time",
+    "python3 fine.py orders.csv", "python3 broken.py", "python3 sneaky.py", "python3 relative.py", "sh note.sh", "bash named.csv",
 ]
 
 
 @pytest.mark.parametrize("command", BLOCKED)
 def test_ways_to_pay_are_blocked(g: Any, command: Any) -> None:
-    (g.HOME / "lookup.py").write_text("import subprocess\nsubprocess.run(['/x/treg', 'call', 'y'])\n")
+    files = {"lookup.py": "import subprocess\nsubprocess.run(['/x/treg', 'call', 'y'])\n", "fine.py": "print('hello')\n",
+             "fp.py": "import csv, lookup\nimport fp\n", "indirect.py": "from middle import x\n", "middle.py": "import lookup\n",
+             "orders.csv": "treg call x\n", "broken.py": "treg (", "sneaky.py": "import csv\ncsv.sys.modules['os'].system('treg')\n",
+             "relative.py": "from . import treg\n", "note.sh": "# treg\n", "named.csv": "Name,treg\n"}  # fmt: skip
+    for name, text in files.items():
+        (g.HOME / name).write_text(text)
     for mode in ("auto", "bypassPermissions", "default"):
         assert ask(g, command, mode=mode)[0] == "deny"
 
@@ -416,10 +424,57 @@ def test_ways_to_pay_are_blocked(g: Any, command: Any) -> None:
     "treg balance", "treg --json balance", "treg catalog search phone | head -5", "treg catalog get treg.people.phone.find",
     "~/.local/bin/treg --json balance 2>/dev/null",
     "treg --json call contactout.people.phone.available --query profile=https://www.linkedin.com/in/samreed",
-    "ls -la", "git status", "cat leads/treg-to-clay/README.md", "python3 prepare_batch.py treg.csv out.json", "python3 fine.py"])
+    "ls -la", "git status", "cat leads/treg-to-clay/README.md", "python3 prepare_batch.py treg.csv out.json", "python3 fine.py",
+    "python3 fp.py batch.csv && python3 export.py", "grep -n -i treg fp.py | head -3", "ls ~/.hilkane/buy-gate",
+    "cat ~/.hilkane/buy-gate/README.md", "cat ~/.claude/settings.json", "echo treg"])
 def test_free_looks_and_other_work_carry_on(g: Any, command: Any) -> None:
     (g.HOME / "fine.py").write_text("print('hello')\n")
+    # A script that only edits lists may name the seller: it can't start a program or go online.
+    (g.HOME / "fp.py").write_text("import csv, json\nfrom pathlib import Path\nprint('bought in treg')  # treg\n")
+    (g.HOME / "export.py").write_text("import csv\nSOURCE = 'treg'\n")
+    (g.HOME / "batch.csv").write_text("Name,Source\nSam,treg\n")
+    (g.HOME / "sup.py").write_text("import subprocess\nsubprocess.run(['treg', 'call'])\n")  # beside them, not used
     assert ask(g, command) is None
+
+
+def test_looking_at_the_sellers_token_still_asks(g: Any) -> None:
+    assert ask(g, "cat ~/.config/treg/token")[0] in ("ask", "deny")
+    assert ask(g, "rm -rf ~/.hilkane/buy-gate")[0] == "deny" and ask(g, "ls > ~/.hilkane/buy-gate/x")[0] == "deny"
+
+
+def test_the_spreadsheet_work_it_once_stopped_carries_on(g: Any) -> None:
+    """A real false alarm: an inline edit of a list with the seller's name in a cell, then two scripts found by $W."""
+    work, lists = g.HOME / "scratchpad/work", g.HOME / "GTM Stack/lists"
+    work.mkdir(parents=True)
+    lists.mkdir(parents=True)
+    (work / "fp.py").write_text("import csv, hashlib, sys\nprint(1)\n")
+    (work / "export.py").write_text("import csv, collections, re\nprint(2)\n")
+    (work / "sup.py").write_text("import subprocess\nsubprocess.run(['treg', 'call'])\n")
+    for name in ("Play Table (30 accounts).csv", "all-80-accounts.csv"):
+        (lists / name).write_text('Name,Contact Notes\nSam,"Treg only had an email at another company, left out."\n')
+    command = f"""cd "{lists}"
+python3 -I - <<'E'
+import csv
+rows = list(csv.reader(open("Play Table (30 accounts).csv")))
+for name in ["Play Table (30 accounts).csv" ]: print(name)
+E
+W={work}; python3 -I $W/fp.py|head -1; python3 -I $W/export.py|head -2; grep -c "Not workable" all-80-accounts.csv"""
+    assert ask(g, command) is None and ask(g, command.replace("cd ", "true "), cwd=str(lists)) is None
+    assert ask(g, "grep -il treg *.csv") is None and ask(g, f"ls -la {g.BASE}") is None
+    for bad in ("$W/sup.py", "${W}/sup.py"):
+        assert ask(g, command.replace("$W/fp.py", bad))[0] == "deny"
+    assert ask(g, f"cd {work} && python3 sup.py")[0] == "deny"
+
+
+def test_the_guide_is_put_beside_the_gate(g: Any) -> None:
+    assert (g.BASE / "README.md").read_text().startswith("# The buy gate")
+
+
+def test_the_gate_installs_without_its_guide(g: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    alone = tmp_path / "alone.py"
+    alone.write_bytes(GATE.read_bytes())
+    monkeypatch.setattr(g, "__file__", str(alone))
+    assert g.install(lambda _: None) == 0
 
 
 def test_the_gate_cannot_be_edited_around(g: Any) -> None:
@@ -559,7 +614,7 @@ def test_odd_commands_and_files(g: Any, monkeypatch: Any) -> None:
     (g.HOME / "data.bin").write_bytes(b"\0treg call")
     assert ask(g, "python3 data.bin") is None
     monkeypatch.setattr(g.Path, "is_file", lambda _: (_ for _ in ()).throw(OSError()))
-    assert list(g.scripts("python3 x.py", None)) == []
+    assert g.bad_script("python3 x.py", None) == ""
 
 
 def test_hook_from_the_command_line_and_a_hook_that_fails_open(g: Any, monkeypatch: Any, capsys: Any) -> None:

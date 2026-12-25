@@ -15,6 +15,7 @@ README.md says what goes in a batch folder, what passes and what the gate can't 
 
 from __future__ import annotations
 
+import ast
 import csv
 import hashlib
 import html
@@ -27,7 +28,7 @@ import subprocess  # nosec B404
 import sys
 import time
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -651,6 +652,15 @@ FREE_TOOLS = {"balance", "catalog_search", "catalog_get", "my_tools", "resources
 CLAY_PAID = re.compile(r"(?i)clay.*__(add-(company|contact)-data-points|run_subroutine(_direct)?)\Z")
 RUNNERS = re.compile(r"(?:.*/)?(?:python[\d.]*|bash|sh|zsh|dash|node|deno|bun|ruby|perl|osascript|uv|source|\.|env|"
                      r"nohup|time|xargs|exec|command|sudo)\Z")  # fmt: skip
+# Commands that only show what is there. (rg is left out: it can start another program.)
+LOOKS = {"ls", "cat", "head", "tail", "wc", "grep", "echo", "cd"}
+DATA = {".csv", ".tsv", ".json", ".jsonl", ".md", ".txt"}
+ORDER = re.compile(r"(?i)treg\.to/|\btreg\s+(--json\s+)?(call|topup)\b|x-treg-")  # a purchase, not just the name
+# A Python script that names the seller is harmless only if it uses nothing but these: no programs, no internet.
+QUIET = {"__future__", "collections", "csv", "dataclasses", "datetime", "functools", "hashlib", "io", "itertools",
+         "json", "math", "pathlib", "re", "statistics", "string", "sys", "time", "typing", "unicodedata"}  # fmt: skip
+LOUD = {"exec", "eval", "compile", "__import__", "getattr", "globals", "locals", "vars", "__builtins__", "modules",
+        "__dict__", "__loader__", "breakpoint"}  # fmt: skip
 NO = ("Lead buying is blocked. Put the research in a batch folder and run `python3 %s check <folder>`; the README "
       "beside the gate says what it needs. Don't look for a way around this: tell Donta what is missing.")  # fmt: skip
 
@@ -666,51 +676,110 @@ def free_words(args: Sequence[str]) -> bool:
     return look or tuple(rest[:1]) in FREE_WORDS or tuple(rest[:2]) in FREE_WORDS
 
 
-def free_command(command: str) -> bool:
-    """True when every step is a free look at the seller, or has nothing to do with it."""
-    if re.search(r"[`$<>\n()\\]", command.replace("2>&1", "").replace("2>/dev/null", "")):
-        return False
+def steps_of(command: str) -> list[list[str]]:
+    """The commands on a plain line, one list of words each. Nothing when the line holds more than plain commands."""
+    line = command.replace("2>&1", "").replace("2>/dev/null", "")
+    if re.search(r"[`$<>\n()\\]", line):
+        return []
     try:
-        lex = shlex.shlex(command.replace("2>&1", "").replace("2>/dev/null", ""), posix=True, punctuation_chars=";|&")
+        lex = shlex.shlex(line, posix=True, punctuation_chars=";|&")
         lex.whitespace_split = True
         tokens = list(lex)
     except ValueError:
-        return False
+        return []
     steps: list[list[str]] = [[]]
     for t in tokens:
         if t and set(t) <= set(";|&"):
             steps.append([])
         else:
             steps[-1].append(t)
+    return [s for s in steps if s]
+
+
+def looks_only(command: str) -> bool:
+    """Only shows files: `ls`, `grep` and the like, with nothing written and no other program on the line."""
+    steps = steps_of(command)
+    return bool(steps) and all(s[0] in LOOKS for s in steps)
+
+
+def free_command(command: str) -> bool:
+    """True when every step is a free look at the seller, or has nothing to do with it."""
+    steps = steps_of(command)
     for step in steps:
         if not any(SELLER.search(t) for t in step):
-            if step and RUNNERS.match(step[0]):
+            if RUNNERS.match(step[0]):
                 return False  # `treg balance | sh` and the like
-            continue
-        if step[0] not in ("treg", str(TREG), "~/.local/bin/treg"):
+        elif step[0] not in ("treg", str(TREG), "~/.local/bin/treg") or not free_words(step[1:]):
             return False
-        if not free_words(step[1:]):
+    return bool(steps)
+
+
+def quiet(text: str) -> bool:
+    """A Python script that can only read and write files: every import and name in it is one we know is harmless."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[0] not in QUIET for a in node.names):
+            return False
+        if isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").split(".")[0] not in QUIET):
+            return False
+        names = {getattr(node, "id", None), getattr(node, "attr", None), getattr(node, "name", None)}
+        if names & LOUD or getattr(node, "attr", None) in QUIET:  # `csv.sys.modules` and the like
             return False
     return True
 
 
-def scripts(command: str, cwd: str | None) -> Iterator[str]:
-    """The text of each script file a command would run."""
+def read_script(path: Path) -> str:
+    try:
+        if path != TREG and path.is_file() and path.stat().st_size < 2_000_000:
+            raw = path.read_bytes()
+            return "" if b"\0" in raw[:4096] else raw.decode("utf-8", "replace")
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def script_reaches(path: Path, data: bool) -> bool:
+    """Can this file, or a file beside it that it imports, reach the seller?"""
+    todo, seen = [path], set()
+    while todo:
+        one = todo.pop()
+        text = read_script(one)
+        seen.add(one)
+        if data:
+            return bool(ORDER.search(text))
+        if SELLER.search(text) and not (one.suffix == ".py" and quiet(text)):
+            return True
+        if one.suffix == ".py":
+            for line in re.findall(r"(?m)^\s*(?:import|from)\s+([\w., ]+)", text):
+                beside = [one.with_name(w.split(".")[0] + ".py") for w in re.split(r"[,\s]+", line) if w]
+                todo += [p for p in beside if p not in seen]
+    return False
+
+
+def bad_script(command: str, cwd: str | None) -> str:
+    """The first file a command would run that can reach the seller."""
     try:
         tokens = shlex.split(command.replace(";", " ; ").replace("|", " | ").replace("&", " & "), comments=False)
     except ValueError:
         tokens = command.split()
+    here, known = Path(cwd or "."), {"HOME": str(HOME)}
     for n, t in enumerate(tokens):
-        path = Path(cwd or ".") / Path(t.replace("~", str(HOME), 1) if t.startswith("~/") else t)
-        try:
-            first = n == 0 or tokens[n - 1] in (";", "|", "&", "&&", "||")
-            started = any(RUNNERS.match(b) for b in tokens[:n])
-            if (first or started) and path != TREG and path.is_file() and path.stat().st_size < 2_000_000:
-                raw = path.read_bytes()
-                if b"\0" not in raw[:4096]:
-                    yield raw.decode("utf-8", "replace")
-        except (OSError, ValueError):
-            continue
+        t = re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m[1] or m[2], m[0]), t)
+        if given := re.fullmatch(r"(?s)(\w+)=(.*)", t):  # W=/some/folder, used later on the line as $W
+            known[given[1]] = given[2]
+        path = here / Path(t.replace("~", str(HOME), 1) if t.startswith("~/") else t)
+        first = n == 0 or tokens[n - 1] in (";", "|", "&", "&&", "||")
+        if n and tokens[n - 1] == "cd":
+            here = path
+        before = [b for b in tokens[:n] if not b.startswith("-")]
+        # A list handed to a script is data. The same file handed to `bash` or `xargs` is a script.
+        data = path.suffix.lower() in DATA and not first and not RUNNERS.match(before[-1] if before else "")
+        if (first or any(RUNNERS.match(b) for b in before)) and script_reaches(path, data):
+            return path.name
+    return ""
 
 
 def own_command(command: str) -> list[str] | None:
@@ -771,15 +840,15 @@ def decide(event: dict[str, Any]) -> Answer:
             return deny("This session can't show Donta the prompt, so it can't change the gate.")
         return "ask", ("Switch OFF the gate that blocks lead purchases?" if change.group(1) == "uninstall" else
                        "Replace the lead-buying gate with another version of it?")  # fmt: skip
-    if any(g in plain for g in GUARDED):
+    if any(g in plain for g in GUARDED) and not looks_only(command):
         return deny("That is part of the buy gate.")
-    if SWITCHES.search(plain):
+    if SWITCHES.search(plain) and not (".config/treg" not in plain and looks_only(command)):
         return "ask", ("This touches a settings file that can switch off the lead-buying gate, or holds its token. "
                        "Allow it?")  # fmt: skip
-    if SELLER.search(plain) and not free_command(command):
+    if SELLER.search(plain) and not free_command(command) and not looks_only(command):
         return deny("This can reach the paid lead seller.")
-    if any(SELLER.search(text) for text in scripts(command, event.get("cwd"))):
-        return deny("A script in this command can reach the paid lead seller.")
+    if name := bad_script(command, event.get("cwd")):
+        return deny(f"{name}, or a file it imports, names the paid lead seller and can start programs or go online.")
     return None
 
 
@@ -834,6 +903,9 @@ def install(say: Say = print) -> int:
         part = SELF.with_name("gate.py.part")
         shutil.copyfile(__file__, part)
         os.replace(part, SELF)
+        guide = Path(__file__).with_name("README.md")
+        if guide.is_file():
+            shutil.copyfile(guide, SELF.with_name("README.md"))
     if TREG.exists() and "stand-in" not in head(TREG):
         if TREG.is_symlink():
             REAL.unlink(missing_ok=True)

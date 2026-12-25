@@ -287,7 +287,7 @@ def repos(tmp_path: Path) -> tuple[Path, Path]:
     for name in ("LICENSE", "README.md", "SECURITY.md", "pyproject.toml", "requirements.txt"):
         shutil.copy(ROOT / name, stack / name)
     shutil.copytree(ROOT / "packaging", stack / "packaging")
-    for name in ("docs/designs", "fixtures", "scripts", "src", "tests"):
+    for name in ("docs/designs", "fixtures", "scripts", "src", "tests", "tools/buy-gate"):
         (stack / name).mkdir(parents=True)
         (stack / name / "a.txt").write_text("a")
     (stack / "docs/page.md").write_text("a")
@@ -329,7 +329,7 @@ def test_the_package_holds_what_a_customer_runs_and_no_more(repos: tuple[Path, P
         names = {n.removeprefix("./") for n in tar.getnames()}
     assert {"src/a.txt", "docs/page.md", "engine/requirements.txt", "engine/gtm_platform-0-py3-none-any.whl",
             "version"} <= names  # fmt: skip
-    assert not [n for n in names if n.startswith(("tests", "docs/designs", "packaging", ".git"))]
+    assert not [n for n in names if n.startswith(("tests", "tools", "docs/designs", "packaging", ".git"))]
 
 
 def test_a_package_is_never_built_from_uncommitted_work_or_another_engine(

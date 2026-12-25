@@ -84,6 +84,9 @@ seller, its connected tools, Clay's paid lookups, and edits to the gate. If the 
 A stand-in for the `treg` command is a second lock for anything the first misses. If an update of treg replaces it, the
 gate refuses to buy until it is put back.
 
+Work that can't buy carries on: looking at files, and Python scripts that name the seller but only read and write lists.
+A script that names the seller and can start a program or go online is blocked, and so is one that imports it.
+
 ## What it can't stop
 
 - A purchase made by hand on a website, in a plain Terminal by its full hidden path, or on another computer.
