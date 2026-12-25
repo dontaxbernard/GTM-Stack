@@ -53,6 +53,54 @@ def say_no(s: Shop, gone: str) -> None:
         s.plan({gone: "no"})
 
 
+CHAIN = """Record ID,Company name,Website
+1,Acme,acme.example
+2,Acme Inc,acme.example
+3,Acme Incorporated,acme.example
+"""
+
+
+def test_a_row_others_go_into_waits_for_the_next_cleanup(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies=CHAIN, people=people(*(f"9{n},Ana,Ruiz,ana@acme.example,," for n in "123")))
+    plan = s.plan({"2": "swap", "3": "yes", "people-row-3": "swap", "people-row-4": "yes"})
+    assert [(p.keep, p.merge) for p in plan.pairs] == [("1", "3"), ("people-row-2", "people-row-4")]
+    assert [(p.keep, p.merge, why) for p, why in plan.blocked] == [
+        ("2", "1", csv_desk.NEXT_TIME), ("people-row-3", "people-row-2", csv_desk.NEXT_TIME)]  # fmt: skip
+    s.finish(plan.run_id)
+    clean = {name: (s.folder(plan.run_id) / csv_desk.CLEAN / f"{name}.csv").read_bytes() for name in ("companies", "people")}
+    s.bring(**clean)
+    again = s.plan({"2": "swap", "people-row-3": "swap"})
+    assert (len(again.pairs), again.blocked) == (2, [])
+    assert [r[0] for r in s.table(again.run_id)[1:]] == ["2"] and [r[0] for r in s.table(again.run_id, "people")[1:]] == ["92"]
+
+
+def test_a_no_from_an_earlier_month_holds_when_a_third_row_links_the_two(tmp_path: Path) -> None:
+    one, two, new = CHAIN.splitlines()[1:]
+    head = CHAIN.splitlines()[0]
+    s = Shop(tmp_path, companies="\n".join((head, two, new)) + "\n")
+    say_no(s, "3")
+    s.bring(companies="\n".join((head, one, two, new)) + "\n")
+    with pytest.raises(wb.WritebackError, match="companies 2 and 3 got a no, now or in an earlier month"):
+        s.plan()
+    assert len(s.plan({"2": "yes", "3": "no"}).pairs) == 1
+
+
+def test_rows_in_a_long_chain_go_from_the_far_end(tmp_path: Path) -> None:
+    s = Shop(tmp_path, companies="""Record ID,Company name,Website
+1,Acme Inc,acme.example
+2,"Acme, Inc.",acme.test
+3,Acme Europe,acme.test
+4,ACME Europe,acme.test
+""")
+    for left in (3, 2, 1):
+        plan = s.plan()
+        assert len(plan.pairs) == 1 and {why for _, why in plan.blocked} <= {csv_desk.NEXT_TIME}, plan
+        assert len(s.table(plan.run_id)) == left + 1
+        s.finish(plan.run_id)
+        s.bring(companies=(s.folder(plan.run_id) / csv_desk.CLEAN / "companies.csv").read_bytes())
+    assert [r[1] for r in s.table(plan.run_id, where=csv_desk.CLEAN)[1:]] == ["Acme Inc"]
+
+
 # --- one row ---------------------------------------------------------------------------------------------------------
 
 

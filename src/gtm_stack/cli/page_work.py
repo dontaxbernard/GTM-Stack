@@ -70,7 +70,7 @@ class Ready:
     answers: str  # `Work.mark` when it was made: an answer changed since makes it out of date
     blocked: Sequence[tuple[str, str]]  # pair, why
     left_out: Sequence[str] = ()  # values with a yes that are not written, each with why
-    waiting: int = 0  # merges with a yes over the limit for one cleanup
+    waiting: int = 0  # merges with a yes that wait for the next cleanup
 
 
 @dataclass

@@ -8,6 +8,7 @@ Every stress test uses lead lists of **40,000 leads**, like the CRM of a company
 many duplicates, junk rows, opt-outs on one copy of a person but not the other (the owner's rule, 24 December 2026).
 Use `tests/scale/old_crm.py` for the list, take the right answers from what was planted, and add each new command that
 reads a whole list to `tests/scale/run.py`. `make stress-lists` runs them; CI runs one list on every pull request (job `big lists`).
+`make stress-merges` cleans a whole CRM of that size and checks every record afterwards; CI runs it for both CRMs (jobs `big merges`).
 
 Project rules that sit outside the tests: ask the owner before adding any tool, library, service or GitHub App; the
 owner merges, one pull request at a time; no live email send, CRM write or paid lookup without a person's yes. Every

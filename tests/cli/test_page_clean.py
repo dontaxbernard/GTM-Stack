@@ -256,7 +256,7 @@ def test_a_value_someone_changed_since_and_merges_over_the_limit_are_told(tmp_pa
     biz.p.wait()
     seen = biz.p.see("/confirm")
     assert "Not changed, although you said yes" in seen.text and "Cobalt Foods (id 5), city" in seen.text
-    assert "1 more merge(s) with a yes are over the limit" in seen.text and seen.text.count("merge company '") == 1
+    assert "1 more merge(s) with a yes wait for the next cleanup" in seen.text and seen.text.count("merge company '") == 1
     assert "Values that change" not in seen.text
 
 

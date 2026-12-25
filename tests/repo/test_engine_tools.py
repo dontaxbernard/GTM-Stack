@@ -13,12 +13,12 @@ PIN = "ebd4373dbd15e36184ac678b06a99b535b2daee4"
 
 
 def test_every_copy_of_the_engine_pin_agrees() -> None:
-    # The pin lives in six places (CI checks it out for the tests, the big lists and the standards canary); a bump that misses one would test one engine and ship another.
+    # The pin lives in seven places (CI checks it out for the tests, the big lists, the big merges and the standards canary); a bump that misses one would test one engine and ship another.
     make = re.findall(r"^ENGINE_COMMIT := ([0-9a-f]{40})$", (ROOT / "Makefile").read_text(encoding="utf-8"), re.M)
     ci = re.findall(r"ref: ([0-9a-f]{40})", (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     readme = re.findall(r"at commit `([0-9a-f]{7})`", (ROOT / "README.md").read_text(encoding="utf-8"))
     overview = re.findall(r"pinned commit, `([0-9a-f]{7})`", (ROOT / "OVERVIEW.md").read_text(encoding="utf-8"))
-    assert make == [PIN] and ci == [PIN, PIN, PIN] and readme == [PIN[:7], PIN[:7]] and overview == [PIN[:7]]
+    assert make == [PIN] and ci == [PIN, PIN, PIN, PIN] and readme == [PIN[:7], PIN[:7]] and overview == [PIN[:7]]
 
 
 class Dist:
