@@ -257,7 +257,10 @@ class Old:
         if copy > 2:  # one only we made: it may be the only one that heard the no
             no_mail, no_calls = r.random() < 0.05, r.random() < 0.05
         address = c["Email"].strip() if "@" in c["Email"].strip("@ x") else ""
-        phone, title = c["Phone Number"], c["Job Title"] if copy == 1 else _word(r, c["Job Title"], "Owner")
+        phone = c["Phone Number"] if r.random() < 0.7 else ""  # a merge then fills it in, before the next copy goes in
+        title = c["Job Title"] if copy == 1 else _word(r, c["Job Title"], "Owner")
+        if r.random() < 0.2 and self.crm != "hubspot":
+            address = ""
         if self.crm == "hubspot":
             if copy > 1:
                 address = _word(r, f"{mail.partition('@')[0]}{copy}@mail.example" if mail else "")
@@ -370,6 +373,7 @@ class Cleanup:
         self.why: dict[frozenset[Key], str] = {}  # a pair that is one, and why the cleanup would not merge it
         self.want: dict[Key, dict[str, str]] = {(o, i): dict(v) for o, some in self.w.recs.items() for i, v in some.items()}
         self.links = {k: self.old.linked(*k) for k in self.want}
+        self.edited: set[str] = set()  # everyone of whom staff edited a record
         self.touched: set[Key] = set()  # records a merge had a part in, up to merge number `saw`
         self.saw = 0
         self.w.day = max(2_000, leads * {"hubspot": 6, "salesforce": 2}[name])  # so the calls of a day run out
@@ -457,6 +461,7 @@ class Cleanup:
         """Someone at the business types something into a record."""
         f = self.r.choice(sorted(self.w.plain(obj)))
         self.count["edits by staff meanwhile"] += 1
+        self.edited.add(self.old.who[obj, i])
         self.w.recs[obj][i][f] = v = f"edited {self.count['edits by staff meanwhile']}"
         self.want[obj, i][f] = v
 
@@ -521,6 +526,7 @@ class Cleanup:
             self.need(landed == ((m["object"], m["merge_id"]) in self.gone()), "the journal says what happened", m)
             if m["status"] == "skipped_changed":
                 self.why[frozenset(((m["object"], m["keep_id"]), (m["object"], m["merge_id"])))] = m["detail"]
+                self.need(self.excused(m), "a yes is only skipped for something our own merges didn't do", m)
         self.need(not skipped & self.gone(), "what the manager skipped is not merged", skipped & self.gone())
         self.timed("save the result", d.save_result, plan.run_id)
 
@@ -533,6 +539,13 @@ class Cleanup:
         self.timed("read the manager's answer", d.hear, plan.run_id, manager.answer(page.read_text(encoding="ascii"), skip=no))
         self.count["merges the manager skipped"] += len(no)
         return {(p.object, p.merge) for i, p in enumerate(plan.pairs) if i in no}
+
+    def excused(self, m: Mapping[str, Any]) -> bool:
+        """Whether a yes that "no longer holds" really doesn't: staff edited one of them, or their companies are two."""
+        two = [(m["object"], self.w.now(m["object"], m[side])) for side in ("keep_id", "merge_id")]
+        at = {self.w.now("accounts", c) for o, i in two for f in ("AccountId", "associatedcompanyid")
+              if (c := self.w.recs[o].get(i, {}).get(f))}  # fmt: skip
+        return "no longer holds" not in m["detail"] or len(at) > 1 or self.old.who[two[1]] in self.edited
 
     def gone(self) -> set[Key]:
         self._gone: set[Key] = getattr(self, "_gone", set())
