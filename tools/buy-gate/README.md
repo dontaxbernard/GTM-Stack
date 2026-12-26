@@ -17,32 +17,37 @@ over the approved amount, and never the same person's detail twice.
 
 ## The checks
 
+They are the Tier 1 rule Donta picked on December 25, 2026: the right kind of company, nothing too advanced, a CRM seen,
+and two buying signs with at least one strong. The first sales call confirms how the CRM is used.
+
 A miss is a FAIL (rules the company out) or a HOLD (a fact is missing). Both block a purchase. A hold older than 30 days
 becomes a fail. After 20 companies with none passing, the gate says to stop.
 
 | Check | What passes |
 | --- | --- |
 | Owner | A page names a founder, family, private people or employees as owners, and a deal search from the last 7 days shows no outside stake. Any stake held by an investment firm, venture firm or other company fails |
-| Sales, $10M-$50M | The company's own figure or named press decides alone. Otherwise two different figures inside and none outside, or three inside and one outside |
+| Sales, $5M-$50M | The company's own figure or named press decides alone. Otherwise two different figures inside and none outside, or three inside and one outside |
 | Staff, 20-200 | Two sources inside, none above 250 |
-| Sales team | 4 to 20 people, counted by name |
-| Reorders | Its own site shows things businesses buy again and again |
-| In-house builders | Job titles, staff list and careers page all checked, none found. One developer holds it; two, or anyone in revenue, sales or business operations, fails |
-| Head office | CA, OR, WA, AZ, CO, NV, TX |
+| Sales team | 5 to 30 people, counted by name |
+| Reorders | Its own site shows big deals, or things businesses buy again and again |
+| CRM | A page outside Clay names one the sales team can keep deals in: HubSpot, Salesforce, Pipedrive, Zoho, Freshsales, Close, Copper, Keap, Monday, Insightly or Nutshell. Or its own job ad says its reps keep a CRM. HubSpot listed only for a website or marketing isn't a CRM |
+| Too advanced | It doesn't use Clay, and shows no enterprise security certification (SOC 2, ISO 27001, ISO 42001) |
+| In-house builders | Job titles, staff list and careers page all checked, none found. One developer holds it; two, or anyone in revenue, sales or business operations, fails. People who only program what is installed for clients are fine |
+| Head office | Anywhere in the United States |
 | People | Two, each with their own LinkedIn link (never opened), one the owner, president or CEO |
 | Still works there | The same name, title and company in two different sources from the last 7 days |
-| Signals | 5 points or more from two kinds, one worth 3, each with a date in the last 12 months, a page that opens and holds the quoted words, and why it matters to that person |
+| Buying signs | Two different ones from the last 12 months, at least one strong, with why each matters to that person |
 
-Signals, by kind (only the best of each kind counts, and events with one cause or one page count once):
+The buying signs. Everything else, such as a long-open sales job, hiring a sales leader, a new product or flat sales, counts
+for nothing.
 
-- Expansion: bought a company 3; new site, new product line or sister company 2
-- Systems: switched system 3
-- Sales gap: job open 60 days in 2 territories 3; job open 60 days 2; sales job or hire 1; long-time rep left 1
-- Leadership: new leader 2
-- Customer risk: service complaints 2; price increase 1
+- Strong: bought a company; a new owner, or a new sales leader from outside (one sign, not two); two or more salespeople
+  left; switched its order, accounting or customer system
+- Supporting, can only be the second sign: a new branch
 
-An event known only from Clay, with no date or not on this list, is worth 0. Every number is a plain setting at the top of
-`gate.py`.
+The gate opens each sign's page and looks for the quoted words. Only a salesperson leaving may rest on Clay's staff records,
+and then the other strong sign needs a page of its own. The same words can't prove two signs. Every number is a plain
+setting at the top of `gate.py`.
 
 ## The batch folder
 
@@ -67,13 +72,15 @@ What `evidence.csv` takes in Check and Value. Dates are written `2026-12-25`.
 | `sales` | $ millions: `40.3` or `25-75` | Source: `company`, `press`, `ZoomInfo`, `LeadIQ`, `Clay`, `Prospeo`, `Growjo` or `ContactOut`. Happened On (the figure's date) for `company` and `press` |
 | `staff` | People: `60` or `50-100` | Source, as above |
 | `sales team` | The number counted by name | |
-| `reorders` | `yes` or `one-time` | Quote, from its own site |
-| `job titles`, `staff list`, `careers page` | `none found`, `one developer`, or what was found | One row each |
+| `reorders` | `yes`, `big deals` or `one-time` | Quote, from its own site |
+| `crm` | The CRM's name, `CRM in its own words` or `none` | The page. For its own words, a Quote |
+| `clay`, `certifications` | `none found`, or what was found | One row each |
+| `job titles`, `staff list`, `careers page` | `none found`, `client programmers only`, `one developer`, or what was found | One row each |
 | `head office` | The state, as two letters | |
-| `signal` | An event from the list above, in the same words | Contact Name, Quote, Happened On, Cause, Why It Matters. One row per person it matters to |
+| `signal` | `bought a company`, `new owner`, `new sales leader from outside`, `sales rep left`, `switched system` or `new branch` | Contact Name, Quote, Happened On, Cause, Why It Matters. One row per person it matters to. For `sales rep left`, one row per rep, with the rep's name as the Cause |
 
 A Quote is at least 3 words in a row, copied exactly from the page: the gate opens the page and looks for them. A Clay row
-may leave Source URL empty. For an open job, Happened On is the day it was posted.
+may leave Source URL empty.
 
 `python3 gate.py check <folder>` says what fails. It is free, and works anywhere the web pages can be opened.
 

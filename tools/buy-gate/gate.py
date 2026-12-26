@@ -48,25 +48,25 @@ SELF, REAL, PASSED = BASE / "gate.py", BASE / "treg-real", BASE / "passed.json"
 LEDGER, SEEN = BASE / "ledger.jsonl", BASE / "seen.json"
 TREG, SETTINGS = HOME / ".local" / "bin" / "treg", HOME / ".claude" / "settings.json"
 
-# ---- The settings: the council chairman's final checklist, December 25, 2026. Only Donta changes one. ----
-SALES = (10.0, 50.0)  # yearly sales, $ millions
-CLEAR = (10.0, 40.0)  # an exact figure in here can turn a range that crosses a limit into a second vote
+# ---- The settings: the Tier 1 rule Donta picked on December 25, 2026. Only Donta changes one. ----
+SALES = (5.0, 50.0)  # yearly sales, $ millions
+CLEAR = (5.0, 40.0)  # an exact figure in here can turn a range that crosses a limit into a second vote
 STAFF, STAFF_LIMIT = (20.0, 200.0), 250.0
-REPS = (4.0, 20.0)  # named salespeople
-STATES = {"CA", "OR", "WA", "AZ", "CO", "NV", "TX"}
+REPS = (5.0, 30.0)  # named salespeople
+STATES = re.compile("(A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|"
+                    "UT|V[AT]|W[AIVY])", re.IGNORECASE)  # the whole country
+CRMS = {"hubspot", "salesforce", "pipedrive", "zoho", "freshsales", "close", "copper", "keap", "monday", "insightly",
+        "nutshell", "crm in its own words"}  # the last: its own page says the reps keep a CRM, without naming it
 OWNERS = {"family owned", "founder owned", "private owners", "employee owned"}  # "founder" alone doesn't say who owns
 OUTSIDERS = {"investment firm", "venture firm", "another company"}  # any stake at all
 SOURCES = {"zoominfo": "zoominfo.com", "leadiq": "leadiq.com", "clay": "clay.com", "prospeo": "prospeo.io",
            "growjo": "growjo.com", "contactout": "contactout.com"}  # fmt: skip
-EVENTS = {  # what happened: its kind and its points. Only the best event of each kind counts
-    "bought a company": ("expansion", 3), "new site": ("expansion", 2), "new product line": ("expansion", 2),
-    "sister company": ("expansion", 2), "switched system": ("systems", 3),
-    "job open 60 days in 2 territories": ("sales gap", 3), "job open 60 days": ("sales gap", 2),
-    "sales job or hire": ("sales gap", 1), "long-time rep left": ("sales gap", 1), "new leader": ("leadership", 2),
-    "service complaints": ("customer risk", 2), "price increase": ("customer risk", 1)}  # fmt: skip
-STRONG, KINDS, BEST = 5, 2, 3  # points in all, different kinds, and what one of them must be worth
-WEAK = 3  # fewer points than this fails; from here to STRONG it is held
-JOB_OPEN = 60  # days, for the two "job open 60 days" events; a newer one counts as an ordinary sales job
+SIGNS = {  # what happened: its kind, and whether it is strong. Two different kinds are needed, one of them strong
+    "bought a company": ("growth by buying", True), "new owner": ("new leader", True),
+    "new sales leader from outside": ("new leader", True), "sales rep left": ("reps leaving", True),
+    "switched system": ("new system", True), "new branch": ("new branch", False)}  # fmt: skip
+KINDS = 2
+LEFT = 2  # different salespeople who must have left before "sales rep left" counts
 RECENT = 365  # days an event counts for
 FIGURE = 548  # days a size figure counts for: 18 months
 FRESH = 7  # days since a page was looked at
@@ -74,6 +74,7 @@ PEOPLE = 2  # confirmed people per company
 HELD = 30  # days a hold may stand before it fails
 ENOUGH_TRIED = 20  # companies researched with none passing: stop and look at the evidence rules
 BUILDERS = ("job titles", "staff list", "careers page")  # each looked at for in-house developers and operations people
+ADVANCED = {"clay": "it already uses Clay", "certifications": "it shows an enterprise security certification"}
 MAX = {"email": 0.06, "phone": 0.20}  # the most one lookup may cost, in dollars; passed to the seller as its cap
 BATCH_MAX = 5.00
 PASS_HOURS = 24
@@ -95,7 +96,8 @@ FILES = {
     "proof.csv": ("Account", "Contact Name", "Source", "Source URL", "Checked On", "Name Seen",
                   "Company Website Seen", "Title Seen", "Still There"),
 }  # fmt: skip
-CHECKS = {"owner", "deal search", "sales", "staff", "sales team", "reorders", "head office", "signal", *BUILDERS}
+CHECKS = {"owner", "deal search", "sales", "staff", "sales team", "reorders", "head office", "crm", "signal", *BUILDERS,
+          *ADVANCED}
 QUOTED = ("owner", "reorders", "signal")  # the gate opens these pages itself and looks for the quoted words
 COUNCIL = ("responses-named.md", "reviews.md", "verdict.md")
 HOLD, FAIL, PASS = "HOLD", "FAIL", "PASS"
@@ -293,7 +295,7 @@ def readable(n: int, r: Row, today: date) -> Found:
     where = f"evidence row {n} ({r['Check']})"
     if r["Check"] not in CHECKS:
         return [(HOLD, f"{where} isn't a check I know")]
-    from_clay = r["Source"].casefold() == "clay" and r["Check"] in ("sales", "staff", *BUILDERS)
+    from_clay = r["Source"].casefold() == "clay" and r["Check"] in ("sales", "staff", "signal", *BUILDERS, "clay")
     a_page = r["Source URL"].startswith("https://") and site(r["Source URL"])
     if not a_page and not (from_clay and not r["Source URL"]):
         return [(HOLD, f"{where} has no https page to prove it")]
@@ -331,20 +333,30 @@ def judge_company(home: str, evidence: Numbered, leads: Sequence[Row], proof: Nu
         why.append((FAIL, f"its sales team isn't {REPS[0]:g} to {REPS[1]:g} people"))
     if "one-time" in values["reorders"]:
         why.append((FAIL, "it only makes one-time sales"))
-    elif not any(r["Value"].casefold() == "yes" and host_key(r["Source URL"]) == host_key(home)
+    elif not any(r["Value"].casefold() in ("yes", "big deals") and host_key(r["Source URL"]) == host_key(home)
                  for r in good["reorders"]):  # fmt: skip
-        why.append((HOLD, "no page of its own shows things businesses buy again and again"))
+        why.append((HOLD, "no page of its own shows big deals, or things businesses buy again and again"))
     builders = set().union(*(values[c] for c in BUILDERS))
-    if builders - {"none found", "one developer"}:
+    if builders - {"none found", "one developer", "client programmers only"}:
         why.append((FAIL, "it has its own developers or operations people"))
     elif "one developer" in builders:
         why.append((HOLD, "it has one developer of its own"))
     elif missing := [c for c in BUILDERS if not values[c]]:
         why.append((HOLD, f"in-house builders: {' and '.join(missing)} not checked"))
+    for check_name, meaning in ADVANCED.items():
+        if values[check_name] - {"none found"}:
+            why.append((FAIL, f"too advanced: {meaning}"))
+        elif not values[check_name]:
+            why.append((HOLD, f"too advanced or not: {check_name} not checked"))
+    if "none" in values["crm"]:
+        why.append((FAIL, "it has no CRM"))
+    elif not any(host_key(r["Source URL"]) != SOURCES["clay"] and r["Value"].casefold() in CRMS
+                 and ("own words" not in r["Value"].casefold() or quoted(r, opener)) for r in good["crm"]):  # fmt: skip
+        why.append((HOLD, "no page outside Clay shows which CRM it uses"))
     if not values["head office"]:
         why.append((HOLD, "head office not confirmed"))
-    elif any(v.upper() not in STATES for v in values["head office"]):
-        why.append((FAIL, "its head office is outside the states we sell in"))
+    elif any(not STATES.fullmatch(v) for v in values["head office"]):
+        why.append((FAIL, "its head office is outside the United States"))
 
     if len({profile(x["Contact LinkedIn URL"]) for x in leads} - {""}) < PEOPLE:
         why.append((HOLD, f"needs {PEOPLE} different people, each with their own LinkedIn link"))
@@ -356,39 +368,41 @@ def judge_company(home: str, evidence: Numbered, leads: Sequence[Row], proof: Nu
     return why + judge_signals(good["signal"], leads, today, opener)
 
 
-def worth(r: Row, today: date) -> tuple[str, int]:
-    """An event's kind and points: 0 when it isn't on the list, has no date, is too old or is known only from Clay."""
-    kind, points = EVENTS.get(r["Value"].casefold(), ("", 0))
+def counts(r: Row, today: date) -> bool:
+    """Is this row a sign on the list, with its cause and a date in the last 12 months?"""
     happened = day(r["Happened On"])
-    if happened is None or not 0 <= (today - happened).days < RECENT or host_key(r["Source URL"]) == SOURCES["clay"]:
-        return kind, 0
-    if r["Value"].casefold().startswith("job open") and (today - happened).days < JOB_OPEN:
-        return EVENTS["sales job or hire"]
-    return kind, points
+    recent = happened is not None and 0 <= (today - happened).days < RECENT
+    return r["Value"].casefold() in SIGNS and recent and bool(words(r["Cause"]))
 
 
 def judge_signals(rows: Sequence[Row], leads: Sequence[Row], today: date, opener: Opener) -> Found:
     why: Found = []
-    best: dict[str, int] = {}
-    causes: set[str] = set()
-    # Best first, so of two events with one cause, or told by one page, the stronger is the one that counts.
-    for r in sorted(rows, key=lambda r: -worth(r, today)[1]):
-        kind, points = worth(r, today)
-        about = {f"cause {words(r['Cause'])}", f"page {r['Source URL']}"}
-        if not points or not r["Cause"] or about & causes:
-            continue
-        causes |= about
-        best.setdefault(kind, points)
-        if not quoted(r, opener):
+    proven: dict[str, bool] = {}  # each sign that counts, and whether its own pages show it (not only Clay)
+    told: dict[str, str] = {}  # which kind of sign each quote was used for
+    left: dict[str, bool] = {}  # each salesperson who left, and whether a page shows it
+    for r in rows:
+        sign, quote, clay = r["Value"].casefold(), words(r["Quote"]), host_key(r["Source URL"]) in ("", SOURCES["clay"])
+        if not counts(r, today) or (clay and sign != "sales rep left"):
+            continue  # only departures may rest on Clay's staff records
+        if not clay and not quoted(r, opener):
             why.append((HOLD, f"signal '{r['Value']}': I opened its page and couldn't find the quoted words"))
-    total = sum(best.values())
-    if total < WEAK:
-        why.append((FAIL, f"signals too weak: {total} points, {STRONG} needed"))
-    elif total < STRONG or len(best) < KINDS or max(best.values()) < BEST:
-        why.append((HOLD, f"signals not strong enough: {total} points from {len(best)} kind(s). It takes {STRONG} "
-                          f"points from {KINDS} kinds, one worth {BEST}"))  # fmt: skip
+        elif told.setdefault(quote, SIGNS[sign][0]) != SIGNS[sign][0]:
+            why.append((HOLD, f"signal '{r['Value']}': the same words are used to prove another sign"))
+        elif sign == "sales rep left":
+            left[words(r["Cause"])] = left.get(words(r["Cause"]), False) or not clay
+        else:
+            proven[sign] = True
+    if len(left) >= LEFT:
+        proven["sales rep left"] = sum(left.values()) >= LEFT
+    kinds = {SIGNS[sign][0] for sign in proven}
+    if not any(SIGNS[sign][1] for sign in proven):
+        why.append((FAIL, "no strong buying sign in the last 12 months"))
+    elif len(kinds) < KINDS:
+        why.append((HOLD, f"only one buying sign ({', '.join(kinds)}), so Tier 2. Tier 1 takes {KINDS}, one strong"))
+    elif not any(SIGNS[sign][1] and seen for sign, seen in proven.items()):
+        why.append((HOLD, "no strong sign is shown by a page outside Clay"))
     for x in leads:
-        mine = [r for r in rows if words(r["Contact Name"]) == words(x["Contact Name"]) and worth(r, today)[1]]
+        mine = [r for r in rows if words(r["Contact Name"]) == words(x["Contact Name"]) and counts(r, today)]
         if not any(len(r["Why It Matters"].split()) >= 6 for r in mine):
             why.append((HOLD, f"{x['Contact Name']}: no signal says why it matters to them and what we'd offer"))
     return why
@@ -703,12 +717,14 @@ def looks_only(command: str) -> bool:
 
 
 def free_command(command: str) -> bool:
-    """True when every step is a free look at the seller, or has nothing to do with it."""
+    """True when every step that names the seller only looks. What else runs on the line is judged by `bad_script`."""
     steps = steps_of(command)
     for step in steps:
         if not any(SELLER.search(t) for t in step):
-            if RUNNERS.match(step[0]):
+            if RUNNERS.match(step[0]) and "|" in command:
                 return False  # `treg balance | sh` and the like
+        elif step[0] in LOOKS:
+            continue
         elif step[0] not in ("treg", str(TREG), "~/.local/bin/treg") or not free_words(step[1:]):
             return False
     return bool(steps)
@@ -854,7 +870,7 @@ def decide(event: dict[str, Any]) -> Answer:
     if SWITCHES.search(plain) and not (".config/treg" not in plain and looks_only(command)):
         return "ask", ("This touches a settings file that can switch off the lead-buying gate, or holds its token. "
                        "Allow it?")  # fmt: skip
-    if SELLER.search(plain) and not free_command(command) and not looks_only(command):
+    if SELLER.search(plain) and not free_command(command):
         return deny("This can reach the paid lead seller.")
     if name := bad_script(command, event.get("cwd")):
         return deny(f"{name}, or a file it uses, may reach the paid lead seller. If its name holds a variable I can't "
