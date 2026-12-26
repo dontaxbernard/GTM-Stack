@@ -96,6 +96,7 @@ FREE_DAILY = 30  # the seller's free email lookups a day, and its free email che
 PHONE_LISTS = {
     "f350bd79b44352c1",  # 11 people, December 26, 2026: $2.20 at most
     "f079ed437c011efb",  # 2 people at one company, December 26, 2026: $0.40 at most
+    "34d9db4e7a9fffd2",  # 7 people, December 26, 2026: $1.40 at most
 }
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
