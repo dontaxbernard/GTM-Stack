@@ -610,7 +610,7 @@ ig.register(ig.Provider(
     headers=lambda s: {"Authorization": f"Bearer {s.get('access_token') or s['token']}"},
     # An access token lasts hours and a cleanup comes once a month, so it can sign in with the app the import uses.
     or_needs=ig.APP_NEEDS, oauth=ig.OAuth("{instance_url}" + reader.TOKEN_PATH, grant="client_credentials"),
-    settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "merge_records", "max_adds",
-              "approver", "instance_url"),
+    settings=("fields", "phones", "max_records", "max_fixes", "score_field", "owner_field", "max_merges",
+              "merge_records", "max_adds", "approver", "instance_url"),
     check_settings=_check, base_for=_instance,
 ))  # fmt: skip

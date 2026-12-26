@@ -49,11 +49,13 @@ def _run(conn: sqlite3.Connection, tenant: str, run: sqlite3.Row, folder: Path) 
     said = SAID["approved"] if yes else NOBODY
     before, names = _names(folder)
     for x in wb.rows(conn, tenant, run_id, *wb.STATUSES):
-        out.append((*asked, said, answered, "correct", cleanup.RECORD[x["object"]],
+        skipped = cleanup.skipped(x)
+        out.append((*asked, "skipped" if skipped else said, answered, "correct", cleanup.RECORD[x["object"]],
                     names.get((x["object"], x["record_id"]), ""), x["record_id"], "", x["field"], x["before"],
-                    x["after"], *started, cleanup.OUTCOMES[x["status"]], x["at"], x["detail"], run_id))  # fmt: skip
+                    x["after"], *(("", "") if skipped else started), cleanup.outcome(x), x["at"], x["detail"],
+                    run_id))  # fmt: skip
     for m in cleanup.merges(conn, tenant, run_id):
-        skipped = m["status"] == "blocked" and str(m["detail"]).startswith(cleanup.SKIPPED)
+        skipped = cleanup.skipped(m)
         if m["status"] == "declined" or (m["status"] == "blocked" and not skipped):  # the manager never saw it
             continue
         out.append((*asked, "skipped" if skipped else said, answered, "merge", cleanup.RECORD[m["object"]],

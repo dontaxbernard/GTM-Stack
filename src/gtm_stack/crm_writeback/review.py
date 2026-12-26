@@ -21,7 +21,7 @@ import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,7 +41,8 @@ BROKEN = "that answer is cut off or changed: copy all of it again, from GTM-REVI
 
 @dataclass(frozen=True)
 class Item:
-    """One change the manager says yes or no to. `ids` name it in the journal; the rest is what they read."""
+    """One change the manager says yes or no to. `ids` name it in the journal; the rest is what they read. For a
+    corrected value, `field` is its name, and `goes` and `stays` are what it says now and after."""
 
     ids: tuple[str, ...]
     what: str  # "company"
@@ -49,6 +50,9 @@ class Item:
     stays: str
     doubt: str = ""
     lost: Sequence[tuple[str, str, str]] = ()  # field, the value that goes, the one that stays
+    field: str = ""
+    name: str = ""  # whose value it is
+    why: str = ""  # where the new value comes from
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,21 @@ class Review:
     def approved(self) -> int:
         return len(self.items) - len(self.skipped) if self.status == "approved" else 0
 
+    def said(self, *, yes: bool) -> str:
+        """How many of each kind were approved, or skipped: "12 merges and 3 corrections", "" for none."""
+        no = set(self.skipped)
+        mine = [x for i, x in enumerate(self.items) if self.status == "approved" and (i in no) != yes]
+        return counted(sum(len(x) == 2 for x in mine), sum(len(x) == 3 for x in mine))
+
+    @property
+    def asks(self) -> str:
+        return counted(sum(len(x) == 2 for x in self.items), sum(len(x) == 3 for x in self.items))
+
+
+def counted(merges: int, corrections: int) -> str:
+    return " and ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in ((merges, "merge"), (corrections, "correction"))
+                        if n)  # fmt: skip
+
 
 def full_name(typed: str) -> str:
     name = " ".join(typed.split())
@@ -127,10 +146,10 @@ def _manager(conn: sqlite3.Connection, tenant: str, name: str) -> dict[str, Any]
 
 
 def ask(conn: sqlite3.Connection, tenant: str, kind: str, crm: str, run_id: str, *, seal: str, lists: str,
-        manager: str, asked_by: str, items: Sequence[Item], fixes: Iterable[Mapping[str, Any]], where: str,
-        path: Path, words: Words = MERGE, now: datetime | None = None) -> Review:  # fmt: skip
+        manager: str, asked_by: str, items: Sequence[Item], where: str, path: Path,
+        words: Words = MERGE, now: datetime | None = None) -> Review:  # fmt: skip
     """Write the manager's page to `path`. Asking again about the same thing makes a new page, and only the
-    answer to the newest counts. `fixes` are values that change too (name, field, before, after): a yes covers them."""
+    answer to the newest counts."""
     asked_by = full_name(asked_by)
     old = last(conn, tenant, kind, run_id=run_id)
     if old and old.status == "approved" and old.seal == seal:
@@ -142,8 +161,7 @@ def ask(conn: sqlite3.Connection, tenant: str, kind: str, crm: str, run_id: str,
             "request": request_id, "business": tenant, "where": where, "manager": manager, "asked_by": asked_by,
             "asked_at": at, "run": run_id, "salt": m["salt"], "rounds": ROUNDS, "first": m["key"] is None,
             "words": asdict(words), "set_at": m["set_at"] or "", "cleared_at": m["cleared_at"] or "",
-            "items": [{k: v for k, v in asdict(i).items() if k != "ids"} for i in items],
-            "fixes": [[str(x[k] or "") for k in ("name", "field", "before", "after")] for x in fixes]})  # fmt: skip
+            "items": [{k: v for k, v in asdict(i).items() if k != "ids"} for i in items]})  # fmt: skip
         conn.execute("UPDATE reviews SET status = 'replaced' WHERE tenant = ? AND run_id = ? AND status = 'asked'",
                      (tenant, run_id))  # fmt: skip
         conn.execute("INSERT INTO reviews (tenant, request_id, kind, crm, run_id, seal, lists, shown_sha256, items, "

@@ -285,6 +285,11 @@ class Visit:
                         out[f"correct {x['record']} {x['record_id']} {x['field']}"] = x["decision"], x["change_to"]
         return out
 
+    def guess(self, which: str) -> str:
+        with (self.lists / worklist.FIXES).open(encoding="utf-8-sig", newline="") as f:
+            return next(x["guess"] for x in csv.DictReader(f)
+                        if which == f"correct {x['record']} {x['record_id']} {x['field']}").removeprefix("'")  # fmt: skip
+
     def go(self) -> None:
         """Let the work in the background run to its end, or die with the program."""
         todo, Held.waiting = Held.waiting, None
@@ -340,7 +345,8 @@ class Visit:
             if value == "swap":
                 self.said[which] = said, kept[1]
             else:
-                self.said[which] = value, kept[0] if kept[0] else typed.get("change_to", form["fields"].get("change_to", "")).strip()
+                typed_in = typed.get("change_to", form["fields"].get("change_to", "")).strip()
+                self.said[which] = ("yes", self.guess(which)) if value == "guess" else (value, kept[0] or typed_in)
         now = self.saved()
         same = {k: (v[0], v[1].removeprefix("'")) for k, v in now.items()} == {
             k: (v[0], v[1].removeprefix("'")) for k, v in self.said.items()}  # fmt: skip
@@ -362,7 +368,7 @@ class Visit:
         no = {i for i in range(len(items)) if r.random() < 0.2} if r.random() < 0.5 else set()
         back = "Not these" if r.random() < 0.1 else ""
         text = boss.answer(page, skip=no, back=back)
-        self.replies.append((run, text, {re.findall(r", id (\d+), ", items[i]["goes"])[-1] for i in no}, not back))
+        self.replies.append((run, text, {re.findall(r", id (\d+), ", items[i]["goes"])[-1] for i in no if not items[i]["field"]}, not back))
         if r.random() < 0.2:  # cut off, changed on the way, or an older one
             i = r.randrange(len(text))
             self.reply(r.choice((text[:i], text[:i] + r.choice("AZ09") + text[i + 1:], r.choice(self.replies)[1], "yes", "")))
@@ -529,9 +535,21 @@ def act(v: Visit, r: random.Random) -> None:
                 v.answer(form, said, (keep, gone), {})
     elif seen is not None and what < 0.45:
         more = v.look(f"/?details={r.randint(1, 3)}")
-        if more is not None and more.details():
+        bulk = [f for f in more.forms if f["action"] == "/answer-all"] if more is not None else []
+        if bulk and r.random() < 0.3:
+            form, said = r.choice(bulk), r.choice(("yes", "no"))
+            had = v.saved()
+            if v.press(form, said) == 303:
+                v.changed()
+            has = v.saved()
+            need(all(has[i] == x or (x[0] == "" and x[1] and has[i] == (said, x[1])) for i, x in had.items()),
+                 "one answer for many touches only what is ready and still open")  # fmt: skip
+            v.said = has
+        elif more is not None and more.details():
             form = r.choice(list(more.details().values()))
             said = r.choice(("yes", "yes", "no", "not sure"))
+            if any(b[1] == "guess" for b in form["buttons"]) and r.random() < 0.5:
+                said = "guess"
             v.answer(form, said, ("", ""), {"change_to": r.choice(("Ely", "Napa", *crm.WORDS))} if r.random() < 0.7 else {})
     elif seen is not None and what < 0.57:
         for form in [f for f in seen.forms if f["action"] in ("/plan", "/check", "/go-on")][-1:]:

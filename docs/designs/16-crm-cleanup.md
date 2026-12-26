@@ -20,12 +20,13 @@ disk before the merge is sent, and the approver was told it would go.
 ## How it works
 
 1. **List.** Two files from the last sync: `merges.csv` (records that look like one) and `fixes.csv` (empty fields,
-   and one value spelled several ways). Only a typed `yes` changes anything. `no` is remembered next month; empty and
+   and values that are messy or spelled several ways, with the right one where the CRM's own records give it:
+   [26](26-field-cleanup.md)). Only a typed `yes` changes anything. `no` is remembered next month; empty and
    `not sure` are asked again. A row whose ids no longer sit beside their own names (one column sorted alone) is refused.
 2. **Plan.** Reads the CRM, sends nothing. It saves `before.json` and `before.csv` (every field of each record, and the
    id and label of each record linked to it), works out `after.csv` (each value the change leaves, beside the one it
    replaces), and reads the before file back from the disk.
-3. **The manager says yes** to each merge, or skips it, on a page of their own ([21](21-manager-approval.md)). What they
+3. **The manager says yes** to each merge and each correction, or skips it, on a page of their own ([21](21-manager-approval.md)). What they
    skip leaves the run, and `after.csv` is written again without it.
 4. **Are you sure.** Whoever starts it types their full name, reads what becomes permanent, each merge with
    how many values it drops and any doubt, where the old values are saved, and what the files don't hold. Then they type

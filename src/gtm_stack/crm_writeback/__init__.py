@@ -22,10 +22,11 @@ import sqlite3
 import sys
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from gtm_stack import connections as ig
@@ -43,6 +44,8 @@ MAX_ADDS = 100_000  # records one load may add or change; loading is off until `
 ALL = sys.maxsize  # `max_merges=all`: one cleanup merges every pair with a yes
 # Contact details are never written, whatever the allow-list says (lower-case parts of a field name).
 CONTACT_WORDS = ("email", "phone", "mobile", "fax", "linkedin", "address", "street", "zip", "postal")
+# The one exception, for a cleanup alone: a business may list its phone fields (setting `phones`).
+PHONE = re.compile(r"phone|mobile|fax|(?<![a-z])cell(?![a-z])")
 # Each CRM's record-keeping fields, which no allow-list may name (compared in lower case).
 SYSTEM_FIELDS = frozenset({"hs_object_id", "createdate", "lastmodifieddate", "hs_lastmodifieddate", "id",
                            "createddate", "systemmodstamp", "isdeleted"})  # fmt: skip
@@ -82,6 +85,8 @@ class Change:
     value: Any
     was: str | None = None  # what the person saw there ("" for empty): the change is dropped if it is no longer so
     name: str = ""  # whose record it is, for the files a person reads
+    why: str = ""  # where the value comes from, for whoever approves it
+    sure: bool = True  # False for a guess of ours or a value someone typed: the approver is told to check it
 
 
 class Unknown(Exception):
@@ -124,29 +129,70 @@ def provider_name(crm: str) -> str:
 # --- settings ------------------------------------------------------------------------------------------------------
 
 
-def allowed(settings: Mapping[str, str], crm: str) -> dict[str, tuple[str, ...]]:
-    """The allow-list from setting `fields`: `accounts:gtm_score,hubspot_owner_id;contacts:gtm_lead_score`."""
+def _named(settings: Mapping[str, str], key: str, crm: str, check: Callable[[str, str], None],
+           ) -> dict[str, tuple[str, ...]]:  # fmt: skip
+    """The fields a setting names, by kind of record. `check` refuses one that may not be there."""
     out: dict[str, tuple[str, ...]] = {}
-    for part in (p.strip() for p in settings.get("fields", "").split(";")):
+    for part in (p.strip() for p in settings.get(key, "").split(";")):
         if not part:
             continue
         obj, sep, names = part.partition(":")
         obj = obj.strip()
         if not sep or obj not in OBJECTS or obj in out:
-            raise ig.IntegrationError(f"fields: name each of {', '.join(OBJECTS)} once, as object:field,field")
+            raise ig.IntegrationError(f"{key}: name each of {', '.join(OBJECTS)} once, as object:field,field")
         found = tuple(n.strip() for n in names.split(",") if n.strip())
         for name in found:
             if not fieldmap.NAMES[crm].fullmatch(name):
-                raise ig.IntegrationError(f"fields: {obj} field {name!r} is not a valid {crm} field name")
-            if name.lower() in SYSTEM_FIELDS or any(w in name.lower() for w in CONTACT_WORDS):
-                raise ig.IntegrationError(f"fields: {obj}.{name} is a contact detail or record-keeping field, "
-                                          "which write-back never writes")  # fmt: skip
+                raise ig.IntegrationError(f"{key}: {obj} field {name!r} is not a valid {crm} field name")
+            check(obj, name)
         if not found or len(set(found)) != len(found):
-            raise ig.IntegrationError(f"fields: {obj} needs at least one field, each named once")
+            raise ig.IntegrationError(f"{key}: {obj} needs at least one field, each named once")
         out[obj] = found
+    return out
+
+
+def allowed(settings: Mapping[str, str], crm: str) -> dict[str, tuple[str, ...]]:
+    """The allow-list from setting `fields`: `accounts:gtm_score,hubspot_owner_id;contacts:gtm_lead_score`."""
+
+    def check(obj: str, name: str) -> None:
+        if name.lower() in SYSTEM_FIELDS or any(w in name.lower() for w in CONTACT_WORDS):
+            raise ig.IntegrationError(f"fields: {obj}.{name} is a contact detail or record-keeping field, "
+                                      "which write-back never writes")  # fmt: skip
+
+    out = _named(settings, "fields", crm, check)
     if not out:
         raise ig.IntegrationError("fields: name the fields GTM Stack may write, such as accounts:gtm_score")
     return out
+
+
+def phones(settings: Mapping[str, str], crm: str) -> dict[str, tuple[str, ...]]:
+    """The phone fields a cleanup may write the same number into in the usual style, from setting `phones`:
+    `contacts:phone,mobilephone`. Not set means none. Nothing but a cleanup ever writes them."""
+
+    def check(obj: str, name: str) -> None:
+        others = [w for w in CONTACT_WORDS if not PHONE.fullmatch(w)]
+        if not PHONE.search(name.lower()) or any(w in name.lower() for w in others):
+            raise ig.IntegrationError(f"phones: {obj}.{name} is not a phone field")
+
+    return _named(settings, "phones", crm, check)
+
+
+def cleaned(settings: Mapping[str, str], crm: str) -> dict[str, tuple[str, ...]]:
+    """All the fields a cleanup may write: the allow-list, then the phone fields."""
+    both = allowed(settings, crm), phones(settings, crm)
+    return {o: names for o in OBJECTS if (names := (*both[0].get(o, ()), *both[1].get(o, ())))}
+
+
+def max_fixes(settings: Mapping[str, str]) -> int:
+    """How many fields one cleanup may correct: `all` the approved ones, or a number. Not set means `max_records`."""
+    raw = settings.get("max_fixes")
+    if raw is None:
+        return max_records(settings)
+    if raw == "all":
+        return ALL
+    if not (raw.isascii() and raw.isdigit() and len(raw) < 10 and int(raw)):
+        raise ig.IntegrationError("max_fixes must be all, or a whole number of 1 or more")
+    return int(raw)
 
 
 def max_records(settings: Mapping[str, str]) -> int:
@@ -188,7 +234,9 @@ def merge_records(settings: Mapping[str, str], able: Iterable[str]) -> tuple[str
 def check_settings(crm: str) -> Callable[[Mapping[str, str]], None]:
     def check(s: Mapping[str, str]) -> None:
         listed = allowed(s, crm)
+        cleaned(s, crm)
         max_records(s)
+        max_fixes(s)
         max_merges(s)
         max_adds(s)
         merge_records(s, ADAPTERS[crm].merges)
@@ -218,15 +266,19 @@ def connection(conn: sqlite3.Connection, tenant: str, crm: str, *, undo: bool = 
     return c
 
 
-def check_schema(fields: Mapping[str, Field], names: Iterable[str], obj: str, *, contact: bool = False) -> None:
-    """`contact` lets contact details through: for a load the approver ticked them for, and for undoing one."""
+def check_schema(fields: Mapping[str, Field], names: Iterable[str], obj: str, *, contact: bool = False,
+                 numbers: Collection[str] = ()) -> None:  # fmt: skip
+    """`contact` lets contact details through: for a load the approver ticked them for, and for undoing one. `numbers`
+    are the phone fields a cleanup may write."""
     for name in names:
         f = fields.get(name)
         if f is None:
             raise WritebackError(f"{obj}.{name} does not exist in the CRM")
         if not f.writable:
             raise WritebackError(f"{obj}.{name} is read-only or calculated in the CRM")
-        if f.contact and not contact:
+        if name in numbers and f.kind not in ("text", "other"):  # `Do_Not_Phone__c` is a yes or no
+            raise WritebackError(f"{obj}.{name} does not hold a phone number")
+        if f.contact and not contact and name not in numbers:
             raise WritebackError(f"{obj}.{name} holds contact details, which write-back never writes")
 
 
@@ -234,11 +286,11 @@ def test(adapter: Adapter) -> Callable[[Client, Mapping[str, str], Mapping[str, 
     """The provider's harmless read: the account, and every allow-listed field exists and is writable."""
 
     def run(client: Client, secrets: Mapping[str, str], settings: Mapping[str, str]) -> str:
-        listed = allowed(settings, adapter.crm)
+        listed, numbers = cleaned(settings, adapter.crm), phones(settings, adapter.crm)
         try:
             account = adapter.account(client, settings)
             for obj, names in listed.items():
-                check_schema(adapter.schema(client, obj, names), names, obj)
+                check_schema(adapter.schema(client, obj, names), names, obj, numbers=numbers.get(obj, ()))
         except WritebackError as err:
             raise ig.IntegrationError(str(err)) from None
         return f"account {account}: {sum(map(len, listed.values()))} fields writable"
@@ -384,12 +436,13 @@ def _mark(conn: sqlite3.Connection, tenant: str, run_id: str, obj: str, rid: str
 
 
 def _schemas(adapter: Adapter, client: Client, wanted: Mapping[str, Iterable[str]], *,
-             contact: bool = False) -> dict[str, dict[str, Field]]:  # fmt: skip
+             contact: bool = False,
+             numbers: Mapping[str, Collection[str]] = MappingProxyType({})) -> dict[str, dict[str, Field]]:  # fmt: skip
     out = {}
     for obj, names in wanted.items():
         found = sorted(set(names))
         out[obj] = adapter.schema(client, obj, found)
-        check_schema(out[obj], found, obj, contact=contact)
+        check_schema(out[obj], found, obj, contact=contact, numbers=numbers.get(obj, ()))
     return out
 
 
@@ -405,11 +458,16 @@ def _current(adapter: Adapter, client: Client, obj: str, rids: Sequence[str],
 
 
 def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: Iterable[Change], *, client: Client,
-            now: datetime | None = None) -> Preview:  # fmt: skip
-    """Plan a write-back from `changes`. Stores the run and its planned rows; sends nothing."""
+            now: datetime | None = None, cleanup: bool = False) -> Preview:  # fmt: skip
+    """Plan a write-back from `changes`. Stores the run and its planned rows; sends nothing. A `cleanup` has a limit of
+    its own, and may write the phone fields the business listed for it."""
     now = now or datetime.now(UTC)
     c = connection(conn, tenant, adapter.crm)
-    listed = allowed(c.settings, adapter.crm)
+    listed, numbers = allowed(c.settings, adapter.crm), dict[str, tuple[str, ...]]()
+    limit, which = max_records(c.settings), "max_records"
+    if cleanup:
+        listed, numbers = cleaned(c.settings, adapter.crm), phones(c.settings, adapter.crm)
+        limit, which = max_fixes(c.settings), "max_fixes" if "max_fixes" in c.settings else which
     p = Preview(new_run_id(now), adapter.crm, "write", [])
     wanted: dict[tuple[str, str, str], Any] = {}
     seen: dict[tuple[str, str, str], str | None] = {}
@@ -427,7 +485,8 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
             raise WritebackError(f"two different values given for one {ch.object} record's {ch.field}")
         wanted[key], seen[key] = ch.value, ch.was
     account = adapter.account(client, c.settings)
-    schemas = _schemas(adapter, client, {o: [k[2] for k in wanted if k[0] == o] for o in {k[0] for k in wanted}})
+    schemas = _schemas(adapter, client, {o: [k[2] for k in wanted if k[0] == o] for o in {k[0] for k in wanted}},
+                       numbers=numbers)  # fmt: skip
     values: dict[tuple[str, str, str], str | None] = {}
     for key, value in wanted.items():
         try:
@@ -466,9 +525,9 @@ def preview(conn: sqlite3.Connection, tenant: str, adapter: Adapter, changes: It
                 continue
             p.rows.append({"object": obj, "record_id": rid, "field": name, "before": before, "after": after})
     p.counts["planned"] = len(p.rows)
-    if len(p.rows) > max_records(c.settings):
-        raise WritebackError(f"{len(p.rows)} fields would change, over this business's limit of "
-                             f"{max_records(c.settings)} (setting max_records): nothing was stored")  # fmt: skip
+    if len(p.rows) > limit:
+        raise WritebackError(f"{len(p.rows)} fields would change, over this business's limit of {limit} (setting "
+                             f"{which}): nothing was stored")  # fmt: skip
     _store(conn, tenant, c, p, account, now, None)
     return p
 
@@ -581,7 +640,8 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: Adapter, run_id: str, 
                              "reaches")  # fmt: skip
     schemas = _schemas(adapter, client, {o: [x["field"] for x in planned if x["object"] == o]
                                          for o in {x["object"] for x in planned}},
-                       contact=load or r["kind"] == "undo")  # fmt: skip
+                       contact=load or r["kind"] == "undo",
+                       numbers=phones(c.settings, adapter.crm) if cleanup else {})  # fmt: skip
     with conn:
         conn.execute("UPDATE crm_write_runs SET status = 'applying', approved_by = ?, approved_at = ? WHERE "
                      "tenant = ? AND run_id = ?", (who, stamp(now()), tenant, run_id))  # fmt: skip

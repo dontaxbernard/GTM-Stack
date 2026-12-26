@@ -1,4 +1,4 @@
-"""The page a manager opens to approve or skip each merge (`review.py`): one file that works with no internet.
+"""The page a manager opens to approve or skip each change (`review.py`): one file that works with no internet.
 
 It is the only page of ours with a script, because it has to work as a file on a computer without GTM Stack. The
 browser runs exactly that script and nothing else (its hash is in the page's own rules), and the page can't load or
@@ -39,7 +39,7 @@ def document(shown: str, *, here: str = "") -> str:
     form = f'<form id="here" method="post" action="{here}"><input type="hidden" name="answer"></form>' if here else ""
     return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" '
             f'content="{rules(here=bool(here))}"><meta name="viewport" content="width=device-width">'
-            f"<title>Approve merges</title><style>{STYLE}</style></head><body>{BODY}{form}"
+            f"<title>Approve changes</title><style>{STYLE}</style></head><body>{BODY}{form}"
             f'<script type="application/json" id="data">{shown}</script><script>{SCRIPT}</script></body></html>')
 
 

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from gtm_stack.cli.outbound_send import still_good
-from gtm_stack.crm_writeback import load
+from gtm_stack.crm_writeback import load, tidy
 from gtm_stack.crm_writeback.twins import Twin
 from gtm_stack.outbound import in_a_deal
 from gtm_stack.quality.dedupe import split_name
@@ -56,6 +56,15 @@ def _written_over(w: load.World, items: Any, *_: Any) -> list[load.Diff]:
     ("crm_writeback.load.differences", _written_over, ["load"], "load: what the CRM had stays as it was"),
     ("outbound.triggers.LATELY", timedelta(days=500), ["changed"], "each company is in its group"),
     ("cli.data_ops._erase", lambda *a: {"action": "erase", "deleted": {}}, ["hubspot", "erase"], "the person is gone"),
+    ("crm_writeback.tidy.titles", lambda values: {}, ["fields"], "a mess with one right answer is on the list with it"),
+    ("crm_writeback.tidy.Idea", lambda value, why, sure=True, real=tidy.Idea: real(value, why), ["fields"],
+     "only a sure answer is ready to approve"),
+    ("crm_writeback.tidy.HOME", tidy.HOME | {"mexico"}, ["fields"], "only a sure answer is ready to approve"),
+    ("crm_writeback.tidy.phone", lambda value, *a: tidy.Idea(value.replace("555", "556"), "tidied"), ["fields"],
+     "no digit changes"),
+    ("crm_writeback.tidy.one_case", lambda text: False, ["fields"],
+     "a mess with one right answer is on the list with it"),
+    ("crm_writeback.cleanup.skip", lambda *a: None, ["fields"], "each skipped correction leaves the plan"),
     ("cli.slipping.slipping._alike", lambda rows, everyone: {}, ["invoices"], "every customer is where their invoices put"),
     ("cli.slipping.slipping._less", lambda *a: None, ["invoices"], "every customer is where their invoices put"),
     ("cli.slipping.slipping.LOOK_BACK", 60, ["invoices"], "every customer is where their invoices put"),

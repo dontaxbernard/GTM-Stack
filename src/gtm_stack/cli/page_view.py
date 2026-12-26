@@ -243,14 +243,37 @@ def _twin(p: worklist.Proposal) -> str:
 
 
 def detail(p: worklist.Proposal) -> str:
-    """One empty or oddly spelled value, and a box for the right one."""
+    """One empty or messy value, and a box for the right one. A guess is asked about in words, never filled in."""
     now = f"Now: {text(p.value_now)}. " if p.value_now else ""
     box = (f'<label for="{anchor(p)}">{text(p.field)}</label><input id="{anchor(p)}" name="change_to" type="text" '
            f'value="{html.escape(p.change_to)}"> ')  # fmt: skip
+    why, choices = p.why.split(": ")[0], [("yes", "Use this value")]
+    if p.guess:
+        hint = p.why.partition("(")[2].rpartition(")")[0]
+        why = f"Is it {p.guess}? We are not sure: {hint}"
+        choices = [("guess", f"Yes, it is {text(p.guess)}"), ("yes", "Use what I typed")]
+    said = text(why[:1].upper() + why[1:])
     return (f'<div class="card"><h3>{text(p.name or p.record_id)}</h3><p class="soft">{text(p.record)} '
-            f"{text(p.record_id)}. {now}{text(p.why.split(':')[0].capitalize())}.</p>"
-            + _form(p, box, (("yes", "Use this value"), ("no", "Leave it as it is"), ("not sure", "Not sure")))
+            f"{text(p.record_id)}. {now}{said}.</p>"
+            + _form(p, box, (*choices, ("no", "Leave it as it is"), ("not sure", "Not sure")))
             + "</div>")  # fmt: skip
+
+
+def in_bulk(some: Mapping[str, Sequence[worklist.Proposal]]) -> str:
+    """One button per kind of detail, with every value it says yes to, to answer them all at once."""
+    out = ""
+    for name, ps in some.items():
+        rows = "".join(f"<tr><td>{text(p.name or p.record_id)}</td><td>{text(p.value_now)}</td>"
+                       f"<td>{text(p.change_to)}</td><td>{text(p.why)}</td></tr>" for p in ps[:CELLS])  # fmt: skip
+        more = f"<p>And {len(ps) - CELLS} more, in the list to download.</p>" if len(ps) > CELLS else ""
+        out += (f'<div class="card"><h3>{text(name)}: {len(ps)} ready</h3><details><summary>See each one</summary>'
+                f"<table><tr><th>Record</th><th>Now</th><th>After</th><th>Why</th></tr>{rows}</table>{more}</details>"
+                f'<form method="post" action="/answer-all"><input type="hidden" name="field" '
+                f'value="{html.escape(name)}">'
+                f'<input type="hidden" name="seen" value="{work.seen_all(ps)}">'
+                f'<button name="answer" value="yes">Use all {len(ps)}</button>'
+                f'<button name="answer" value="no">Leave all {len(ps)} as they are</button></form></div>')  # fmt: skip
+    return out
 
 
 def groups(pairs: Sequence[worklist.Proposal]) -> list[list[worklist.Proposal]]:
@@ -362,7 +385,8 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
             names: Mapping[str, Sequence[str]]) -> str:  # fmt: skip
     """The first of the approver's two screens: everything that will change."""
     fixes = "".join(f"<tr><td>{text(x['name'] or x['record_id'])}</td><td>{text(x['field'])}</td>"
-                    f"<td>{text(x['before'])}</td><td>{text(x['after'])}</td></tr>" for x in c.corrections)  # fmt: skip
+                    f"<td>{text(x['before'])}</td><td>{text(x['after'])}</td></tr>"
+                    for x in c.corrections[:CELLS])  # fmt: skip
     gone = [x for x in after if x["value_replaced"] and x["from_record_id"] not in (x["record_id"], "")]
     lost = "".join(f"<tr><td>{text(x['name'])}</td><td>{text(x['field'])}</td><td>{text(x['value_after'])}</td>"
                    f"<td>{text(x['value_replaced'])}</td></tr>" for x in gone[:CELLS])  # fmt: skip
@@ -392,6 +416,8 @@ def confirm(r: work.Ready, c: desk.Confirmation, after: Sequence[Mapping[str, ob
     if fixes:
         body += ("<h3>Values that change</h3><table><tr><th>Record</th><th>Detail</th><th>Now</th><th>After</th></tr>"
                  f"{fixes}</table>")  # fmt: skip
+        if len(c.corrections) > CELLS:
+            body += f"<p>And {len(c.corrections) - CELLS} more, all in the records after, below.</p>"
     if r.blocked:
         body += ("<h3>Not merged, although you said yes</h3><ul>"
                  + "".join(f"<li>{text(a)}: {text(why, WARNING)}</li>" for a, why in r.blocked) + "</ul>")  # fmt: skip

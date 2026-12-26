@@ -4,7 +4,7 @@
     /review/request    that page, to attach to an email
     /review/here       the same page, opened on this computer when the manager is here
     /review/answer     their signed answer, pasted, or posted by the page opened here
-    /approvals         who approved each merge, when, and what came of it
+    /approvals         who approved each change, when, and what came of it
 """
 
 from __future__ import annotations
@@ -37,34 +37,32 @@ def step(work: Work, crm: str, r: review.Review | None) -> str:
     if r.status == "returned":
         return (f'<p class="problem"><b>{manager} sent this back:</b> {view.text(r.note, review.LONGEST_NOTE)}</p>'
                 "<p>Change your answers above, then get it ready again.</p>")  # fmt: skip
-    skipped = f", and skipped {len(r.skipped)}" if r.skipped else ""
-    return (f'<p class="note"><b>{manager} approved {_many(r.approved, "merge")}</b>{skipped}, on '
+    skipped = f", and skipped {r.said(yes=False)}" if r.skipped else ""
+    return (f'<p class="note"><b>{manager} approved {r.said(yes=True)}</b>{skipped}, on '
             f'{day(r.answered_at)}.</p><p><a class="button" href="/confirm">Look over every change</a></p>')
-
-
-def _many(n: int, what: str) -> str:
-    return f"{n} {what}{'s' * (n != 1)}"
 
 
 def _ask(work: Work, crm: str) -> str:
     c = work.connection(crm)
     manager = view.text(cleanup.approver(c.settings)) if c else "Your manager"
-    return (f"<h3>Ask {manager}</h3><p>{manager} approves every merge before it is made. Next you get a page to "
-            "email them, with each merge side by side.</p>"
+    return (f"<h3>Ask {manager}</h3><p>{manager} approves every change before it is made. Next you get a page to "
+            "email them, with each one side by side.</p>"
             '<form method="post" action="/review/ask" autocomplete="off">'
             + view.field("by", "Your full name, so they know who is asking")
             + '<button class="go">Make the request</button></form>')  # fmt: skip
 
 
 def _waiting(crm: str, r: review.Review) -> str:
-    n, manager = _many(len(r.items), "merge") if r.items else "some changes", view.text(r.manager)
+    n, manager = r.asks or "some changes", view.text(r.manager)
+    found = "details to correct" if n.endswith(("correction", "corrections")) else "duplicates"
+    found = "duplicates and details to correct" if " and " in n else found
     said = {"subject": f"Can you approve {n} in our {NAMES[crm]}?",
-            "body": f"Hi {r.manager.split()[0]},\n\nI found duplicates in our {NAMES[crm]}. Nothing changes until you "
+            "body": f"Hi {r.manager.split()[0]},\n\nI found {found} in our {NAMES[crm]}. Nothing changes until you "
                     "approve it.\n\nPlease save the attached page and open it on a computer. Approve or skip each "
                     "one, then reply with the answer it gives you.\n\nThanks,\n" + r.asked_by}  # fmt: skip
     mail = html.escape("mailto:?" + urlencode(said, quote_via=quote))
     return (f"<h3>Waiting for {manager}</h3><p>Asked by {view.text(r.asked_by)} on {day(r.asked_at)}. Nothing is "
-            "merged until they answer.</p><ol>"
+            "changed until they answer.</p><ol>"
             '<li><a class="button" href="/review/request">Download the page for them</a></li>'
             f'<li><a class="button" href="{mail}">Write the email</a> Then attach the page, and send it.</li>'
             '<li><form method="post" action="/review/answer" autocomplete="off"><label for="answer">Paste their reply '

@@ -59,7 +59,7 @@ from tests.cli.page_browser import Person as Browser
 from tests.cli.test_outbound_send import CONTACTS, ENV, Fake, sent_to
 from tests.crm_writeback.load_desk import NAMES, Office
 from tests.email_sending import test_mail as tm
-from tests.scale import fake_crm, old_crm, old_invoices
+from tests.scale import fake_crm, fields, old_crm, old_invoices
 
 LEADS = 40_000  # what a lead list is in every stress test here (the owner's rule, 24 December 2026)
 SLOW = 240.0  # seconds for one part; the slowest takes about 45 on an ordinary computer, and CI's can be slower
@@ -118,6 +118,7 @@ class Trial:
         self.made, self.out, self.seed, self.leads = old_crm.make(seed, leads), out, seed, leads
         self.wrong: list[str] = []
         self.asked: dict[str, tuple[int, int]] = {}  # rows of a load a person has to answer, and all of them
+        self.fixed: dict[str, Counter[str]] = {}  # what the field cleanup found and wrote
         self.later = 0  # duplicates that only the next cleanup would list
         self.times: list[tuple[str, float]] = []
         self.wires: dict[str, fake_crm.Crm] = {}  # each CRM that was read, as it is now
@@ -699,6 +700,16 @@ class Trial:
                    and who.company.site and sites[at] != dedupe.base_domain(who.company.site)]  # fmt: skip
         self.need(not astray, f"{crm} load: everyone is at their own company", len(astray), astray[:2])
 
+    def fields(self) -> None:
+        """The messy fields of the same company's HubSpot and Salesforce, put right by one cleanup each."""
+        for crm in ("hubspot", "salesforce"):
+            t = fields.trial(self.seed, self.leads, crm)
+            self.wrong += t.wrong
+            for name, seconds in t.times.items():
+                self.times.append((f"{crm} fields: {name}", seconds))
+                self.need(seconds < SLOW, f"{crm} fields: {name}: takes under {SLOW:.0f} seconds", round(seconds))
+            self.fixed[crm] = t.count
+
     def invoices(self) -> None:
         """Three years of invoices for as many customers as there are leads, and who among them is slipping."""
         end = datetime.now(UTC).date() - timedelta(days=1)
@@ -813,7 +824,8 @@ class Trial:
 PARTS: dict[str, Callable[[Trial], None]] = {
     "files": Trial.files, "cleanup": Trial.cleanup, "outreach": Trial.outreach, "hand": Trial.hand, "paid": Trial.paid,
     "changed": Trial.changed, "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
-    "page": Trial.page, "load": Trial.loads, "invoices": Trial.invoices, "win-back": Trial.win_back,
+    "page": Trial.page, "load": Trial.loads, "fields": Trial.fields, "invoices": Trial.invoices,
+    "win-back": Trial.win_back,
     "erase": Trial.people_erased}  # fmt: skip
 
 
@@ -850,6 +862,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  {seconds:6.1f} s  {name}")
         for crm, (ask, rows) in t.asked.items():
             print(f"  {crm}: {ask:,} of {rows:,} rows of the load wait for a person's answer")
+        for crm, n in t.fixed.items():
+            print(f"  {crm}: {n['  of them listed with that answer']:,} of {n['messes with one right answer']:,} messy fields "
+                  f"listed with the right answer, {n['approved and written']:,} fields written")  # fmt: skip
         for crm, n in t.found.items():
             print(f"  {crm}: to win back: " + ", ".join(f"{k} {v:,}" for k, v in n.most_common()))
         print(f"  {t.later} duplicate(s) wait for the next cleanup")

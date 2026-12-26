@@ -56,7 +56,7 @@ def test_the_manager_is_asked_before_anything_can_be_looked_over(biz: Business) 
     assert reply(biz.p, manager.answer(r.body.decode(), skip=(1,))).status == 303
     assert refused(biz.p.get("/review/request"), 404, "No request is waiting")  # it is answered
     seen = biz.p.see()
-    assert "Ana Ruiz answered: 1 approved, 1 skipped." in seen.text and "Ana Ruiz approved 1 merge, and skipped 1, on" in seen.text
+    assert "Ana Ruiz approved 1 merge and 1 correction, and skipped 1 merge." in seen.text and "Ana Ruiz approved 1 merge and 1 correction, and skipped 1 merge, on" in seen.text
     assert biz.p.see("/confirm").text.count("merge company '") == 1
     assert biz.p.press(biz.sure("Ray Pike").form("/clean"), phrase="MERGE 1 AND CHANGE 1").status == 303
     biz.p.wait()
@@ -77,8 +77,8 @@ def test_only_corrections_are_asked_about_in_other_words(biz: Business) -> None:
     ready(biz, "no", "no", c5="Las Vegas")
     page_ = ask(biz.p)
     (link,) = [x for x in biz.p.see().links if x.startswith("mailto:")]
-    assert "some%20changes" in link
-    assert reply(biz.p, manager.answer(page_)).status == 303 and "approved 0 merges" in biz.p.see().text
+    assert "approve%201%20correction%20in" in link and "found%20details%20to%20correct%20in" in link
+    assert reply(biz.p, manager.answer(page_)).status == 303 and "approved 1 correction." in biz.p.see().text
     assert "Values that change" in biz.p.see("/confirm").text
 
 
