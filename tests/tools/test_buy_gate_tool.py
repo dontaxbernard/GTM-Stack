@@ -74,8 +74,10 @@ def good() -> dict[str, list[dict[str, str]]]:
             ev("head office", "TX"),
             ev("signal", "bought a company", "https://press.example/1", Contact_Name="Sam Reed", Cause="Bolt deal",
                Quote="Acme buys Bolt Supply", Happened_On=ago(80), Why_It_Matters=WHY),  # 12
-            ev("signal", "job open 60 days", "https://jobs.example/1", Contact_Name="Kim Lott", Cause="Houston rep gone",
-               Quote="outside sales Houston", Happened_On=ago(80), Why_It_Matters=WHY)],
+            ev("signal", "new sales leader from outside", "https://jobs.example/1", Contact_Name="Kim Lott",
+               Cause="Kim Lott hired", Quote="Kim Lott joins Acme", Happened_On=ago(80), Why_It_Matters=WHY),  # 13
+            ev("crm", "HubSpot", "https://www.leadiq.com/c/acme", Source="LeadIQ"),  # 14
+            ev("clay", "none found", "", Source="Clay"), ev("certifications", "none found")],  # 15, 16
         "leads.csv": [lead("Sam Reed", "President", "samreed"), lead("Kim Lott", "VP Sales", "kimlott")],
         "proof.csv": [seen("Sam Reed", "President", OWN), seen("Sam Reed", "President", "https://two.example/s"),
                       seen("Kim Lott", "Vice President of Sales", "https://two.example/k"),
@@ -83,7 +85,8 @@ def good() -> dict[str, list[dict[str, str]]]:
 
 
 PAGES = {OWN: "owned by reed family parts for every shop", "https://press.example/1": "acme buys bolt supply",
-         "https://jobs.example/1": "outside sales houston"}
+         "https://jobs.example/1": "kim lott joins acme",
+         "https://acme.example/jobs": "reps keep every deal in our crm"}
 
 
 def write(g: Any, folder: Any, data: Any, **council: Any) -> Any:
@@ -129,19 +132,24 @@ WRONG = [
     (E, 6, "Value", "4-20", "HOLD", "counted by name"), (E, 6, "Value", "2", "FAIL", "sales team isn't"),
     (E, 7, "Value", "one developer", "HOLD", "one developer"), (E, 7, "Value", "two developers", "FAIL", "its own"),
     (E, 8, "Value", "revenue operations manager", "FAIL", "its own developers"),
-    (E, 10, "Value", "one-time", "FAIL", "one-time sales"), (E, 10, "Value", "maybe", "HOLD", "again and again"),
-    (E, 11, "Value", "NY", "FAIL", "outside the states"),
-    (E, 12, "Value", "nice website", "FAIL", "2 points, 5 needed"), (E, 12, "Happened On", "", "FAIL", "2 points"),
-    (E, 12, "Happened On", ago(400), "FAIL", "2 points"), (E, 12, "Happened On", ago(-3), "FAIL", "2 points"),
-    (E, 12, "Source URL", "https://app.clay.com/x", "FAIL", "2 points"), (E, 12, "Cause", "", "FAIL", "2 points"),
-    (E, 12, "Cause", "Houston rep gone", "HOLD", "3 points from 1"),
-    (E, 12, "Source URL", "https://jobs.example/1", "HOLD", "3 points from 1"),
-    (E, 12, "Value", "new site", "HOLD", "4 points from 2"), (E, 13, "Value", "new site", "HOLD", "3 points from 1"),
-    (E, 13, "Happened On", ago(30), "HOLD", "4 points from 2"),
+    (E, 10, "Value", "one-time", "FAIL", "one-time sales"), (E, 10, "Value", "maybe", "HOLD", "again and again"), (E, 6, "Value", "31", "FAIL", "sales team isn't"),
+    (E, 11, "Value", "ON", "FAIL", "outside the United States"), (E, 11, "Value", "", "FAIL", "outside the United"),
+    (E, 12, "Value", "nice website", "HOLD", "only one buying sign (new leader)"),
+    (E, 12, "Value", "hiring a sales leader", "HOLD", "only one"), (E, 12, "Value", "job open 60 days", "HOLD", "only one"),
+    (E, 12, "Value", "sales rep left", "HOLD", "only one"), (E, 12, "Value", "new owner", "HOLD", "only one"),
+    (E, 12, "Happened On", "", "HOLD", "only one"), (E, 12, "Happened On", ago(400), "HOLD", "only one"),
+    (E, 12, "Happened On", ago(-3), "HOLD", "only one"), (E, 12, "Cause", "", "HOLD", "only one"),
+    (E, 12, "Source URL", "https://app.clay.com/x", "HOLD", "only one"),
+    (E, 13, "Value", "new sales leader", "HOLD", "only one buying sign (growth by buying)"),
+    (E, 14, "Value", "none", "FAIL", "it has no CRM"), (E, 14, "Value", "a spreadsheet", "HOLD", "which CRM"),
+    (E, 14, "Source URL", "https://app.clay.com/x", "HOLD", "which CRM"),
+    (E, 14, "Value", "CRM in its own words", "HOLD", "which CRM"),
+    (E, 15, "Value", "job ad asks for it", "FAIL", "already uses Clay"), (E, 15, "Checked On", ago(9), "HOLD", "clay not checked"),
+    (E, 16, "Value", "ISO 27001", "FAIL", "enterprise security certification"),
     (E, 12, "Quote", "Acme sells Bolt", "HOLD", "signal 'bought a company': I opened"),
     (E, 12, "Why It Matters", "good fit", "HOLD", "Sam Reed: no signal says why"),
     (E, 12, "Contact Name", "Ann Other", "HOLD", "Sam Reed: no signal says why"),
-    (E, 12, "Website", "other.example", "FAIL", "isn't in companies.csv"),
+    (E, 12, "Website", "other.example", "HOLD", "isn't in companies.csv"),
     (L, 0, "Contact Title", "", "HOLD", "no job title"), (L, 0, "Contact Name", "Sam R.", "HOLD", "no full name"),
     (L, 0, "Contact LinkedIn URL", "https://linkedin.com/company/acme", "HOLD", "no LinkedIn link of their own"),
     (L, 1, "Contact LinkedIn URL", "https://linkedin.com/in/SamReed/", "HOLD", "needs 2 different people"),
@@ -167,7 +175,7 @@ def test_one_thing_wrong_blocks_the_batch(g: Any, tmp_path: Any, name: str, row:
     assert g.passed() == {}
 
 
-@pytest.mark.parametrize("row", range(14))
+@pytest.mark.parametrize("row", range(17))
 def test_leaving_out_any_piece_of_company_research_blocks(g: Any, tmp_path: Any, row: int) -> None:
     data = good()
     del data["evidence.csv"][row]
@@ -195,7 +203,8 @@ def sized(g: Any, *given: tuple[str, str]) -> str:
     ([("zoominfo", "45"), ("clay", "25-75")], "HOLD"), ([("zoominfo", "20-35"), ("clay", "10-100")], "HOLD"),
     ([("zoominfo", "30"), ("clay", "25-75"), ("growjo", "80")], "HOLD"),
     ([("zoominfo", "80"), ("growjo", "90")], "FAIL"), ([("zoominfo", "30"), ("zoominfo", "31")], "HOLD"),
-    ([("zoominfo", "30"), ("clay", "80"), ("growjo", "90"), ("leadiq", "3")], "FAIL"), ([], "HOLD")])
+    ([("zoominfo", "30"), ("clay", "80"), ("growjo", "90"), ("leadiq", "3")], "FAIL"), ([], "HOLD"),
+    ([("zoominfo", "6"), ("clay", "5-10")], "PASS"), ([("zoominfo", "4.9"), ("clay", "1-4")], "FAIL")])
 def test_the_size_rule(g: Any, given: Any, expected: str) -> None:
     assert sized(g, *given) == expected
 
@@ -206,12 +215,40 @@ def test_the_staff_rule_fails_when_two_sources_are_outside(g: Any) -> None:
     assert g.headcount([ev("staff", "?", "", Source="Clay")], SITE, TODAY)[0][0] == "HOLD"
 
 
-def test_five_points_from_the_wrong_mix_are_held(g: Any, tmp_path: Any) -> None:
+def signs(g: Any, *given: tuple[str, str, str, str]) -> str:
+    """The verdict on some signs: what happened, its cause, the words copied and the page (empty for Clay)."""
+    rows = [ev("signal", what, page, Contact_Name="Sam Reed", Cause=cause, Quote=quote, Source="Clay" if not page else "press",
+               Happened_On=ago(80), Why_It_Matters=WHY) for what, cause, quote, page in given]
+    found = [f"{level} {why}" for level, why in g.judge_signals(rows, good()["leads.csv"][:1], TODAY, SHOWN.get)]
+    return found[0] if found else "PASS"
+
+
+SHOWN = {f"https://p.example/{n}": f"words on page {n}" for n in range(9)}
+LEADER_IN = ("new sales leader from outside", "Kim Lott", "words on page 1", "https://p.example/1")
+BRANCH = ("new branch", "Reno", "words on page 2", "https://p.example/2")
+GONE = [("sales rep left", f"Rep {n}", f"words on page {n}", f"https://p.example/{n}") for n in (3, 4)]
+CLAY_GONE = [("sales rep left", f"Rep {n}", f"now at firm {n}", "") for n in (3, 4)]
+
+
+@pytest.mark.parametrize("given,expected", [
+    ([LEADER_IN, BRANCH], "PASS"), ([LEADER_IN, *GONE], "PASS"), ([LEADER_IN, *CLAY_GONE], "PASS"),
+    ([BRANCH, *GONE], "PASS"), ([BRANCH, *CLAY_GONE], "HOLD no strong sign is shown by a page outside Clay"),
+    ([BRANCH, GONE[0], CLAY_GONE[1]], "HOLD no strong sign is shown by a page outside Clay"),
+    ([BRANCH], "FAIL no strong"), ([], "FAIL no strong"), ([LEADER_IN], "HOLD only one"), (GONE, "HOLD only one"),
+    ([LEADER_IN, GONE[0]], "HOLD only one"), ([LEADER_IN, CLAY_GONE[0], CLAY_GONE[0]], "HOLD only one"),
+    ([LEADER_IN, ("new branch", "Reno", *LEADER_IN[2:])], "HOLD signal 'new branch': the same words"),
+    ([(*LEADER_IN[:3], ""), *CLAY_GONE], "HOLD only one")])
+def test_tier_1_takes_two_signs_and_one_strong(g: Any, given: Any, expected: str) -> None:
+    assert signs(g, *given).startswith(expected)
+
+
+def test_other_ways_to_fit_the_profile(g: Any, tmp_path: Any) -> None:
     data = good()
-    data[E][12]["Value"] = "new site"
-    data[E].append({**data[E][12], "Value": "new leader", "Cause": "a new president", "Source URL": OWN,
-                    "Quote": "parts for every shop"})  # fmt: skip
-    assert "6 points from 3 kind(s)" in check(g, write(g, tmp_path / "b", data))[1]
+    data[E][6]["Value"], data[E][8]["Value"], data[E][11]["Value"] = "30", "client programmers only", "NY"
+    data[E][10]["Value"] = "big deals"
+    data[E][14].update({"Value": "CRM in its own words", "Quote": "every deal in our CRM", "Source URL": f"https://{SITE}/jobs"})
+    code, said = check(g, write(g, tmp_path / "b", data))
+    assert code == 0, said
 
 
 def test_a_hold_fails_after_thirty_days_and_a_pass_clears_it(g: Any, tmp_path: Any) -> None:
@@ -231,7 +268,7 @@ def test_a_hold_fails_after_thirty_days_and_a_pass_clears_it(g: Any, tmp_path: A
 def test_twenty_companies_with_none_passing_says_stop(g: Any, tmp_path: Any) -> None:
     g.save(g.SEEN, {f"s{n}.example": {"verdict": "FAIL", "held since": ""} for n in range(20)})
     data = good()
-    data[E][11]["Value"] = "NY"
+    data[E][11]["Value"] = "ON"
     assert "21 researched and none passed: stop" in check(g, write(g, tmp_path / "b", data))[1]
 
 
@@ -267,7 +304,10 @@ def test_council_and_batch_files_must_be_there(g: Any, tmp_path: Any) -> None:
 
 def test_pages_that_dont_open_block(g: Any, tmp_path: Any) -> None:
     code, said = check(g, write(g, tmp_path / "b", good()), {})
-    assert code == 1 and "signal 'bought a company': I opened" in said and "owner: I opened" in said
+    assert code == 1 and "signal 'bought a company': I couldn't open its page (press.example)" in said
+    assert "owner: I couldn't open its page" in said
+    changed = {**PAGES, OWN: "parts for every shop"}
+    assert 'owner: I opened its page and couldn\'t find "owned by the Reed family"' in check(g, tmp_path / "b", changed)[1]
     assert g.open_page("https://127.0.0.1:9/") is None
 
 
@@ -288,6 +328,7 @@ def approved(g: Any, tmp_path: Any) -> tuple[Any, str]:
     digest = g.passed()["digest"]
     answer = ask(g, f"python3 {g.SELF} run {b} {digest}")
     assert answer[0] == "ask" and "$0.52" in answer[1] and "Acme" in answer[1] and "Sam Reed" in answer[1]
+    assert "as you allowed" not in answer[1]
     return b, digest
 
 
@@ -383,6 +424,86 @@ def test_a_lookup_sends_the_cap_and_keeps_only_checked_answers(g: Any) -> None:
             g.buy("email", lead)
 
 
+def test_a_phone_lookup_leaves_out_the_email_only_option(g: Any) -> None:
+    seller(g, reply("phone", "match"))
+    g.buy("phone", good()["leads.csv"][0])
+    assert "Domain-Match" not in (g.BASE / "args").read_text()
+    seller(g, reply("email", "valid"))
+    g.buy("email", good()["leads.csv"][0])
+    assert "X-Treg-Route-Domain-Match: strict" in (g.BASE / "args").read_text()
+
+
+def test_an_answer_that_cant_be_read_is_saved(g: Any) -> None:
+    lead = good()["leads.csv"][0]
+    seller(g, "oops")
+    with pytest.raises(g.Refused, match="cost isn't known"):
+        g.buy("email", lead)
+    assert json.loads(g.UNREAD.read_text())["out"] == "oops\n"
+    g.REAL.unlink()
+    with pytest.raises(g.Refused, match="cost isn't known"):
+        g.buy("email", lead)
+    assert json.loads(g.UNREAD.read_text().splitlines()[1])["failed"] == "FileNotFoundError"
+
+
+def test_a_refusal_that_cost_nothing_can_be_tried_again(g: Any, tmp_path: Any) -> None:
+    no = {"result": {"message": "unknown option"}, "_treg": {"http_status": 422, "charged_micro": 0}}
+    seller(g, json.dumps(no))
+    with pytest.raises(g.TurnedDown, match="charged nothing"):
+        g.buy("phone", good()["leads.csv"][0])
+    assert "unknown option" in g.UNREAD.read_text()
+    for unsure in ({**no, "_treg": {"http_status": 422, "charged_micro": None}},
+                   {**no, "_treg": {"http_status": 202, "charged_micro": None}},
+                   {**no, "_treg": {"http_status": 422, "charged_micro": 9000}}):
+        seller(g, json.dumps(unsure))
+        with pytest.raises(g.Refused, match="cost isn't known") as err:
+            g.buy("phone", good()["leads.csv"][0])
+        assert err.type is g.Refused
+
+    b, digest = approved(g, tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[str, float]:
+        calls.append((item, x["Contact Name"]))
+        if item == "phone" and len(calls) == 3:
+            raise g.TurnedDown("charged nothing")
+        return f"{item}-found", 0.02
+    heard: list[str] = []
+    assert g.run(b, digest, heard.append, buyer) == 0
+    assert "Sam Reed, phone: charged nothing" in heard and calls[3] == ("phone", "Kim Lott")  # the rest carries on
+    code, said = check(g, b)  # only Sam's phone is left, for a smaller amount and with a new prompt
+    assert code == 0 and "The most it can cost: $0.20" in said
+    line = f"python3 {g.SELF} run {b} {digest}"
+    with pytest.raises(g.Refused, match="Donta wasn't asked"):
+        g.run(b, digest, print, buyer)
+    asked = ask(g, line)
+    assert "Sam Reed (Acme): phone." in asked[1] and "Kim" not in asked[1] and "$0.20" in asked[1]
+    assert g.run(b, digest, lambda _: None, buyer) == 0
+    assert calls[4:] == [("phone", "Sam Reed")]
+    assert (b / "bought.csv").read_text().count("email-found,phone-found") == 2
+    assert "already paid for before" in check(g, b)[1]
+
+
+def test_a_lookup_with_an_unknown_cost_is_never_repeated(g: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    b, digest = approved(g, tmp_path)
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[str, float]:
+        if item == "phone":
+            raise g.Refused("stopped: cost isn't known")
+        return "email-found", 0.02
+    with pytest.raises(g.Refused):
+        g.run(b, digest, lambda _: None, buyer)
+    assert "The most it can cost: $0.20" in check(g, b)[1]  # Kim's phone only: Sam's may have been charged
+    monkeypatch.setattr(g, "UNCHARGED", {digest: "2999"})  # the balance showed Sam's wasn't
+    assert "The most it can cost: $0.40" in check(g, b)[1]
+    monkeypatch.setattr(g, "UNCHARGED", {digest: "2000"})  # a later one isn't covered by it
+    assert "The most it can cost: $0.20" in check(g, b)[1]
+
+
+def test_someone_looked_up_in_another_batch_blocks_this_one(g: Any, tmp_path: Any) -> None:
+    g.note(who="samreed", item="email", state="found", batch="another", cost=0.01)
+    assert "already paid for before: 1 person(s)" in check(g, write(g, tmp_path / "b", good()))[1]
+
+
 def test_a_run_stops_when_the_gate_is_out_of_place(g: Any, tmp_path: Any) -> None:
     b, digest = approved(g, tmp_path)
     g.TREG.write_text("#!/bin/sh\necho updated\n")  # what an update of the command would do
@@ -406,7 +527,8 @@ BLOCKED = [
     "python3 fp.py", "python3 indirect.py", "bash orders.csv", "bash -x orders.csv", "xargs -a orders.csv time",
     "python3 fine.py orders.csv", "python3 broken.py", "python3 sneaky.py", "python3 relative.py", "sh note.sh", "bash named.csv",
     "python3 $(pwd)/lookup.py", "python3 $UNKNOWN/lookup.py", "for f in lookup; do python3 $f.py; done", "python3 -m lookup",
-    "bash outer.sh", "cd deep && python3 ../lookup.py", "export W=.\npython3 $W/lookup.py", "python3 look*.py", "bash loop.sh",
+    "grep -c Treg batch.csv; python3 lookup.py", "treg balance; python3 lookup.py", "cat treg.csv | python3 lookup.py",
+    "grep treg x; python3 -c 'treg'", "bash outer.sh", "cd deep && python3 ../lookup.py", "export W=.\npython3 $W/lookup.py", "python3 look*.py", "bash loop.sh",
 ]
 
 
@@ -430,6 +552,7 @@ def test_ways_to_pay_are_blocked(g: Any, command: Any) -> None:
     "ls -la", "git status", "cat leads/treg-to-clay/README.md", "python3 prepare_batch.py treg.csv out.json", "python3 fine.py",
     "python3 fp.py batch.csv && python3 export.py", "grep -n -i treg fp.py | head -3", "ls ~/.hilkane/buy-gate",
     "cat ~/.hilkane/buy-gate/README.md", "cat ~/.claude/settings.json", "echo treg",
+    "python3 fine.py; grep -c Treg batch.csv", "cd . && python3 fp.py && head -2 treg.csv", "treg balance; python3 fine.py",
     "bash quiet.sh", "for f in *.csv; do wc -l $f; done", "python3 -m json.tool batch.csv", "python3 $W/data.csv"])
 def test_free_looks_and_other_work_carry_on(g: Any, command: Any) -> None:
     (g.HOME / "fine.py").write_text("print('hello')\n")
@@ -499,7 +622,7 @@ def test_connected_tools(g: Any) -> None:
     for name in ("mcp__treg__call", "mcp__treg__call_media", "mcp__claude_ai_Treg__call", "mcp__treg__new_thing",
                  "mcp__Clay__add-contact-data-points", "mcp__claude_ai_Clay__run_subroutine"):
         assert ask(g, "", name)[0] == "deny"
-    for name in ("mcp__treg__balance", "mcp__treg__catalog_get", "mcp__Clay__search-contacts", "mcp__github__call"):
+    for name in ("mcp__treg__balance", "mcp__treg__call_result", "mcp__treg__catalog_get", "mcp__Clay__search-contacts", "mcp__github__call"):
         assert ask(g, "", name) is None
     assert ask(g, "", "WebFetch", url="https://treg.to/call/x")[0] == "deny"
     assert ask(g, "", "WebFetch", url="https://treg.to/llms.txt") is None
@@ -644,6 +767,41 @@ def test_nothing_is_bought_while_the_gate_is_locked(g: Any, tmp_path: Any, monke
     monkeypatch.setattr(g, "LOCKED", "locked for now")
     assert ask(g, f"python3 {g.SELF} run {b} {digest}")[0] == "deny"
     with pytest.raises(g.Refused, match="locked for now"):
+        g.run(b, digest)
+
+
+@pytest.mark.parametrize("title,yes", [
+    ("Owner", True), ("CEO, Founder", True), ("President", True), ("VP, Sales", True), ("Senior Vice President of Sales", True),
+    ("Sales Director", True), ("Chief Revenue Officer", True), ("VP of Sales and Marketing", True), ("Head of Sales", True),
+    ("Vice President", False), ("VP Finance", False), ("Regional Sales Director", False), ("Account Executive", False),
+    ("Assistant to the VP of Sales", False), ("Assistant to the President", False), ("", False)])
+def test_only_people_who_can_move_a_deal_are_paid_for(g: Any, title: str, yes: bool) -> None:
+    lead = {**good()["leads.csv"][0], "Contact Title": title}
+    assert g.needs(lead) == (["email", "phone"] if yes else [])
+
+
+def test_a_batch_donta_opened_once_may_rest_on_two_databases(g: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    data = good()
+    data["leads.csv"].append({**data["leads.csv"][1], "Contact Name": "Al Day", "Contact Title": "Account Manager",
+                              "Contact LinkedIn URL": "https://www.linkedin.com/in/alday"})
+    data["proof.csv"] += [{**p, "Contact Name": "Al Day", "Name Seen": "Al Day", "Title Seen": "Account Manager"}
+                          for p in data["proof.csv"][2:]]
+    data[E].append({**data[E][12], "Contact Name": "Al Day"})
+    data[E].append({**data[E][13], "Source": "Clay", "Source URL": "", "Quote": "now VP Sales at Acme"})
+    b, pages = write(g, tmp_path / "b", data), {k: v for k, v in PAGES.items() if "jobs.example" not in k}
+    monkeypatch.setattr(g, "LOCKED", "locked for now")
+    assert "new sales leader from outside': I couldn't open" in check(g, b, pages)[1]
+    digest = g.load(b)[1]
+    monkeypatch.setattr(g, "ONCE", {digest})
+    assert check(g, b, pages)[0] == 0
+    answer = ask(g, f"python3 {g.SELF} run {b} {digest}")
+    assert answer[0] == "ask" and "two databases agreeing, as you allowed" in answer[1]
+    assert "Kim Lott" in answer[1] and "Al Day" not in answer[1] and "$0.52" in answer[1]
+    assert g.run(b, digest, lambda _: None, lambda *_: ("x", 0.01)) == 0
+    alone = [r for r in data[E] if r["Quote"] != "now VP Sales at Acme"]  # Clay doesn't agree: still held
+    monkeypatch.setattr(g, "ONCE", {g.load(write(g, tmp_path / "c", {**data, E: alone}))[1]})
+    assert "new sales leader from outside': I couldn't open" in check(g, tmp_path / "c", pages)[1]
+    with pytest.raises(g.Refused, match="locked for now"):  # any other batch stays closed
         g.run(b, digest)
 
 
