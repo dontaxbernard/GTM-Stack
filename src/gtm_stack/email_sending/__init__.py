@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any
+from urllib.parse import quote
 
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
@@ -134,9 +135,10 @@ def _check_signature(s: Mapping[str, str]) -> None:
     if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._~/-]*)?",
                         s.get("signature_website", "a.example")):  # fmt: skip
         raise ig.IntegrationError("signature_website must be a web address without https://, such as acme.example")
-    if not re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~/-]+\.(png|jpg|jpeg|gif)",
+    if not re.fullmatch(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/[A-Za-z0-9._~/-]+\.(?i:png|jpg|jpeg|gif)",
                         s.get("signature_logo", "https://a.example/logo.png")):  # fmt: skip
-        raise ig.IntegrationError("signature_logo must be the https address of a png, jpg or gif picture")
+        raise ig.IntegrationError("signature_logo must be an https address ending in .png, .jpg or .gif, with only "
+                                  "letters, digits and . _ ~ / - in it")  # fmt: skip
 
 
 def _mailgun_check(s: Mapping[str, str]) -> None:
@@ -180,19 +182,22 @@ def _text(m: Message, s: Mapping[str, str]) -> str:
     return (f"{m.body.rstrip()}\n\n" + "\n".join(signature) if signature else m.body) + _footer(s)
 
 
-# Web and email addresses. The length limits keep a long body with no address in it quick to read.
-LINK = re.compile(r"(https?://[^\s<>\"]{0,2000}[A-Za-z0-9/_=&#-]|"
-                  r"[A-Za-z0-9.+_-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)")  # fmt: skip
+# Web and email addresses in a body, without the punctuation that follows them. Length limits keep long bodies fast.
+LINK = re.compile(r"(https?://(?:[^\s<>\"()]|\([^\s<>\"()]{0,200}\)){1,2000}(?<![.,;:!?'\]])|"
+                  r"[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}"
+                  r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)")  # fmt: skip
+
+
+def _link(to: str, style: str = "") -> str:
+    """A web or email address as a link to exactly that address."""
+    where = to if to.startswith(("http://", "https://")) else "mailto:" + quote(to, safe="@")
+    return f'<a href="{html.escape(where)}"{style}>{html.escape(to)}</a>'
 
 
 def _as_html(text: str) -> str:
     """Plain text as HTML: nothing in it can act as markup, and addresses can still be clicked."""
-    out = []
-    for i, part in enumerate(LINK.split(text)):  # every second part is an address
-        safe = html.escape(part)
-        to = "" if part.startswith("http") else "mailto:"
-        out.append(f'<a href="{to}{safe}">{safe}</a>' if i % 2 else safe.replace("\n", "<br>\n"))
-    return "".join(out)
+    return "".join(_link(part) if i % 2 else html.escape(part).replace("\n", "<br>\n")
+                   for i, part in enumerate(LINK.split(text)))  # every second part is an address  # fmt: skip
 
 
 def _html(m: Message, s: Mapping[str, str]) -> str | None:
@@ -203,7 +208,7 @@ def _html(m: Message, s: Mapping[str, str]) -> str | None:
         return None
     font, blue = "font-family:Arial,Helvetica,sans-serif;", "color:#1d47c4;text-decoration:none"
     name, *role, _ = map(html.escape, signature)
-    links = f'<a href="mailto:{html.escape(s["from"])}" style="{blue}">{html.escape(s["from"])}</a>'
+    links = _link(s["from"], f' style="{blue}"')
     if site := s.get("signature_website"):
         links += f' &nbsp;|&nbsp; <a href="https://{site}" style="{blue}">{site}</a>'
     # alt is empty because the company's name is in the text beside the logo
@@ -215,10 +220,13 @@ def _html(m: Message, s: Mapping[str, str]) -> str | None:
     who += f'<div style="{font}font-size:13px;line-height:20px;color:#8a93ab;padding-top:4px">{links}</div>'
     words = f"{font}font-size:14px;line-height:21px;color:#222222"
     small = f"{font}font-size:12px;line-height:18px;color:#5b6478"
+    out = s.get("unsubscribe_url") or s.get("unsubscribe", "")  # linked from the setting, not guessed from text
+    before, _, after = _footer(s).rpartition(out) if _sends(s) else ("", "", "")
+    footer = html.escape(before).replace("\n", "<br>\n") + (_link(out) + after if before else "")
     return (f'<div style="{words}">{_as_html(m.body.rstrip())}</div>\n<br>\n'
             '<table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse"><tr>'
             f'{logo}<td style="vertical-align:middle">{who}</td></tr></table>\n'
-            f'<div style="{small}">{_as_html(_footer(s))}</div>')  # fmt: skip
+            f'<div style="{small}">{footer}</div>')  # fmt: skip
 
 
 def _headers(s: Mapping[str, str]) -> dict[str, str]:
@@ -287,7 +295,7 @@ def _mailgun(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
     form = {"from": _sender(s), "to": m.to, "subject": m.subject, "text": _text(m, s),
             **{f"h:{k}": v for k, v in _headers(s).items()}}  # fmt: skip
     if page := _html(m, s):
-        form["html"] = page
+        form |= {"html": page, "o:tracking": "no"}  # HTML is where Mailgun would add its open pixel and click links
     reply = c.call("send", "POST", f"/v3/{s['domain']}/messages", form=form).json()
     return str(reply.get("id", "")) if isinstance(reply, Mapping) else ""
 

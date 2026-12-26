@@ -134,21 +134,33 @@ The test is read-only and free. It checks the account can send as `from`: for Gm
 signed-in mailbox is `from`; for SendGrid, that the key has Mail Send; for Mailgun, that the domain is verified and
 `from` is on it. It never sends an email or makes a draft.
 
-**To add your signature,** set any of the three `signature_` settings. Every email then ends with `from_name`, the
-settings you gave and the `from` address, with the logo on the left, above your postal address and opt-out line. The
-email goes out laid out (HTML) with a plain text copy; without these settings it stays plain text, as before. You read
-the words and the logo's address before you approve. The logo is loaded from your website when someone opens the email,
-so keep the file there: GTM Stack can't check that it loads. Everyone gets the same address, so it tracks nobody, and
-some mail apps hide pictures until the reader allows them. If your email texts already end with your name and title,
-take those lines out.
+**To add your signature,** run `connect` again with any of the three `signature_` settings and `from_name`, which it
+starts with. `connect` replaces every setting, so repeat all the ones you use (limits too): any you leave out is lost.
 
 ```
+make integrations ARGS="--tenant acme connect gmail \
+  --secret client_id=env:GTM_ACME_MAIL_CLIENT_ID --secret client_secret=env:GTM_ACME_MAIL_CLIENT_SECRET \
+  --secret refresh_token=env:GTM_ACME_MAIL_REFRESH_TOKEN \
+  --setting from=sdr@acme.example --setting 'from_name=Ana Diaz' --setting mode=draft \
+  --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701' \
   --setting 'signature_role=Founder, Acme' --setting signature_website=acme.example \
-  --setting signature_logo=https://acme.example/logo.png
+  --setting signature_logo=https://acme.example/logo.png"
 ```
+
+Then `test`, `enable` and `email-test`, and look at the draft before you send anything. Each email ends with your name,
+role, `from` address and website, with the logo on the left, above your postal address and opt-out line. It goes out
+laid out (HTML) with a plain text copy; without these settings it stays plain text. Before you approve, you read the
+words and the logo's address, not the layout.
+
+- The logo is loaded from your website when someone opens the email, so keep the file there. GTM Stack can't check that
+  it loads, and some mail apps hide pictures until the reader allows them. Use a square one: it is shown 72 by 72.
+- Everyone gets the same logo address, and SendGrid's and Mailgun's open and click tracking stay off.
+- Write web addresses in your emails with `https://` so they can be clicked in every mail app.
+- If your emails already end with your full name and title, take those lines out.
 
 **To change mode,** run `connect` again with the same secrets and the new `--setting mode=...`, then `test` and
-`enable` again. The change turns email off until then, so going live is always a deliberate step.
+`enable` again. Repeat every other setting too, your signature included. The change turns email off until then, so
+going live is always a deliberate step.
 
 A business sends from one email provider at a time: turn one off before turning another on.
 
