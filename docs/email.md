@@ -15,9 +15,9 @@ where GTM Stack runs.
 | `live` | GTM Stack sends the message itself, after a person approves it. | all |
 
 **Approvals.** In draft and live mode every message waits for a person's yes before it leaves GTM Stack, and the
-person sees the message exactly as the recipient will. That yes is typed at the terminal, for `outbound-send` (one
-yes for the batch on screen) and for `email-test`. Start with draft mode: the person then also presses Send in Gmail
-or Outlook.
+person sees every word the recipient will, and the logo's address. That yes is typed at the terminal, for
+`outbound-send` (one yes for the batch on screen) and for `email-test`. Start with draft mode: the person then also
+presses Send in Gmail or Outlook.
 
 ## Before you start
 

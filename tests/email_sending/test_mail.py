@@ -97,6 +97,8 @@ def mailer(conn: sqlite3.Connection, fake: Fake, *, yes: bool = True) -> mail.Ma
     ("mailgun", {"from": "a@acme.example", "domain": "mg.acme.example", "region": "asia"}, "us or eu"),
     ("gmail", {"from": "a@acme.example", "signature_role": "Founder, Acme"}, "signature_role needs from_name"),
     ("gmail", {**SIGNED, "from_name": " "}, "needs from_name"),
+    ("gmail", {**SIGNED, "from_name": "Ana\u2028Diaz"}, "needs from_name.*on one line"),
+    ("gmail", {**SIGNED, "signature_website": "-.-"}, "without https://"),
     ("sendgrid", {**SIGNED, "signature_role": " "}, "one line of 1 to 100"),
     ("gmail", {**SIGNED, "signature_role": "x" * 101}, "one line of 1 to 100"),
     ("gmail", {**SIGNED, "signature_role": "Founder\nBcc: x@y.example"}, "one line of 1 to 100"),
@@ -288,7 +290,7 @@ def test_live_sends_for_the_other_providers(conn: sqlite3.Connection, name: str,
         assert body["tracking_settings"]["open_tracking"]["enable"] is False and body["from"]["name"] == "Ana"
     else:
         form = parse_qs((req.body or b"").decode())
-        assert form["to"] == [MSG.to] and form["h:List-Unsubscribe"] and out.detail == "<m-1@mg.acme.example>"
+        assert form["o:tracking"] == ["no"] and form["to"] == [MSG.to] and form["h:List-Unsubscribe"] and out.detail == "<m-1@mg.acme.example>"
         assert req.headers["Authorization"].startswith("Basic ")
 
 
@@ -367,15 +369,13 @@ def test_every_provider_sends_the_signature_with_its_logo(conn: sqlite3.Connecti
     assert mailer(conn, fake).send(mail.Message("m1", MSG.to, "Hello", body)).status == "sent"
     text, page = both(name, fake.writes()[0])
     assert page is not None
-    assert '<img src="https://acme.example/logo.png" width="72"' in page
+    assert '<img src="https://acme.example/logo.png" width="72" height="72"' in page
     assert "Ana &amp; Co</div>" in page and "Founder, &lt;Acme&gt;</div>" in page and "<Acme>" not in page
     assert '<a href="mailto:sdr@acme.example"' in page and '<a href="https://acme.example" ' in page
     assert "Hi &lt;b&gt;Ana&lt;/b&gt;,<br>" in page  # words in a body can't act as markup
     assert '<a href="https://acme.example/a?b=1&amp;c=2">https://acme.example/a?b=1&amp;c=2</a>.<br>' in page
     assert "1 Main St, Springfield, IL 62701" in page
     assert 'unsubscribe at <a href="mailto:optout@acme.example">' in page
-    if name == "mailgun":
-        assert parse_qs((fake.writes()[0].body or b"").decode())["o:tracking"] == ["no"]
     if name != "outlook_mail":  # Microsoft writes the plain text copy itself
         assert "Ana\n\nAna & Co\nFounder, <Acme>\nsdr@acme.example | acme.example\n\n--\n1 Main St" in text
 
@@ -417,6 +417,9 @@ def test_the_opt_out_link_goes_exactly_where_the_setting_says(setting: str, valu
 @pytest.mark.parametrize(("body", "href"), [
     ("(see https://acme.example/x_(y)).", "https://acme.example/x_(y)"),
     ("Read https://acme.example/café, then", "https://acme.example/café"),
+    ("“https://acme.example/a”", "https://acme.example/a"),
+    ("https://acme.example/a’s page", "https://acme.example/a"),
+    ("Old http://acme.example/a", "http://acme.example/a"),
     ("Is it https://acme.example/a?", "https://acme.example/a"),
     ("Write to httpteam@acme.example.", "mailto:httpteam@acme.example"),
     ("Write to 'o'neil@acme.example'", "mailto:o%27neil@acme.example"),

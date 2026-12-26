@@ -127,12 +127,12 @@ def _check(drafts: bool) -> Callable[[Mapping[str, str]], None]:
 
 def _check_signature(s: Mapping[str, str]) -> None:
     on = [key for key in SIGNATURE if key in s]
-    if on and not s.get("from_name", "").strip():
-        raise ig.IntegrationError(f"{on[0]} needs from_name, the name the signature starts with")
+    if on and (not s.get("from_name", "").strip() or not s["from_name"].isprintable()):
+        raise ig.IntegrationError(f"{on[0]} needs from_name, the name the signature starts with, on one line")
     role = s.get("signature_role", "Founder")
     if not role.strip() or len(role) > 100 or not role.isprintable():
         raise ig.IntegrationError("signature_role must be one line of 1 to 100 characters, such as Founder, Acme")
-    if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._~/-]*)?",
+    if not re.fullmatch(r"([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(/[A-Za-z0-9._~/-]*)?",
                         s.get("signature_website", "a.example")):  # fmt: skip
         raise ig.IntegrationError("signature_website must be a web address without https://, such as acme.example")
     if not re.fullmatch(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/[A-Za-z0-9._~/-]+\.(?i:png|jpg|jpeg|gif)",
@@ -183,7 +183,7 @@ def _text(m: Message, s: Mapping[str, str]) -> str:
 
 
 # Web and email addresses in a body, without the punctuation that follows them. Length limits keep long bodies fast.
-LINK = re.compile(r"(https?://(?:[^\s<>\"()]|\([^\s<>\"()]{0,200}\)){1,2000}(?<![.,;:!?'\]])|"
+LINK = re.compile(r"(https?://(?:[^\s<>\"()“”‘’…—]|\([^\s<>\"()“”‘’…—]{0,200}\)){1,2000}(?<![.,;:!?'\]])|"
                   r"[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}"
                   r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)")  # fmt: skip
 
@@ -292,10 +292,10 @@ def _sendgrid(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
 
 
 def _mailgun(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
-    form = {"from": _sender(s), "to": m.to, "subject": m.subject, "text": _text(m, s),
+    form = {"from": _sender(s), "to": m.to, "subject": m.subject, "text": _text(m, s), "o:tracking": "no",
             **{f"h:{k}": v for k, v in _headers(s).items()}}  # fmt: skip
     if page := _html(m, s):
-        form |= {"html": page, "o:tracking": "no"}  # HTML is where Mailgun would add its open pixel and click links
+        form["html"] = page
     reply = c.call("send", "POST", f"/v3/{s['domain']}/messages", form=form).json()
     return str(reply.get("id", "")) if isinstance(reply, Mapping) else ""
 
@@ -579,7 +579,7 @@ class Outcome:
 class Mailer:
     """Sends through the business's enabled email provider (the best priority one; one sender at a time).
     `approve` is the person's yes for each draft or send; with no approver, nothing leaves in draft or live mode.
-    While it waits, `pending` holds the message exactly as the recipient will see it, for the approver to show.
+    While it waits, `pending` holds every word of the message and the logo's address, for the approver to show.
     `env` (default: the process environment) is read for `GTM_SENDING_MODE` on every send."""
 
     def __init__(self, conn: sqlite3.Connection, tenant: str, client: Callable[..., Client], *,
@@ -712,7 +712,7 @@ ig.ENABLE_GATES["email"] = _live_gate
 
 
 def preview_text(m: Message, settings: Mapping[str, str]) -> str:
-    """The message as the recipient would see it, for a person to read before approving."""
+    """Every word the recipient would see, and the logo's address, for a person to read before approving."""
     return json.dumps({"from": _sender(settings), "subject": m.subject, "body": _text(m, settings),
                        "logo": settings.get("signature_logo", ""), "headers": _headers(settings)},
                       indent=2)  # fmt: skip
