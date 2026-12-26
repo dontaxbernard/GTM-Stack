@@ -23,7 +23,7 @@ button.go{background:var(--blue);border-color:var(--blue);color:#fff}button:disa
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.pill{border-radius:99px;padding:4px 12px;font-size:15px;
 font-weight:600;background:#d5f0e2;color:#0d5a44;justify-self:start}.pill.y{background:#ffebb8;color:var(--ink)}
 .note{background:#ffebb8;border-radius:12px;padding:12px 16px}.bad{background:#ffdcd5}.ok{background:#d5f0e2}
-label{display:grid;gap:4px;font-weight:600}input,textarea{font:inherit;padding:10px 12px;border-radius:10px;
+label{display:grid;gap:4px;font-weight:600}input,textarea,select{font:inherit;padding:10px 12px;border-radius:10px;
 border:1px solid #141f3a66;width:100%;max-width:440px}textarea{max-width:none}
 #code{font:13px/1.4 ui-monospace,monospace;height:110px}bdi{white-space:pre-wrap}.hid{background:#ffe08a;font-size:.8em}
 @media(max-width:640px){.two,.tiles{grid-template-columns:1fr 1fr}.win{padding:16px}}

@@ -103,6 +103,19 @@ def seen(p: worklist.Proposal) -> str:
     return hashlib.sha256(json.dumps(asdict(p) | {"decision": "", "change_to": ""}).encode()).hexdigest()
 
 
+def ready(asked: Sequence[worklist.Proposal]) -> dict[str, list[worklist.Proposal]]:
+    """The corrections with no answer yet whose value our lists back up, by "company website" and the like."""
+    out: dict[str, list[worklist.Proposal]] = {}
+    for p in asked:
+        if p.kind == "correct" and not p.decision and p.change_to:
+            out.setdefault(f"{p.record} {p.field}", []).append(p)
+    return out
+
+
+def seen_all(some: Sequence[worklist.Proposal]) -> str:
+    return hashlib.sha256("".join(seen(p) + p.change_to for p in some).encode()).hexdigest()
+
+
 def plain(said: str) -> str:
     for old, new in PLAIN:
         said = said.replace(old, new)
@@ -172,7 +185,7 @@ class Work:
             if r is None:
                 return None
             folder = self.folder(crm) / "runs" / r["run_id"]
-            fixes = Counter(x["status"] for x in wb.rows(conn, self.tenant, r["run_id"], *wb.STATUSES))
+            fixes = Counter(map(cleanup.status, wb.rows(conn, self.tenant, r["run_id"], *wb.STATUSES)))
             merges = Counter(m["status"] for m in cleanup.merges(conn, self.tenant, r["run_id"]))
             there = (folder / cleanup.RESULT_CSV).is_file()
             rest = desk.rest(conn, self.tenant, crm, r["run_id"]) if there and crm in wb.ADAPTERS else 0
@@ -315,7 +328,8 @@ class Work:
     # --- answers ---
 
     def say(self, crm: str, which: str, shown: str, said: str, change_to: str | None = None) -> None:
-        """Save one answer: yes, no, not sure, or swap (keep the other record of the pair)."""
+        """Save one answer: yes, no, not sure, guess (yes to what we think it is), or swap (keep the other record of
+        the pair)."""
         shared = self.out / "writeback" / self.tenant / crm
         shared.mkdir(parents=True, exist_ok=True)
         try:
@@ -325,9 +339,26 @@ class Work:
                 if p is None or seen(p) != shown:
                     raise wb.WritebackError("this question changed since you opened the page")
                 worklist.answer(self.folder(crm), {which: worklist.Answer(p.decision, swap=True) if said == "swap"
+                                                   else worklist.Answer("yes", p.guess) if said == "guess"
                                                    else worklist.Answer(said, change_to)})  # fmt: skip
         except sync.Busy:
             raise wb.WritebackError("another program is using the lists: try again in a minute") from None
+
+    def say_all(self, crm: str, name: str, said: str, shown: str) -> int:
+        """One answer for every correction of a field that is ready and still has none: yes to the value we propose, or
+        no. A guess is never among them. Returns how many."""
+        shared = self.out / "writeback" / self.tenant / crm
+        shared.mkdir(parents=True, exist_ok=True)
+        try:
+            with sync.lock(shared / "writeback.lock"):
+                some = ready(worklist.proposals(self.folder(crm))).get(name, [])
+                if not some or seen_all(some) != shown:
+                    raise wb.WritebackError("this list changed since you opened the page")
+                self.ready = None
+                worklist.answer(self.folder(crm), {p.id: worklist.Answer(said) for p in some})
+        except sync.Busy:
+            raise wb.WritebackError("another program is using the lists: try again in a minute") from None
+        return len(some)
 
     def mark(self, crm: str) -> str:
         return review.lists_mark(self.folder(crm) / n for n in (worklist.MERGES, worklist.FIXES))
@@ -396,7 +427,8 @@ class Work:
             assert isinstance(d, desk.Desk)  # nosec B101 - as above
             heard = d.hear(r.run_id, pasted)
         self.said = f"{heard.manager} sent it back" if heard.status == "returned" else (
-            f"{heard.manager} answered: {heard.approved} approved, {len(heard.skipped)} skipped")  # fmt: skip
+            f"{heard.manager} approved {heard.said(yes=True)}"
+            + (f", and skipped {heard.said(yes=False)}" if heard.skipped else ""))  # fmt: skip
         self.said, self.bad = self.said + ".", heard.status == "returned"
 
     def asked(self, crm: str) -> review.Review | None:
@@ -482,7 +514,8 @@ class Work:
             _, fixes, merges = self.job.far(self.db, self.tenant, self.job.run_id)
         except (sqlite3.Error, wb.WritebackError):
             return None
-        todo = [Counter(fixes), Counter({k: n for k, n in merges.items() if k not in ("declined", "blocked")})]
+        todo = [Counter({k: n for k, n in some.items() if k not in ("declined", "blocked")})
+                for some in (fixes, merges)]  # fmt: skip
         total = sum(sum(c.values()) for c in todo)
         return total - sum(c["planned"] + c["sending"] for c in todo), total
 
@@ -490,7 +523,7 @@ class Work:
 def _same(p: worklist.Proposal) -> tuple[object, ...]:
     """What makes two questions, a month apart, the same one: everything it was asked about, whichever record stays."""
     if p.kind == "correct":
-        return p.id, p.name, p.value_now
+        return p.id, p.name, p.value_now, p.guess
     d = p.details
     return p.id, frozenset((rid, name, *(d[f"{side}_{k}"] for k in ("domain", "contacts", "deals", "about")))
                            for side, rid, name in (("keep", p.record_id, p.name),

@@ -116,7 +116,8 @@ def _list(d: desk.Desk | csv_desk.CsvDesk, say: Say, command: Callable[[str], st
     say(f"  {d.folder / worklist.MERGES}: type yes or no in the decision column. The keep_ record stays and its "
         "values win; the merge_ record stops being a record of its own, for good. To keep the other one, swap every "
         "keep_ cell with its merge_ cell")  # fmt: skip
-    say(f"  {d.folder / worklist.FIXES}: type yes, and the right value in change_to")
+    say(f"  {d.folder / worklist.FIXES}: type yes where change_to is right. Where it is empty, type the right value "
+        "there first: guess holds what we think it is, when your records give a hint")  # fmt: skip
     say("  type no when two records are really separate: we remember it. An empty decision changes nothing, and we "
         "ask again next time")  # fmt: skip
     _say_left_out(d, say)
@@ -195,7 +196,7 @@ def _plan(d: desk.Desk, say: Say, command: Callable[[str], str]) -> bool:
 
 def _ask(d: desk.Desk, run_id: str, by: str, say: Say, command: Callable[[str], str]) -> bool:
     r, path = d.ask(run_id, by)
-    say(f"crm-cleanup: {len(r.items)} merge(s) wait for {r.manager}. Nothing is sent to {d.crm}, or to them.")
+    say(f"crm-cleanup: {r.asks} wait for {r.manager}. Nothing is sent to {d.crm}, or to them.")
     say(f"  email them this file, from your own mailbox: {path}")
     say("  they open it on a computer, and reply with a signed answer. Paste that into a text file, then: "
         f"{command(f'--answer {run_id} --file answer.txt')}")  # fmt: skip
@@ -214,7 +215,7 @@ def _answer(d: desk.Desk, run_id: str, path: Path | None, say: Say, command: Cal
         say(f"crm-cleanup: {r.manager} sent it back: {r.note}")
         say(f"  change the answers in the two lists, then: {command('--plan')}")
         return True
-    say(f"crm-cleanup: {r.manager} approved {r.approved} merge(s) and skipped {len(r.skipped)}")
+    say(f"crm-cleanup: {r.manager} approved {r.said(yes=True)} and skipped {r.said(yes=False) or 'none'}")
     say(f"  to start, within {cleanup.GO_ON_DAYS} days of the plan: {command(f'--apply {run_id}')}")
     return True
 

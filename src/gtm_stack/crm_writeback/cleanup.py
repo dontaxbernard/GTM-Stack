@@ -432,8 +432,9 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
                 found[obj] = {i: sight.found[i] for p in yes for i in (p.keep, p.merge)}
                 parts[obj] = {**sight.part(), "records": {i: asdict(s) for i, s in found[obj].items()}}
     names = {(ch.object, ch.record_id.split(":", 1)[-1]): ch.name for ch in changes}
+    whys = {(ch.object, ch.record_id.split(":", 1)[-1], ch.field): {"why": ch.why, "sure": ch.sure} for ch in changes}
     now = now or datetime.now(UTC)  # once it is read: a big CRM can make it wait a day for more calls
-    made = wb.preview(conn, tenant, adapter, changes, client=client, now=now)
+    made = wb.preview(conn, tenant, adapter, changes, client=client, now=now, cleanup=True)
     if made.dropped:
         why = ", ".join(f"{k} {made.counts[k]}" for k in wb.DROPPED if made.counts[k])
         bad = "; ".join(_left_out(made, names)[:5])
@@ -445,6 +446,7 @@ def plan(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, pairs: Sequ
     data = {"run_id": made.run_id, "crm": adapter.crm, "account": account, "made_at": wb.stamp(now),
             "merges": [asdict(p) for p in go], "parts": parts,
             "corrections": [{**{k: r[k] for k in ("object", "record_id", "field", "before")},
+                             **whys[r["object"], r["record_id"], r["field"]],
                              "name": names[r["object"], r["record_id"]]} for r in made.rows]}  # fmt: skip
     with (folder / BEFORE).open("w", encoding="utf-8") as f:
         f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
@@ -686,10 +688,26 @@ def after_rows(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path)
 
 def _after_now(conn: sqlite3.Connection, tenant: str, run_id: str, before: Mapping[str, Mapping[str, Snapshot]],
                data: Mapping[str, Any]) -> list[tuple[object, ...]]:  # fmt: skip
-    """The after file's rows, without the merges the manager skipped: a record can then end up with other values."""
-    out = {(m["object"], m["merge_id"]) for m in merges(conn, tenant, run_id) if str(m["detail"]).startswith(SKIPPED)}
+    """The after file's rows, without the merges and corrections the manager skipped: a record can then end up with
+    other values."""
+    out = {(m["object"], m["merge_id"]) for m in merges(conn, tenant, run_id) if skipped(m)}
     return _after([p for p in (Pair(**p) for p in data["merges"]) if (p.object, p.merge) not in out], before, data,
-                  wb.rows(conn, tenant, run_id, *wb.STATUSES))[0]  # fmt: skip
+                  [r for r in wb.rows(conn, tenant, run_id, *wb.STATUSES) if not skipped(r)])[0]  # fmt: skip
+
+
+def skipped(row: Mapping[str, Any]) -> bool:
+    """Whether the manager left this merge or correction out."""
+    return str(row["detail"]).startswith(SKIPPED)
+
+
+def status(row: Mapping[str, Any]) -> str:
+    """Where a merge or correction stands, with one the manager left out as `blocked`."""
+    return "blocked" if skipped(row) else str(row["status"])
+
+
+def outcome(row: Mapping[str, Any]) -> str:
+    """How a merge or correction ended, for the person who approved it."""
+    return OUTCOMES[status(row)]
 
 
 # --- apply ---------------------------------------------------------------------------------------------------------
@@ -714,19 +732,24 @@ def run_status(conn: sqlite3.Connection, tenant: str, run_id: str) -> str:
 
 def skip(conn: sqlite3.Connection, tenant: str, run_id: str, folder: Path, items: Iterable[Sequence[str]],
          why: str) -> None:  # fmt: skip
-    """Leave merges out of a stored plan, each by its kind and the record that would go, with any that was only to go
-    along with one of them, and write the after file again without them. The caller's transaction holds it. A skip says
-    nothing about whether the two are one, so next month's list asks again."""
+    """Leave merges and corrections out of a stored plan, and write the after file again without them. A merge is named
+    by its kind and the record that would go, and takes along any that was only to go with it; a correction by its kind,
+    record and field. The caller's transaction holds it. A skip says nothing about whether two are one, or what a value
+    should be, so next month's list asks again."""
     check_files(conn, tenant, run_id, folder)
     before, data = load(folder)
-    out = {(str(obj), str(gone)): why for obj, gone in items}
+    items = list(items)
+    out = {(str(i[0]), str(i[1])): why for i in items if len(i) == 2}
+    conn.executemany("UPDATE crm_writes SET status = 'skipped_changed', detail = ?, at = ? WHERE tenant = ? AND run_id "
+                     "= ? AND object = ? AND record_id = ? AND field = ? AND status = 'planned'",
+                     [(why, wb.stamp(datetime.now(UTC)), tenant, run_id, *i) for i in items if len(i) == 3])
     for p in data["merges"]:  # in the order they are made: a record goes after the one it goes along with
         if (p["object"], p.get("via")) in out:
             out.setdefault((p["object"], p["merge"]), f"{why}: it was to go with record {p['via']}")
     conn.executemany("UPDATE crm_merges SET status = 'blocked', detail = ?, at = ? WHERE tenant = ? AND run_id = ? AND "
                      "object = ? AND merge_id = ? AND status = 'planned'",
                      [(said, wb.stamp(datetime.now(UTC)), tenant, run_id, *key) for key, said in out.items()])
-    if out:
+    if items:
         review_lists.save(folder / AFTER_CSV, AFTER_HEADER, _after_now(conn, tenant, run_id, before, data))
         files = saved_files(conn, tenant, run_id) | {AFTER_CSV: sha256_file(folder / AFTER_CSV)}
         conn.execute("UPDATE crm_cleanups SET files = ? WHERE tenant = ? AND run_id = ?",
@@ -931,8 +954,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
             if pace.read(lambda: adapter.account(client, settings)) != r["account"]:
                 raise wb.WritebackError(f"run {run_id} was planned on another {adapter.crm} account than this "
                                         "connection reaches")  # fmt: skip
-            fixed = wb.Applied(run_id, "applied", Counter(
-                x["status"] for x in wb.rows(conn, tenant, run_id, *wb.STATUSES)))  # fmt: skip
+            fixed = wb.Applied(run_id, "applied", _so_far(conn, tenant, run_id)[0])
         else:
             fixed = wb.apply(conn, tenant, adapter, run_id, client=client, who=who, cleanup=True,
                              hours=GO_ON_DAYS * 24)  # fmt: skip
@@ -964,7 +986,7 @@ def apply(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_id: st
 
 def _so_far(conn: sqlite3.Connection, tenant: str, run_id: str) -> tuple[Counter[str], Counter[str]]:
     """A run's corrections and merges by status, from the journal."""
-    return (Counter(x["status"] for x in wb.rows(conn, tenant, run_id, *wb.STATUSES)),
+    return (Counter(map(status, wb.rows(conn, tenant, run_id, *wb.STATUSES))),
             Counter(m["status"] for m in merges(conn, tenant, run_id)))  # fmt: skip
 
 
@@ -1317,7 +1339,7 @@ def save_result(conn: sqlite3.Connection, tenant: str, adapter: wb.Adapter, run_
     names = names_in(data)
     review_lists.save(folder / RESULT_CSV, RESULT_HEADER, [
         *(("correct", RECORD[r["object"]], r["record_id"], names[r["object"], r["record_id"]], r["field"],
-           r["before"] or "", r["after"] or "", "", "", OUTCOMES[r["status"]], r["detail"] or "") for r in fixes),
+           r["before"] or "", r["after"] or "", "", "", outcome(r), r["detail"] or "") for r in fixes),
         *(("merge", RECORD[m["object"]], m["keep_id"], _both(before.get(m["object"], {}), m), "", "", "",
            m["merge_id"], m["result_id"] or "",
            OUTCOMES[m["status"]], m["detail"] or "") for m in pairs)])  # fmt: skip

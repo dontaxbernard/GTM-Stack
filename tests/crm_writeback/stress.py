@@ -251,6 +251,8 @@ class Account:
             text, number = {"type": "string", "fieldType": "text"}, {"type": "number", "fieldType": "number"}
             one = {n: {"name": n, **(number if n == "score" else text), "calculated": not ok}
                    for n, ok in {**self.names, "jobtitle": True}.items()}  # fmt: skip
+            if len(parts) > 4 and parts[4] not in one:
+                return Response(404, {}, b"{}")
             return _json(one[parts[4]] if len(parts) > 4 else {"results": [
                 one[n] for n in self.names if (n == SECRET) == (query == "dataSensitivity=sensitive")
                 and "highly" not in query]})  # fmt: skip
@@ -718,7 +720,7 @@ def lists(r: random.Random, a: Account, folder: Path) -> set[tuple[str, str]] | 
     answered: list[tuple[object, ...]] = []
     for f in fixes:
         if r.random() < 0.3:
-            f = ("yes", *f[1:6], r.choice(("Ely", "Napa", *WORDS)) if messy or not f[6] else f[6], f[7])
+            f = ("yes", *f[1:6], r.choice(("Ely", "Napa", *WORDS)) if messy or not f[6] else f[6], *f[7:])
         answered.append(f)
     worklist.save(folder, worklist.companies(rows), answered)
     if messy and r.random() < 0.3:

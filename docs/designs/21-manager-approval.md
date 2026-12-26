@@ -16,11 +16,11 @@ each merge before it is made, without a terminal, and wants to know later who ap
 ## How it works
 
 1. **Ask.** Once a cleanup is planned, the rep types their name and gets one HTML file. It shows each merge side by side,
-   what is not kept, any doubt, and the details that change too. The rep emails it from their own mailbox.
-2. **Answer.** The manager opens the file. No account, no install, no internet. They approve or skip each merge, or send it
+   what is not kept and any doubt, and each detail that changes with its value now and after. The rep emails it from their own mailbox.
+2. **Answer.** The manager opens the file. No account, no install, no internet. They approve or skip each one, or send it
    all back with a reason, and sign with a passcode. The page gives them a code to send back.
 3. **Hear.** The rep pastes the reply. It counts only when it is whole, signed, about the newest request, and about the
-   plan as it is now. Merges the manager skipped leave the plan, with any that was only to go along with one of them, and
+   plan as it is now. What the manager skipped leaves the plan, with any merge that was only to go along with a skipped one, and
    the after file is written again without them.
 4. **Require.** `desk.confirmation` and `desk.apply` both refuse a run with no such yes. The page
    and the command go through the same two.
@@ -66,7 +66,7 @@ a passcode was set or cleared. A cleanup from before this says nobody was asked.
 | The rep sends it | GTM Stack sends it | no email leaves without a person's yes, and no mailbox to connect |
 | Set the passcode with the first answer | a passcode the rep hands over | the rep never knows it |
 | A skip is asked again next month | a skip is a no | the manager may only want to wait |
-| One yes for all the corrections | one for each | they can be undone; a merge can't |
+| One answer for each correction too | one yes for all of them | since [26](26-field-cleanup.md) a cleanup proposes values itself, and one yes can still cover a whole kind of field |
 
 ## Known limits
 

@@ -38,7 +38,7 @@ from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
 from gtm_stack.cli import campaign_metrics, page_load, page_results, page_review
 from gtm_stack.cli import page_view as view
-from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
+from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain, ready
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
@@ -53,7 +53,7 @@ FORM_BYTES = 64_000
 # shortcut: one upload, all its files, is held in memory; write it out as it arrives if a business has larger exports.
 FILES_BYTES = 200_000_000
 PER_PAGE = 20  # duplicates, or details, on one screen
-FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
+FILES = (review_lists.FIXES, worklist.MERGES, worklist.FIXES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
          cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE, desk.PLANNED)  # fmt: skip
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; "
@@ -97,7 +97,8 @@ class App:
             "/results": self._results, "/results/list": self._results_list,
             **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
-            "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
+            "/read": self._read, "/answer": self._answer, "/answer-all": self._answer_all, "/key": self._key,
+            "/plan": self._plan,
             "/approve": self._approve, "/clean": self._clean, "/check": self._check, "/close": self._close,
             "/go-on": self._go_on, "/review/ask": self._review_ask, "/review/answer": self._review_answer,
             "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
@@ -273,8 +274,9 @@ class App:
     def _details(self, details: Sequence[worklist.Proposal], query: Mapping[str, str]) -> str:
         at, pages = _at(query.get("details", ""), [bool(p.decision) for p in details])
         cards = "".join(view.detail(p) for p in details[(at - 1) * PER_PAGE:at * PER_PAGE])
-        return ("<p>Type the right value, or leave it. A value is only changed when you choose Use this value.</p>"
-                f"{cards}{_turn('details', at, pages)}")  # fmt: skip
+        return ("<p>Type the right value, or leave it. A value is only changed when you say so, and nothing changes in "
+                f'your CRM yet. <a href="/file/{worklist.FIXES}">Download the list</a>.</p>'
+                f"{view.in_bulk(ready(details))}{cards}{_turn('details', at, pages)}")  # fmt: skip
 
     def _last_step(self, crm: str, asked: Sequence[worklist.Proposal], names: Mapping[str, str], *, here: bool) -> str:
         yes = sum(p.decision == "yes" for p in asked)
@@ -342,6 +344,7 @@ class App:
             last = w.last(crm)
             run = w.ready.run_id if w.ready else last.run_id if last else ""
             path = {review_lists.FIXES: w.out / "crm" / crm / name, worklist.MERGES: w.folder(crm) / name,
+                    worklist.FIXES: w.folder(crm) / name,
                     csv_desk.ALIKE: w.folder(crm) / name}.get(name, w.folder(crm) / "runs" / run / name)  # fmt: skip
             if not path.is_file():
                 raise Refused(404, "That file is not there yet.")
@@ -364,7 +367,7 @@ class App:
 
     def _answer(self, form: Mapping[str, str]) -> Reply:
         crm, which = self._crm(), form.get("id", "")
-        if form.get("answer") not in ("yes", "no", "not sure", "swap"):
+        if form.get("answer") not in ("yes", "no", "not sure", "swap", "guess"):
             raise Refused(400, "That answer can't be read.")
         self.work.say(crm, which, form.get("seen", ""), form["answer"], form.get("change_to"))
         asked = worklist.proposals(self.work.folder(crm))
@@ -378,6 +381,13 @@ class App:
         order = flat[here:] + flat[:here]
         at, on = order[0] if form["answer"] == "swap" else next((x for x in order if not x[1].decision), order[0])
         return Reply(303, b"", {"Location": f"/?{kind}={at}#{view.anchor(on)}"})
+
+    def _answer_all(self, form: Mapping[str, str]) -> Reply:
+        if form.get("answer") not in ("yes", "no"):
+            raise Refused(400, "That answer can't be read.")
+        n = self.work.say_all(self._crm(), form.get("field", ""), form["answer"], form.get("seen", ""))
+        self.work.said, self.work.bad = f"Saved: {form['answer']} to {n} of {form['field']}.", False
+        return Reply(303, b"", {"Location": "/?details=1"})
 
     def _key(self, form: Mapping[str, str]) -> Reply:
         crm = form.get("load", "")  # the CRM files are loaded into, else the one being cleaned

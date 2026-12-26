@@ -34,7 +34,7 @@ class Office:
     def ask(self, **over: Any) -> str:
         """The page the manager gets."""
         said: dict[str, Any] = {"seal": "s1", "lists": "l1", "manager": "Ana Ruiz", "asked_by": "Ray Pike", "items": ITEMS,
-                                "fixes": [], "where": "HubSpot account 4242", "path": self.path} | over
+                                "where": "HubSpot account 4242", "path": self.path} | over
         with manager.quick():
             review.ask(self.conn, "acme", said.pop("kind", "cleanup"), "hubspot", said.pop("run", "r1"), **said)
         return self.path.read_text(encoding="ascii")
@@ -89,7 +89,7 @@ def test_the_answer_a_real_browser_gave_is_read(office: Office) -> None:
     office.conn.execute("UPDATE reviews SET request_id = ?, shown_sha256 = ?, items = ?", (
         shown["request"], hashlib.sha256(SEEN["shown"].encode()).hexdigest(), json.dumps([["accounts", "x"]] * len(shown["items"]))))
     r = office.hear(SEEN["code"])
-    assert (r.status, r.skipped, r.note, r.approved) == ("approved", SEEN["skipped"], SEEN["note"], 8)
+    assert (r.status, r.skipped, r.note, r.approved) == ("approved", SEEN["skipped"], SEEN["note"], 11)
     key = office.conn.execute("SELECT key FROM review_managers").fetchone()[0]
     assert key == hashlib.pbkdf2_hmac("sha256", SEEN["passcode"].encode(), bytes.fromhex(shown["salt"]), review.ROUNDS).hex()
     page = review_page.document(SEEN["shown"])  # and the tests' own manager answers just as the browser did
@@ -115,11 +115,16 @@ def test_an_older_request_s_answer_in_the_same_email_is_passed_over(office: Offi
     assert office.hear(manager.answer(office.ask(), skip=(2,)) + "\n> " + old).skipped == [2]
 
 
-def test_what_changes_beside_the_merges_is_shown_and_one_yes_covers_it(office: Office) -> None:
-    page = office.ask(items=[], fixes=[{"name": "Cobalt", "field": "city", "before": None, "after": "Reno"}])
-    assert manager.shown(page)["fixes"] == [["Cobalt", "city", "", "Reno"]]
-    r = office.hear(manager.answer(page))
-    assert (r.status, r.approved, r.skipped) == ("approved", 0, [])
+def test_each_correction_is_shown_and_approved_or_skipped_on_its_own(office: Office) -> None:
+    fixes = [review.Item(("accounts", str(i), "city"), "company", "", "Reno", field="city", name="Cobalt", why="as others") for i in (1, 2)]
+    page = office.ask(items=[ITEMS[0], *fixes])
+    assert manager.shown(page)["items"][1] == {"what": "company", "goes": "", "stays": "Reno", "doubt": "", "lost": [],
+                                               "field": "city", "name": "Cobalt", "why": "as others"}
+    waiting = review.last(office.conn, "acme", "cleanup", run_id="r1")
+    assert waiting and waiting.asks == "1 merge and 2 corrections" and waiting.said(yes=True) == waiting.said(yes=False) == ""
+    r = office.hear(manager.answer(page, skip=(2,)))
+    assert (r.approved, r.said(yes=True), r.said(yes=False)) == (2, "1 merge and 1 correction", "1 correction")
+    assert [r.items[i] for i in r.skipped] == [["accounts", "2", "city"]]
 
 
 # --- what is not one --------------------------------------------------------------------------------------------------
@@ -273,8 +278,9 @@ def test_requests_of_another_kind_are_kept_apart(office: Office) -> None:
 def test_nothing_from_a_crm_becomes_part_of_the_page(office: Office) -> None:
     bad = '</script><script>alert(1)</script><!--<img src=x onerror=alert(1)>\u2028"\'&'
     plain = office.ask(items=[])
-    page = office.ask(items=[review.Item(("accounts", "1"), bad, bad, bad, bad, [(bad, bad, bad)])], where=bad, asked_by=f"Ray {bad[:60]}",
-                      fixes=[{"name": bad, "field": bad, "before": bad, "after": bad}])  # fmt: skip
+    page = office.ask(items=[review.Item(("accounts", "1"), bad, bad, bad, bad, [(bad, bad, bad)]),
+                             review.Item(("accounts", "1", bad), bad, bad, bad, bad, field=bad, name=bad, why=bad)],
+                      where=bad, asked_by=f"Ray {bad[:60]}")  # fmt: skip
     data = review_page.shown_in(page)
     assert "<" not in data and page.isascii() and page.count("<") == plain.count("<")
     assert manager.shown(page)["items"][0]["goes"] == bad  # and it is all there, as it was

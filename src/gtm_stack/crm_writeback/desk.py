@@ -37,10 +37,10 @@ from gtm_stack.core import days
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport, UrllibTransport
 from gtm_stack.crm import salesforce as sf_reader
 from gtm_stack.crm import sync
-from gtm_stack.crm_writeback import cleanup, hubspot, review, salesforce, twins, worklist  # noqa: F401 (registers both providers)
+from gtm_stack.crm_writeback import cleanup, hubspot, review, salesforce, tidy, twins, worklist  # noqa: F401 (registers both)
 from gtm_stack.crm_writeback.pace import Meter, Pace
 from gtm_stack.data import warehouse
-from gtm_stack.quality import review_lists
+from gtm_stack.quality import dedupe, review_lists
 
 KIND = "cleanup"  # what its requests to a manager are filed under
 REQUEST = "merge-request.html"  # the page the manager opens
@@ -136,17 +136,25 @@ class Desk:
             going |= {(obj, t.merge.id): t.keep.id for t in same
                       if (obj, frozenset((t.keep.id, t.merge.id))) not in declined}  # fmt: skip
         fixes: list[tuple[object, ...]] = []
-        for obj, listed in wb.allowed(self.connection.settings, self.crm).items():
+        seen: dict[str, dict[str, Any]] = {}
+        asked: list[tuple[Any, ...]] = []
+        numbers = wb.phones(self.connection.settings, self.crm)
+        cleaned = wb.cleaned(self.connection.settings, self.crm)
+        # What a company and its people say about each other is read too, where a listed field can use it.
+        helped = {obj for obj, some in cleaned.items() if {tidy.role(obj, n) for n in some} & tidy.HELPED}
+        for obj, listed in cleaned.items():
             fields = self.adapter.schema(self.client, obj, listed)
-            wb.check_schema(fields, listed, obj)
+            wb.check_schema(fields, listed, obj, numbers=numbers.get(obj, ()))
             # GTM Stack's own number, never a person's to type.
             fields.pop(self.connection.settings.get("score_field", ""), None)
             rids = sorted(rid for r in tables[obj] if (obj, rid := _bare(r[KEYS[obj]])) not in going)
             rids = [r for r in rids if self.adapter.valid_id(r)]
             into = {r: keep for (kind, r), keep in going.items() if kind == obj and self.adapter.valid_id(r)}
-            both, read = [*rids, *sorted(into)], dict[str, Any]()
-            for i in range(0, len(both) if fields else 0, self.adapter.batch):
-                read |= self.adapter.read(self.client, obj, both[i:i + self.adapter.batch], list(fields))
+            more = self._look(obj) if fields and helped and obj in tidy.LOOK[self.crm] else []
+            own = {n.lower() for n in fields}  # Salesforce takes any mix of capitals, and no field twice
+            read = self._read(obj, [*rids, *sorted(into)], [*fields, *(n for n in more if n.lower() not in own)])
+            if fields and helped:
+                seen[obj] = read
             current = {r: read[r] for r in rids if r in read}
             twin: dict[str, list[tuple[str, Any]]] = defaultdict(list)
             for r in sorted(into):
@@ -154,9 +162,63 @@ class Desk:
             whose = names if obj == "accounts" else {
                 str(r[KEYS[obj]]).split(":", 1)[-1]: f"at {names.get(str(r['account_id']).split(':', 1)[-1], '')}"
                 for r in tables[obj]}  # fmt: skip
-            fixes += worklist.fix_rows(obj, fields, current, whose, self.crm, twin)
+            asked.append((obj, fields, current, whose, twin))
+        for obj, fields, current, whose, twin in asked:
+            near = self._near(obj, fields, current, tables, going, seen) if obj in helped else {}
+            fixes += worklist.fix_rows(obj, fields, current, whose, self.crm, twin, near)
         worklist.save(self.folder, merges, fixes, declined, self._left_out())
         return len(merges), len(fixes)
+
+    def _read(self, obj: str, rids: Sequence[str], names: Sequence[str]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for i in range(0, len(rids) if names else 0, self.adapter.batch):
+            out |= self.adapter.read(self.client, obj, rids[i:i + self.adapter.batch], names)
+        return out
+
+    def _look(self, obj: str) -> list[str]:
+        """The fields that say something about other records too, as far as the CRM has them and lets us see them."""
+        try:
+            return list(self.adapter.schema(self.client, obj, tidy.LOOK[self.crm][obj]))
+        except CallFailed as err:
+            if err.status != 403:
+                raise
+            return []  # then there is less to go by, and more is left for a person to type
+
+    def _near(self, obj: str, fields: Mapping[str, wb.Field], rows: Mapping[str, Mapping[str, Any]],
+              tables: Mapping[str, Sequence[Mapping[str, Any]]], going: Mapping[tuple[str, str], str],
+              seen: dict[str, dict[str, Any]]) -> dict[str, tidy.Near]:  # fmt: skip
+        """What the CRM says elsewhere about the records that have a question. The other kind of record is read for just
+        those, unless it was read already (`seen`)."""
+        open_ = tidy.unsettled(obj, fields, rows)
+        own = {rid: tidy.by_role(obj, rows[rid]) for rid in open_}
+
+        def ends(i: str) -> str:
+            return going.get(("accounts", i), i)
+
+        def others(kind: str, ids: set[str]) -> dict[str, dict[str, str]]:
+            if kind not in seen:
+                ids = {i for i in ids if self.adapter.valid_id(i)}
+                seen[kind] = self._read(kind, sorted(ids), self._look(kind) if ids else [])
+            return {i: tidy.by_role(kind, seen[kind][i]) for i in ids if i in seen[kind]}
+
+        now_at = {i: _bare(c["account_id"] or "") for c in tables["contacts"]
+                  if ("contacts", i := _bare(c["contact_id"])) not in going}  # fmt: skip
+        at = {i: ends(company) for i, company in now_at.items()}
+        if obj == "accounts":
+            theirs = others("contacts", {i for i, company in at.items() if company in own})
+            people: dict[str, list[dict[str, str]]] = defaultdict(list)
+            for i in sorted(theirs):
+                people[at[i]].append(theirs[i])
+            taken = {dedupe.base_domain(a["domain"]) for a in tables["accounts"]}
+            return {rid: tidy.of_people(x, people[rid], taken) for rid, x in own.items()}
+        known = {_bare(a["account_id"]): {"name": str(a["name"] or ""), "country": str(a["region"] or "")}
+                 for a in tables["accounts"]}  # fmt: skip
+        gaps = {at[rid] for rid in own if any(tidy.role(obj, n) in tidy.PLACES and rows[rid].get(n) in (None, "")
+                                              for n in fields)}  # fmt: skip
+        places = others("accounts", gaps & known.keys())
+        also = {rid: known.get(now_at[rid], {}).get("country", "") for rid in own}
+        return {rid: tidy.of_company(x, {**known.get(at[rid], {}), **places.get(at[rid], {})}, also[rid])
+                for rid, x in own.items()}  # fmt: skip
 
     def _left_out(self) -> list[str]:
         """What the lists can't cover because the CRM's user may not see it. Only Salesforce is read with parts missing:
@@ -255,7 +317,7 @@ class Desk:
         no = list({(p.object, frozenset((p.keep, p.merge))): p for p in no}.values())  # two may have become one pair
         no += self._older_noes(yes, now_id)
         changes = [wb.Change(x.object, own + now_id(x.object, x.record_id.removeprefix(own)), x.field, x.value, x.was,
-                             x.name) for x in changes]  # fmt: skip
+                             x.name, x.why, x.sure) for x in changes]  # fmt: skip
         made = cleanup.plan(self.conn, self.tenant, self.adapter, yes, no, changes, client=self.client,
                             runs=self.folder / "runs", pace=self.pace)  # fmt: skip
         self.touched.append(made.run_id)
@@ -300,10 +362,17 @@ class Desk:
 
         items = [review.Item((p.object, p.merge), cleanup.RECORD[p.object], side(p, p.merge), side(p, p.keep),
                              _doubt(before[p.object], p), x) for p, x in zip(going, lost, strict=True)]  # fmt: skip
+        told = {(x["object"], x["record_id"], x["field"]): x for x in data["corrections"]}
+        for x in sorted(fixes, key=lambda x: (x["field"], x["object"])):
+            ids = x["object"], x["record_id"], x["field"]
+            why, sure = told[ids].get("why", ""), told[ids].get("sure", True)
+            items.append(review.Item(ids, cleanup.RECORD[x["object"]], x["before"] or "", x["after"],
+                                     "" if sure else f"This value was {why}.", field=x["field"],
+                                     name=f"{names[ids[:2]] or '(no name)'} (id {x['record_id']})",
+                                     why=why if sure else ""))  # fmt: skip
         asked = review.ask(
             self.conn, self.tenant, KIND, self.crm, run_id, seal=self.seal(run_id), lists=self._lists(),
             manager=cleanup.approver(self.connection.settings), asked_by=by, items=items,
-            fixes=[{**x, "name": names[x["object"], x["record_id"]]} for x in fixes],
             where=f"{CALLED[self.crm]} account {r['account']}", path=run / REQUEST)  # fmt: skip
         return asked, run / REQUEST
 
@@ -354,7 +423,7 @@ class Desk:
         saved = run / cleanup.BEFORE_CSV
         warning = ["You are about to change your live CRM.",
                    f"{who} approved this on {days.stamped(yes.answered_at)}"
-                   + (f", and skipped {len(yes.skipped)} merge(s). Those are not made." if yes.skipped else ".")]
+                   + (f", and skipped {yes.said(yes=False)}. Those are not made." if yes.skipped else ".")]
         pairs = Counter(m["object"] for m in todo)
         if todo:
             parts = data["parts"]
@@ -405,8 +474,7 @@ class Desk:
 
     def _skipped(self, run_id: str) -> int:
         """How many of a run's merges its manager left out."""
-        return sum(m["status"] == "blocked" and str(m["detail"]).startswith(cleanup.SKIPPED)
-                   for m in cleanup.merges(self.conn, self.tenant, run_id))  # fmt: skip
+        return sum(map(cleanup.skipped, cleanup.merges(self.conn, self.tenant, run_id)))
 
     def _still_yes(self, todo: Sequence[tuple[str, str, str]]) -> None:
         """A pair answered no or not sure after the plan was made is never merged, nor one whose two sides were swapped
@@ -584,7 +652,7 @@ def progress(db: Path, tenant: str, run_id: str) -> tuple[str, Mapping[str, int]
     conn = warehouse.connect(db)
     try:
         status = cleanup.run_status(conn, tenant, run_id)
-        fixes = Counter(r["status"] for r in wb.rows(conn, tenant, run_id, *wb.STATUSES))
+        fixes = Counter(map(cleanup.status, wb.rows(conn, tenant, run_id, *wb.STATUSES)))
         return status, fixes, Counter(m["status"] for m in cleanup.merges(conn, tenant, run_id))
     finally:
         conn.close()

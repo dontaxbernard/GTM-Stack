@@ -431,7 +431,7 @@ ig.register(ig.Provider(
     post_reads=frozenset({"read_companies", "read_contacts", "read_deals", "links_of_companies", "links_of_contacts",
                           "links_of_deals"}),
     test=cleanup.tested(ADAPTER, ADAPTER.check_links), headers=lambda s: {"Authorization": f"Bearer {s['token']}"},
-    settings=("fields", "max_records", "score_field", "owner_field", "max_merges", "merge_records", "max_adds",
-              "approver"),
+    settings=("fields", "phones", "max_records", "max_fixes", "score_field", "owner_field", "max_merges",
+              "merge_records", "max_adds", "approver"),
     check_settings=wb.check_settings(NAME),
 ))  # fmt: skip

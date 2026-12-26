@@ -38,11 +38,11 @@ from gtm_stack import crm
 from gtm_stack import crm_writeback as wb
 from gtm_stack.crm import csv_files, csv_send, sync
 from gtm_stack.crm import mapping as fieldmap
-from gtm_stack.crm_writeback import cleanup, csv_clean, csv_twins, desk, worklist
+from gtm_stack.crm_writeback import cleanup, csv_clean, csv_twins, desk, tidy, worklist
 from gtm_stack.crm_writeback.csv_clean import OWN
 from gtm_stack.data import warehouse
 from gtm_stack.data.lifecycle import sha256_file
-from gtm_stack.quality import review_lists
+from gtm_stack.quality import dedupe, review_lists
 
 CRM = "csv"
 KEEP, GONE = (worklist.MERGE_HEADER.index(f"{side}_record_id") for side in ("keep", "merge"))
@@ -118,6 +118,7 @@ class CsvDesk:
         going = {(worklist.OBJECT[str(r[2])], b): a for r, (a, b) in zip(merges, _ids(merges), strict=True)
                  if (worklist.OBJECT[str(r[2])], frozenset((a, b))) not in declined}  # fmt: skip
         fixes: list[tuple[object, ...]] = []
+        near = _near(accounts, contacts, cleaner, going)
         for obj, fields in csv_clean.FIELDS.items():
             known = cleaner.records(obj)
             every = {rid: {f: cleaner.current(obj, rows, f) for f in fields} for rid, (_, rows) in known.items()}
@@ -126,7 +127,8 @@ class CsvDesk:
             for rid in every.keys() - now.keys():
                 twin[going[obj, rid]].append((rid, every[rid]))
             kinds = {f: wb.Field(f, "text" if f in csv_clean.SPELLED else "other", True) for f in fields}
-            rows = worklist.fix_rows(obj, kinds, now, {rid: name for rid, (name, _) in known.items()}, CRM, twin)
+            rows = worklist.fix_rows(obj, kinds, now, {rid: name for rid, (name, _) in known.items()}, CRM, twin,
+                                     near if obj == "accounts" else {})  # fmt: skip
             # An empty field the files have no column for is no gap a person could fill.
             fixes += [r for r in rows if now[_bare(r[2])][str(r[4])] is not None]
         # A row's number is its id where the file gives none, so an id can be somebody else in the next file.
@@ -512,6 +514,20 @@ def _side(record: str, rid: object, name: object, known_by: object) -> Side:
     if record != "company" and (own := OWN_ID.match(str(known_by))):
         return record, own[1], "", ""
     return record, "" if ROW_ID.match(_bare(rid)) else _bare(rid), str(name or ""), str(known_by or "")
+
+
+def _near(accounts: Sequence[Mapping[str, Any]], contacts: Sequence[Mapping[str, Any]], cleaner: csv_clean.Cleaner,
+          going: Mapping[tuple[str, str], str]) -> dict[str, tidy.Near]:  # fmt: skip
+    """What the people in the files say about their companies: the website their addresses share."""
+    people: dict[str, list[dict[str, str]]] = defaultdict(list)
+    rows = cleaner.records("contacts")
+    for c in contacts:
+        if c["account_id"] and (rid := _bare(c["contact_id"])) in rows and ("contacts", rid) not in going:
+            at = _bare(c["account_id"])
+            email = cleaner.current("contacts", rows[rid][1], "email") or ""
+            people[going.get(("accounts", at), at)].append({"email": email})
+    taken = {dedupe.base_domain(a["domain"]) for a in accounts}
+    return {at: tidy.of_people({}, some, taken) for at, some in people.items()}
 
 
 def _said(saved: Sequence[str]) -> Side:
