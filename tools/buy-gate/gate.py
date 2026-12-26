@@ -7,6 +7,7 @@ pressed yes. Python 3.9+, nothing to install.
                                   cost, and nothing is bought unless Donta allows it.
     gate.py free LIST.csv         look up and check emails, any tier, with the seller's 30 free of each a day
     gate.py emails LIST.csv       pay for the emails still missing. Claude Code shows Donta the most it can cost.
+    gate.py phones LIST.csv       pay for the phones on a list Donta opened. Shows the most it can cost, like emails.
     gate.py log                   what was bought through the gate
     gate.py status                is the gate on, and is every part of it in place
     gate.py install | uninstall   switch it on or off for Claude Code on this computer
@@ -91,6 +92,8 @@ ONCE = {"402be05a2c9647fb"}
 UNCHARGED = {"402be05a2c9647fb": "2026-12-25T19:20"}
 VALID = "valid, on the company's domain"
 FREE_DAILY = 30  # the seller's free email lookups a day, and its free email checks
+# Lists whose phones Donta asked for without the research, by the file's fingerprint: a changed list is closed again.
+PHONE_LISTS = {"f350bd79b44352c1"}  # 11 people, December 26, 2026: $2.20 at most
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
                         r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
@@ -780,11 +783,59 @@ def settled(x: Row, paid: bool) -> bool:
     return bool(x.get("Work Email")) or (who, "email") in had or (works if paid else (who, "free email") in had)
 
 
-def free_left(item: str) -> int:
-    """Free lookups left, over the last 24 hours: the seller doesn't say when its day starts."""
+def free_left(item: str, tool: str) -> int:
+    """Free lookups left today by the seller's count, or by our own record of the last 24 hours if it gives none."""
+    ran = subprocess.run([str(REAL), "--json", "catalog", "get", tool.partition(":")[0]],  # nosec B603
+                         capture_output=True, text=True, timeout=60, check=False)  # fmt: skip
+    if said := re.search(r'"daily_free"\s*:\s*\{[^{}]*?"left"\s*:\s*(\d+)', ran.stdout):
+        return int(said.group(1))
     since = (datetime.now() - timedelta(days=1)).isoformat()
     done = [e["state"] for e in ledger() if e["item"] == item and e["at"] > since]
     return FREE_DAILY - done.count("started") + done.count("refused")
+
+
+def approved(mark: str) -> float:
+    """The most Donta allowed for this list. One yes, one run."""
+    record = passed()
+    if record.get("digest") != mark or not 0 <= time.time() - record.get("shown", 0) < ASK_MINUTES * 60:
+        raise Refused("Donta wasn't asked about this price. Run it directly from Claude Code, on its own line")
+    save(PASSED, {})
+    return float(record["most"])
+
+
+def missing(rows: Sequence[Row], item: str) -> list[Row]:
+    """The people a paid run would look up."""
+    if item == "email":
+        return [x for x in rows if not settled(x, paid=True)]
+    return [x for x in rows if not x.get("Work Phone") and (who_is(x), "phone") not in looked_up()]
+
+
+def phones(path: Path, say: Say = print) -> int:
+    """Phones for a list Donta opened, without the research: only the price is asked."""
+    rows, mark = people(path)
+    if mark not in PHONE_LISTS:
+        raise Refused(f"Donta hasn't opened this list for phones ({mark}), or it changed since")
+    if problems := faults():
+        raise Refused(f"part of the gate is out of place ({problems[0]}). Run install again first")
+    most_allowed, spent = approved(f"{mark} phone"), 0.0
+    for x in missing(rows, "phone"):
+        if spent + MAX["phone"] > most_allowed + 1e-9:
+            raise Refused(f"stopped at ${spent:.2f}: the next lookup could pass what Donta approved")
+        note(who=who_is(x), item="phone", state="started", batch=mark, most=MAX["phone"])
+        try:
+            number, cost = buy("phone", x)
+        except TurnedDown as no:
+            note(who=who_is(x), item="phone", state="refused", batch=mark, cost=0)
+            say(f"{x['Contact Name']}: {no}")
+            continue
+        spent += cost
+        note(who=who_is(x), item="phone", state="found" if number else "not found", batch=mark, cost=cost)
+        write_found(path, {**x, "Work Phone": number or ""}, "-phones.csv")
+        say(f"{x['Contact Name']}: {'found' if number else 'nothing usable found'}")
+        if cost > MAX["phone"] + 1e-9:
+            raise Refused(f"stopped: one phone cost ${cost:.2f}, over its ${MAX['phone']:.2f} cap")
+    say(f"Spent ${spent:.2f} of the ${most_allowed:.2f} approved. The phones are in {path.stem}-phones.csv")
+    return 0
 
 
 def emails(path: Path, paid: bool = False, say: Say = print) -> int:
@@ -792,23 +843,23 @@ def emails(path: Path, paid: bool = False, say: Say = print) -> int:
     rows, mark = people(path)
     if problems := faults():
         raise Refused(f"part of the gate is out of place ({problems[0]}). Run install again first")
-    item, tool, extra, record = "free email", "treg.people.email.find:free", [], passed()
+    item, tool, extra, most_allowed = "free email", "treg.people.email.find:free", [], 0.0
     if paid:
-        if record.get("digest") != mark or not 0 <= time.time() - record.get("shown", 0) < ASK_MINUTES * 60:
-            raise Refused("Donta wasn't asked about this price. Run it directly from Claude Code, on its own line")
-        save(PASSED, {})  # one yes, one run
+        most_allowed = approved(f"{mark} email")
         item, tool, extra = "email", "treg.people.email.find", ["-H", f"X-Treg-Route-Max-Cost: {MAX['email']}"]
-    spent, no_in_a_row = 0.0, 0
+    spent, no_in_a_row, left_today = 0.0, 0, None
     for n, x in enumerate(rows):
         who = who_is(x)
         if settled(x, paid):
             say(f"{x['Contact Name']}: already done")
             continue
-        if not paid and free_left(item) < 1:
-            say(f"Today's {FREE_DAILY} free lookups are used. {sum(not settled(y, paid) for y in rows[n:])} people are "
+        if not paid and left_today is None:
+            left_today = free_left(item, tool)
+        if left_today is not None and left_today < 1:
+            say(f"Today's free lookups are used. {sum(not settled(y, paid) for y in rows[n:])} people are "
                 "left: run this again tomorrow, or run `emails` to pay for them now")
             break
-        if paid and spent + MAX["email"] > record["most"] + 1e-9:
+        if paid and spent + MAX["email"] > most_allowed + 1e-9:
             raise Refused(f"stopped at ${spent:.2f}: the next lookup could pass what Donta approved")
         note(who=who, item=item, state="started", batch=mark, most=MAX["email"] if paid else 0)
         try:  # a free lookup carries no options: it stops itself at a cent, and may turn down one it doesn't know
@@ -820,7 +871,7 @@ def emails(path: Path, paid: bool = False, say: Say = print) -> int:
             if no_in_a_row == 3:
                 raise Refused("stopped: the seller turned down 3 in a row") from None
             continue
-        no_in_a_row = 0
+        no_in_a_row, left_today = 0, None if left_today is None else left_today - 1
         spent += cost
         email, proof = found.get("email") or "", about["verification"]
         sure = proof.get("checked") is True and proof.get("verdict") == "valid" and about.get("domain_match") is True
@@ -839,16 +890,18 @@ def emails(path: Path, paid: bool = False, say: Say = print) -> int:
 
 def check_emails(path: Path, mark: str, say: Say) -> None:
     """The seller's free check on every address found but not confirmed. Its own verdict is kept beside ours."""
-    out, item = path.with_name(path.stem + "-found.csv"), "free check"
+    out, item, tool = path.with_name(path.stem + "-found.csv"), "free check", "treg.people.email.verify:free"
+    left_today = None
     for x in people(out)[0] if out.is_file() else []:
         who, email = who_is(x), x["Work Email"]
         if not email or x["Email Check"] == VALID or states(item).get(who, "refused") not in ("refused", "started"):
             continue
-        if free_left(item) < 1:
-            say(f"Today's {FREE_DAILY} free checks are used. Run this again tomorrow for the rest")
+        left_today = free_left(item, tool) if left_today is None else left_today - 1
+        if left_today < 1:
+            say("Today's free checks are used. Run this again tomorrow for the rest")
             return
         note(who=who, item=item, state="started", batch=mark, most=0)
-        found, _, cost = ask_seller(item, "treg.people.email.verify:free", (), x, email)
+        found, _, cost = ask_seller(item, tool, (), x, email)
         verdict = str(found.get("status") or "no verdict")
         good = found.get("valid") is True and not re.search(r"(?i)accept.?all|catch|unknown|risky|invalid", verdict)
         at_home = email.rsplit("@", 1)[-1].casefold() == site(x["Website"])
@@ -860,9 +913,9 @@ def check_emails(path: Path, mark: str, say: Say) -> None:
             raise Refused(f"stopped: the seller charged ${cost:.4f} for a check that should be free")
 
 
-def write_found(path: Path, row: Row) -> None:
-    """One line per person in LIST-found.csv, saved whole after every lookup."""
-    out = path.with_name(path.stem + "-found.csv")
+def write_found(path: Path, row: Row, ending: str = "-found.csv") -> None:
+    """One line per person in LIST-found.csv or LIST-phones.csv, saved whole after every lookup."""
+    out = path.with_name(path.stem + ending)
     rows = {who_is(x): x for x in (people(out)[0] if out.is_file() else [])}
     rows[who_is(row)] = row
     part = out.with_name(out.name + ".part")
@@ -1026,14 +1079,14 @@ def bad_script(command: str, cwd: str | None, seen: set[Path] | None = None) -> 
 
 
 def own_command(command: str) -> list[str] | None:
-    """`python3 <gate> check|run|free|emails|log|status ...` and nothing else on the line."""
+    """`python3 <gate> check|run|free|emails|phones|log|status ...` and nothing else on the line."""
     if re.search(r"[;|&`$<>\n()]", command):
         return None
     try:
         tokens = shlex.split(command)
     except ValueError:
         return None
-    shapes = {"check": 1, "run": 2, "free": 1, "emails": 1, "log": 0, "status": 0}
+    shapes = {"check": 1, "run": 2, "free": 1, "emails": 1, "phones": 1, "log": 0, "status": 0}
     if len(tokens) < 3 or tokens[1].replace("~", str(HOME), 1) != str(SELF) or shapes.get(tokens[2]) != len(tokens) - 3:
         return None
     if not re.fullmatch(r"(?:/usr/bin/|/opt/homebrew/bin/|/usr/local/bin/)?python3", tokens[0]):
@@ -1056,20 +1109,23 @@ def ask_run(digest: str, mode: str) -> tuple[str, str]:
                    + (" Some signs rest on two databases agreeing, as you allowed." if digest in ONCE else ""))
 
 
-def ask_emails(path: Path, mode: str) -> tuple[str, str]:
-    """The price of the emails still missing, for Donta to allow."""
+def ask_price(item: str, path: Path, mode: str) -> tuple[str, str]:
+    """The price of the emails or phones still missing, for Donta to allow."""
     try:
         rows, mark = people(path)
     except Refused as why:
         return deny(str(why))
-    names = [x["Contact Name"] for x in rows if not settled(x, paid=True)]
+    if item == "phone" and mark not in PHONE_LISTS:
+        return deny(f"Donta hasn't opened this list for phones ({mark}).")
+    names = [x["Contact Name"] for x in missing(rows, item)]
     if not names:
-        return deny("Everyone on this list already has an email or was already looked up.")
+        return deny(f"Everyone on this list already has their {item} or was already looked up.")
     if mode not in ("default", "acceptEdits", "auto", "plan"):
         return deny("This session can't show Donta the price, so it can't buy.")
-    cost = len(names) * MAX["email"]
-    save(PASSED, {"digest": mark, "shown": time.time(), "most": cost})
-    return "ask", f"BUY {len(names)} EMAILS? The most it can cost: ${cost:.2f}. No phones. People: {', '.join(names)}."
+    cost = len(names) * MAX[item]
+    save(PASSED, {"digest": f"{mark} {item}", "shown": time.time(), "most": cost})
+    return "ask", (f"BUY {len(names)} {item.upper()}S? The most it can cost: ${cost:.2f}. Only {item}s. "
+                   f"People: {', '.join(names)}.")  # fmt: skip
 
 
 GUARDED = (str(BASE), ".hilkane/buy-gate", "hilkane/buy-gate")
@@ -1093,8 +1149,8 @@ def decide(event: dict[str, Any]) -> Answer:
         return deny("This calls the lead seller.") if "treg.to/call" in str(given.get("url")) else None
     command = str(given.get("command") or "")
     if own := own_command(command):
-        if own[0] == "emails":
-            return ask_emails(Path(event.get("cwd") or ".", os.path.expanduser(own[1])), mode)
+        if own[0] in ("emails", "phones"):
+            return ask_price(own[0][:-1], Path(event.get("cwd") or ".", os.path.expanduser(own[1])), mode)
         return ask_run(own[2], mode) if own[0] == "run" else None
     plain = re.sub(r"['\"\\]", "", command)
     if change := re.fullmatch(r"(?:/usr/bin/)?python3 [\w./~ -]*gate\.py (install|uninstall)", plain.strip()):
@@ -1252,6 +1308,8 @@ def main(argv: list[str]) -> int:
             return check(Path(argv[1]))
         if len(argv) == 2 and argv[0] in ("free", "emails"):
             return emails(Path(argv[1]), argv[0] == "emails")
+        if len(argv) == 2 and argv[0] == "phones":
+            return phones(Path(argv[1]))
         if len(argv) == 3 and argv[0] == "run":
             return run(Path(argv[1]), argv[2])
         if argv == ["log"]:

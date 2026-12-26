@@ -915,7 +915,7 @@ def test_paid_emails_ask_for_the_price_once_and_only_buy_what_is_missing(on: Any
     with pytest.raises(on.Refused, match="wasn't asked about this price"):
         on.emails(path, paid=True)
     kind, why = ask(on, command)
-    assert kind == "ask" and "BUY 3 EMAILS? The most it can cost: $0.18. No phones" in why and "Held" not in why
+    assert kind == "ask" and "BUY 3 EMAILS? The most it can cost: $0.18. Only emails" in why and "Held" not in why
     seller(on, reply("email", "valid", cost=7000))
     heard: list[str] = []
     assert on.emails(path, paid=True, say=heard.append) == 0 and heard[-1].startswith("Done, for $0.02")
@@ -959,7 +959,7 @@ def test_free_emails_stop_at_a_charge_or_refusals(on: Any, tmp_path: Any) -> Non
     path, heard = email_list(tmp_path), list[str]()
     seller(on, TURNED_DOWN)
     assert on.emails(path, say=heard.append) == 0
-    assert "Pat Number0: the seller turned down this lookup and charged nothing" in heard[0] and on.free_left("free email") == 30
+    assert "Pat Number0: the seller turned down this lookup and charged nothing" in heard[0] and on.free_left("free email", "x") == 30
     with pytest.raises(on.Refused, match="3 in a row"):
         on.emails(email_list(tmp_path, 9))
     seller(on, NOTHING)
@@ -1015,5 +1015,60 @@ def test_free_checks_stop_at_a_charge_30_a_day_or_an_unreadable_answer(on: Any, 
         on.emails(path, say=print)
     seller(on, checked(True, "valid"))
     heard: list[str] = []
-    assert on.emails(path, say=heard.append) == 0 and "30 free checks are used" in heard[-2]
+    assert on.emails(path, say=heard.append) == 0 and "free checks are used" in heard[-2]
     assert (on.BASE / "args").read_text().count("--json call") == 30
+
+
+def test_the_sellers_own_count_of_free_lookups_wins(on: Any, tmp_path: Any) -> None:
+    seller(on, json.dumps({"tool": {"daily_free": {"left": 5, "limit": 30}}}))
+    assert on.free_left("free email", "treg.people.email.find:free") == 5
+    on.note(who="x", item="free email", state="started", batch="b", most=0)
+    seller(on, "no count here")
+    assert on.free_left("free email", "treg.people.email.find:free") == 29
+
+
+def test_phones_only_for_an_opened_list_at_the_price_allowed(on: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    path = email_list(tmp_path, 3)
+    command = f"python3 {on.SELF} phones {path}"
+    assert "hasn't opened this list" in ask(on, command)[1]
+    with pytest.raises(on.Refused, match="hasn't opened this list"):
+        on.phones(path)
+    monkeypatch.setattr(on, "PHONE_LISTS", {on.people(path)[1]})
+    kind, why = ask(on, command)
+    assert kind == "ask" and "BUY 3 PHONES? The most it can cost: $0.60. Only phones" in why
+    with pytest.raises(on.Refused, match="wasn't asked"):  # a yes to phones isn't a yes to emails
+        on.emails(path, paid=True)
+    seller(on, reply("phone", "match", cost=50000))
+    assert on.main(["phones", str(path)]) == 0
+    sent = (on.BASE / "args").read_text()
+    assert sent.count("treg.people.phone.find") == 3 and "email" not in sent and "Domain-Match" not in sent
+    rows = list(csv.DictReader((tmp_path / "people-phones.csv").open()))
+    assert [r["Work Phone"] for r in rows] == ["it"] * 3
+    with pytest.raises(on.Refused, match="wasn't asked"):  # one yes, one run
+        on.phones(path)
+    assert "already" in ask(on, command)[1]
+    path.write_text(path.read_text() + "Shop 9,shop9.example,Extra Person,Owner,\n")
+    assert "hasn't opened this list" in ask(on, command)[1]
+
+
+def test_phones_stop_at_the_price_or_the_cap(on: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    path = email_list(tmp_path, 4)
+    monkeypatch.setattr(on, "PHONE_LISTS", {on.people(path)[1]})
+    command, heard = f"python3 {on.SELF} phones {path}", list[str]()
+    ask(on, command)
+    seller(on, TURNED_DOWN)
+    assert on.phones(path, heard.append) == 0 and "turned down" in heard[0] and "Spent $0.00" in heard[-1]
+    ask(on, command)
+    on.save(on.PASSED, {**on.passed(), "most": 0.30})
+    seller(on, NOTHING.replace('"charged_micro": 0', '"charged_micro": 150000'))
+    with pytest.raises(on.Refused, match=r"stopped at \$0.15"):
+        on.phones(path, heard.append)
+    assert "Pat Number0: nothing usable found" in heard
+    ask(on, command)
+    seller(on, reply("phone", "match", cost=900000))
+    with pytest.raises(on.Refused, match=r"one phone cost \$0.90"):
+        on.phones(path, heard.append)
+    ask(on, command)
+    monkeypatch.setattr(on, "faults", lambda: ["the command"])
+    with pytest.raises(on.Refused, match="out of place"):
+        on.phones(path)
