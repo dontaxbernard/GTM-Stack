@@ -32,7 +32,8 @@ QUALIFY_AT = 60
 TOUCH_COOLDOWN = timedelta(days=30)
 LIST = "list"  # the signal kind of a lead that came from a list the business chose, not from a signal
 OWN = "list_own_copy"  # and of one whose emails the list holds, written for that person (`own_copy`)
-OWN_STEPS, OWN_BODY_MAX = (2, 3), 1000  # what such emails may be; every other sequence is 3 emails, bodies up to 700
+# What such emails may be. Every other sequence is 3 emails, bodies up to 700.
+OWN_STEPS, OWN_BODY_MAX = (2, 3, 4, 5), 1000
 SENIORITY = {"vp": 0, "director": 1, "manager": 2}
 COUNTS = ("invalid_signal", "stale", "superseded", "unknown_account", "merged", "suppressed", "below_threshold",
           "not_enriched", "bad_enrichment", "recently_touched", "no_contact", "crowded", "qualified")  # fmt: skip

@@ -88,6 +88,43 @@ def test_each_lead_gets_its_own_two_emails_and_keeps_its_version(tmp_path: Path)
     assert code == 0 and len(sent_to(fake)) == 2 and "Subject: One more thought\n\nStill curious, Birch." in text
 
 
+def five(count: int = 5, last: int = 21) -> tuple[str, str]:
+    """An emails file and a sheet for one lead with `count` emails of its own, the last on day `last`."""
+    days = [0, 3, 10, 14, last, last + 1][:count]
+    copy = "".join(f'[[email]]\nday = {d}\nsubject_column = "Email {n} Subject"\nbody_column = "Email {n} Body"\n\n'
+                   for n, d in enumerate(days, 1))  # fmt: skip
+    row = lead("birch") | {f"Email {n} {part}": f"{part} {n} for Birch" for n in range(1, count + 1)
+                           for part in ("Subject", "Body")}  # fmt: skip
+    out = io.StringIO()
+    w = csv.DictWriter(out, list(row))
+    w.writeheader()
+    w.writerow(row)
+    return copy, out.getvalue()
+
+
+def test_five_emails_each_go_once_on_their_day_and_then_it_ends(tmp_path: Path) -> None:
+    copy, rows = five()
+    world(tmp_path, rows, copy=copy)
+    assert plan(tmp_path, *ALLOW)[0] == 0 and [s["day"] for s in leads(tmp_path)[0]["steps"]] == [0, 3, 10, 14, 21]
+    assert "Subject 1 for Birch" in send(tmp_path, answer="yes 1")[1]
+    for n, wait in enumerate((3, 7, 4, 7), 2):  # `later` adds up
+        later(tmp_path, wait - 1)
+        assert "nothing to send" in send(tmp_path, "--follow-ups", answer="yes 1")[1]
+        later(tmp_path, 1)
+        code, text, fake = send(tmp_path, "--follow-ups", answer="yes 1")
+        assert code == 0 and sent_to(fake) == ["rep@birch.example"] and f"Subject: Subject {n} for Birch" in text
+    later(tmp_path, 7)
+    assert "nothing to send" in send(tmp_path, "--follow-ups", answer="yes 1")[1]
+
+
+def test_six_emails_or_a_fifth_past_day_28_are_refused(tmp_path: Path) -> None:
+    for copy, rows in (five(6), five(5, 29)):
+        world(tmp_path, rows, copy=copy)
+        code, text = plan(tmp_path, *ALLOW)
+        assert code == 1 and "it needs 2 to 5 emails, days rising from 0 to 28 at most" in text
+        assert not (tmp_path / "outbound" / "csv").exists()
+
+
 def test_a_body_between_the_two_limits_is_only_for_a_leads_own_copy(tmp_path: Path) -> None:
     world(tmp_path, sheet(lead("birch", **{"Email 1 Body": "Birch " + "x" * 994})), copy=COPY)
     assert "1 leads" in plan(tmp_path, *ALLOW)[1]
@@ -327,10 +364,10 @@ def test_columns_that_are_missing_or_doubled_stop_the_plan(tmp_path: Path, heade
 
 
 @pytest.mark.parametrize("copy, why", [
-    (COPY.replace("day = 11", "day = 0"), "it needs 2 or 3 emails"),
+    (COPY.replace("day = 11", "day = 0"), "it needs 2 to 5 emails"),
     (COPY.replace("day = 11", "day = 29"), "days rising from 0 to 28"),
-    (COPY.replace("day = 11", 'day = "11"'), "it needs 2 or 3 emails"),
-    (EMAILS[: EMAILS.index("[[email]]", 5)], "it needs 2 or 3 emails"),
+    (COPY.replace("day = 11", 'day = "11"'), "it needs 2 to 5 emails"),
+    (EMAILS[: EMAILS.index("[[email]]", 5)], "it needs 2 to 5 emails"),
     (COPY.replace('body_column = "Email 2 Body"', 'body = "Hi"'), "each with day, subject_column and body_column"),
     (COPY.replace('"opener"', '"a/b"'), "[test] needs a name"),
     (COPY.replace("days = 3", "days = -1"), "[after] a column and days"),

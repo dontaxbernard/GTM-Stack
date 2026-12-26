@@ -12,7 +12,7 @@ One text for everyone, filled in per company:
 Three `[[email]]` tables, `day` 0 first. `{account}` is the company's name and `{role}` the person's job title (or "a
 leader there"). The same checks as GTM Stack's own copy apply, on a sample company here and on every lead later.
 
-Or each lead's own text, from columns of the CSV files: two or three emails, sent as written, nothing filled in.
+Or each lead's own text, from columns of the CSV files: two to five emails, sent as written, nothing filled in.
 
     [[email]]
     day = 0
@@ -224,7 +224,7 @@ def load(path: Path) -> Copy:
     except tomllib.TOMLDecodeError as err:
         raise BadCopy(f"{path.name} is not valid TOML: {err}") from None
     except (KeyError, TypeError, AttributeError, UnicodeDecodeError):
-        raise BadCopy(f"{path.name} needs three [[email]] tables, each with day, subject and body, or two or three, "
+        raise BadCopy(f"{path.name} needs three [[email]] tables, each with day, subject and body, or two to five, "
                       "each with day, subject_column and body_column") from None  # fmt: skip
     kept = doc.get("wording_ok", [])
     tables = [t for v in doc.values() for t in (v if isinstance(v, list) else [v]) if isinstance(t, dict)]
@@ -238,7 +238,7 @@ def load(path: Path) -> Copy:
         days = [day for day, _, _ in emails]
         if not (len(days) in outbound.OWN_STEPS and all(type(d) is int for d in days) and days[0] == 0
                 and all(a < b for a, b in pairwise(days)) and days[-1] <= LAST_DAY):  # fmt: skip
-            raise BadCopy(f"{path.name}: it needs 2 or 3 emails, days rising from 0 to {LAST_DAY} at most")
+            raise BadCopy(f"{path.name}: it needs 2 to 5 emails, days rising from 0 to {LAST_DAY} at most")
     else:
         case = ev.Case("sample", {"account": SAMPLE}, {})
         filled = {"steps": list(outbound.fill(emails, SAMPLE, None))}

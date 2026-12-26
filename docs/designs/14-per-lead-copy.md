@@ -17,7 +17,7 @@ is unchanged: read in full, approved by count, once.
 
 ## Goals
 
-1. The `--copy` file may name CSV columns (`subject_column`, `body_column`) in place of a text: 2 or 3 emails, day 0
+1. The `--copy` file may name CSV columns (`subject_column`, `body_column`) in place of a text: 2 to 5 emails, day 0
    first, day 28 last at most (a sequence ends after 30). The text goes out as written; nothing is filled in.
 2. Bodies from columns go up to 1,000 characters. Shared texts keep 3 emails and 700. Every other copy check is the same
    for both, at plan time and again at send time.
