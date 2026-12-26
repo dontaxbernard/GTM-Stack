@@ -33,6 +33,7 @@ from typing import Any
 from gtm_stack import connections as ig
 from gtm_stack import core as guard
 from gtm_stack import crm_writeback as wb
+from gtm_stack.core import days
 from gtm_stack.core.client import CallFailed, Client, Monitor, Transport, UrllibTransport
 from gtm_stack.crm import salesforce as sf_reader
 from gtm_stack.crm import sync
@@ -352,7 +353,7 @@ class Desk:
             raise wb.WritebackError(f"{PLANNED} could not be saved: close it if it is open, then try again") from None
         saved = run / cleanup.BEFORE_CSV
         warning = ["You are about to change your live CRM.",
-                   f"{who} approved this on {yes.answered_at[:10]}"
+                   f"{who} approved this on {days.stamped(yes.answered_at)}"
                    + (f", and skipped {len(yes.skipped)} merge(s). Those are not made." if yes.skipped else ".")]
         pairs = Counter(m["object"] for m in todo)
         if todo:
@@ -551,7 +552,7 @@ def _about(s: cleanup.Snapshot, obj: str, rid: str, names: Mapping[str, str]) ->
     v = s.values
     if obj == "opportunities":
         known = (f"amount {v.get('amount', 'not set')}, stage {v.get('dealstage', 'not set')}, closes "
-                 f"{v.get('closedate', 'not set')[:10]}")  # fmt: skip
+                 f"{days.shown(v.get('closedate', 'not set'))}")  # fmt: skip
     else:
         known = v.get("domain") or v.get("Website", "no domain") if obj == "accounts" else (
             v.get("email") or v.get("Email", "no email"))  # fmt: skip

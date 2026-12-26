@@ -48,6 +48,7 @@ from gtm_stack import crm, outbound
 from gtm_stack import email_sending as mail
 from gtm_stack.cli import outbound_run, outbound_send
 from gtm_stack.cli.outbound_run import Refused
+from gtm_stack.core import days
 from gtm_stack.crm import csv_send
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.crm.person_ids import phone_keys, profile_key
@@ -163,7 +164,7 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
         for url in held[copy.linkedin[1]] if copy.linkedin else ():
             if key := profile_key(url):
                 owners[key].add(person)
-    day = by_hand.local_day(now)
+    day = days.local_day(now)
     due: dict[str, list[tuple[outbound.Lead, str, str, str]]] = {"linkedin": [], "message": [], "second": [],
                                                                   "phone": []}
     strangers = dict.fromkeys(due, 0)  # rows with another listed person's text or page

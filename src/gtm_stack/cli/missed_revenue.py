@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from gtm_stack import crm, revenue
+from gtm_stack.core import days
 from gtm_stack.crm import salesforce, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.quality import review_lists
@@ -76,8 +77,8 @@ def tables(db: Path, name: str, now: datetime) -> tuple[dict[str, list[dict[str,
         if row is None:
             raise Refused(f"this copy of {name} was read before the list needed activity dates; run {again} first")
         if now - sync.when(row["at"]) > MAX_AGE:
-            raise Refused(f"{name} was last read on {row['at'][:10]}, so the list would name deals people have worked "
-                          f"since; run {again} first")  # fmt: skip
+            raise Refused(f"{name} was last read on {days.stamped(row['at'])}, so the list would name deals people "
+                          f"have worked since; run {again} first")  # fmt: skip
         if sync.runs(conn, name) and sync.needs_recovery(conn, name):
             raise Refused(f"the last {name} sync didn't finish, so deals and people may be missing or out of date; run "
                           f"make crm-sync CRM={name} and check it passes first")  # fmt: skip
@@ -121,7 +122,7 @@ def _list(args: argparse.Namespace, rules: revenue.Rules, env: Mapping[str, str]
     finally:
         conn.close()
     quiet, lost, leads = (found.ready(k) for k in revenue.KINDS)
-    say(f"missed-revenue: {args.crm}, as read on {read_at[:10]}")
+    say(f"missed-revenue: {args.crm}, as read on {days.stamped(read_at)}")
     say(f"  open deals gone quiet: {len(quiet)}, worth {money(found.value(revenue.QUIET))}")
     say(f"  lost deals worth another try: {len(lost)}, worth {money(found.value(revenue.LOST))} when they were lost")
     say(f"  leads nobody followed up with: {len(leads)} (no value: a lead has no amount in the CRM)")

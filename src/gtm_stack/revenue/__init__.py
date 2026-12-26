@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from gtm_stack.core import days
 from gtm_stack.quality import dedupe, plausible
 
 Row = Mapping[str, Any]
@@ -327,8 +328,8 @@ class _Finder:
 
     def talked(self, at: str) -> str:
         if at > self.today:
-            return f"something is scheduled with this company on {at[:10]}"
-        return f"someone at this company was contacted on {at[:10]}"
+            return f"something is scheduled with this company on {days.shown(at)}"
+        return f"someone at this company was contacted on {days.shown(at)}"
 
     def is_test(self, account_id: str) -> bool:
         a = self.companies.rows.get(account_id) or {}
@@ -441,10 +442,11 @@ class _Finder:
                     check.append("an earlier deal there was lost because they asked not to be contacted")
                 if c.won is not None and (not c.won or c.won > made):
                     check.append("this company has won a deal since: is this one still open?")
-                why = (f"nothing logged since {last[:10]}" if last else
-                       "nothing logged on it" + (f" since it was created on {made[:10]}" if made else ""))  # fmt: skip
+                why = (f"nothing logged since {days.shown(last)}" if last else
+                       "nothing logged on it" +
+                       (f" since it was created on {days.shown(made)}" if made else ""))  # fmt: skip
                 if due and due <= self.today:
-                    why += f"; it was expected to close on {due[:10]}"
+                    why += f"; it was expected to close on {days.shown(due)}"
                 why += NO_MAIL if c.no_mail else ""
                 self.add_deal(QUIET, d, touch, why, check)
 
@@ -491,7 +493,7 @@ class _Finder:
                 check = [*odd.get(str(d["opp_id"]), ()), *self.doubts(d, company, last, unread, lately)]
                 if not closed:
                     check.append("it has no close date, so it may be too recent or too old")
-                why = (f"lost on {closed[:10]}" if closed else "lost") + f": {reason_kind(d.get('loss_reason'))}"
+                why = (f"lost on {days.shown(closed)}" if closed else "lost") + f": {reason_kind(d.get('loss_reason'))}"
                 why += "; already a customer" if c.won is not None else ""
                 why += f"; {len(lost) - 1} earlier lost deal(s) there" if len(lost) > 1 else ""
                 why += NO_MAIL if c.no_mail else ""
@@ -542,13 +544,13 @@ class _Finder:
             alike = self.companies.named.get(dedupe.split_name(label)[0], set()) if label else set()
             check = self.twins(at, alike)
             if before := max((self.known[c].ended or "" for c in at), default=""):
-                check.append(f"their company had a deal, which ended on {before[:10]}: someone may know them")
+                check.append(f"their company had a deal, which ended on {days.shown(before)}: someone may know them")
             if not self.out.logged["leads"][0]:
                 check.append("nobody here has an activity date, so someone may have talked to them")
             touched = max((self.known[c].touched for c in at), default="")
             if touched >= p["created_at"]:
                 check.append(self.talked(touched))
-            why = f"came in on {p['created_at'][:10]}, and nothing has been logged since"
+            why = f"came in on {days.shown(p['created_at'])}, and nothing has been logged since"
             why += f"; {len(people) - 1} more there like this" if len(people) > 1 else ""
             self.out.rows.append(Listed(NEW_LEAD, str(p["lead_id"]), str(p["account_id"]), label, None, "",
                                         plain(p.get("status")), None, p.get("owner_id"), p["created_at"],

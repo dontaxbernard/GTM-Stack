@@ -65,7 +65,8 @@ def _check(args: argparse.Namespace, folder: Path, now: datetime, say: Callable[
     prices = dict(args.price)
     leads = gate.read(args.leads, gate.LEAD)
     proof = gate.read(args.proof, gate.PROOF) if args.proof else []
-    found, astray = gate.judge(leads, proof, today=now.date(), want=prices, stopped=stopped(args.out / "warehouse.db"))
+    found, astray = gate.judge(leads, proof, today=now.astimezone().date(), want=prices,
+                               stopped=stopped(args.out / "warehouse.db"))  # fmt: skip
     buy = [v for v in found if v.call == gate.BUY]
     review_lists.save(folder / REST, REST_HEADER, [
         (v.lead.number, v.lead["account"], v.lead["name"], v.call, "; ".join(v.why))

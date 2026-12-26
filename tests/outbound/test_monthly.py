@@ -1,7 +1,6 @@
 """The owner's monthly results: every number tied to our work, with wrong credit planted one case at a time."""
 
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -19,15 +18,6 @@ from tests.data import engine_folder
 from tests.outbound.monthly_world import MONTH, NOW, World, at, credited, days
 
 ANA, BEN = "ana@birch.example", "ben@birch.example"
-
-
-@pytest.fixture
-def los_angeles(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TZ", "America/Los_Angeles")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()
 
 
 # --- deals we may take credit for ------------------------------------------------------------------------------------
@@ -622,17 +612,10 @@ def test_money_in_two_currencies_is_never_added_together() -> None:
 # --- days -----------------------------------------------------------------------------------------------------------
 
 
-def test_days_are_local_but_a_crm_date_with_no_time_keeps_its_day(los_angeles: None) -> None:
+def test_days_and_months_are_local(los_angeles: None) -> None:
     assert monthly.local_day("2027-01-01T05:00:00.000Z") == date(2026, 12, 31)
-    assert monthly.crm_day("2027-01-01T05:00:00Z") == date(2026, 12, 31)
-    assert monthly.crm_day("2027-01-01T00:00:00Z") == date(2027, 1, 1)
     assert MONTH.end == datetime(2027, 1, 1, 8, tzinfo=UTC)
     assert not MONTH.over(datetime(2027, 1, 1, 7, 59, tzinfo=UTC)) and MONTH.over(datetime(2027, 1, 1, 8, tzinfo=UTC))
-
-
-@pytest.mark.parametrize("text", [None, "", "soon", "0001-01-01T05:00:00Z", "9999-12-31T00:00:00Z"])
-def test_a_date_that_cannot_be_used_is_no_date(text: str | None, los_angeles: None) -> None:
-    assert monthly.crm_day(text) is None
 
 
 def test_the_month_asked_for() -> None:

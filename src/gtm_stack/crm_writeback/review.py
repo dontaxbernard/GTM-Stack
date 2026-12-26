@@ -29,6 +29,7 @@ from typing import Any
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
+from gtm_stack.core import days
 from gtm_stack.crm_writeback import review_page
 
 ROUNDS = 600_000  # of PBKDF2, in the manager's browser, for a passcode a person can remember
@@ -133,7 +134,7 @@ def ask(conn: sqlite3.Connection, tenant: str, kind: str, crm: str, run_id: str,
     asked_by = full_name(asked_by)
     old = last(conn, tenant, kind, run_id=run_id)
     if old and old.status == "approved" and old.seal == seal:
-        raise wb.WritebackError(f"{old.manager} already approved this, on {old.answered_at}")
+        raise wb.WritebackError(f"{old.manager} already approved this, on {days.stamped(old.answered_at)}")
     request_id, at = secrets.token_hex(8), wb.stamp(now or datetime.now(UTC))
     with conn:
         m = _manager(conn, tenant, manager)
@@ -205,7 +206,7 @@ def hear(conn: sqlite3.Connection, tenant: str, kind: str, run_id: str, pasted: 
     if not found:
         raise wb.WritebackError("that is the answer to another request: paste the one to the page you sent last")
     if r.status != "asked":
-        raise wb.WritebackError(f"{r.manager} already answered this, on {r.answered_at}")
+        raise wb.WritebackError(f"{r.manager} already answered this, on {days.stamped(r.answered_at)}")
     if r.seal != seal:
         raise wb.WritebackError("the cleanup changed after your manager was asked: send it again")
     text, sign, said = found[-1]

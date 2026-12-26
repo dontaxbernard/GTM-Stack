@@ -202,7 +202,7 @@ def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = prin
             for name in (LIST, PAGE):
                 (folder / name).unlink(missing_ok=True)
             try:
-                _list(args, rules, folder, clock().date(), say)
+                _list(args, rules, folder, clock().astimezone().date(), say)
             finally:
                 for name in HALVES:
                     (folder / name).unlink(missing_ok=True)

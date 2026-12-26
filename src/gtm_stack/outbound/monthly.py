@@ -33,6 +33,7 @@ from typing import Any
 
 from gtm_stack import crm_writeback as wb
 from gtm_stack import email_sending as mail
+from gtm_stack.core import days
 from gtm_stack.crm_writeback import hubspot, salesforce
 from gtm_stack.data import engine_link
 from gtm_stack.email_sending.suppression import stamp
@@ -124,19 +125,7 @@ class Report:
 
 
 def local_day(at: str) -> date:
-    return date.fromisoformat(by_hand.local_day(datetime.fromisoformat(at)))
-
-
-def crm_day(at: str | None) -> date | None:
-    """The day a CRM gives. Exactly midnight UTC is a date with no time, so it is not moved to the day before. A year
-    like 0001 or 9999 is a placeholder somebody's tool filled in, so it is no date."""
-    try:
-        when = datetime.fromisoformat(at or "")
-    except ValueError:
-        return None
-    if not 1970 <= when.year <= 2100:
-        return None
-    return when.date() if when.strftime("%H%M%S") == "000000" else date.fromisoformat(by_hand.local_day(when))
+    return date.fromisoformat(days.local_day(datetime.fromisoformat(at)))
 
 
 def _count(n: int, what: str, many: str = "") -> str:
@@ -355,8 +344,8 @@ def _joined(o: _Outreach, tables: Mapping[str, Rows], month: Month) -> _Crm:
     for d in tables["opportunities"]:
         deals[_owner(accounts, d["account_id"])].append(d)
     yeses: dict[str, list[_Yes]] = defaultdict(list)
-    for person, days in o.said["yes"].items():
-        for day in days:
+    for person, told in o.said["yes"].items():
+        for day in told:
             back = min((d for d in o.said["no"].get(person, ()) if d >= day), default=date.max)
             yes = _Yes(day, back, o.contacted.get(person, date.max) <= day, len(works_at[person]) == 1)
             for account in works_at[person]:
@@ -411,7 +400,7 @@ def _deals(crm: _Crm, month: Month) -> _Found:
         # Kept by day: thousands of deals can sit on one catch-all company.
         taken = functools.cache(functools.partial(_any_already, deals))
         for d in deals:
-            made, closed = crm_day(d["created_at"]), crm_day(d["closed_at"])
+            made, closed = days.crm_day(d["created_at"]), days.crm_day(d["closed_at"])
             is_new, is_won = month.has(made), d["outcome"] == "won" and month.has(closed)
             undated = d["outcome"] == "won" and closed is None
             if made is None:
@@ -434,7 +423,7 @@ def _any_already(deals: Rows, day: date) -> bool:
 
 def _already(d: Mapping[str, Any], day: date) -> bool:
     """Whether this deal made the company a customer, or was still open, on that day."""
-    made, closed = crm_day(d["created_at"]), crm_day(d["closed_at"])
+    made, closed = days.crm_day(d["created_at"]), days.crm_day(d["closed_at"])
     if made is not None and made > day:
         return False
     return d["outcome"] != "lost" or closed is None or closed >= day
@@ -457,7 +446,7 @@ def _revived(crm: _Crm, listed: Rows, month: Month, found: _Found) -> list[Deal]
     out, counted = [], {d.key for d in found.opened + found.won}
     for account, yeses in crm.yeses.items():
         for d in crm.deals.get(account, ()):
-            closed = crm_day(d["closed_at"]) if d["outcome"] == "won" else None
+            closed = days.crm_day(d["closed_at"]) if d["outcome"] == "won" else None
             ways = [(y.day, r) for r in was[d["opp_id"]] for y in yeses
                     if y.contacted and y.one_company and timedelta(0) < y.day - local_day(r["listed_at"]) <= TIE
                     and (y.back == date.max if closed is None else y.day < closed < y.back)]  # fmt: skip

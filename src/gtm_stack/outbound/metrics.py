@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from gtm_stack import email_sending as mail
+from gtm_stack.core import days
 from gtm_stack.email_sending.suppression import stamp
 from gtm_stack.outbound import by_hand
 from gtm_stack.outbound.own_copy import VERSIONS
@@ -85,7 +86,7 @@ def _events(conn: sqlite3.Connection, tenant: str, channel: str) -> dict[str, di
 
 
 def _day(at: str) -> str:
-    return by_hand.local_day(datetime.fromisoformat(at))
+    return days.local_day(datetime.fromisoformat(at))
 
 
 def _looked(conn: sqlite3.Connection, tenant: str, channel: str, everyone: Iterable[str], now: datetime) -> set[str]:
