@@ -149,13 +149,17 @@ That table shows fit, not what a new file will do. Two sets of other mistakes, b
   ignored the CRM's own "do not call", because the answer had the same gap. 6,000 more went through the database and the
   command twice.
 
-**On the slipping customers list** (`make slipping`, `tests/revenue/`, `tests/scale/`; made-up invoices, no real accounting
-file yet):
+**On the slipping customers list** (`make slipping`, `tests/revenue/`, `tests/scale/`; made-up invoices, and no business's
+real books yet):
 
+- QuickBooks Online's export of its own practice company, as Excel, Excel with grouping and CSV: 22 of 22 customers' totals
+  right, and the report's total, $10,280.05.
 - Three made-up companies of 40,000 customers each, one per export layout, 1.0 to 1.9 million rows a file: every customer
-  planted as stopped or ordering less was found, with the right dollars where the test checks them, and 5 of about 37,000
+  planted as stopped or ordering less was found, with the right dollars where the test checks them, and 9 of about 36,000
   steady customers were listed by mistake outside "check first". Those steady customers order evenly. Ones who order at
   random times are listed by mistake more often: 3 to 6 in 100.
+- The same with twelve years of sales and doubled, misspelled customer records, at 10,000, 20,000, 30,000 and 40,000 customers: no
+  planted one missed, 1 to 7 minutes, and up to 9.5 GB of memory for 8 million rows of CSV ([docs/slipping.md](docs/slipping.md)).
 - Mistakes in the file the rules were built for: 130 of 130 planted bad invoice rows caught (26 kinds, 5 of each).
 - Others by the same author, written afterwards and scored once: 15 of 50 fresh bad invoice rows caught, and 20 of 50 today.
   Missed: a payment typed as an invoice, one invoice under two numbers, a customer under a whole new name or initials,
@@ -221,8 +225,8 @@ What catching bad rows in files costs in rows that are right:
   reasons and lead statuses are read as common English words. It hasn't run on a live CRM yet
   ([docs/missed-revenue.md](docs/missed-revenue.md)).
 - `make slipping` knows only the invoices it is given: not the CRM, the owner of the account, or who asked not to be called.
-  Check that before anyone calls. It has read no real accounting system's export yet; the column names come from what
-  each system documents ([docs/slipping.md](docs/slipping.md)).
+  Check that before anyone calls. It has read QuickBooks Online's own practice company right, but no business's books and no
+  file from QuickBooks Desktop, Xero or another system; those column names come from what each system documents ([docs/slipping.md](docs/slipping.md)).
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
@@ -289,9 +293,10 @@ that are new since the last check ([docs/crm-watch.md](docs/crm-watch.md)). It r
 another try and leads nobody followed up with, each deal with its own value from the CRM, the biggest first
 ([docs/missed-revenue.md](docs/missed-revenue.md)). It works the same for Salesforce and CSV files, and sends nothing.
 
-`make slipping TENANT=acme FILES=invoices.csv` reads the invoices your accounting system exports and lists the customers who
-stopped ordering or order less than they did, in dollars, the biggest of each kind first ([docs/slipping.md](docs/slipping.md)). It
-needs no CRM, sends nothing and changes nothing.
+`make slipping TENANT=acme FILES=invoices.csv` reads the invoices your accounting system exports, Excel or CSV, and lists the
+customers who stopped ordering or order less than they did, in dollars, the biggest of each kind first
+([docs/slipping.md](docs/slipping.md)). It needs no CRM, sends nothing and changes nothing. On the page it is the button *Find
+slipping customers*.
 
 To keep the warehouse current, schedule `make crm-sync CRM=hubspot` (hourly, say): it reads only what
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes

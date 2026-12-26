@@ -1,4 +1,4 @@
-"""`make slipping TENANT=acme FILES="invoices.csv"`: which customers are ordering less or have stopped, in dollars.
+"""`make slipping TENANT=acme FILES="invoices.xlsx"`: which customers are ordering less or have stopped, in dollars.
 
 Reads the invoices a business exports from its accounting system (`revenue.invoices` says what counts as a sale;
 `revenue.slipping` has the rules) and writes two files to `out/slipping/`:
@@ -174,7 +174,8 @@ def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = prin
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     usual = slipping.Rules()
     ap.add_argument("--tenant", required=True)
-    ap.add_argument("--files", type=Path, nargs="+", required=True, help="CSV files, or a folder that holds them")
+    ap.add_argument("--files", type=Path, nargs="+", required=True,
+                    help="Excel (.xlsx) or CSV files, or a folder that holds them")  # fmt: skip
     ap.add_argument("--dates", choices=csv_files.ORDERS)
     ap.add_argument("--column", type=column, action="append", default=[], metavar="NAME=HEADER")
     ap.add_argument("--quiet-days", type=int, default=usual.quiet)

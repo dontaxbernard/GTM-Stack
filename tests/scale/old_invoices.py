@@ -2,8 +2,10 @@
 the right answer for each customer known from what was planted.
 
 Most customers are steady, once-only or long gone. The rest stopped, buy less, buy only in season, changed the spelling of
-their name, or are nobody in particular (`Cash Sale`). The files have the mess real ones do: names in any case, credits,
-voided invoices, payments, footers, two exports that overlap, and jobs under a customer.
+their name, or are nobody in particular (`Cash Sale`). Some have two records
+under two spellings, and the orders moved from one to the other. The files have the mess real ones do: names in any case,
+credits, voided invoices, payments, footers, two exports that overlap, and jobs under a customer. The QuickBooks report is
+an Excel file, as QuickBooks makes it.
 """
 
 from __future__ import annotations
@@ -11,20 +13,24 @@ from __future__ import annotations
 import csv
 import random
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
-SPAN = 1095  # days in the files
+from tests.revenue import workbook
+
 STYLES = ("flat", "lines", "quickbooks")
 # What each kind of customer should be: on the list as this, or not at all.
 WANT = {"stopped": "Stopped ordering", "big": "Stopped ordering", "less": "Ordering less"}
 KINDS = (("steady", 40), ("once", 50), ("stopped", 9), ("less", 6), ("season", 5), ("gone", 8), ("new", 6), ("moved", 1),
-         ("nobody", 1), ("test", 1), ("big", 1))  # fmt: skip
+         ("nobody", 1), ("test", 1), ("big", 1), ("two records", 3))  # fmt: skip
 WORDS = ("Birch", "Cobalt", "Dune", "Elm", "Fern", "Gorse", "Heron", "Iris", "Juniper", "Kestrel", "Larch", "Maple", "Nettle",
          "Osprey", "Pine", "Quartz", "Rowan", "Sable", "Tamar", "Umber", "Vale", "Willow", "Yarrow", "Zephyr")  # fmt: skip
 TRADES = ("Foods", "Freight", "Hydraulics", "Dental", "Roofing", "Printing", "Farms", "Cafe", "Motors", "Supply")
+
+
+Files = Mapping[str, Sequence[Sequence[object]]]
 
 
 @dataclass
@@ -43,13 +49,16 @@ class Buyer:
 @dataclass
 class Made:
     buyers: list[Buyer]
-    files: dict[str, list[Sequence[str]]]
+    files: Files
     end: date
     planted: Counter[str]
 
     def write(self, folder: Path) -> list[Path]:
         folder.mkdir(parents=True, exist_ok=True)
         for name, rows in self.files.items():
+            if name.endswith(".xlsx"):
+                (folder / name).write_bytes(workbook.workbook(rows))
+                continue
             with (folder / name).open("w", encoding="utf-8", newline="") as f:
                 csv.writer(f).writerows(rows)
         return [folder / n for n in self.files]
@@ -73,33 +82,42 @@ def _days(r: random.Random, first: int, last: int, gap: int, jitter: float) -> l
     return out
 
 
-def make(seed: int, customers: int, end: date, style: str = "") -> Made:
+def _misspelled(r: random.Random, name: str) -> str:
+    """The same company as somebody else typed it into another record."""
+    first, middle, last = name.split(" ")
+    at = r.randrange(2, len(middle) - 1)
+    return r.choice((f"{first} {middle[:at]}{middle[at + 1:]} {last}", f"{first} {middle}", f"The {name}",
+                     f"{first} {middle} {last} Services", f"{first} {middle[:at]}{middle[at]}{middle[at:]} {last}"))  # fmt: skip
+
+
+def make(seed: int, customers: int, end: date, style: str = "", years: int = 3) -> Made:
+    span = 365 * years  # days in the files
     r = random.Random(f"invoices {seed}")  # nosec B311: test data
     style = style or STYLES[seed % 3]
     kinds, weights = zip(*KINDS, strict=True)
-    zero = end - timedelta(days=SPAN - 1)
+    zero = end - timedelta(days=span - 1)
     buyers: list[Buyer] = []
     for n in range(customers):
         kind = "steady" if n == 0 else r.choices(kinds, weights)[0]
         b = Buyer(kind, _name(n), f"C{10_000 + n}")
         gap, size = r.choice((7, 14, 30, 30, 30, 60, 60, 91, 91, 91)), r.randrange(5_000, 900_000)
-        first, last = r.randrange(0, 40), SPAN - 1
+        first, last = r.randrange(0, 40), span - 1
         if kind in ("stopped", "big"):  # "big" has a slip of the keys in the last one
             last -= round(max(2.6 * gap, gap + 80, 50)) + r.randrange(0, 150)
         elif kind == "gone":
             last -= r.randrange(560, 700)
             gap = min(gap, 30)
         elif kind == "new":
-            first = SPAN - r.randrange(20, 200)
+            first = span - r.randrange(20, 200)
         elif kind == "less":
             gap = r.choice((7, 14, 30, 30, 30))
         days = _days(r, first, last, gap, 0.15)
-        slid = SPAN - r.randrange(190, 240)
+        slid = span - r.randrange(190, 240)
         if kind == "once":
-            days = [r.randrange(0, SPAN)]
+            days = [r.randrange(0, span)]
         elif kind == "season":  # the same five months every year, over by the end of the files
             off = r.randrange(60, 200)
-            days = [d for d in _days(r, first, last, 14, 0.15) if off <= (SPAN - 1 - d) % 365 < off + 150]
+            days = [d for d in _days(r, first, last, 14, 0.15) if off <= (span - 1 - d) % 365 < off + 150]
         elif kind == "nobody":
             b.name = r.choice(("Cash Sale", "Walk-in Customer", "CASH CUSTOMER", "Misc. Customer"))
         elif kind == "test":
@@ -114,10 +132,18 @@ def make(seed: int, customers: int, end: date, style: str = "") -> Made:
         b.names = (b.name,) * 3 + (b.name.upper(), f" {b.name}, Inc. ") if kind not in ("nobody", "test") else (b.name,)
         if kind == "moved":  # from one day on their invoices carry another name
             b.names = (b.name,)
-            cut = SPAN - r.randrange(260, 400)
+            cut = span - r.randrange(260, 400)
             b.orders = {d: v for d, v in b.orders.items() if (d - zero).days < cut}
             twin = Buyer("moved to", f"{b.name} Holdings", f"D{10_000 + n}", names=(f"{b.name} Holdings",))
-            twin.orders = {zero + timedelta(days=d): size for d in range(cut + 5, SPAN, gap)}
+            twin.orders = {zero + timedelta(days=d): size for d in range(cut + 5, span, gap)}
+            buyers.append(twin)
+        if kind == "two records":  # orders go to either, until nobody uses this one any more: the customer never slowed
+            b.names, other = (b.name,), _misspelled(r, b.name)
+            twin = Buyer("other record", other, f"E{10_000 + n}", names=(other,))
+            cut = span - r.randrange(200, 400)
+            moved = r.choice((1, 0.8))  # all of the orders since, or most
+            twin.orders = {d: v for d, v in b.orders.items() if r.random() < (moved if (d - zero).days >= cut else 0.4)}
+            b.orders = {d: v for d, v in b.orders.items() if d not in twin.orders}
             buyers.append(twin)
         b.last = max(b.orders, default=None)
         buyers.append(b)
@@ -138,7 +164,7 @@ def _all(buyers: Sequence[Buyer]) -> list[tuple[date, Buyer, int]]:
     return out
 
 
-def _flat(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str]) -> dict[str, list[Sequence[str]]]:
+def _flat(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str]) -> Files:
     """One row for each invoice, in two exports that overlap by months, with voids, drafts and credits among them."""
     head = ("Invoice Number", "Customer Name", "Customer ID", "Invoice Date", "Due Date", "Total", "Amount Due", "Status")
     rows: list[tuple[date, Sequence[str]]] = []
@@ -160,7 +186,7 @@ def _flat(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str
             "invoices-new.csv": [head, *(x for d, x in rows if d >= again)]}  # fmt: skip
 
 
-def _lines(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str]) -> dict[str, list[Sequence[str]]]:
+def _lines(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str]) -> Files:
     """One row for each line, with the invoice's total repeated on it, and credit notes."""
     rows: list[Sequence[str]] = [("ContactName", "EmailAddress", "InvoiceNumber", "InvoiceDate", "DueDate", "Total",
                                   "InvoiceAmountDue", "Description", "Quantity", "LineAmount", "Currency", "Type", "Status")]
@@ -178,11 +204,16 @@ def _lines(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[st
     return {"xero.csv": rows}
 
 
-def _quickbooks(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str]) -> dict[str, list[Sequence[str]]]:
-    """A report by customer: names on lines of their own, jobs inside some, totals, payments and a footer."""
-    rows: list[Sequence[str]] = [("Sales by Customer Detail",), ("Acme Supply",), (f"January 1, 2020 - {end:%B %d, %Y}",), (),
+def _quickbooks(r: random.Random, buyers: list[Buyer], end: date, planted: Counter[str]) -> Files:
+    """A report by customer: names on lines of their own, jobs inside some, totals, payments and a footer. One that is longer
+    than an Excel sheet can be is exported in parts, each with some of the customers."""
+    top: list[Sequence[object]] = [("Sales by Customer Detail",), ("Acme Supply",), (f"January 1, 2020 - {end:%B %d, %Y}",), (),
                                  ("", "Date", "Transaction Type", "Num", "Product/Service", "Amount", "Balance")]  # fmt: skip
-    n = 0
+    foot: list[Sequence[object]] = [("TOTAL", "", "", "", "", workbook.Formula("F6+F7", "1.0"), ""), (),
+                                    ("Friday, Dec 25, 2026 10:22 AM GMT-8 - Accrual Basis",)]  # fmt: skip
+    rows, n = [*top], 0
+    files: dict[str, Sequence[Sequence[object]]] = {}
+
     together: dict[str, list[Buyer]] = defaultdict(list)
     for b in buyers:
         together[b.name].append(b)
@@ -198,18 +229,19 @@ def _quickbooks(r: random.Random, buyers: list[Buyer], end: date, planted: Count
             n += 1
             when = f"{day:%m/%d/%Y}"
             half = cents // 2
-            rows.append(("", when, "Invoice", str(n), "Parts", f"{half / 100:,.2f}", ""))
-            rows.append(("", when, "Invoice", str(n), "Labor", f"{(cents - half) / 100:,.2f}", ""))
+            rows.append(("", when, "Invoice", str(n), "Parts", half / 100, ""))
+            rows.append(("", when, "Invoice", str(n), "Labor", (cents - half) / 100, ""))
             if r.random() < 0.05:
                 planted["payment"] += 1
-                rows.append(("", when, "Payment", str(n), "", f"{-cents / 100:,.2f}", ""))
+                rows.append(("", when, "Payment", str(n), "", -cents / 100, ""))
         if jobs:
-            rows.append(("Total for Site 2", "", "", "", "", f"${sum(v for _, v in orders[cut:]) / 100:,.2f}", ""))
+            rows.append(("Total for Site 2", "", "", "", "", workbook.Formula("F6+F7", "1.0"), ""))
         rows.append((f"Total for {name}{' with sub-customers' * jobs}", "", "", "", "",
-                     f"${sum(v for _, v in orders) / 100:,.2f}", ""))  # fmt: skip
-    total = sum(v for b in buyers for v in b.orders.values())
-    return {"quickbooks.csv": [*rows, ("TOTAL", "", "", "", "", f"${total / 100:,.2f}", ""), (),
-                               ("Friday, Dec 25, 2026 10:22 AM GMT-8 - Accrual Basis",)]}  # fmt: skip
+                     workbook.Formula("F6+F7", "1.0"), ""))  # fmt: skip
+        if len(rows) > 1_000_000:
+            files[f"quickbooks-{len(files) + 1}.xlsx"] = [*rows, *foot]
+            rows = [*top]
+    return {**files, "quickbooks.xlsx": [*rows, *foot]}
 
 
 def check(made: Made, rows: Sequence[dict[str, str]]) -> tuple[list[str], Counter[str]]:

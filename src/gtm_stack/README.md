@@ -43,7 +43,7 @@ reach into another. `tests/repo/test_module_rules.py` fails the build when a rul
 | `outbound` | Fresh signals into leads with an owner and a checked sequence; `by_hand` (LinkedIn and calls a person does) and `metrics` (counts per test version); `buy_gate` (which leads are real enough to pay to look up); `triggers` (which companies to contact first: [docs](../../docs/triggers.md)); `monthly` (the owner's results page: [docs](../../docs/results.md)); the n8n schedule file | [README](outbound/README.md) |
 | `reliability` | Brings outside data in without losing or doubling a record: the missed billing month, the email platform's campaigns and its "sent" webhooks, all through `core`'s client | [README](reliability/README.md) |
 | `inbound` | Form and email intake, scoring, routing inside a latency budget, the rep's context packet | [README](inbound/README.md) |
-| `revenue` | Deals gone quiet, lost deals worth another try and leads nobody followed up with, as one call list; `listed` keeps the first time each was listed. `invoices` reads the accounting system's files, and `slipping` finds who stopped or orders less | [missed revenue](../../docs/missed-revenue.md), [slipping customers](../../docs/slipping.md) |
+| `revenue` | Deals gone quiet, lost deals worth another try and leads nobody followed up with, as one call list; `listed` keeps the first time each was listed. `invoices` reads the accounting system's files (`excel` opens the Excel ones), and `slipping` finds who stopped or orders less | [missed revenue](../../docs/missed-revenue.md), [slipping customers](../../docs/slipping.md) |
 | `cli` | One command per file, all listed under [Commands](#commands) | [runbook](../../docs/runbook.md) |
 
 ### Commands

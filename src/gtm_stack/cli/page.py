@@ -36,13 +36,14 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import campaign_metrics, page_load, page_results, page_review
+from gtm_stack.cli import campaign_metrics, page_load, page_results, page_review, page_slipping
 from gtm_stack.cli import page_view as view
+from gtm_stack.cli import slipping as slipping_list
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.quality import review_lists
-from gtm_stack.revenue import listed
+from gtm_stack.revenue import invoices, listed
 
 ROOT = Path(__file__).resolve().parents[3]
 HOST = "127.0.0.1"
@@ -52,6 +53,7 @@ CLOSING_S = 2.0  # the last page still has its style sheet to fetch
 FORM_BYTES = 64_000
 # shortcut: one upload, all its files, is held in memory; write it out as it arrives if a business has larger exports.
 FILES_BYTES = 200_000_000
+INVOICE_BYTES = 500_000_000  # three years of invoice lines for 40,000 customers are 210 MB as CSV
 PER_PAGE = 20  # duplicates, or details, on one screen
 FILES = (review_lists.FIXES, worklist.MERGES, cleanup.BEFORE_CSV, cleanup.AFTER_CSV, cleanup.RESULT_CSV,
          cleanup.LIVE_CSV, csv_desk.LOOK, csv_desk.ALIKE, desk.PLANNED)  # fmt: skip
@@ -83,6 +85,7 @@ class App:
 
     def __init__(self, work: Work) -> None:
         self.work, self.clock, self.loads = work, work.clock, page_load.Loads(work)
+        self.slips = page_slipping.Slips(work)
         self.origin = ""  # http://127.0.0.1:<port>, once it listens
         self.link, self.cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.lock = threading.Lock()
@@ -94,7 +97,8 @@ class App:
             "/load": self._load, "/load/confirm": self._load_confirm, "/load/sure": self._load_sure,
             "/load/file": self._load_file, "/copy": self._copy, "/review/request": self._review_request,
             "/review/here": self._review_here, "/approvals": self._approvals, "/approvals/file": self._approvals_file,
-            "/results": self._results, "/results/list": self._results_list,
+            "/results": self._results, "/results/list": self._results_list, "/slipping": self._slipping,
+            "/slipping/list": self._slipping_list, "/slipping/csv": self._slipping_csv,
             **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/key": self._key, "/plan": self._plan,
@@ -102,7 +106,7 @@ class App:
             "/go-on": self._go_on, "/review/ask": self._review_ask, "/review/answer": self._review_answer,
             "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
             "/load/go": self._load_go, "/load/check": self._load_check,
-            "/results/look": self._results_look}  # fmt: skip
+            "/results/look": self._results_look, "/slipping/again": self._slipping_again}  # fmt: skip
 
     def done(self) -> bool:
         """Whether to stop: closed, or idle for an hour, but never while something is going on."""
@@ -160,8 +164,10 @@ class App:
         if self.work.running():
             raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
         if path in UPLOADS:
-            fields, folder = self._saved(headers.get("content-type", ""), body)
-            return (self._files if path == "/files" else self._load_files)(fields, folder)
+            invoice = path == "/slipping/files"
+            fields, folder = self._saved(headers.get("content-type", ""), body, invoices.READ if invoice else (".csv",))
+            return (self._slipping_files if invoice else self._files if path == "/files" else self._load_files)(
+                fields, folder)  # fmt: skip
         return self.post[path](_form(headers.get("content-type", ""), body))
 
     def _start(self, query: Mapping[str, str]) -> Reply:
@@ -212,7 +218,9 @@ class App:
                  'href="/approvals">Who approved what</a></div>') if crm in wb.ADAPTERS and w.connection(crm) else ""
         worth = ('<div class="step"><p>What was cleaned, and the deals it found.</p><a class="button" href="/results">'
                  "See the results</a></div>") if crm else ""  # fmt: skip
-        return _page(200, "GTM Stack", said + spoiled + _numbered(steps) + worth
+        slips = ('<div class="step"><p>Who stopped ordering, or orders less? Find out from QuickBooks.</p>'
+                 '<a class="button" href="/slipping">Find slipping customers</a></div>')  # fmt: skip
+        return _page(200, "GTM Stack", said + spoiled + _numbered(steps) + worth + slips
                      + (f'<div class="step"><p>Have a list that belongs in your CRM?</p>{into}</div>' if into else "")
                      + trail)
 
@@ -501,13 +509,40 @@ class App:
             raise Refused(404, "There is no list yet. Look for deals first.")
         return _file(path.read_bytes(), path.name)
 
-    def _saved(self, content_type: str, body: bytes) -> tuple[dict[str, str], Path]:
+    # --- who is slipping ---
+
+    def _slipping(self, query: Mapping[str, str]) -> Reply:
+        if busy := self._working():
+            return busy
+        return _page(200, "Slipping customers", '<p><a href="/">Back to the first page</a></p>' + self._said()
+                     + self.slips.screen())  # fmt: skip
+
+    def _slipping_files(self, fields: Mapping[str, str], folder: Path) -> Reply:
+        self.slips.choose(folder, fields)
+        return SLIPS
+
+    def _slipping_again(self, form: Mapping[str, str]) -> Reply:
+        self.slips.read(form)
+        return SLIPS
+
+    def _slipping_list(self, query: Mapping[str, str]) -> Reply:
+        if (whole := self.slips.whole()) is None:
+            raise Refused(404, "There is no list yet. Choose your invoice file first.")
+        return Reply(200, *whole)
+
+    def _slipping_csv(self, query: Mapping[str, str]) -> Reply:
+        if (folder := self.slips.made()) is None:
+            raise Refused(404, "There is no list yet. Choose your invoice file first.")
+        return _file((folder / slipping_list.LIST).read_bytes(), slipping_list.LIST)
+
+    def _saved(self, content_type: str, body: bytes, kinds: Sequence[str]) -> tuple[dict[str, str], Path]:
         """What was typed beside the files, and the folder they are saved in."""
         fields, files = parts(content_type, body)
         if not files:
-            raise Refused(400, "Choose at least one CSV file.")
-        if bad := next((n for n in files if not n.lower().endswith(".csv")), None):
-            raise Refused(400, f"{bad} is not a CSV file. Open it in your spreadsheet and save it as CSV first.")
+            raise Refused(400, "Choose at least one CSV file." if len(kinds) == 1 else "Choose your invoice file.")
+        if bad := next((n for n in files if not n.lower().endswith(tuple(kinds))), None):
+            what = "a CSV file" if len(kinds) == 1 else "an Excel (.xlsx) or CSV file"
+            raise Refused(400, f"{bad} is not {what}. Open it in your spreadsheet and save it as CSV first.")
         # A new folder each time: outreach reads the last import's files again, so they are never overwritten.
         when = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
         folder = self.work.out / "page-files" / self.work.tenant / when
@@ -609,7 +644,8 @@ class App:
 
 
 HOME, LOADS = Reply(303, b"", {"Location": "/"}), Reply(303, b"", {"Location": "/load"})
-UPLOADS = ("/files", "/load/files")
+SLIPS = Reply(303, b"", {"Location": "/slipping"})
+UPLOADS = ("/files", "/load/files", "/slipping/files")
 
 
 def _numbered(steps: Sequence[tuple[str, str, bool]]) -> str:
@@ -723,10 +759,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         size = self.headers.get("Content-Length", "")
-        most = FILES_BYTES if self.path in UPLOADS else FORM_BYTES
+        most = (INVOICE_BYTES if self.path == "/slipping/files" else FILES_BYTES if self.path in UPLOADS
+                else FORM_BYTES)  # fmt: skip
         if not re.fullmatch(r"[0-9]{1,12}", size) or int(size) > most:
             self.close_connection = True
-            return self._send(Reply(413, b"That is too large to read. Choose fewer or smaller files.",
+            less = b" The last three years are enough." if self.path == "/slipping/files" else b""
+            return self._send(Reply(413, b"That is too large to read. Choose fewer or smaller files." + less,
                                     {"Content-Type": "text/plain; charset=utf-8"}))  # fmt: skip
         try:  # who is asking, before a large body is read
             self.server.app.check("POST", self.path, self._headers())
@@ -783,6 +821,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
         with contextlib.suppress(KeyboardInterrupt):
             while not app.done():
                 server.handle_request()
+        app.slips.forget()  # also when it was stopped while reading them
     say("GTM Stack is closed.")
     return 0
 

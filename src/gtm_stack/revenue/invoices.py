@@ -1,5 +1,5 @@
-"""A business's invoices, from CSV files its accounting system exports (QuickBooks, Xero, Stripe and most others), or a
-plain spreadsheet with a customer, a date and an amount.
+"""A business's invoices, from the Excel or CSV files its accounting system exports (QuickBooks, Xero, Stripe and most
+others), or a plain spreadsheet with a customer, a date and an amount.
 
 What each row is worth is settled here, before anything is counted:
 
@@ -18,8 +18,8 @@ Files are read on this machine and never changed.
 from __future__ import annotations
 
 import csv
-import io
 import re
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -30,6 +30,7 @@ from pathlib import Path
 
 from gtm_stack import crm
 from gtm_stack.crm import csv_files
+from gtm_stack.revenue import excel
 
 # Column headers, best first, compared without case, spaces or punctuation. So "Customer #" is also a plain "Customer",
 # which beside a "Customer Name" holds the id in a Stripe export; alone it is both, and does no harm.
@@ -87,7 +88,9 @@ CODE = r"(?:[A-Z]{2,3}\s?[$]?|[$€£¥])"
 AMOUNT = re.compile(rf"(\()?\s*(-)?\s*({CODE})?\s*(-)?\s*(\d[\d.,\s]*|\.\d+)\s*({CODE})?\s*(-)?\s*(\))?")
 SYMBOLS = {"$": "", "€": "EUR", "£": "GBP", "¥": "JPY"}
 FIRST = date(1990, 1, 1)
-NO_CSV = frozenset({".xlsx", ".xls", ".xlsm", ".ods", ".numbers", ".tsv", ".zip"})
+READ = (".csv", ".xlsx")
+LINES = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")  # as a file is split: `str.splitlines` ends lines elsewhere too
+NOT_READ = frozenset({".xls", ".xlsm", ".ods", ".numbers", ".tsv", ".zip"})
 SOME, SHARE = 3, 0.05  # unreadable rows a file may have: this many, or this part of its rows
 
 LEFT = ("payments, quotes, bills and other rows that are no sale", "drafts, and voided, failed or canceled sales",
@@ -172,26 +175,42 @@ def find_columns(header: Sequence[str], named: Mapping[str, str]) -> dict[str, l
     return out
 
 
+def _header(top: Sequence[Sequence[str]], named: Mapping[str, str], rows: list[list[str]],
+            delimiter: str = "") -> list[tuple[int, int, dict[str, list[int]], list[list[str]], str]]:  # fmt: skip
+    """The first of these rows that names the most columns, with how many and which; none when no row has a date and an
+    amount."""
+    known = [(len(cols), at, cols, rows, delimiter) for at, cells in enumerate(top)
+             if {"date", "amount"} <= set(cols := find_columns(cells, named))]  # fmt: skip
+    return [max(known, key=lambda k: k[0])] if known else []
+
+
 def _table(path: Path, named: Mapping[str, str]) -> tuple[list[list[str]], int, dict[str, list[int]]]:
     """The file's rows, which one is the header, and where its columns are."""
     try:
-        text, _ = csv_files.decode(path.read_bytes(), path.name)
+        raw = path.read_bytes()
     except OSError:
         raise refuse(path.name, "can't be read (is the path right? several files go in one folder)") from None
-    best: tuple[int, str, int, dict[str, list[int]]] | None = None
-    for delimiter in ",;\t|":
-        for at, cells in enumerate(csv_files._top_rows(text, delimiter)):
-            cols = find_columns(cells, named)
-            if {"date", "amount"} <= set(cols) and (best is None or len(cols) > best[0]):
-                best = (len(cols), delimiter, at, cols)
-    if best is None:
+    found: list[tuple[int, int, dict[str, list[int]], list[list[str]], str]] = []
+    if excel.is_workbook(raw):
+        for rows in excel.sheets(raw, path.name):
+            found += _header(rows[: csv_files.HEADER_ROWS], named, rows)
+        if len(found) > 1:
+            raise refuse(path.name, "more than one of its sheets holds invoices; save each as a file of its own")
+    else:
+        text, _ = csv_files.decode(raw, path.name)
+        for delimiter in ",;\t|":
+            found += _header(csv_files._top_rows(text, delimiter), named, [], delimiter)
+    if not found:
         raise refuse(path.name, "no row of headers has both a date and an amount, such as Invoice Date and Total; name "
                      "them with --column date=... and --column amount=...")  # fmt: skip
-    _, delimiter, at, cols = best
-    try:
-        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
-    except csv.Error:
-        raise refuse(path.name, "a broken quote, so its rows can't be told apart; export it again") from None
+    _, at, cols, rows, delimiter = max(found, key=lambda f: f[0])
+    if delimiter:
+        try:
+            # A line at a time, and each word kept once: years of sales say the same few things on millions of rows.
+            lines = (m[0] for m in LINES.finditer(text))
+            rows = [[*map(sys.intern, r)] for r in csv.reader(lines, delimiter=delimiter, strict=True)]
+        except csv.Error:
+            raise refuse(path.name, "a broken quote, so its rows can't be told apart; export it again") from None
     if missing := next((n for n in named if n not in cols), None):
         raise refuse(path.name, f"no column is called what --column {missing}=... says")
     return rows, at, cols
@@ -370,6 +389,9 @@ def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapp
     unread = [n for why in UNREAD for n in bad[why]]
     if len(unread) > max(SOME, SHARE * len(rows)):
         why = max(UNREAD, key=lambda w: len(bad[w]))
+        if any(r.cells["amount"].startswith("=") for r in rows):
+            raise refuse(path.name, "its amounts are formulas that were never worked out; open it in Excel, click "
+                         "Enable Editing, save it, and use it again")  # fmt: skip
         raise refuse(path.name, f"{len(unread)} of {len(rows)} rows can't be used, most for {why} (row "
                      f"{', '.join(map(str, bad[why][:5]))}); fix the file, or name its "
                      "columns with --column, or take out rows that are no sale")  # fmt: skip
@@ -389,15 +411,25 @@ def _file(path: Path, book: Book, *, today: date, dates: str | None, named: Mapp
     return alone
 
 
+def _in(folder: Path) -> list[Path]:
+    """The files in a folder that are read, once nothing else there would be passed over."""
+    there = [f for f in sorted(folder.iterdir()) if not f.name.startswith((".", "~"))]
+    if bad := next((f for f in there if f.suffix.lower() in NOT_READ or f.is_dir()), None):
+        raise refuse(bad.name, "is in the folder but is no CSV or .xlsx file; save it as one of those there, or take "
+                     "it out")  # fmt: skip
+    if not (files := [f for f in there if f.suffix.lower() in READ]):
+        raise refuse(folder.name, "holds no CSV or .xlsx file")
+    return files
+
+
 def read(paths: Sequence[Path], *, today: date, dates: str | None = None,
          named: Mapping[str, str] | None = None) -> Book:  # fmt: skip
     """Every sale in the files. `named`: this business's own header for a field of `COLUMNS`."""
     book = Book()
-    for folder in (p for p in paths if p.is_dir()):
-        for f in sorted(folder.iterdir()):
-            if not f.name.startswith((".", "~")) and (f.suffix.lower() in NO_CSV or f.is_dir()):
-                raise refuse(f.name, "is in the folder but is no CSV file; save it as CSV UTF-8 there, or take it out")
-    found = [(p.name, _file(p, book, today=today, dates=dates, named=named or {})) for p in csv_files.find(paths)]
+    each: list[Path] = []
+    for p in paths:
+        each += _in(p) if p.is_dir() else [p]
+    found = [(p.name, _file(p, book, today=today, dates=dates, named=named or {})) for p in csv_files.find(each)]
     book.files = len(found)
     seen: set[tuple[str, str, date]] = set()
     bare: dict[tuple[str, date, int], str] = {}  # sales with no number -> the file they are in

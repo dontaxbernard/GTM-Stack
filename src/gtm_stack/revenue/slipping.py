@@ -37,6 +37,7 @@ CREDITED = 90  # days after an invoice in which a credit is taken to be for it
 SETTLED, OLDEST_STRETCH = 270, 1095  # which earlier stretches show what is usual: ended this long ago, or began
 ORDERS_AT_ONCE = 6  # a stretch holds about this many usual orders, so that one invoice more or less is no news
 SHORTEST, LONGEST = 90, 182  # the days one stretch may have
+MORE = 30  # percent: how much more a second record is billed when the orders of the first moved to it
 MANY_GAPS = 12
 BIG = 20  # an invoice this many times the customer's middle one may be a slip of the keys
 SAME_ID = 3  # a number on more names than this is no customer's own
@@ -299,29 +300,42 @@ def _judge(c: _Customer, end: int, rules: Rules) -> Slipping | str:
                     tuple(check))  # fmt: skip
 
 
-def _alike(rows: Iterable[tuple[Slipping, _Customer]], everyone: Iterable[_Customer]) -> dict[str, str]:
-    """For each customer on the list, one who began to order about when they slipped and has nearly the same name: a new
-    spelling, or the same company under a new account."""
-    began: dict[str, list[tuple[date, str, str]]] = defaultdict(list)
+def _alike(rows: Iterable[tuple[Slipping, _Customer]], everyone: Iterable[_Customer], end: date) -> dict[str, str]:
+    """For each customer on the list, another with nearly the same name who began to order about when they slipped, or
+    has ordered clearly more since: a new spelling, a new account, or a second record that their orders go to now."""
+    filed: dict[str, list[tuple[date, str, str, _Customer]]] = defaultdict(list)
     for c in everyone:
-        plain = dedupe.split_name(c.name)[0]
+        plain = _plain(c.name)
         first = min(i.day for i in c.invoices)
         for k in _filed(plain):
-            began[k].append((first, plain, c.name))
-    for found in began.values():
-        found.sort()
+            filed[k].append((first, plain, c.name, c))
     out = {}
     for r, c in rows:
         since = r.last - timedelta(days=60 if r.kind == STOPPED else 2 * LONGEST)
-        mine = dedupe.split_name(c.name)[0]
+        mine = _plain(c.name)
         for k in sorted(_sought(mine)):
-            at = bisect_left(began[k], (since, "", ""))
-            twin = next((x for x in began[k][at:] if x[2] != r.customer
-                         and (k[:5] != "half " or dedupe.typo(mine, x[1]))), None)  # fmt: skip
+            twin = next((x for x in filed[k] if x[2] != r.customer and (k[:5] != "half " or dedupe.typo(mine, x[1]))
+                         and (x[0] >= since or _took_over(r, x[3], end))), None)  # fmt: skip
             if twin:
-                out[r.customer] = f"“{twin[2]}” may be the same customer, and began to order on {twin[0]}"
+                did = f"began to order on {twin[0]}" if twin[0] >= since else "has ordered more since this one slipped"
+                out[r.customer] = f"“{twin[2]}” may be the same customer, and {did}"
                 break
     return out
+
+
+def _took_over(r: Slipping, twin: _Customer, end: date) -> bool:
+    """Whether this one was billed clearly more since the other slipped than was usual in the two years before."""
+    days = r.days if r.kind == STOPPED else LONGEST
+    ago = [((end - i.day).days, i.cents) for i in twin.invoices]
+    before = min(LOOK_BACK, max(d for d, _ in ago) + 1 - days)
+    now = sum(cents for d, cents in ago if d < days)
+    usual = sum(cents for d, cents in ago if days <= d < days + before)
+    return now > 0 and now * before * 100 >= usual * days * (100 + MORE)
+
+
+def _plain(name: str) -> str:
+    """The name as it is compared: with no legal form, and no "The" ahead of it."""
+    return re.sub(r"\Athe (?=.)", "", dedupe.split_name(name)[0])
 
 
 def _filed(plain: str) -> set[str]:
@@ -366,7 +380,7 @@ def find(book: Book, rules: Rules | None = None) -> Found:
             out.left_out[got] += 1
         else:
             listed.append((got, c))
-    twins = _alike(listed, everyone)
+    twins = _alike(listed, everyone, out.end)
     out.rows = [Slipping(**{**vars(r), "check": (*r.check, twins[r.customer])}) if r.customer in twins else r
                 for r, _ in listed]  # fmt: skip
     common = Counter(r.currency for r in out.rows)

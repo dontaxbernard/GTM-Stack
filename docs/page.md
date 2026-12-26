@@ -65,6 +65,11 @@ month by month:
 Money is the amount typed into the CRM. Something nobody measured says so, and is never shown as 0. To send the screen to
 someone, print it or save it as a PDF: the buttons are left out.
 
+**Find slipping customers.** This needs no CRM. Choose the invoice file QuickBooks or another accounting system exports, Excel or
+CSV, and the page shows how many customers stopped ordering or order less, with what they were billed. Open the whole list or
+download it. It only reads. When a date could mean two days, or nobody was billed for a month, it asks and reads the same file
+again ([slipping.md](slipping.md)).
+
 **Put a file in your CRM.** Where loading is turned on, the first page offers this too. Choose the files, answer the rows
 that may be someone your CRM has, read what is added and what changes, and confirm on the same two screens. The last page
 gives you a list of every row with its record id, or why it was left out ([how](runbook.md#3g-load-a-file-into-the-crm)).
@@ -106,4 +111,5 @@ step away.
 - One person at a time on one computer. The answers are files on that computer.
 - Mac and Linux only. The file to double-click has been tried on Linux, not yet on a Mac.
 - Files chosen on the page are copied to `out/page-files/`, so today's outreach can read them again. `make data` erase
-  and offboard delete those copies.
+  and offboard delete those copies. An invoice file is deleted as soon as its list is made, or when the page closes.
+- The page takes up to 200 MB of files at a time, or 500 MB of invoices.
