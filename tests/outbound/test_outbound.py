@@ -230,8 +230,8 @@ def failing(output: Any) -> set[str]:
 def test_generated_copy_passes_and_an_empty_role_reads_naturally() -> None:
     for kind in sample_data.SIGNAL_KINDS:
         assert not failing(outbound.write_sequence({"account": "Acme", "kind": kind, "role": "CFO"}))
-    out = outbound.write_sequence({"account": "Acme", "kind": "usage", "role": None})
-    assert "As a leader there," in out["steps"][0]["body"]
+    (own,) = outbound.fill([(0, "Hi {account}", "As {role}, you would know.")], "Acme", None)
+    assert own["body"] == "As a leader there, you would know."
 
 
 def steps(*overrides: dict[str, Any]) -> dict[str, Any]:

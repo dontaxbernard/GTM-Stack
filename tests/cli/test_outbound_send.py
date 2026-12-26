@@ -139,7 +139,7 @@ def test_a_typed_yes_sends_exactly_the_emails_shown_and_only_once(tmp_path: Path
     assert sent_to(fake) == ["rep@acme.example", "rep@birch.example", "rep@cedar.example"]
     for name in PEOPLE.values():  # each email was on screen in full: recipient, subject, body and footer
         assert f"To: rep@{name}.example\nSubject: {name.title()}: congrats on the round" in text
-        assert f"I saw that {name.title()} just raised" in text
+        assert f"I saw {name.title()} raised a new round" in text
     assert text.count("1 Main St, Springfield, IL 62701\nTo stop these emails") == 3
     kept = record(tmp_path)
     assert [e["status"] for e in kept["emails"]] == ["sent"] * 3 and kept["approved"] == 3 and kept["approved_by"]
@@ -597,9 +597,42 @@ def test_follow_ups_go_out_on_their_days_each_after_a_yes_and_once(tmp_path: Pat
     assert "0 due" in follow(tmp_path)[1]  # the next waits 4 days from this one
     later(tmp_path, 4.1)
     code, text, fake = follow(tmp_path)
-    assert code == 0 and len(sent_to(fake)) == 3 and "follow-up, day 7" in text and "Closing the loop" in text
+    assert code == 0 and len(sent_to(fake)) == 3 and "follow-up, day 7" in text and "My last note" in text
     later(tmp_path, 10)
     assert "0 due" in follow(tmp_path)[1]  # finished
+
+
+AI = "Let's dive in."
+
+
+def test_a_first_email_that_sounds_like_ai_is_held_at_the_send_too(tmp_path: Path) -> None:
+    world(tmp_path)
+    plan = read_plan(tmp_path)
+    for lead in plan["leads"]:
+        lead["steps"][0]["body"] += AI
+    plan["leads"][0]["wording_ok"] = ["let's dive"]
+    write_plan(tmp_path, plan)
+    fake = Fake()
+    code, text, _ = run(tmp_path, fake, answer="yes 1")
+    assert code == 0 and len(sent_to(fake)) == 1 and text.count('it sounds like AI: "let\'s dive". To send it') == 2
+
+
+def test_a_running_follow_up_that_sounds_like_ai_waits_for_a_yes_to_the_words(tmp_path: Path) -> None:
+    started(tmp_path)
+    conn = db(tmp_path)  # started before the check, with other words in its follow-up
+    with conn:
+        for r in conn.execute("SELECT rowid AS r, lead FROM email_sequences").fetchall():
+            lead = json.loads(r["lead"])
+            lead["steps"][1]["body"] = AI
+            del lead["wording_ok"]
+            conn.execute("UPDATE email_sequences SET lead = ? WHERE rowid = ?", (json.dumps(lead), r["r"]))
+    conn.close()
+    later(tmp_path, 3.1)
+    code, text, fake = follow(tmp_path)
+    assert code == 0 and sent_to(fake) == [] and text.count("ARGS=\"--wording-ok 'those words'\"") == 3
+    fake = Fake()
+    assert run(tmp_path, fake, "--follow-ups", "--wording-ok", "Let’s dive", answer="yes 3")[0] == 0
+    assert len(sent_to(fake)) == 3
 
 
 def test_a_late_follow_up_pushes_the_next_one_back(tmp_path: Path) -> None:

@@ -30,12 +30,16 @@ def test_pyproject_marks_the_project_proprietary() -> None:
     assert not any(c.startswith("License ::") for c in project["classifiers"])
     assert "Private :: Do Not Upload" in project["classifiers"]  # PyPI refuses an accidental upload
 
+# This file names them to catch them. The other is the notice humanizer's authors ask to keep beside their skill: it covers
+# that copy only, and `test_humanizer.py` pins its words.
+KNOWN = {"tests/repo/test_license.py", ".claude/skills/humanizer/LICENSE"}
+
 
 def test_no_tracked_file_grants_an_open_source_license() -> None:
     files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True,
                            text=True).stdout.split("\0")  # fmt: skip
-    hits = [f for f in files if f and f != "tests/repo/test_license.py" and (ROOT / f).is_file()
-            and GRANTS.search((ROOT / f).read_text(encoding="utf-8", errors="ignore"))]  # this file names them to catch them  # fmt: skip
+    hits = [f for f in files if f and f not in KNOWN and (ROOT / f).is_file()
+            and GRANTS.search((ROOT / f).read_text(encoding="utf-8", errors="ignore"))]  # fmt: skip
     assert hits == []
 
 

@@ -50,7 +50,9 @@ This is the standard play, and it can't be turned off:
 A note or first message that asks for a call or meeting, names a product, offers a service or talks price is **held**: it
 isn't listed, and the plan says which words it was held for. So is a first message with no question. Rewrite it. If it is
 fine as it is ("I liked your demo day"), type those words in a `LinkedIn Copy Checked` column on that row and import again.
-The second message isn't held.
+The second message isn't held for that.
+
+All three texts, and call notes, are also held when they [sound like AI](email.md#emails-that-sound-like-ai-are-held).
 
 To see what is held when you import, add `IMPORT_ARGS="--copy emails.toml"`.
 

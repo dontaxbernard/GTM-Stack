@@ -287,8 +287,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             # Written last: without it, a reader knows the import didn't finish (`cli.crm_watch`).
             csv_send.remember(out, files, args.mapping, fields, sync.iso(datetime.now(UTC)))
             if copy:
+                accounts = {a["account_id"]: a["name"] or "" for a in tables["accounts"]}
+                companies = {c["contact_id"]: accounts.get(c["account_id"], "") for c in tables["contacts"]}
                 pitch.report(copy, csv_send.cells(out, copy.columns, copy.text_columns),
-                             {c["email_hash"]: c["contact_id"] for c in tables["contacts"]}, notes.append)
+                             {c["email_hash"]: c["contact_id"] for c in tables["contacts"]}, notes.append,
+                             companies)
     except (crm.ImportFailed, sync.SyncRefused) as err:
         say(f"crm-import: FAILED: {err}")
         run_health.record(args.out, f"crm-import-{args.crm}", ok=False, monitor=monitor,

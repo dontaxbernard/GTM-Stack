@@ -378,7 +378,7 @@ def test_held_notes_are_named_up_to_a_point(tmp_path: Path) -> None:
     copy = own_copy.load(tmp_path / "emails.toml")
     cells = {f"p{i}": {"LinkedIn Note": {"Can we book a call this week?"}} for i in range(n)}
     said: list[str] = []
-    pitch.report(copy, cells, {p: f"id-{p}" for p in cells}, said.append)
+    pitch.report(copy, cells, {p: f"id-{p}" for p in cells}, said.append, {})
     named = [x for x in said if x.startswith("  contact id-p")]
     assert len(named) == pitch.NAMED and "  2 more contacts: LinkedIn Note: " in "\n".join(said)
 

@@ -224,17 +224,13 @@ another day; route by territory and capacity, and save the owner, once those exi
 `write_sequence({"account": str, "kind": str, "role": str | None})` returns
 `{"steps": [{"day": int, "subject": str, "body": str}, ...]}`. Templates use `{account}` and `{role}`,
 filled with plain string replacement. So a typo such as `{acount}` stays in the text and the checks catch it,
-instead of crashing. An empty role becomes "a leader there". Every subject template is at most 30 characters
+instead of crashing. An empty role becomes "a leader there"; the tool's own emails don't use `{role}`. Every subject template is at most 30 characters
 without `{account}`.
 
-| Day | Subject | Body |
-| --- | --- | --- |
-| 0, `funding` | `{account}: congrats on the round` | `Hi, I saw that {account} just raised a new round. Teams at this stage often find their account data falls behind as they hire. As {role}, is clean account data on your list this quarter? Happy to share how others handle it.` |
-| 0, `hiring` | `{account} is hiring` | `Hi, I noticed {account} is hiring. New reps ramp faster when they start with qualified accounts instead of a cold list. As {role}, would a short look at how that works be useful?` |
-| 0, `usage` | `More activity at {account}` | `Hi, your team at {account} has been more active in the product lately. As {role}, would it help to see what similar teams set up next?` |
-| 0, `onchain` | `Onchain activity at {account}` | `Hi, we saw new onchain activity linked to {account}. As {role}, are you looking at how that activity turns into pipeline? Glad to share what we have seen work.` |
-| 3 | `Re: {account}` | `Hi, following up on my last note. If now is not the right time for {account}, just say so and I will check back later.` |
-| 7 | `Closing the loop` | `Hi, I will close this out for now. If it becomes a priority for {account}, reply here and I will pick it up.` |
+The words are in `OPENERS` and `FOLLOW_UPS` (`src/gtm_stack/outbound/__init__.py`): one first email for each kind of
+signal, then a follow-up on day 3 and a last note on day 7. They were rewritten in December 2026 with humanizer's rules, and
+each first email has the five parts in [docs/email.md](../email.md#what-a-first-email-looks-like). The problem is told as
+revenue to whoever runs the company (`RUNS_IT` reads the job title) and as reps and pipeline to everyone else.
 
 ### 9. Copy checks (`eval_harness`)
 

@@ -55,7 +55,7 @@ from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.crm import mapping as fieldmap
 from gtm_stack.data import warehouse
-from gtm_stack.outbound import by_hand, sequences
+from gtm_stack.outbound import by_hand, humanizer, sequences
 
 ROOT = Path(__file__).resolve().parents[3]
 MAX_AGE = timedelta(hours=24)  # for the plan and the sync
@@ -137,6 +137,21 @@ def still_good(leads: Sequence[outbound.Lead], tables: Mapping[str, list[dict[st
     return out
 
 
+def wording(leads: Mapping[str, outbound.Lead], tables: Mapping[str, list[dict[str, Any]]],
+            follow: Mapping[str, sequences.Due], ok: Sequence[str],
+            skip: Callable[[outbound.Lead, str], None]) -> dict[str, outbound.Lead]:  # fmt: skip
+    """The leads whose next email doesn't sound like AI, by contact id. Checked again here: a follow-up was written when
+    its first email went out, maybe before this check or the phrases kept then. `ok`: phrases kept for this run."""
+    names, out = {a["account_id"]: a["name"] or "" for a in tables["accounts"]}, {}
+    for contact_id, lead in leads.items():
+        step = lead.steps[follow[contact_id].step if contact_id in follow else 0]
+        if why := humanizer.held((step["subject"], step["body"]), (*lead.wording_ok, *ok, names[lead.account_id])):
+            skip(lead, why.replace(humanizer.FIX, 'To send it as it is, add ARGS="--wording-ok \'those words\'"'))
+        else:
+            out[contact_id] = lead
+    return out
+
+
 def _answered(mailer: mail.Mailer, address: str, d: sequences.Due) -> bool:
     return mail.answered_since(mailer.conn, mailer.connection.tenant, address, d.started_at)
 
@@ -212,6 +227,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     ap.add_argument("--only", action="append", default=[], metavar="ACCOUNT_ID", help="only this account's lead")
     ap.add_argument("--skip", action="append", default=[], metavar="ACCOUNT_ID", help="leave this account's lead out")
     ap.add_argument("--follow-ups", action="store_true", help="send the follow-ups due now, not first emails")
+    ap.add_argument("--wording-ok", action="append", default=[], metavar="PHRASE",
+                    help="send emails with this phrase though it sounds like AI (once for each phrase)")
     ap.add_argument("--no-opt-out-column", action="store_true",
                     help="with --crm csv: nobody in the files that lack an opt-out column ever asked not to be emailed")
     args = ap.parse_args(argv)
@@ -253,7 +270,7 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             # An account that is no longer due (it replied, say) is as good as skipped.
             without = [a for a in args.skip if not args.follow_ups or a in {x.account_id for x in leads}]
             leads = keep(leads, args.only, without)
-            good = still_good(leads, tables, left)
+            good = wording(still_good(leads, tables, left), tables, follow, args.wording_ok, left)
             hashes = {c["contact_id"]: c["email_hash"] for c in tables["contacts"]}
             if mailer.mode != "preview" and by_hand.must_check(conn, args.tenant, [hashes[i] for i in good], now):
                 raise Refused("some of these people got a LinkedIn note: record who answered there, then run make "
