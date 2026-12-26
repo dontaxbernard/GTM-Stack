@@ -80,6 +80,10 @@ def test_a_press_waits_its_turn(biz: Messy) -> None:
     assert not any(said for said, _ in biz.said().values())
 
 
+def test_an_empty_field_a_merge_can_fill_says_with_what(biz: Messy) -> None:
+    assert "Empty, but hubspot:4 on merges.csv has Napa." in bulk(biz.p).text
+
+
 def test_a_guess_is_a_question_with_its_own_answer(biz: Messy) -> None:
     seen, which = bulk(biz.p), "correct company hubspot:15 name"
     assert "Is it Dune Buggy Parts? We are not sure: the name is all in one kind of letter." in seen.text

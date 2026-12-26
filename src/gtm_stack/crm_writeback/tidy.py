@@ -208,7 +208,7 @@ def titles(values: Mapping[str, str]) -> dict[str, Idea]:
         if most[0] and most[0] != text:
             out[rid] = Idea(most[0], f"{most[1]} other record(s) write this title that way")
         elif text != v:
-            why = ("stray spaces" if text == squeeze(v) else "capital letters as in your other titles"
+            why = ("stray spaces" if text == squeeze(v) else "capital letters put right"
                    if text.lower() == squeeze(v).lower() else "short forms written out")  # fmt: skip
             out[rid] = Idea(text, why if sure else f"{why}, but we don't know every word in it", sure)
     return out

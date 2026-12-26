@@ -247,7 +247,7 @@ def detail(p: worklist.Proposal) -> str:
     now = f"Now: {text(p.value_now)}. " if p.value_now else ""
     box = (f'<label for="{anchor(p)}">{text(p.field)}</label><input id="{anchor(p)}" name="change_to" type="text" '
            f'value="{html.escape(p.change_to)}"> ')  # fmt: skip
-    why, choices = p.why.split(":")[0], [("yes", "Use this value")]
+    why, choices = p.why.split(": ")[0], [("yes", "Use this value")]
     if p.guess:
         hint = p.why.partition("(")[2].rpartition(")")[0]
         why = f"Is it {p.guess}? We are not sure: {hint}"
