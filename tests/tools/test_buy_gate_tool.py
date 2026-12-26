@@ -304,7 +304,10 @@ def test_council_and_batch_files_must_be_there(g: Any, tmp_path: Any) -> None:
 
 def test_pages_that_dont_open_block(g: Any, tmp_path: Any) -> None:
     code, said = check(g, write(g, tmp_path / "b", good()), {})
-    assert code == 1 and "signal 'bought a company': I opened" in said and "owner: I opened" in said
+    assert code == 1 and "signal 'bought a company': I couldn't open its page (press.example)" in said
+    assert "owner: I couldn't open its page" in said
+    changed = {**PAGES, OWN: "parts for every shop"}
+    assert 'owner: I opened its page and couldn\'t find "owned by the Reed family"' in check(g, tmp_path / "b", changed)[1]
     assert g.open_page("https://127.0.0.1:9/") is None
 
 
@@ -325,6 +328,7 @@ def approved(g: Any, tmp_path: Any) -> tuple[Any, str]:
     digest = g.passed()["digest"]
     answer = ask(g, f"python3 {g.SELF} run {b} {digest}")
     assert answer[0] == "ask" and "$0.52" in answer[1] and "Acme" in answer[1] and "Sam Reed" in answer[1]
+    assert "as you allowed" not in answer[1]
     return b, digest
 
 
@@ -683,6 +687,41 @@ def test_nothing_is_bought_while_the_gate_is_locked(g: Any, tmp_path: Any, monke
     monkeypatch.setattr(g, "LOCKED", "locked for now")
     assert ask(g, f"python3 {g.SELF} run {b} {digest}")[0] == "deny"
     with pytest.raises(g.Refused, match="locked for now"):
+        g.run(b, digest)
+
+
+@pytest.mark.parametrize("title,yes", [
+    ("Owner", True), ("CEO, Founder", True), ("President", True), ("VP, Sales", True), ("Senior Vice President of Sales", True),
+    ("Sales Director", True), ("Chief Revenue Officer", True), ("VP of Sales and Marketing", True), ("Head of Sales", True),
+    ("Vice President", False), ("VP Finance", False), ("Regional Sales Director", False), ("Account Executive", False),
+    ("Assistant to the VP of Sales", False), ("Assistant to the President", False), ("", False)])
+def test_only_people_who_can_move_a_deal_are_paid_for(g: Any, title: str, yes: bool) -> None:
+    lead = {**good()["leads.csv"][0], "Contact Title": title}
+    assert g.needs(lead) == (["email", "phone"] if yes else [])
+
+
+def test_a_batch_donta_opened_once_may_rest_on_two_databases(g: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    data = good()
+    data["leads.csv"].append({**data["leads.csv"][1], "Contact Name": "Al Day", "Contact Title": "Account Manager",
+                              "Contact LinkedIn URL": "https://www.linkedin.com/in/alday"})
+    data["proof.csv"] += [{**p, "Contact Name": "Al Day", "Name Seen": "Al Day", "Title Seen": "Account Manager"}
+                          for p in data["proof.csv"][2:]]
+    data[E].append({**data[E][12], "Contact Name": "Al Day"})
+    data[E].append({**data[E][13], "Source": "Clay", "Source URL": "", "Quote": "now VP Sales at Acme"})
+    b, pages = write(g, tmp_path / "b", data), {k: v for k, v in PAGES.items() if "jobs.example" not in k}
+    monkeypatch.setattr(g, "LOCKED", "locked for now")
+    assert "new sales leader from outside': I couldn't open" in check(g, b, pages)[1]
+    digest = g.load(b)[1]
+    monkeypatch.setattr(g, "ONCE", {digest})
+    assert check(g, b, pages)[0] == 0
+    answer = ask(g, f"python3 {g.SELF} run {b} {digest}")
+    assert answer[0] == "ask" and "two databases agreeing, as you allowed" in answer[1]
+    assert "Kim Lott" in answer[1] and "Al Day" not in answer[1] and "$0.52" in answer[1]
+    assert g.run(b, digest, lambda _: None, lambda *_: ("x", 0.01)) == 0
+    alone = [r for r in data[E] if r["Quote"] != "now VP Sales at Acme"]  # Clay doesn't agree: still held
+    monkeypatch.setattr(g, "ONCE", {g.load(write(g, tmp_path / "c", {**data, E: alone}))[1]})
+    assert "new sales leader from outside': I couldn't open" in check(g, tmp_path / "c", pages)[1]
+    with pytest.raises(g.Refused, match="locked for now"):  # any other batch stays closed
         g.run(b, digest)
 
 

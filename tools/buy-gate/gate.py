@@ -81,7 +81,13 @@ PASS_HOURS = 24
 ASK_MINUTES = 30
 # While this says anything, no batch can be bought, whatever it scores. Empty it once Donta has seen the test results.
 LOCKED = "Buying is locked until Donta has seen the gate's test results and says to unlock it."
+# Batches Donta opened by name, by research digest: a changed file closes them again. In these only, a sign whose page
+# the gate can't confirm may rest on that page plus Clay agreeing (the card Donta answered on December 25, 2026).
+ONCE = {"402be05a2c9647fb"}
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
+SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
+                        r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
+PART = re.compile(r"\b(assistant|associate|regional|area|district|territory|inside|former|to)\b")  # not the whole team
 NOT_LEADER = re.compile(r"\bvice president\b|\bassistant to (president|ceo|owner)\b")
 GONE = re.compile(r"\b(former|formerly|ex|previous|previously|past|retired|until)\b")
 SHORT = {"vp": "vice president", "svp": "senior vice president", "ceo": "chief executive officer", "gm":
@@ -284,10 +290,16 @@ def open_page(url: str) -> str | None:
     return words(html.unescape(re.sub(r"<[^>]+>", " ", text)))
 
 
-def quoted(r: Row, opener: Opener) -> bool:
-    """The page opens now and holds the words copied from it."""
+def unproven(r: Row, opener: Opener) -> str:
+    """Why the page doesn't prove its row, or nothing when it opens now and holds the words copied from it."""
     page = opener(r["Source URL"])
-    return page is not None and f" {words(r['Quote'])} " in f" {page} "
+    if page is None:
+        return f"I couldn't open its page ({site(r['Source URL'])})"
+    return "" if f" {words(r['Quote'])} " in f" {page} " else f"I opened its page and couldn't find \"{r['Quote']}\""
+
+
+def quoted(r: Row, opener: Opener) -> bool:
+    return not unproven(r, opener)
 
 
 def readable(n: int, r: Row, today: date) -> Found:
@@ -306,14 +318,14 @@ def readable(n: int, r: Row, today: date) -> Found:
 
 
 def judge_company(home: str, evidence: Numbered, leads: Sequence[Row], proof: Numbered, today: date,
-                  opener: Opener) -> Found:  # fmt: skip
+                  opener: Opener, once: bool) -> Found:  # fmt: skip
     why: Found = []
     good: dict[str, list[Row]] = {c: [] for c in CHECKS}
     for n, r in evidence:
         if wrong := readable(n, r, today):
             why += wrong
-        elif r["Check"] in ("owner", "reorders") and not quoted(r, opener):
-            why.append((HOLD, f"{r['Check']}: I opened its page and couldn't find the quoted words"))
+        elif r["Check"] in ("owner", "reorders") and (doubt := unproven(r, opener)):
+            why.append((HOLD, f"{r['Check']}: {doubt}"))
         else:
             good[r["Check"]].append(r)
     values = {c: {r["Value"].casefold() for r in rows} for c, rows in good.items()}
@@ -360,12 +372,12 @@ def judge_company(home: str, evidence: Numbered, leads: Sequence[Row], proof: Nu
 
     if len({profile(x["Contact LinkedIn URL"]) for x in leads} - {""}) < PEOPLE:
         why.append((HOLD, f"needs {PEOPLE} different people, each with their own LinkedIn link"))
-    if not any(LEADER.search(NOT_LEADER.sub("", words(x["Contact Title"]))) for x in leads):
+    if not any(leads_it(x) for x in leads):
         why.append((HOLD, "nobody on it is the owner, president or CEO"))
     for x in leads:
         why += judge_person(x, home, [(n, p) for n, p in proof if words(p["Contact Name"]) == words(x["Contact Name"])],
                             today)  # fmt: skip
-    return why + judge_signals(good["signal"], leads, today, opener)
+    return why + judge_signals(good["signal"], leads, today, opener, once)
 
 
 def counts(r: Row, today: date) -> bool:
@@ -375,17 +387,18 @@ def counts(r: Row, today: date) -> bool:
     return r["Value"].casefold() in SIGNS and recent and bool(words(r["Cause"]))
 
 
-def judge_signals(rows: Sequence[Row], leads: Sequence[Row], today: date, opener: Opener) -> Found:
+def judge_signals(rows: Sequence[Row], leads: Sequence[Row], today: date, opener: Opener, once: bool = False) -> Found:
     why: Found = []
     proven: dict[str, bool] = {}  # each sign that counts, and whether its own pages show it (not only Clay)
     told: dict[str, str] = {}  # which kind of sign each quote was used for
     left: dict[str, bool] = {}  # each salesperson who left, and whether a page shows it
+    agreed = {(r["Value"].casefold(), words(r["Cause"])) for r in rows if once and r["Source"].casefold() == "clay"}
     for r in rows:
         sign, quote, clay = r["Value"].casefold(), words(r["Quote"]), host_key(r["Source URL"]) in ("", SOURCES["clay"])
         if not counts(r, today) or (clay and sign != "sales rep left"):
             continue  # only departures may rest on Clay's staff records
-        if not clay and not quoted(r, opener):
-            why.append((HOLD, f"signal '{r['Value']}': I opened its page and couldn't find the quoted words"))
+        if not clay and (sign, words(r["Cause"])) not in agreed and (wrong := unproven(r, opener)):
+            why.append((HOLD, f"signal '{r['Value']}': {wrong}"))
         elif told.setdefault(quote, SIGNS[sign][0]) != SIGNS[sign][0]:
             why.append((HOLD, f"signal '{r['Value']}': the same words are used to prove another sign"))
         elif sign == "sales rep left":
@@ -443,8 +456,20 @@ def judge_person(x: Row, home: str, proof: Numbered, today: date) -> Found:
     return why
 
 
+def leads_it(lead: Row) -> bool:
+    return bool(LEADER.search(NOT_LEADER.sub("", words(lead["Contact Title"]))))
+
+
+def decides(lead: Row) -> bool:
+    """Can this person move a deal forward, by title: an owner, president or CEO, or the head of sales?"""
+    title = words(lead["Contact Title"])
+    return leads_it(lead) or bool(SALES_HEAD.search(title) and not PART.search(title))
+
+
 def needs(lead: Row) -> list[str]:
-    return [i for i, column in (("email", "Work Email"), ("phone", "Phone")) if not lead[column]]
+    """What to buy: only for people who can move a deal forward. The others are research, a reason to call."""
+    return [i for i, column in (("email", "Work Email"), ("phone", "Phone"))
+            if decides(lead) and not lead[column]]
 
 
 def most(leads: Sequence[Row]) -> float:
@@ -482,7 +507,7 @@ def judge(batch: Path, today: date, opener: Opener = open_page
         leads = [x for x in data["leads.csv"] if site(x["Website"]) == home]
         evidence = [(n, r) for n, r in enumerate(data["evidence.csv"], 2) if site(r["Website"]) == home]
         proof = [(n, p) for n, p in enumerate(data["proof.csv"], 2) if p["Account"] == company["Account"]]
-        why = judge_company(home, evidence, leads, proof, today, opener)
+        why = judge_company(home, evidence, leads, proof, today, opener, digest in ONCE)
         ruling = rulings.get(home)
         if not wrong and (ruling is None or ruling.get("ruling") != "buy" or ruling["holds"]):
             why.append((HOLD, "the council didn't clear it: " + ("no ruling" if ruling is None else
@@ -578,7 +603,7 @@ def check(batch: Path, say: Say = print, opener: Opener | None = None) -> int:
 
 
 def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) -> int:
-    if LOCKED:
+    if LOCKED and digest not in ONCE:
         raise Refused(LOCKED)
     record = passed()
     if record.get("digest") != digest or time.time() - record.get("at", 0) > PASS_HOURS * 3600:
@@ -595,7 +620,7 @@ def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) 
     results: dict[tuple[str, str], str | None] = {}
     buyer = buyer or buy
     for home in dict.fromkeys(site(x["Website"]) for x in data["leads.csv"]):
-        leads = [x for x in data["leads.csv"] if site(x["Website"]) == home]
+        leads = [x for x in data["leads.csv"] if site(x["Website"]) == home and decides(x)]
         for item in ("email", "phone"):  # every email first: a company with one missing isn't worth its phones
             mailed = [x["Work Email"] or results.get((profile(x["Contact LinkedIn URL"]), "email")) for x in leads]
             if item == "phone" and not all(mailed):
@@ -824,7 +849,7 @@ def own_command(command: str) -> list[str] | None:
 
 
 def ask_run(digest: str, mode: str) -> tuple[str, str]:
-    if LOCKED:
+    if LOCKED and digest not in ONCE:
         return deny(LOCKED)
     record = passed()
     if record.get("digest") != digest or time.time() - record.get("at", 0) > PASS_HOURS * 3600:
@@ -834,7 +859,8 @@ def ask_run(digest: str, mode: str) -> tuple[str, str]:
     save(PASSED, {**record, "shown": time.time()})
     return "ask", (f"BUY LEADS? {', '.join(record['companies'])}. People: {', '.join(record['people'])}. "
                    f"The most it can cost: ${record['most']:.2f}. It can't be refunded. Every company passed the "
-                   "research checks and the council's final verdict.")  # fmt: skip
+                   "research checks and the council's final verdict."
+                   + (" Some signs rest on two databases agreeing, as you allowed." if digest in ONCE else ""))
 
 
 GUARDED = (str(BASE), ".hilkane/buy-gate", "hilkane/buy-gate")

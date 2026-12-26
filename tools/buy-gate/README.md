@@ -14,6 +14,13 @@ Then the gate makes the lookups itself: emails first, phones only if every email
 over the approved amount, and never the same person's detail twice.
 
 **Buying is locked for now.** `LOCKED` at the top of `gate.py` refuses every purchase until Donta has seen the test results.
+`ONCE`, below it, names the batches Donta opened anyway, by the digest `check` prints. Change one word of that research and
+its digest changes, so it is closed again. In those batches only, a new sales leader or another sign may rest on a page the
+gate couldn't confirm, if Clay's records agree. The Allow prompt says so.
+
+**It pays only for people who can move a deal forward:** an owner, founder, president or CEO, or the head of sales (a VP or
+director of sales, or a chief sales, revenue or commercial officer). It goes by title, not by who really signs. A regional
+or assistant title doesn't count. Anyone else in `leads.csv` is research, never bought.
 
 ## The checks
 
@@ -79,8 +86,8 @@ What `evidence.csv` takes in Check and Value. Dates are written `2026-12-25`.
 | `head office` | The state, as two letters | |
 | `signal` | `bought a company`, `new owner`, `new sales leader from outside`, `sales rep left`, `switched system` or `new branch` | Contact Name, Quote, Happened On, Cause, Why It Matters. One row per person it matters to. For `sales rep left`, one row per rep, with the rep's name as the Cause |
 
-A Quote is at least 3 words in a row, copied exactly from the page: the gate opens the page and looks for them. A Clay row
-may leave Source URL empty.
+A Quote is at least 3 words in a row, copied exactly from the page: the gate opens the page and looks for them, and says
+whether the page wouldn't open or the words weren't there. A Clay row may leave Source URL empty.
 
 `python3 gate.py check <folder>` says what fails. It is free, and works anywhere the web pages can be opened.
 
