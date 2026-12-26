@@ -27,6 +27,10 @@ gate couldn't confirm, if Clay's records agree. The Allow prompt says so.
 director of sales, or a chief sales, revenue or commercial officer). It goes by title, not by who really signs. A regional
 or assistant title doesn't count. Anyone else in `leads.csv` is research, never bought.
 
+**Free email lookups.** The seller gives away 30 email lookups a day. `gate.py free <list.csv>` uses them for a list Donta
+opened by name: its fingerprint goes in `FREE_LISTS`, 30 people at most, each looked up once. It uses only the free lookup,
+never a phone or a paid one, and stops at the first charge. The Tier 1 checks don't apply, because no money is spent.
+
 ## The checks
 
 They are the Tier 1 rule Donta picked on December 25, 2026: the right kind of company, nothing too advanced, a CRM seen,

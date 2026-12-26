@@ -848,3 +848,96 @@ def test_installing_again_from_the_installed_copy(g: Any, monkeypatch: Any) -> N
     monkeypatch.setattr(g, "__file__", str(g.SELF))
     assert g.install(lambda _: None) == 0
     assert ask(g, f"/tmp/python9 {g.SELF} status")[0] == "deny"  # only python3 may start the gate
+
+
+# ---- free email lookups for one list ----
+def free_list(g: Any, folder: Any, people: int = 2) -> Any:
+    path = folder / "people.csv"
+    with path.open("w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["Account", "Website", "Contact Name", "Contact Title", "Contact LinkedIn URL"])
+        out.writerows([f"Shop {n}", f"https://shop{n}.example/", f"Pat Number{n}", "Owner",
+                       "" if n else "https://www.linkedin.com/in/pat0/"] for n in range(people))
+    g.FREE_LISTS = {g.hashlib.sha256(path.read_bytes()).hexdigest()[:16]}
+    return path
+
+
+@pytest.fixture
+def on(g: Any, monkeypatch: Any) -> Any:
+    monkeypatch.setattr(g, "faults", list)
+    monkeypatch.setattr(g, "FREE_LISTS", set())
+    return g
+
+
+def test_free_lookups_run_once_for_the_opened_list(on: Any, tmp_path: Any) -> None:
+    path = free_list(on, tmp_path)
+    heard: list[str] = []
+    seller(on, reply("email", "valid", cost=0))
+    assert on.free(path, heard.append) == 0
+    sent = (on.BASE / "args").read_text()
+    assert sent.count("treg.people.email.find:free") == sent.count("--json call") == 2 and "phone" not in sent
+    assert "X-Treg-Route" not in sent  # the free lookup may turn down an option it doesn't know
+    assert sent.count("linkedin_url") == 1  # left out for the person whose link we don't have
+    rows = list(csv.DictReader((tmp_path / "people-found.csv").open()))
+    assert [(r["Contact Name"], r["Work Email"], r["Email Check"]) for r in rows] == [
+        ("Pat Number0", "it", "valid, on the company's domain"), ("Pat Number1", "it", "valid, on the company's domain")]
+    assert on.free(path, heard.append) == 0 and (on.BASE / "args").read_text() == sent  # nobody is asked about twice
+    assert "Pat Number0: already looked up" in heard
+
+
+def test_a_free_email_that_isnt_confirmed_says_so(on: Any, tmp_path: Any) -> None:
+    path = free_list(on, tmp_path, 1)
+    seller(on, reply("email", "unknown", cost=0))
+    on.free(path, print)
+    assert "not confirmed: don't send" in (tmp_path / "people-found.csv").read_text()
+    path = free_list(on, tmp_path, 2)
+    seller(on, json.dumps({"result": {"output": {"email": None}, "_treg": {}}, "_treg": {"charged_micro": 0}}))
+    heard: list[str] = []
+    on.free(path, heard.append)
+    assert "Pat Number1: nothing found" in heard
+
+
+def test_free_lookups_refuse_anything_else(on: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    seller(on, reply("email", "valid", cost=0))
+    with pytest.raises(on.Refused, match="31 people is over the 30"):
+        on.free(free_list(on, tmp_path, 31), print)
+    path = free_list(on, tmp_path)
+    with path.open("a") as f:  # a person added after Donta said yes
+        f.write("Shop 9,shop9.example,Extra Person,Owner,\n")
+    with pytest.raises(on.Refused, match="hasn't opened this list"):
+        on.free(path, print)
+    with pytest.raises(on.Refused, match="names nobody"):
+        on.free(tmp_path / "none.csv", print)
+    path.write_text("Website,Contact Name\nshop1.example,Pat One\n")
+    on.FREE_LISTS = {on.hashlib.sha256(path.read_bytes()).hexdigest()[:16]}
+    with pytest.raises(on.Refused, match="LinkedIn column is missing"):
+        on.free(path, print)
+    monkeypatch.setattr(on, "faults", lambda: ["the command"])
+    with pytest.raises(on.Refused, match="out of place"):
+        on.free(free_list(on, tmp_path), print)
+    assert not (on.BASE / "args").exists() and on.ledger() == []
+
+
+def test_free_lookups_stop_at_a_charge_or_a_refusal(on: Any, tmp_path: Any) -> None:
+    path = free_list(on, tmp_path)
+    seller(on, json.dumps({"result": {}, "_treg": {"http_status": 402, "charged_micro": 0}}))
+    heard: list[str] = []
+    assert on.free(path, heard.append) == 0 and "Pat Number0: the seller turned down this lookup and charged nothing" in heard[0]
+    with pytest.raises(on.Refused, match="3 in a row"):
+        on.free(free_list(on, tmp_path, 9), print)
+    assert (on.BASE / "args").read_text().count("--json call") == 5
+    path = free_list(on, tmp_path)
+    seller(on, reply("email", "valid", cost=7000))
+    with pytest.raises(on.Refused, match=r"charged \$0.0070 for a lookup that should be free"):
+        on.free(path, print)
+    assert (on.BASE / "args").read_text().count("--json call") == 6
+
+
+def test_the_hook_lets_only_the_gates_own_free_command_through(on: Any, tmp_path: Any, capsys: Any) -> None:
+    path = free_list(on, tmp_path)
+    assert ask(on, f"python3 {on.SELF} free {path}") is None
+    for paid in ("treg call treg.people.email.find:free --data '{}'", "treg call treg.people.email.find --data '{}'",
+                 "treg call treg.people.phone.find --data '{}'", f"python3 {on.SELF} free {path}; treg call x"):
+        assert ask(on, paid)[0] == "deny"
+    on.FREE_LISTS = set()
+    assert on.main(["free", str(path)]) == 1 and "hasn't opened" in capsys.readouterr().err

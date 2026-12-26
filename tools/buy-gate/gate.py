@@ -5,6 +5,7 @@ pressed yes. Python 3.9+, nothing to install.
     gate.py check BATCH           judge a batch folder. Buys nothing.
     gate.py run BATCH DIGEST      buy a batch that passed. Claude Code shows Donta the companies and the most it can
                                   cost, and nothing is bought unless Donta allows it.
+    gate.py free LIST.csv         look up emails the seller gives away, for a list Donta opened. Stops at any charge.
     gate.py log                   what was bought through the gate
     gate.py status                is the gate on, and is every part of it in place
     gate.py install | uninstall   switch it on or off for Claude Code on this computer
@@ -87,6 +88,10 @@ LOCKED = "Buying is locked until Donta has seen the gate's test results and says
 ONCE = {"402be05a2c9647fb"}
 # Batches where a lookup before this time had no readable answer, and the Treg balance showed no charge or hold for it.
 UNCHARGED = {"402be05a2c9647fb": "2026-12-25T19:20"}
+# Lists Donta opened for the seller's free email lookup, by fingerprint: a changed file is closed again. No list may
+# name more than FREE_MOST people, the number of free lookups a day.
+FREE_LISTS = {"0f1d06df5d305c06"}  # 30 people, December 26, 2026
+FREE_MOST = 30
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
                         r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
@@ -704,14 +709,11 @@ def unread(item: str, sent: Mapping[str, object]) -> None:
         f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "item": item, **sent}) + "\n")
 
 
-def buy(item: str, lead: Row) -> tuple[str | None, float]:
-    """One paid lookup: what it found (None unless every check on it holds) and what it cost in dollars."""
+def ask_seller(item: str, tool: str, extra: Sequence[str], lead: Row) -> tuple[dict[str, Any], dict[str, Any], float]:
+    """One lookup: what it found, what the seller says about it, and what it cost in dollars."""
     asked = {"linkedin_url": lead["Contact LinkedIn URL"], "full_name": lead["Contact Name"],
              "domain": site(lead["Website"])}  # fmt: skip
-    command = [str(REAL), "--json", "call", f"treg.people.{item}.find", "--data", json.dumps(asked),
-               "-H", f"X-Treg-Route-Max-Cost: {MAX[item]}"]  # fmt: skip
-    if item == "email":  # the seller turns down a phone lookup that carries this one
-        command += ["-H", "X-Treg-Route-Domain-Match: strict"]
+    command = [str(REAL), "--json", "call", tool, "--data", json.dumps({k: v for k, v in asked.items() if v}), *extra]
     sent: dict[str, object] = {}
     try:
         ran = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)  # nosec B603
@@ -721,7 +723,7 @@ def buy(item: str, lead: Row) -> tuple[str | None, float]:
             raise TurnedDown(f"the seller turned down this lookup and charged nothing. What it said is in {UNREAD}")
         cost = said["_treg"]["charged_micro"] / 1_000_000
         found, about = said["result"].get("output") or {}, said["result"]["_treg"]
-        proof = about.get("verification") or {}
+        about = {**about, "verification": dict(about.get("verification") or {})}
     except TurnedDown:
         unread(item, sent)
         raise
@@ -729,12 +731,74 @@ def buy(item: str, lead: Row) -> tuple[str | None, float]:
         unread(item, sent or {"failed": type(err).__name__})
         raise Refused("stopped: the seller's answer to a lookup couldn't be read, so its cost isn't known. That person "
                       f"won't be looked up again. Its answer is in {UNREAD}. Check the Treg balance") from None
+    return found, about, cost
+
+
+def buy(item: str, lead: Row) -> tuple[str | None, float]:
+    """One paid lookup: what it found (None unless every check on it holds) and what it cost in dollars."""
+    # The seller turns down a phone lookup that carries the email option.
+    extra = ["-H", f"X-Treg-Route-Max-Cost: {MAX[item]}"]
+    extra += ["-H", "X-Treg-Route-Domain-Match: strict"] if item == "email" else []
+    found, about, cost = ask_seller(item, f"treg.people.{item}.find", extra, lead)
+    proof = about["verification"]
     good = about.get("outcome") == "hit" and proof.get("checked") is True
     if item == "email":
         good = good and proof.get("verdict") == "valid" and about.get("domain_match") is True
     else:
         good = good and proof.get("verdict") == "match" and found.get("line_type") != "switchboard"
     return (found.get(item) or None) if good else None, cost
+
+
+def free(path: Path, say: Say = print) -> int:
+    """The seller's free email lookup for one list Donta opened: never a phone, never a paid call, each person once."""
+    try:
+        raw = path.read_bytes()
+        rows = list(csv.DictReader(raw.decode().splitlines()))
+    except (OSError, UnicodeDecodeError, csv.Error):
+        rows = []
+    if not rows:
+        raise Refused(f"{path.name} can't be read, or it names nobody")
+    if (mark := hashlib.sha256(raw).hexdigest()[:16]) not in FREE_LISTS:
+        raise Refused(f"Donta hasn't opened this list for free lookups ({mark}), or it changed since")
+    if any(not r.get(c) for r in rows for c in ("Website", "Contact Name")) or "Contact LinkedIn URL" not in rows[0]:
+        raise Refused("a person on the list has no name or company website, or the LinkedIn column is missing")
+    if len(rows) > FREE_MOST:
+        raise Refused(f"{len(rows)} people is over the {FREE_MOST} free lookups a day")
+    if problems := faults():
+        raise Refused(f"part of the gate is out of place ({problems[0]}). Run install again first")
+    last = {e["who"]: e["state"] for e in ledger() if e["item"] == "free email"}
+    out, no_in_a_row = path.with_name(path.stem + "-found.csv"), 0
+    for x in rows:
+        who = profile(x["Contact LinkedIn URL"]) or f"{words(x['Contact Name'])} at {site(x['Website'])}"
+        if last.get(who, "refused") != "refused":
+            say(f"{x['Contact Name']}: already looked up")
+            continue
+        note(who=who, item="free email", state="started", batch=mark, most=0)
+        try:  # no options: the free lookup stops itself at a cent, and may turn down an option it doesn't know
+            found, about, cost = ask_seller("email", "treg.people.email.find:free", (), x)
+        except TurnedDown as no:
+            note(who=who, item="free email", state="refused", batch=mark, cost=0)
+            say(f"{x['Contact Name']}: {no}")
+            no_in_a_row += 1
+            if no_in_a_row == 3:
+                raise Refused("stopped: the seller turned down 3 in a row. Today's 30 may be used up") from None
+            continue
+        no_in_a_row = 0
+        email, proof = found.get("email") or "", about["verification"]
+        sure = proof.get("checked") is True and proof.get("verdict") == "valid" and about.get("domain_match") is True
+        result = "valid, on the company's domain" if sure else "not confirmed: don't send"
+        result = result if email else "nothing found"
+        note(who=who, item="free email", state="found" if email else "not found", batch=mark, cost=cost)
+        new = not out.is_file()
+        with out.open("a", encoding="utf-8", newline="") as f:
+            sheet = csv.writer(f)
+            sheet.writerows([[*x, "Work Email", "Email Check"]] if new else [])
+            sheet.writerow([*x.values(), email, result])
+        say(f"{x['Contact Name']}: {result}")
+        if cost:
+            raise Refused(f"stopped: the seller charged ${cost:.4f} for a lookup that should be free")
+    say(f"Done, for $0. The emails are in {out}")
+    return 0
 
 
 # ---- the hook ----
@@ -889,14 +953,14 @@ def bad_script(command: str, cwd: str | None, seen: set[Path] | None = None) -> 
 
 
 def own_command(command: str) -> list[str] | None:
-    """`python3 <gate> check|run|log|status ...` and nothing else on the line."""
+    """`python3 <gate> check|run|free|log|status ...` and nothing else on the line."""
     if re.search(r"[;|&`$<>\n()]", command):
         return None
     try:
         tokens = shlex.split(command)
     except ValueError:
         return None
-    shapes = {"check": 1, "run": 2, "log": 0, "status": 0}
+    shapes = {"check": 1, "run": 2, "free": 1, "log": 0, "status": 0}
     if len(tokens) < 3 or tokens[1].replace("~", str(HOME), 1) != str(SELF) or shapes.get(tokens[2]) != len(tokens) - 3:
         return None
     if not re.fullmatch(r"(?:/usr/bin/|/opt/homebrew/bin/|/usr/local/bin/)?python3", tokens[0]):
@@ -1095,6 +1159,8 @@ def main(argv: list[str]) -> int:
             return stand_in(argv[1:])
         if len(argv) == 2 and argv[0] == "check":
             return check(Path(argv[1]))
+        if len(argv) == 2 and argv[0] == "free":
+            return free(Path(argv[1]))
         if len(argv) == 3 and argv[0] == "run":
             return run(Path(argv[1]), argv[2])
         if argv == ["log"]:
