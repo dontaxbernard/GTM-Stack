@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,6 +39,7 @@ OPERATIONS = {
     **{f"search_{o}": f"/crm/v3/objects/{o}/search" for o in OBJECTS},
     **{f"links_{o}": f"/crm/v4/associations/{o}/companies/batch/read" for o in ("contacts", "deals")},
 }
+OWNERS = "/crm/v3/owners"  # asked only for the names on a list a person works through
 POST_READS = frozenset(op for op in OPERATIONS if not op.startswith("list_"))
 
 
@@ -160,15 +161,18 @@ def _results(body: Any, where: str) -> list[dict[str, Any]]:
 
 
 def recipients(token: str, ids: Sequence[str], *, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
-               mapping: fieldmap.Mapping_ | None = None,
+               mapping: fieldmap.Mapping_ | None = None, people: bool = False,
                sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
     """These contacts' current addresses and email opt-outs, one read each. A contact that is gone, or has no
-    address, is left out. An opt-out that can't be read is an error, never a no."""
-    # shortcut: one call per contact, fine for a day's sending limit (50 by default); batch/read past a few hundred.
+    address, is left out. An opt-out that can't be read is an error, never a no. `people`: their names, phone numbers
+    and "do not call" too, and those without an address."""
+    # shortcut: one call per contact, fine for a day's sending limit (50 by default) and a few hundred customers to win
+    # back (about 10 a second); batch/read, a POST, past a few thousand.
     client = crm.read_only_client("hubspot", BASE_URL, {"list_contacts": OPERATIONS["list_contacts"]}, token,
                                   transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
     m = mapping or fieldmap.default("hubspot")
-    params = {"properties": ",".join([*m.fields["email"], OPTED_OUT]), "archived": "false"}
+    more = ["firstname", "lastname", *m.fields["lead_phone"], *m.fields["do_not_call"]] if people else []
+    params = {"properties": ",".join([*m.fields["email"], OPTED_OUT, *more]), "archived": "false"}
     out = {}
     for i in ids:
         if not re.fullmatch(r"[A-Za-z0-9]{1,32}", i):  # it joins the URL's path
@@ -182,13 +186,38 @@ def recipients(token: str, ids: Sequence[str], *, transport: Transport, audit: g
         except ValueError:
             raise crm.ImportFailed("not_json", "hubspot contacts: reply is not JSON") from None
         p = crm.obj(crm.dig(reply, "properties"))
-        if (address := crm.text(m.pick(p, "email"))) is None:
+        if (address := crm.text(m.pick(p, "email"))) is None and not people:
             continue
         # HubSpot sends null for a contact that never opted out, and leaves out a property the key can't read.
         opted_out = str(p.get(OPTED_OUT, "missing") or "false").strip().lower()
         if opted_out not in ("true", "false"):
             raise crm.ImportFailed("no_opt_out", f"hubspot contacts: a reply has no readable {OPTED_OUT}")
-        out[i] = crm.Recipient(address, opted_out == "true")
+        first, last = crm.text(p.get("firstname")) or "", crm.text(p.get("lastname")) or ""
+        out[i] = crm.Recipient(address or "", opted_out == "true", f"{first} {last}".strip(), first,
+                               crm.text(m.pick(p, "lead_phone")) or "", m.said_no(p, "do_not_call"))  # fmt: skip
+    return out
+
+
+def owners(token: str, ids: Iterable[str], *, transport: Transport, audit: guard.AuditSink, monitor: Monitor,
+           sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:  # fmt: skip
+    """The names of the people who own records, by their number in HubSpot; one that is gone or has no name is left out.
+    It needs the `crm.objects.owners.read` scope, which nothing else here does."""
+    client = crm.read_only_client("hubspot", BASE_URL, {"owner": OWNERS}, token, transport=transport, audit=audit,
+                                  monitor=monitor, sleep=sleep)  # fmt: skip
+    out = {}
+    for i in ids:
+        if not re.fullmatch(r"[0-9]{1,32}", i):  # it joins the URL's path
+            continue
+        try:
+            who = client.call("owner", "GET", f"{OWNERS}/{i}").json()
+        except CallFailed as err:
+            if err.status == 404:
+                continue
+            raise crm.refusal(err, "hubspot owners") from None
+        except ValueError:
+            raise crm.ImportFailed("not_json", "hubspot owners: reply is not JSON") from None
+        if name := " ".join(filter(None, (crm.text(crm.dig(who, k)) for k in ("firstName", "lastName")))):
+            out[i] = name
     return out
 
 

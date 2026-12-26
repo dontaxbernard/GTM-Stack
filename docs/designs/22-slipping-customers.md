@@ -39,5 +39,5 @@ customers is thrown away after one look, so a doubt keeps a row out of the total
 
 ## Not built
 
-A button on the page, the account's owner and "do not call" from the CRM, and a run each month on its own. Each needs the
-invoice's customer matched to the CRM's company.
+A button on the page, and a run each month on its own. The contact, the account's owner and "do not call" from the CRM came
+later, in [23-win-back.md](23-win-back.md).

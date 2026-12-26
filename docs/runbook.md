@@ -847,9 +847,9 @@ Type the address at the prompt (it is hashed at once and never stored, printed o
 removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
 the do-not-email list, and the hashes of the phone numbers and LinkedIn pages seen beside it, so they are never contacted
 again, and writes a receipt to `out/receipts/`. It also drops what `make crm-watch` keeps about their contact record, and
-deletes the files given to the page (`out/page-files/`), the lists in `out/lead-check/` and `out/slipping/`, which hold names, the lists
+deletes the files given to the page (`out/page-files/`), the lists in `out/lead-check/`, `out/slipping/` and `out/win-back/`, which hold names, the lists
 in `out/triggers/`, any change the trigger database holds from the person's own LinkedIn page, and the missed revenue lists; the next
-`make lead-check`, `make slipping`, `make triggers` and `make missed-revenue` write them again. Also delete them in the CRM itself, which
+`make lead-check`, `make slipping`, `make win-back`, `make triggers` and `make missed-revenue` write them again. Also delete them in the CRM itself, which
 GTM Stack only reads, and in your lead, proof and invoice files.
 
 ## 10. Offboard a business
@@ -864,7 +864,7 @@ It deletes every imported CRM in the folder it works on (`out/` unless you give 
 lists them first. Check the list is this business's before you confirm.
 
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
-imported CRM folders, the files given to the page, the `lead-check`, `slipping` and trigger lists and the monthly results pages, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
+imported CRM folders, the files given to the page, the `lead-check`, `slipping`, `win-back` and trigger lists and the monthly results pages, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
 If you cleaned this business's CRM, give it a copy of `out/cleanup/<business>/` before you confirm: it
 holds the only record of the companies that were merged, and offboarding deletes it. The same goes for
 `out/load/<business>/`, which lists what was added from its files.

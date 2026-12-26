@@ -77,7 +77,7 @@ class HubSpot(Crm):
                     "numberofemployees": number(row["Number of Employees"]), "country": row["Country/Region"],
                     "hubspot_owner_id": row["Company owner"]}  # fmt: skip
         elif kind == "contacts":
-            mine = {"email": address(row["Email"]), "jobtitle": row["Job Title"], "phone": row["Phone Number"],
+            mine = {"email": address(row["Email"]), "firstname": row["First Name"], "lastname": row["Last Name"], "jobtitle": row["Job Title"], "phone": row["Phone Number"],
                     "associatedcompanyid": row["Associated Company IDs (Primary)"], "hs_lead_status": row["Lead Status"],
                     "hs_email_optout": "true" if row["Unsubscribed from all email"] == "true" else None}  # fmt: skip
         else:
@@ -155,7 +155,8 @@ class Salesforce(Crm):
             mine: dict[str, Any] = {"Name": row["Company name"], "Website": row["Company Domain Name"],
                                     "Industry": row["Industry"]}  # fmt: skip
         elif kind == "contacts":
-            mine = {"Email": address(row["Email"]), "Title": row["Job Title"], "Phone": row["Phone Number"],
+            mine = {"Email": address(row["Email"]), "FirstName": row["First Name"],
+                    "Name": f"{row['First Name']} {row['Last Name']}".strip(), "Title": row["Job Title"], "Phone": row["Phone Number"],
                     "AccountId": sf("companies", row["Associated Company IDs (Primary)"]),
                     "DoNotCall": row["Do Not Call"] == "Yes",
                     "HasOptedOutOfEmail": row["Unsubscribed from all email"] == "true"}  # fmt: skip
@@ -171,6 +172,8 @@ class Salesforce(Crm):
             if some := re.fullmatch(r"SELECT .* FROM Contact WHERE Id IN \((.*)\)", query["q"]):
                 rows = [r for i in some[1].replace("'", "").split(", ") if (r := self.rows["contacts"].get(i))]
                 return reply({"totalSize": len(rows), "done": True, "records": rows})
+            if re.fullmatch(r"SELECT .* FROM Contact LIMIT 1", query["q"]):  # may this field be read?
+                return reply({"totalSize": 1, "done": True, "records": list(self.rows["contacts"].values())[:1]})
             found = re.fullmatch(r"SELECT .* FROM (\w+)(?: WHERE SystemModstamp >= (\S+))?", query["q"])
             assert found, query["q"]
             kind, since = KIND[found[1]], datetime.fromisoformat(found[2] or "2000-01-01T00:00:00Z")

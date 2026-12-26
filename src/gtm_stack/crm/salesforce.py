@@ -34,11 +34,12 @@ FIXED = {
 # What Salesforce answers when the integration user may not read an object, or one of its fields.
 HIDDEN = frozenset({"INVALID_TYPE", "INVALID_FIELD"})
 OPTED_OUT = "HasOptedOutOfEmail"
+PHONES = ("Phone", "MobilePhone")
 ASKED = ("DoNotCall", OPTED_OUT)  # how a contact or a lead says "leave me alone"; a new org hides both from everyone
 # Fields an import can do without. One set up before they were read must keep working, so a table whose user may not see
 # some of them is read again without those, and the import names them.
 LATER = {"accounts": ("LastActivityDate",), "opportunities": ("LastActivityDate", "HasOpenActivity", "HasOverdueTask"),
-         "contacts": (*ASKED, "Phone", "MobilePhone"), "leads": ASKED}  # fmt: skip
+         "contacts": (*ASKED, *PHONES), "leads": ASKED}  # fmt: skip
 HOSTS = (".my.salesforce.com",)  # My Domain hosts, sandboxes too (<org>--<box>.sandbox.my.salesforce.com)
 MAX_SIGN_INS = 3  # per run: a token that keeps expiring at once is a broken app, not a slow run
 
@@ -121,23 +122,51 @@ def sign_in(instance_url: str, client_id: str, client_secret: str, *, transport:
 
 
 def recipients(instance_url: str, token: str, ids: Sequence[str], *, transport: Transport, audit: guard.AuditSink,
-               monitor: Monitor, mapping: fieldmap.Mapping_ | None = None,
+               monitor: Monitor, mapping: fieldmap.Mapping_ | None = None, people: bool = False,
+               calls: bool = False,
                sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
     """These contacts' current addresses and email opt-outs. A contact that is gone, or has no address, is left out.
-    A user who can't read the opt-out field gets an error here, never an address with its opt-out unknown."""
+    A user who can't read the opt-out field gets an error here, never an address with its opt-out unknown. `people`:
+    their names too, and those without an address; `calls`: also their numbers and "do not call", which the user must
+    be able to read."""
     if not all(re.fullmatch(r"[A-Za-z0-9]{18}", i) for i in ids):  # they join the query
         raise crm.ImportFailed("bad_id", "salesforce: a contact id is not 18 letters and digits")
     client = crm.read_only_client("salesforce", instance(instance_url), {"query": API}, token,
                                   transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
     m = mapping or fieldmap.default("salesforce")
-    fields, out = ["Id", *m.fields["email"], OPTED_OUT], {}
+    fields, out = ["Id", *m.fields["email"], OPTED_OUT, *(["Name", "FirstName"] if people else [])], {}
+    if calls:
+        def ask(some: list[str], one: bool = False) -> Iterator[dict[str, Any]]:
+            return _query(client, "contacts", soql("contacts", some, None, one=one), 10, None)
+
+        own = [f for f in m.fields["do_not_call"] if not m.same(f, "DoNotCall")]
+        more = [*PHONES, *own]
+        hidden = _hidden(more, ask)
+        fields += ["DoNotCall", *(f for f in more if f not in hidden)]
     for at in range(0, len(ids), 100):
         some = "', '".join(ids[at:at + 100])
         for r in _query(client, "contacts", f"{soql('contacts', fields, None)} WHERE Id IN ('{some}')", 10, None):
-            if (address := crm.text(m.pick(r, "email"))) is not None:
+            if (address := crm.text(m.pick(r, "email"))) is not None or people:
                 if not isinstance(r.get(OPTED_OUT), bool):
                     raise crm.ImportFailed("no_opt_out", f"salesforce contacts: a reply has no {OPTED_OUT}")
-                out[str(r.get("Id"))] = crm.Recipient(address, r[OPTED_OUT])
+                out[str(r.get("Id"))] = crm.Recipient(
+                    address or "", r[OPTED_OUT], crm.text(r.get("Name")) or "", crm.text(r.get("FirstName")) or "",
+                    next(filter(None, (crm.text(r.get(f)) for f in PHONES)), ""),
+                    crm.refused(r.get("DoNotCall")) or m.said_no(r, "do_not_call"))  # fmt: skip
+    return out
+
+
+def owners(instance_url: str, token: str, ids: Sequence[str], *, transport: Transport, audit: guard.AuditSink,
+           monitor: Monitor, sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:  # fmt: skip
+    """The names of the people who own records, by their id; one that is a queue, or gone, is left out."""
+    client = crm.read_only_client("salesforce", instance(instance_url), {"query": API}, token,
+                                  transport=transport, audit=audit, monitor=monitor, sleep=sleep)  # fmt: skip
+    good, out = [i for i in ids if re.fullmatch(r"[A-Za-z0-9]{18}", i)], {}  # they join the query
+    for at in range(0, len(good), 100):
+        some = "', '".join(good[at:at + 100])
+        for r in _query(client, "owners", f"SELECT Id, Name FROM User WHERE Id IN ('{some}')", 10, None):  # nosec B608
+            if name := crm.text(r.get("Name")):
+                out[str(r.get("Id"))] = name
     return out
 
 
@@ -180,7 +209,7 @@ def pull(instance_url: str, token: str, *, transport: Transport, audit: guard.Au
                 crm.add_contact(imp, r.get("Id"), account=r.get("AccountId"), email=m.pick(r, "email"),
                                 role=m.pick(r, "role"), verified=m.pick(r, "verified_at"))  # fmt: skip
                 crm.add_lead(imp, r.get("Id"), lead=False, account=r.get("AccountId"), email=m.pick(r, "email"),
-                             phones=[r.get(f) for f in ("Phone", "MobilePhone")], created=None,
+                             phones=[r.get(f) for f in PHONES], created=None,
                              do_not_call=crm.refused(r.get("DoNotCall")) or m.said_no(r, "do_not_call"),
                              email_opt_out=crm.refused(r.get(OPTED_OUT)))  # fmt: skip
             elif obj == "leads":
