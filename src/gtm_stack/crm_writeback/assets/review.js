@@ -1,7 +1,7 @@
 "use strict";
 const raw = document.getElementById("data").textContent, D = JSON.parse(raw), PER = 50;
 const $ = (id) => document.getElementById(id), said = new Array(D.items.length).fill(null);
-let show = "all", at = 0;
+let show = "all", part = "", at = 0;
 // The answers so far stay in this browser, so that a closed page or a mistyped passcode costs nobody their work. Only
 // yes and no are kept, and the request they belong to: no name and no passcode.
 const KEPT = "gtm-review-" + D.request, SIGN = new Map([["y", true], ["n", false]]);
@@ -40,11 +40,13 @@ function table(heads, rows) {
   rows.forEach((r) => { const tr = el("tr"); r.forEach((x) => tr.append(el("td", "", text(x)))); t.append(tr); });
   return t;
 }
+// Which part of the list is on the screen: every change, only the merges, or one detail such as the job titles.
+const within = (i) => !part || (part === "merges" ? !D.items[i].field : D.items[i].field === part.slice(1));
 const KINDS = {
   all: () => true, doubt: (i) => D.items[i].doubt !== "", skipped: (i) => said[i] === false,
   open: (i) => said[i] === null,
 };
-function chosen() { return D.items.map((_, i) => i).filter(KINDS[show]); }
+function chosen() { return D.items.map((_, i) => i).filter((i) => within(i) && KINDS[show](i)); }
 function choice(i, value, label, cls) {
   const b = el("button", cls, label);
   b.type = "button";
@@ -57,13 +59,21 @@ function choice(i, value, label, cls) {
   });
   return b;
 }
+function change(x) {  // a detail that gets another value
+  const box = (label, s) => el("div", "", el("small", "", label), s ? text(s) : el("i", "", "(empty)"));
+  return [el("p", "", el("b", "", text(x.name)), " (" + x.what + "), ", text(x.field)),
+    el("div", "two", box("Now", x.goes), box("After", x.stays))];
+}
 function card(i) {
   const x = D.items[i], c = el("div", "card");
   c.append(el("span", x.doubt ? "pill y" : "pill", x.doubt ? "Check first" : "Looks safe"));
   if (x.doubt) c.append(el("p", "", text(x.doubt)));
-  c.append(el("div", "two", el("div", "", el("small", "", "This " + x.what + " " + D.words.goes), text(x.goes)),
+  if (x.field) {
+    c.append(...change(x));
+    if (x.why) c.append(el("small", "", text("Why: " + x.why)));
+  } else c.append(el("div", "two", el("div", "", el("small", "", "This " + x.what + " " + D.words.goes), text(x.goes)),
     el("div", "", el("small", "", D.words.stays), text(x.stays))));
-  if (x.lost.length) {
+  if (x.field) { /* it loses nothing: the old value is saved */ } else if (x.lost.length) {
     const d = el("details", "", el("summary", "", plural(x.lost.length, "value") + " not kept, because the two disagree"));
     d.append(table(["Detail", "Not kept", "Stays"], x.lost));
     d.open = x.lost.length <= 4;
@@ -82,20 +92,24 @@ function list() {
   $("more").disabled = at === pages - 1;
   $("turn").hidden = pages === 1;
 }
+function named(some) {  // "12 merges and 3 corrections"
+  const n = [0, 0];
+  D.items.forEach((x, i) => { if (some(i)) n[x.field ? 1 : 0] += 1; });
+  return [n[0] ? plural(n[0], W) : "", n[1] ? plural(n[1], "correction") : ""].filter(Boolean).join(" and ") || plural(0, W);
+}
 function counts() {
   for (const k of Object.keys(KINDS)) {
-    $("n-" + k).textContent = D.items.filter((_, i) => KINDS[k](i)).length.toLocaleString("en-US");
+    $("n-" + k).textContent = D.items.filter((_, i) => within(i) && KINDS[k](i)).length.toLocaleString("en-US");
     $("t-" + k).setAttribute("aria-pressed", String(show === k));
   }
   const open = said.filter((x) => x === null).length, yes = said.filter((x) => x === true).length;
-  $("yes").disabled = open > 0 || (yes === 0 && D.fixes.length === 0);
-  const what = [yes || !D.fixes.length ? plural(yes, W) : "", D.fixes.length ? plural(D.fixes.length, "change") : ""];
-  $("yes").textContent = open ? "Approve" : "Approve " + what.filter(Boolean).join(" and ");
-  $("left").textContent = open ? plural(open, W) + " still to answer." :
-    yes === 0 && D.fixes.length === 0 ? "You skipped every " + W + ". Send it back instead." : "";
+  $("yes").disabled = open > 0 || yes === 0;
+  $("yes").textContent = open ? "Approve" : "Approve " + named((i) => said[i] === true);
+  $("left").textContent = open ? named((i) => said[i] === null) + " still to answer." :
+    yes === 0 ? "You skipped every one. Send it back instead." : "";
 }
 function all(value, some) {
-  said.forEach((x, i) => { if (x === null && some(i)) said[i] = value; });
+  said.forEach((x, i) => { if (x === null && within(i) && some(i)) said[i] = value; });
   keep();
   counts();
   list();
@@ -135,10 +149,13 @@ async function sign(answer) {
   $("done").hidden = false;
   $("done").scrollIntoView();
 }
-$("title").textContent = "Approve " + (D.items.length ? plural(D.items.length, W) : plural(D.fixes.length, "change")) + "?";
+$("title").textContent = "Approve " + named(() => true) + "?";
 $("who").append(text(D.asked_by), " asked you, ", text(D.manager), ", on " + day(D.asked_at) + ". It is about ", text(D.where), ".");
-$("warning").textContent = D.words.warning;
-$("each").textContent = "Say yes or no to each " + W;
+const merges = D.items.some((x) => !x.field), fields = [...new Set(D.items.map((x) => x.field).filter(Boolean))];
+$("warning").textContent = [merges ? D.words.warning : "",
+  fields.length ? "A correction writes over one detail. The old value is saved, and can be put back"
+    + (merges ? ", except on a record that is then merged." : ".") : ""].filter(Boolean).join(" ");
+$("each").textContent = "Say yes or no to each one";
 $("signer").append("Signing as ", text(D.manager));
 $("pass-words").textContent = D.first ? "Choose a passcode (8 characters or more)" : "Your passcode";
 $("again-box").hidden = !D.first;
@@ -146,13 +163,14 @@ $("set").textContent = D.first
   ? (D.cleared_at ? "Your last passcode was cleared on " + day(D.cleared_at) + ". If you didn't ask for that, find out who did before you answer."
     : "This is your first time. You'll use this passcode for every request after this one, so nobody can answer for you.")
   : "You set it on " + day(D.set_at) + ". If that wasn't you, don't answer, and tell the person who set up GTM Stack.";
-if (D.fixes.length) {
-  $("fixes").hidden = false;
-  $("fixes-title").textContent = plural(D.fixes.length, "detail") + " will change too";
-  $("fixes-list").append(table(["Record", "Detail", "Now", "After"], D.fixes));
-  $("fixes-list").open = D.fixes.length <= 10;
+const parts = [["", "Everything"], ...(merges ? [["merges", "Merges"]] : []), ...fields.map((f) => ["=" + f, f])];
+for (const [value, label] of parts) {
+  const o = el("option", "", text(label).textContent);
+  o.value = value;
+  $("part").append(o);
 }
-$("merges").hidden = !D.items.length;
+$("part-box").hidden = parts.length < 3;
+$("part").addEventListener("change", () => { part = $("part").value; at = 0; counts(); list(); });
 for (const k of Object.keys(KINDS)) $("t-" + k).addEventListener("click", () => { show = k; at = 0; counts(); list(); });
 $("safe").addEventListener("click", () => all(true, (i) => !D.items[i].doubt));
 $("rest-yes").addEventListener("click", () => all(true, () => true));

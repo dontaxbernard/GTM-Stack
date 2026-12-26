@@ -125,8 +125,9 @@ def to_html(found: slipping.Found, name: str, *, warnings: Sequence[str] = (),
         "</html>\n")  # fmt: skip
 
 
-def _list(args: argparse.Namespace, rules: slipping.Rules, folder: Path, today: date,
-          say: Callable[[str], None]) -> None:  # fmt: skip
+def look(args: argparse.Namespace, rules: slipping.Rules,
+         today: date) -> tuple[invoices.Book, slipping.Found, list[str]]:  # fmt: skip
+    """The invoices, who is slipping, and what to warn about; `make win-back` starts from the same."""
     book = invoices.read(args.files, today=today, dates=args.dates, named=dict(args.column))
     found = slipping.find(book, rules)
     old = (today - found.end).days
@@ -145,6 +146,12 @@ def _list(args: argparse.Namespace, rules: slipping.Rules, folder: Path, today: 
     if found.judged and len([r for r in found.rows if r.kind == slipping.STOPPED]) * 2 > found.judged:
         warnings.append("over half of the customers with a pattern look like they stopped; check that the files hold "
                         "every invoice up to their last day")  # fmt: skip
+    return book, found, warnings
+
+
+def _list(args: argparse.Namespace, rules: slipping.Rules, folder: Path, today: date,
+          say: Callable[[str], None]) -> None:  # fmt: skip
+    book, found, warnings = look(args, rules, today)
     review_lists.save(folder / HALVES[0], HEADER, rows(found))
     (folder / HALVES[1]).write_text(to_html(found, args.name or args.tenant, warnings=warnings,
                                             not_counted=book.left_out, made_up=args.made_up),
@@ -169,9 +176,7 @@ def _list(args: argparse.Namespace, rules: slipping.Rules, folder: Path, today: 
     say(f"slipping: the list is {folder / LIST}, and the page to show is {folder / PAGE}")
 
 
-def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = print,
-         clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def options(ap: argparse.ArgumentParser) -> None:
     usual = slipping.Rules()
     ap.add_argument("--tenant", required=True)
     ap.add_argument("--files", type=Path, nargs="+", required=True, help="CSV files, or a folder that holds them")
@@ -184,13 +189,23 @@ def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = prin
     ap.add_argument("--name")
     ap.add_argument("--made-up", action="store_true")
     ap.add_argument("--out", type=Path, default=ROOT / "out")
-    args = ap.parse_args(argv)
+
+
+def chosen(ap: argparse.ArgumentParser, args: argparse.Namespace) -> slipping.Rules:
     if not args.tenant.strip():
         ap.error("--tenant names the business")
     try:
-        rules = slipping.Rules(args.quiet_days, args.drop, args.oldest_days)
+        return slipping.Rules(args.quiet_days, args.drop, args.oldest_days)
     except ValueError as err:
         ap.error(str(err))
+
+
+def main(argv: Sequence[str] | None = None, *, say: Callable[[str], None] = print,
+         clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:  # fmt: skip
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    options(ap)
+    args = ap.parse_args(argv)
+    rules = chosen(ap, args)
     folder = args.out / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     try:

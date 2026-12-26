@@ -66,7 +66,9 @@ Enforced by: `tests/standards/test_c2_read_only_crm.py`
   `Provider`, listed in `writes.toml` and gated by criterion 3 (GG6). It is off until a business turns it on, sends
   only a stored preview a person approved by typing its size, and journals each field for undo
   (`docs/designs/09-crm-writeback.md`). A merge can't be undone: it is sent once, after both records are
-  saved to disk and the business's named approver typed the exact change (`docs/designs/16-crm-cleanup.md`).
+  saved to disk and the business's named approver typed the exact change (`docs/designs/16-crm-cleanup.md`). Contact
+  details are never written, but for a load the approver ticked them for and the phone fields a business lists for its
+  cleanup (`docs/designs/26-field-cleanup.md`). A guess is a question, never the value to write.
 - Only `core/client.py` reaches outside. Denied elsewhere in `src/` and `scripts/`: network modules (`urllib.request`,
   `urllib3`, `http.client`, `socket`, `ssl`, `smtplib`, `requests`, `httpx`, `aiohttp`, `pycurl`, websockets and
   similar), `subprocess`, `ctypes`, `pty`, `multiprocessing`, `runpy`, `os.system`/`popen`/`exec*`/`spawn*`,

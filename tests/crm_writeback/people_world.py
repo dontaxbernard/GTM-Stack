@@ -530,7 +530,7 @@ class Force(World):
             for x in json.loads(request.body or b"{}")["records"]:
                 obj, i = of[x.pop("attributes")["type"]], x.pop("id")
                 if i in self.recs[obj]:
-                    self.recs[obj][i] |= {k: str(v) for k, v in x.items()}
+                    self.recs[obj][i] |= {k: "" if v is None else str(v) for k, v in x.items()}
                     self.written += [(obj, i, f, str(v)) for f, v in x.items()]
                 out.append({"success": i in self.recs[obj], "errors": []})
             return _json(out)

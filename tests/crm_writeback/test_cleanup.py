@@ -1238,10 +1238,10 @@ def test_a_name_that_looks_like_a_formula_survives_the_spreadsheet(tmp_path: Pat
 
 
 def test_a_value_quoted_for_the_spreadsheet_is_read_back_without_the_quote(tmp_path: Path) -> None:
-    row = ("yes", "company", "hubspot:1", "Alder", "city", "", "+Plus", "w")
+    row = ("yes", "company", "hubspot:1", "Alder", "city", "", "+Plus", "w", "")
     worklist.save(tmp_path, [], [row])
     assert worklist.read(tmp_path, "hubspot")[2] == [
-        wb.Change("accounts", "hubspot:1", "city", "+Plus", "", "Alder")]
+        wb.Change("accounts", "hubspot:1", "city", "+Plus", "", "Alder", "w")]
 
 
 def test_an_earlier_list_with_a_file_missing_is_still_put_aside(tmp_path: Path) -> None:

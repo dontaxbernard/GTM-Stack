@@ -49,6 +49,7 @@ from gtm_stack.cli import (
     results,
     slipping,
     triggers,
+    win_back,
 )
 from gtm_stack.cli import connect as integrations
 from gtm_stack.core.client import Monitor
@@ -62,7 +63,7 @@ from tests.cli.page_browser import Person as Browser
 from tests.cli.test_outbound_send import CONTACTS, ENV, Fake, sent_to
 from tests.crm_writeback.load_desk import NAMES, Office
 from tests.email_sending import test_mail as tm
-from tests.scale import fake_crm, old_crm, old_invoices
+from tests.scale import fake_crm, fields, old_crm, old_invoices
 
 LEADS = 40_000  # what a lead list is in every stress test here (the owner's rule, 24 December 2026)
 SLOW = 240.0  # seconds for one part; the slowest takes about 45 on an ordinary computer, and CI's can be slower
@@ -146,8 +147,11 @@ class Trial:
         self.made, self.out, self.seed, self.leads = old_crm.make(seed, leads), out, seed, leads
         self.wrong: list[str] = []
         self.asked: dict[str, tuple[int, int]] = {}  # rows of a load a person has to answer, and all of them
+        self.fixed: dict[str, Counter[str]] = {}  # what the field cleanup found and wrote
         self.later = 0  # duplicates that only the next cleanup would list
         self.times: list[tuple[str, float]] = []
+        self.wires: dict[str, fake_crm.Crm] = {}  # each CRM that was read, as it is now
+        self.found: dict[str, Counter[str]] = {}  # customers to win back, by what to do about them
         self.made.write(out / "in")
         (out / "emails.toml").write_text(EMAIL, encoding="utf-8")
         self.by_address = {p.email: p for p in self.made.people if p.email}
@@ -563,6 +567,7 @@ class Trial:
         self.step(f"{name}: read it all again after deletions", sync("--mode", "full"))
         live = {c["contact_id"].split(":", 1)[1] for c in self.rows(db, "contacts")}
         self.need(live <= set(crm.rows["contacts"]), f"{name}: deleted people are gone from our copy")
+        self.wires[name] = crm
         self.missed(name, base)
         self.step(f"{name}: check for new problems", lambda say: crm_watch.main(base, say=say))
 
@@ -724,6 +729,16 @@ class Trial:
                    and who.company.site and sites[at] != dedupe.base_domain(who.company.site)]  # fmt: skip
         self.need(not astray, f"{crm} load: everyone is at their own company", len(astray), astray[:2])
 
+    def fields(self) -> None:
+        """The messy fields of the same company's HubSpot and Salesforce, put right by one cleanup each."""
+        for crm in ("hubspot", "salesforce"):
+            t = fields.trial(self.seed, self.leads, crm)
+            self.wrong += t.wrong
+            for name, seconds in t.times.items():
+                self.times.append((f"{crm} fields: {name}", seconds))
+                self.need(seconds < SLOW, f"{crm} fields: {name}: takes under {SLOW:.0f} seconds", round(seconds))
+            self.fixed[crm] = t.count
+
     def invoices(self) -> None:
         """Three years of invoices for as many customers as there are leads, and who among them is slipping."""
         end = datetime.now(UTC).date() - timedelta(days=1)
@@ -791,6 +806,84 @@ class Trial:
             self.need(len(wire.mail) == 2 and all(len(m) < 4000 for m in wire.mail), f"{name}: one short email a check", len(wire.mail))
             self.need(not wire.wrote, f"{name}: nothing in the CRM is changed", wire.wrote[:2])
 
+    def win_back(self) -> None:
+        """The CRM's companies buy, and thousands it has never heard of. Whoever slipped comes back with a contact, in
+        each CRM that was read, and one day of the emails goes out."""
+        by_name: dict[str, set[str]] = defaultdict(set)
+        for c in self.made.companies:
+            by_name[c.name.casefold()].add(c.id)
+        firms = list(dict.fromkeys(c.name for c in self.made.companies))
+        gone = {c.name for c in self.made.companies if len(by_name[c.name.casefold()]) > 1}
+        end = datetime.now(UTC).date() - timedelta(days=1)
+        staff: dict[str, list[old_crm.Person]] = defaultdict(list)
+        for p in self.made.people:
+            staff[p.company.id].append(p)
+        for crm in ("csv", *self.wires):
+            # As many customers as leads once; then only those the CRM has, whose people are another CRM's to read.
+            made = old_invoices.make(self.seed + 1, self.leads if crm == "csv" else len(firms), end, "flat", firms, gone)
+            files = [str(p) for p in made.write(self.out / "their-invoices")]
+            out = self.out / f"{crm}-win-back"
+            out.mkdir()
+            self.mail_on(out)
+            box = Mailbox(self.wires.get(crm))
+            env = {**ENV, "HUBSPOT_TOKEN": "t", "SALESFORCE_INSTANCE_URL": "https://acme-dev.my.salesforce.com",
+                   "SALESFORCE_ACCESS_TOKEN": "t"}  # fmt: skip
+            args = ["--tenant", "acme", "--crm", crm, "--out", str(self.out), "--db", str(out / "warehouse.db"), "--name", "Acme Supply",
+                    "--files", *files, "--send"]  # fmt: skip
+            self.step(f"{crm}: who to win back, and one day of emails", lambda say: win_back.main(
+                args, env=env, transport=box, say=say, ask=yes, interactive=lambda: True))  # noqa: B023  # fmt: skip
+            with (self.out / win_back.FOLDER / win_back.LIST).open(encoding="utf-8-sig", newline="") as f:
+                self.right_people(crm, list(csv.DictReader(f)), made, by_name, staff)
+            self.need((self.out / win_back.FOLDER / win_back.PAGE).stat().st_size < CONFIRM, f"{crm}: the win-back page opens")
+            to = sent_to(box)
+            self.need(0 < len(to) == len(set(to)) and not set(to) & self.stopped, f"{crm}: win-back emails go to people who allow them",
+                      len(to))  # fmt: skip
+
+    def right_people(self, crm: str, rows: Sequence[dict[str, str]], made: old_invoices.Made, by_name: dict[str, set[str]],
+                     staff: dict[str, list[old_crm.Person]]) -> None:  # fmt: skip
+        """Each customer's contact against who really works there, and what each of them said."""
+        dealing = {self.made.who[d[7]] for d in self.made.tables["deals.csv"][1:] if d[8] == "false"}
+        got = {r["Customer"].casefold().replace(", inc.", "").strip(): r for r in rows}
+        missing = [b.name for b in made.buyers if b.kind == "stopped" and len(b.orders) >= 4 and b.name.casefold() not in got]
+        self.need(not missing and len(got) == len(rows), f"{crm} win-back: everyone who stopped is there once", len(missing), missing[:2])
+        sites = {c.id: c.site for c in self.made.companies}
+        phones: dict[str, set[str]] = defaultdict(set)
+        for address, number in ((r["Email"], r["Phone Number"]) for r in self.contacts):
+            phones[address.strip().lower()] |= {number} - {""}
+        for x in self.made.tables["expo-leads.csv"][1:]:
+            phones[x[4]] |= {x[5]} - {""}
+        off = {n for a in self.stopped for n in phones[a]}
+        good = Counter[str]()
+        for name, r in got.items():
+            who, sure = by_name.get(name, set()), r["Status"] in ("Email ready", "Call them")
+            good[r["Status"]] += 1
+            at = r["CRM Record"].removeprefix(f"{crm}:").removeprefix("001").lstrip("0")  # a file's row has a made-up id
+            self.need(not r["CRM Record"] or (len(who) == 1 and (crm == "csv" or self.made.who.get(at) in who)),
+                      f"{crm} win-back: a customer is matched to their own company", name, r["CRM Record"])  # fmt: skip
+            self.need(not sure or not who & dealing, f"{crm} win-back: nobody with an open deal is ready", name)
+            self.need(sure == (not r["Check First"]), f"{crm} win-back: what isn't ready says why", name, r["Status"])
+            self.need((r["Status"] == "Email ready") == bool(r["Email Text"]) and "{" not in r["Email Text"],
+                      f"{crm} win-back: only who is ready has an email", name)  # fmt: skip
+            if not r["Contact"] and not r["Email"] and not r["Phone"]:
+                self.need(not sure, f"{crm} win-back: who is ready has a contact", name)
+                continue
+            there = [p for c in who for p in staff[c]]
+            one = self.by_address.get(r["Email"].strip().lower())
+            self.need(not r["Email"] or (one in there if one else r["Email"].strip().lower().split("@")[-1] in {
+                sites[c] for c in who}), f"{crm} win-back: the contact works there", name, r["Email"])  # fmt: skip
+            self.need(r["Email"].strip().lower() not in self.stopped, f"{crm} win-back: nobody who opted out is given for email", name)
+            called = [p for p in there if p == one or (not r["Email"] and " ".join(p.name) == r["Contact"])]
+            self.need(not r["Phone"] or (crm != "hubspot" and not (called and all(p.no_calls for p in called))),
+                      f"{crm} win-back: nobody who said not to call is given for a call", name)  # fmt: skip
+            buys = ("Buyer", "Director, Procurement")
+            if one and one.title not in buys and crm == "csv":  # the two others had some titles changed since
+                # One who shares a number with somebody who said no is left alone, on purpose.
+                buyers = [p for p in there if p.title in buys and not p.no_mail and not phones[p.email] & off]
+                self.need(not buyers, f"{crm} win-back: whoever buys there comes first", name, r["Job Title"])
+        known = sum(len(by_name.get(name, ())) == 1 for name in got)
+        self.need(good["Email ready"] * 3 >= known > 0, f"{crm} win-back: a third of those the CRM knows have an email", good, known)
+        self.found[crm] = good
+
     def people_erased(self) -> None:
         """Backed up, one person erased, and the whole business offboarded."""
         base, one = ["--out", str(self.out)], next(iter(self.by_address))
@@ -813,8 +906,8 @@ class Trial:
 PARTS: dict[str, Callable[[Trial], None]] = {
     "files": Trial.files, "cleanup": Trial.cleanup, "outreach": Trial.outreach, "hand": Trial.hand, "paid": Trial.paid,
     "changed": Trial.changed, "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
-    "page": Trial.page, "load": Trial.loads, "invoices": Trial.invoices,
-    "regular": Trial.regular,
+    "page": Trial.page, "load": Trial.loads, "fields": Trial.fields, "invoices": Trial.invoices,
+    "win-back": Trial.win_back, "regular": Trial.regular,
     "erase": Trial.people_erased}  # fmt: skip
 
 
@@ -851,6 +944,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  {seconds:6.1f} s  {name}")
         for crm, (ask, rows) in t.asked.items():
             print(f"  {crm}: {ask:,} of {rows:,} rows of the load wait for a person's answer")
+        for crm, n in t.fixed.items():
+            print(f"  {crm}: {n['  of them listed with that answer']:,} of {n['messes with one right answer']:,} messy fields "
+                  f"listed with the right answer, {n['approved and written']:,} fields written")  # fmt: skip
+        for crm, n in t.found.items():
+            print(f"  {crm}: to win back: " + ", ".join(f"{k} {v:,}" for k, v in n.most_common()))
         print(f"  {t.later} duplicate(s) wait for the next cleanup")
         wrong += t.wrong
     print(f"{len(args.seeds)} run(s) of {args.leads:,} leads, {len(wrong)} thing(s) wrong; peak memory "

@@ -1,7 +1,8 @@
 # The regular check
 
-Status: built. Builds on [16 CRM cleanup](16-crm-cleanup.md), [17 crm-watch](17-crm-watch.md) and
-[21 Manager approval](21-manager-approval.md). For the person who uses it: [regular-check.md](../regular-check.md).
+Status: built. Builds on [16 CRM cleanup](16-crm-cleanup.md), [17 crm-watch](17-crm-watch.md),
+[21 Manager approval](21-manager-approval.md) and [26 field cleanup](26-field-cleanup.md). For the person who uses it:
+[regular-check.md](../regular-check.md).
 
 ## Problem
 

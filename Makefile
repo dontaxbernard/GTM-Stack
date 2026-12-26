@@ -154,7 +154,7 @@ triggers:
 # Deals gone quiet, lost deals worth another try and leads nobody followed up with, as a call list ranked by what each
 # deal is worth, from the last import or sync. Sends and changes nothing. See docs/missed-revenue.md and
 # src/gtm_stack/cli/missed_revenue.py. Example: make missed-revenue TENANT=acme CRM=hubspot ARGS="--quiet-days 45"
-.PHONY: missed-revenue slipping
+.PHONY: missed-revenue slipping win-back
 missed-revenue:
 	$(PY) -m gtm_stack.cli.missed_revenue --tenant $(TENANT) --crm $(CRM) $(ARGS)
 
@@ -163,6 +163,12 @@ missed-revenue:
 # src/gtm_stack/cli/slipping.py. Example: make slipping TENANT=acme FILES=invoices.csv ARGS="--dates mdy"
 slipping:
 	$(PY) -m gtm_stack.cli.slipping --tenant "$(TENANT)" --files "$(FILES)" $(ARGS)
+
+# The same customers with whom to contact there, who owns the account and an email ready to send, from the invoices and
+# the last CRM import or sync. Sends nothing without --send and a yes typed at a terminal. See docs/win-back.md and
+# src/gtm_stack/cli/win_back.py. Example: make win-back TENANT=acme CRM=hubspot FILES=invoices.csv NAME="Acme Supply"
+win-back:
+	$(PY) -m gtm_stack.cli.win_back --tenant "$(TENANT)" --crm $(CRM) --files "$(FILES)" --name "$(NAME)" $(ARGS)
 
 # LinkedIn notes and calls done by a person: today's list with the text, a log of what happened, and results per test
 # version. Nothing is sent. See src/gtm_stack/cli/by_hand.py. Example: make by-hand TENANT=acme ARGS="list --copy emails.toml"

@@ -72,7 +72,8 @@ is left alone.
 ## Non-goals
 
 Merging companies is [16 CRM cleanup](16-crm-cleanup.md). Creating or deleting records, associations, notes, tasks or sequence enrollments. Writing on a schedule without a
-person. Other CRMs (Pipedrive, Attio, Close, Dynamics). Pushing data into Clay. Writing contact details. Refreshing
+person. Other CRMs (Pipedrive, Attio, Close, Dynamics). Pushing data into Clay. Writing contact details, but for the phone fields a business lists for its monthly
+cleanup ([26](26-field-cleanup.md)). Refreshing
 a Salesforce token mid-run.
 
 ## Design
@@ -96,7 +97,7 @@ app the import signs in with (client id and secret, traded for an access token w
 token, for a user with edit access to the fields, against the org's My Domain host (setting `instance_url`, checked as
 the sync checks it). Secrets are `env:GTM_<TENANT>_...` references.
 
-**Settings.** `fields`, `max_records`, `score_field`, `owner_field`, Salesforce `instance_url`. Field names pass
+**Settings.** `fields`, `max_records`, `phones` and `max_fixes` (the monthly cleanup only), `score_field`, `owner_field`, Salesforce `instance_url`. Field names pass
 the sync mapping's naming rules. There is no mode setting: preview is the command, live is `--apply`.
 
 **changes.json.** `{"crm": "hubspot", "changes": [{"object": "accounts", "record_id": "hubspot:123", "field":

@@ -419,6 +419,20 @@ def test_an_answered_detail_is_kept_when_details_cannot_be_looked_up(
     biz.lists()
     (left,) = [p for p in worklist.proposals(biz.work.folder("hubspot")) if p.kind == "correct"]
     assert left == before and (left.decision, left.change_to) == ("yes", "Elko")
+    # The manager is still told that a person typed it, not that our lists back it up.
+    (change,) = worklist.read(biz.work.folder("hubspot"), "hubspot")[2]
+    assert (change.value, change.why, change.sure) == ("Elko", "typed by whoever answered the list", False)
+
+
+def test_an_answer_whose_row_was_mixed_up_in_a_spreadsheet_is_not_carried_over(
+        biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    biz.answer(c3="Elko")
+    file = biz.work.folder("hubspot") / worklist.FIXES
+    name = next(p.name for p in worklist.proposals(file.parent) if p.id == CITY)
+    file.write_text(file.read_text(encoding="utf-8-sig").replace(name, "Someone Else"), encoding="utf-8")
+    monkeypatch.setattr(desk.Desk, "make_lists", _raise(wb.WritebackError("no luck")))
+    biz.lists()
+    assert not [p for p in worklist.proposals(file.parent) if p.kind == "correct"]
 
 
 def test_answers_outlive_a_new_list_when_nothing_about_them_changed(biz: Business) -> None:

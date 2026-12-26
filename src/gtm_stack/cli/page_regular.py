@@ -139,12 +139,12 @@ def screen(w: Work, crm: str) -> str:
     now, folder = _now(), rs.home(w.out, w.tenant, crm)
     s, st = rs.schedule(folder), rs.state(folder)
     what = (f'<div class="step"><h2>Regular check of {NAMES[crm]}</h2><p>GTM Stack can look by itself, on the day you '
-            "choose, and have the list of duplicates and missing details ready for you. ")  # fmt: skip
+            "choose, and have the list of duplicates and details to fix ready for you. ")  # fmt: skip
     if crm == csv_desk.CRM:
         what += (f"It never changes your files.</p><p>Before each check, put your newest export in "
                  f"{view.text(rc.files(w))} and take the old one out.</p>")  # fmt: skip
     else:
-        what += ("It never changes your CRM. Merging still starts with you and waits for your manager.</p>"
+        what += ("It never changes your CRM. Merging and correcting still start with you and wait for your manager.</p>"
                  f"{KEY[crm]}{KEPT}")  # fmt: skip
     what += ("<p>If this computer is off or asleep on the day, the check is made once it is on again. A computer that "
              "is off can't email anyone, so look here if you expected a summary and none came.</p>")  # fmt: skip

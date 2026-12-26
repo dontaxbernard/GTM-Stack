@@ -47,8 +47,9 @@ def test_nothing_is_merged_before_the_manager_said_yes(office: Desk) -> None:
     assert office.said("your manager has not been asked about this yet") and office.fake.writes() == 0
     with opened(office) as d:
         r, page = d.ask(run, "Ray Pike")
-        assert (r.manager, len(r.items)) == ("Ana Ruiz", 2) and page == d.run_folder(run) / api.REQUEST
-        assert manager.shown(page.read_text())["fixes"] == [["Cobalt Foods", "city", " Las  Vegas", "Las Vegas"]]
+        assert (r.manager, len(r.items)) == ("Ana Ruiz", 3) and page == d.run_folder(run) / api.REQUEST
+        fix = manager.shown(page.read_text())["items"][2]
+        assert [fix[k] for k in ("name", "field", "goes", "stays", "why")] == ["Cobalt Foods (id 5)", "city", " Las  Vegas", "Las Vegas", "stray spaces"]
         with pytest.raises(wb.WritebackError, match="Ana Ruiz has not answered yet"):
             d.confirmation(run)
         for name, phrase in (("Ana Ruiz", "MERGE 2 AND CHANGE 1"), ("Ray Pike", "TRY 1")):
@@ -143,7 +144,7 @@ def test_a_skipped_merge_is_left_out_everywhere_and_asked_again_next_month(offic
         manager.approves(d, run, skip=(1,))
         c = d.confirmation(run)
         assert c.phrase == "MERGE 1" and len(c.merges) == 1 and "Alder" in c.merges[0]
-        assert "Ana Ruiz approved this on" in c.warning[1] and "skipped 1 merge(s)" in c.warning[1]
+        assert "Ana Ruiz approved this on" in c.warning[1] and "skipped 1 merge." in c.warning[1]
         assert not any("goes on with a cleanup that stopped" in w for w in c.warning)
         assert "4" not in {x["from_record_id"] for x in d.after(run)}
     assert "4" not in {x["from_record_id"] for x in office.rows(office.run_dir(run) / cleanup.AFTER_CSV)}
@@ -218,7 +219,7 @@ def test_the_command_line_asks_takes_the_answer_and_says_what_is_next(office: De
     with manager.quick():
         assert office.go("--ask", run, "--by", "Ray Pike") == 0, office.lines
     page = office.run_dir(run) / api.REQUEST
-    assert office.said("2 merge(s) wait for Ana Ruiz") and office.said(str(page)) and office.said(f"--answer {run} --file")
+    assert office.said("2 merges wait for Ana Ruiz") and office.said(str(page)) and office.said(f"--answer {run} --file")
     assert office.go("--answer", run) == 1 and office.said("which text file")
     assert office.go("--answer", run, "--file", str(reply)) == 1 and office.said("can't be read (FileNotFoundError)")
     reply.write_bytes(b"\xff\xfe ok!")
@@ -230,7 +231,7 @@ def test_the_command_line_asks_takes_the_answer_and_says_what_is_next(office: De
         assert office.go("--ask", run, "--by", "Ray Pike") == 0
     reply.write_text(manager.answer(page.read_text(), skip=(1,)))
     assert office.go("--answer", run, "--file", str(reply)) == 0
-    assert office.said("Ana Ruiz approved 1 merge(s) and skipped 1") and office.said(f"within 7 days of the plan: make crm-cleanup TENANT=acme CRM=hubspot ARGS='--apply {run}'")
+    assert office.said("Ana Ruiz approved 1 merge and skipped 1 merge") and office.said(f"within 7 days of the plan: make crm-cleanup TENANT=acme CRM=hubspot ARGS='--apply {run}'")
     assert office.go("--apply", run, answers=("Ray Pike", "MERGE 1")) == 0 and office.said("Step 1 of 2. Ana Ruiz approved this.")
 
 

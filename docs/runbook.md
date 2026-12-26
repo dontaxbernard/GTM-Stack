@@ -539,7 +539,7 @@ are in the `crm_writes` table of `out/warehouse.db` (kept when you disconnect, s
 
 ## 3e. Monthly CRM cleanup
 
-Fixes empty and misspelled fields and merges duplicate companies, contacts, leads and deals, with a person's yes on every change. **A merge can't be
+Fixes empty, messy and misspelled fields and merges duplicate companies, contacts, leads and deals, with a person's yes on every change. **A merge can't be
 undone**, so everything is saved before and after, and nothing is sent until the person you name confirms twice. It has
 run on a live HubSpot test account and a live Salesforce test org with made-up records, not on a customer's CRM yet: run it on a test account first (a HubSpot test account or a Salesforce sandbox). How it works: [design](designs/16-crm-cleanup.md).
 
@@ -561,6 +561,11 @@ make integrations ARGS="--tenant acme connect hubspot-write --secret token=env:G
   --setting fields=accounts:city,country,industry --setting approver='Ana Ruiz' --setting max_merges=all"
 ```
 
+**To tidy phone numbers too**, name the phone fields with `--setting phones=contacts:phone,mobilephone` (Salesforce:
+`contacts:Phone,MobilePhone`). They are never touched without it, and no digit ever changes. `--setting max_fixes=all` lets one
+cleanup correct every field with a yes; without it `max_records` holds (100). A first cleanup of a big CRM needs it. For job titles
+and company names add them to `fields`: `accounts:name,domain,city,country;contacts:jobtitle,company`.
+
 For Salesforce it is `salesforce-write`, with `--setting instance_url=...` as in section 3d and Salesforce's field names
 (`accounts:BillingCity,Industry`). Its user needs edit and delete access to accounts, contacts and leads, and must be able to
 **see every field and every linked record of all three** (the permissions **View All Fields** on each and **View All
@@ -572,12 +577,14 @@ HasOptedOutOfEmail: until the user can see and edit both, no contacts or leads a
 1. `make crm-sync CRM=hubspot SYNC_ARGS="--mode full"`, so the lists are up to date.
 2. `make crm-cleanup TENANT=acme CRM=hubspot ARGS=--list` writes `merges.csv` and `fixes.csv` in
    `out/cleanup/acme/hubspot/`. Type `yes`, `no` or `not sure` in the `decision` column, and the right value in
-   `change_to`. Save as CSV UTF-8. Leave a doubtful pair empty. An empty field that a listed merge can fill says so, with
+   `change_to`. A value we worked out from your own records is there already, with the reason in `why`. One we only think is
+   right is in the last column, `guess`: a yes does nothing for it until you type it into `change_to`
+   ([what it proposes](designs/26-field-cleanup.md#what-it-proposes)). Save as CSV UTF-8. Leave a doubtful pair empty. An empty field that a listed merge can fill says so, with
    the value, so you need not type it.
 3. `ARGS=--plan` saves the before and after files and prints where. Read `after.csv`: `value_replaced` is what the CRM
    will no longer hold. Give the business its copy of the run's folder now.
 4. `ARGS="--ask <run> --by 'Ray Pike'"` writes `merge-request.html` in the run's folder. Email it to the manager from your
-   own mailbox. They open it on a computer, approve or skip each merge, and reply with a signed code. Paste the reply into
+   own mailbox. They open it on a computer, approve or skip each merge and correction, and reply with a signed code. Paste the reply into
    a text file, then `ARGS="--answer <run> --file answer.txt"`. Nothing can be merged before that.
 5. `ARGS="--apply <run>"`, at a terminal, within 7 days of the plan. Type your full name, read what becomes
    permanent, and type the phrase it shows, such as `MERGE 2 AND CHANGE 40`.
@@ -613,6 +620,8 @@ and what came of it.
 | `products listed (line items)` | Both deals have products. Remove one deal's list in HubSpot if they are the same order, then list again |
 | `someone changed it`, `skipped, changed since approval` | Nothing was written. List and plan again |
 | `what this connection may see or edit ... changed` | Nothing was sent. Plan again, so the files hold the new fields too |
+| `over this business's limit of ... (setting max_fixes)` | Say yes to fewer, or connect again with `--setting max_fixes=all` |
+| `does not hold a phone number` | `phones` names a yes-or-no field. Take it out and connect again |
 | `not merging ...` | It says why. Merge by hand in the CRM only if you are sure |
 | `is missing` or `changed after it was saved` | Nothing was sent. Plan again, and don't open the files in a spreadsheet that saves them |
 
@@ -842,9 +851,9 @@ removes the person from contacts, touches, inbound leads and email history in ev
 the do-not-email list, and the hashes of the phone numbers and LinkedIn pages seen beside it, so they are never contacted
 again, and writes a receipt to `out/receipts/`. It also drops what `make crm-watch` keeps about their contact record, and
 deletes the files given to the page (`out/page-files/`) and to the regular check (`out/regular-files/`), whose summary no longer
-goes to this person, the lists in `out/lead-check/` and `out/slipping/`, which hold names, the lists
+goes to this person, the lists in `out/lead-check/`, `out/slipping/` and `out/win-back/`, which hold names, the lists
 in `out/triggers/`, any change the trigger database holds from the person's own LinkedIn page, and the missed revenue lists; the next
-`make lead-check`, `make slipping`, `make triggers` and `make missed-revenue` write them again. Also delete them in the CRM itself, which
+`make lead-check`, `make slipping`, `make win-back`, `make triggers` and `make missed-revenue` write them again. Also delete them in the CRM itself, which
 GTM Stack only reads, and in your lead, proof and invoice files.
 
 ## 10. Offboard a business
@@ -859,7 +868,7 @@ It deletes every imported CRM in the folder it works on (`out/` unless you give 
 lists them first. Check the list is this business's before you confirm.
 
 It lists every key to revoke (names only), asks you to type the business name, deletes the business's rows and its
-imported CRM folders, the files given to the page, the `lead-check`, `slipping` and trigger lists and the monthly results pages, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
+imported CRM folders, the files given to the page, the `lead-check`, `slipping`, `win-back` and trigger lists and the monthly results pages, checks that nothing is left, and writes a receipt to `out/receipts/` to send the business.
 If you cleaned this business's CRM, give it a copy of `out/cleanup/<business>/` before you confirm: it
 holds the only record of the companies that were merged, and offboarding deletes it. The same goes for
 `out/load/<business>/`, which lists what was added from its files.

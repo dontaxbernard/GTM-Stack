@@ -157,10 +157,15 @@ class Import:
 
 @dataclass(frozen=True)
 class Recipient:
-    """A contact's address as the CRM holds it now, for the one send that needs it: never stored or logged."""
+    """A contact's address as the CRM holds it now, for the one send that needs it: never stored or logged. The rest is
+    read only for a list a person calls from (`people`), where `email` may be ""."""
 
     email: str
     opted_out: bool  # opted out of email in the CRM
+    name: str = ""
+    first: str = ""
+    phone: str = ""
+    no_call: bool = False
 
 
 def read_only_client(

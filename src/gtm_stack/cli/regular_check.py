@@ -291,7 +291,7 @@ def words(crm: str, found: Mapping[str, Any]) -> list[str]:
         out.append("Missing details could not be looked up this time, so that list is not complete.")
     out.append(f"Waiting for an answer: {_n(found['merges'], 'possible merge')} and {_n(found['details'], 'detail')}.")
     out.append("Nothing was changed. Your files stay as they are." if crm == csv_desk.CRM else
-               f"Nothing in {where} was changed. Nothing is merged until your manager approves it.")  # fmt: skip
+               f"Nothing in {where} was changed. Nothing is merged or corrected until your manager approves it.")
     return out
 
 

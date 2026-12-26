@@ -1,8 +1,8 @@
 # The regular check: GTM Stack looks by itself
 
-On the day you choose, GTM Stack reads your CRM, finds the duplicates and missing details, and has the list ready to
-answer. If you want, it emails a summary to your own people. It never changes your CRM: merging still starts with a person
-and waits for your manager, every time.
+On the day you choose, GTM Stack reads your CRM, finds the duplicates and the missing or messy details, and has the list
+ready to answer. If you want, it emails a summary to your own people. It never changes your CRM: merging and correcting still
+start with a person and wait for your manager, every time.
 
 ## Turn it on
 
@@ -28,7 +28,7 @@ bash scripts/regular_check.sh on acme hubspot "$PWD/out" "$PWD/out/warehouse.db"
 
 | CRM | Key |
 | --- | --- |
-| HubSpot | A private app of its own with only `crm.objects.companies.read`, `crm.objects.contacts.read` and `crm.objects.deals.read`. Where cleaning is turned on, add `crm.schemas.companies.read`, `crm.schemas.contacts.read` and `crm.schemas.deals.read`, so missing details can be listed. Private apps are under **Development > Legacy apps** |
+| HubSpot | A private app of its own with only `crm.objects.companies.read`, `crm.objects.contacts.read` and `crm.objects.deals.read`. Where cleaning is turned on, add `crm.schemas.companies.read`, `crm.schemas.contacts.read` and `crm.schemas.deals.read`, so missing and messy details can be listed. Private apps are under **Development > Legacy apps** |
 | Salesforce | The *GTM Stack (read-only)* app from [the runbook](runbook.md#1-make-a-read-only-token), whose user can't add, change or delete accounts, contacts, opportunities or leads |
 
 HubSpot documents how to ask what a key may do for private apps only. A service key it says nothing about is refused.
