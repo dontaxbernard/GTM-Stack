@@ -96,6 +96,29 @@ def test_a_body_between_the_two_limits_is_only_for_a_leads_own_copy(tmp_path: Pa
     assert code == 1 and "bodies up to 700" in text
 
 
+def test_a_kept_phrase_goes_through_and_a_long_list_of_held_texts_is_counted(tmp_path: Path) -> None:
+    said = ("Let's dive in.", "Here's the thing.")
+    rows = [lead(f"firm{'abcdefghijklmnopqrstuvwxyz'[n]}", **{"Email 2 Body": said[n % 2]}) for n in range(24)]
+    world(tmp_path, sheet(*rows), copy='wording_ok = ["let\'s dive"]\n' + COPY)
+    code, text = plan(tmp_path, *ALLOW)
+    assert code == 0 and len(leads(tmp_path)) == 12 and text.count("it sounds like AI: ") == 12
+    (tmp_path / "emails.toml").write_text(COPY, encoding="utf-8")
+    code, text = plan(tmp_path, *ALLOW)
+    assert code == 0 and leads(tmp_path) == [] and text.count("it sounds like AI: ") == 20
+    assert "  left out: 4 more: it sounds like AI\n" in text
+
+
+def test_the_plan_says_what_first_emails_lack_and_how_much_is_the_same(tmp_path: Path) -> None:
+    body = "Hi. I saw {0} moved. I started Hazel. You keep your CRM."
+    rows = [lead(n, **{"Email 1 Body": body.format(n.title())}) for n in ("birch", "cedar", "elm", "fir", "oak")]
+    world(tmp_path, sheet(*rows), copy=COPY)
+    text = plan(tmp_path, *ALLOW)[1]
+    for part in ("figure from a case or study", "question", "ask for 15 to 20 minutes"):
+        assert f"  check: 5 first emails have no {part} (docs/email.md" in text
+    assert "  check: 3 sentences of the first email are word for word the same for most people" in text
+    assert len(leads(tmp_path)) == 5
+
+
 NOT_SAFE = "links, email addresses or tabs"
 DISAGREE = "its rows disagree on its emails, version, date or website"
 OFF_SITE = "its address is not on its website's domain"
@@ -123,6 +146,10 @@ PLANTED: dict[str, tuple[Callable[[str], list[Row]], str]] = {
     "no second email": (lambda n: [lead(n, **{"Email 2 Body": " "})], "no subject or body can be empty"),
     "a link": (lambda n: [lead(n, **{"Email 2 Body": "See https://elm.example"})], NOT_SAFE),
     "an address": (lambda n: [lead(n, **{"Email 2 Body": "Write to me@elm.example"})], NOT_SAFE),
+    "a text that sounds like AI": (lambda n: [lead(n, **{"Email 2 Body": "Here’s the thing."})],
+                                   'it sounds like AI: "here\'s the thing"'),
+    "one that also waits for its day": (lambda n: [lead(n, **{"Email 2 Body": "Let's dive in."}
+                                                        | {"LinkedIn Note Sent": day(2)})], "it sounds like AI"),
     "an unfilled name": (lambda n: [lead(n, **{"Email 1 Body": f"Hi {{first}} at {n.title()}"})], "holds { or }"),
     "note sent two days ago": (lambda n: [lead(n, **{"LinkedIn Note Sent": day(2)})], "3 days have not passed"),
     "no note date": (lambda n: [lead(n, **{"LinkedIn Note Sent": ""})], "date is empty, unclear"),
@@ -137,7 +164,7 @@ def test_every_planted_bad_row_is_left_out_by_name_and_no_good_one_is(tmp_path: 
     code, text = plan(tmp_path, *ALLOW)
     assert code == 0 and len(leads(tmp_path)) == len(good) and "test opener: A 5, B 5" in text
     counts = json.loads((tmp_path / "outbound" / "csv" / "plan.json").read_text(encoding="utf-8"))["counts"]
-    assert counts["copy_failed"] == 9 and counts["held_back"] == 14 and "@" not in text
+    assert counts["copy_failed"] == 9 and counts["held_back"] == 16 and "@" not in text
     out = {line.split("contact csv:")[1][:16]: line for line in text.splitlines() if "left out: " in line}
     assert len(out) == len(planted)
     for name, kind in planted.items():

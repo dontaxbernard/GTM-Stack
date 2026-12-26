@@ -62,7 +62,7 @@ from tests.scale import fake_crm, old_crm, old_invoices
 
 LEADS = 40_000  # what a lead list is in every stress test here (the owner's rule, 24 December 2026)
 SLOW = 240.0  # seconds for one part; the slowest takes about 45 on an ordinary computer, and CI's can be slower
-SCREEN = 800  # lines printed by one command: 50 emails or 70 notes and calls in full take about 700
+SCREEN = 1200  # lines printed by one command: 50 first emails of five short paragraphs and why others wait take about 1,100
 CONFIRM = 5_000_000  # bytes of one page
 EMAIL = "".join(f'[[email]]\nday = {d}\nsubject = "A question for {{account}}"\n'
                 'body = "Hi, does {account} fix its own vans?"\n\n' for d in (0, 3, 7))  # fmt: skip
@@ -88,6 +88,7 @@ column = "Call Notes"
 number = "Phone"
 """
 NICKNAME = 100  # one note in this many greets by a nickname, which on a long list is always someone else's first name
+AI_TEXT = " Here's the thing: vans break."  # planted in one first email in 40
 Say = Callable[[str], None]
 
 
@@ -144,7 +145,7 @@ class Trial:
         if code is not None and got != code:
             raise Stopped(f"seed {self.seed}: {name}: stopped: {said[-3:]}"[:300])
         self.need(self.times[-1][1] <= SLOW, f"{name}: takes under {SLOW:.0f} seconds", self.times[-1][1])
-        self.need(sum(x.count("\n") + 1 for x in said) <= SCREEN, f"{name}: fits on a screen", len(said))
+        self.need(sum(x.count("\n") + 1 for x in said) <= SCREEN, f"{name}: fits on a screen", sum(x.count("\n") + 1 for x in said))
         return said
 
     def rows(self, db: Path, table: str) -> list[dict[str, Any]]:
@@ -345,7 +346,7 @@ class Trial:
             first, name = p.name[0], " ".join(p.name)
             hi = "Bo" if n % NICKNAME == 1 and first != "Bo" else first
             rows.append((p.company.name, p.company.site, p.email, "yes" if p.no_mail else "no", name, f"{p.company.name} vans",
-                         f"Hi {first}, who fixes the vans at {p.company.name}?", "Vans", f"Hi {first}, any thoughts?",
+                         f"Hi {first}, who fixes the vans at {p.company.name}?{AI_TEXT if n % 40 == 0 else ''}", "Vans", f"Hi {first}, any thoughts?",
                          f"Hi {hi}, how do you keep the vans running?",
                          f"https://www.linkedin.com/in/{'-'.join(old_crm.plain(x) for x in name.split())}-{n}/",
                          f"Ask {first} about vans.", f"({201 + n % 700}) 555-01{n // 700 % 100:02}"))  # fmt: skip
@@ -355,8 +356,12 @@ class Trial:
         base, copy = ["--tenant", "acme", "--out", str(out)], ["--copy", str(out / "emails.toml")]
         self.step("read leads with their own texts", lambda say: crm_import.main(
             ["--crm", "csv", "--out", str(out), "--files", str(out / "leads.csv")], say=say))  # fmt: skip
-        self.step("plan with their own texts", lambda say: outbound_run.main(
-            [*base, "--crm", "csv", *copy, "--allow-stale"], say=say))  # fmt: skip
+        said = "\n".join(self.step("plan with their own texts", lambda say: outbound_run.main(
+            [*base, "--crm", "csv", *copy, "--allow-stale"], say=say)))  # fmt: skip
+        self.need('it sounds like AI: "here\'s the thing"' in said, "emails that sound like AI are held", said[:200])
+        plan = json.loads((out / "outbound" / "csv" / "plan.json").read_text(encoding="utf-8"))
+        kept = sum(AI_TEXT in x["steps"][0]["body"] for x in plan["by_hand"])
+        self.need(kept, "their notes and calls stay on the list")
         text = "\n".join(self.step("list today's notes and calls", lambda say: by_hand.main(
             [*base, "list", *copy], env={"GTM_CALLS_MODE": "live"}, say=say, interactive=lambda: True)))  # fmt: skip
         self.need("20 LinkedIn notes to send, 50 calls to make" in text, "a day of notes and calls is listed", text[:200])

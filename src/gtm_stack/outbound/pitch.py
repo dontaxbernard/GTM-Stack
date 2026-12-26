@@ -12,10 +12,10 @@ A held text is best rewritten. When it is fine as it is, that person types the w
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 
+from gtm_stack.outbound import humanizer
 from gtm_stack.outbound.own_copy import CHECKED, Copy
 
 NO_QUESTION = "no question"
@@ -101,8 +101,7 @@ ASKS = re.compile(
 TO_READ = re.compile(r"\b(?:article|case study|checklist|guide|list|report|study|template|write-?up|wrote up)\b")
 
 
-def _plain(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).replace("’", "'").lower().split())
+_plain = humanizer.plain
 
 
 def flags(text: str, products: Collection[str] = (), *, first_message: bool = False) -> list[str]:
@@ -117,8 +116,9 @@ def flags(text: str, products: Collection[str] = (), *, first_message: bool = Fa
     return list(dict.fromkeys(f for f in out if not any(f != other and f in other for other in out)))
 
 
-def held(copy: Copy, cells: Mapping[str, set[str]]) -> dict[str, str]:
-    """Why each of one person's LinkedIn texts is held, by its column; a text with nothing to look at isn't here."""
+def held(copy: Copy, cells: Mapping[str, set[str]], name: str = "") -> dict[str, str]:
+    """Why each text a person sends or says by hand is held, by its column; one with nothing to look at isn't here.
+    `name`: their company's, which is never a sign of AI."""
     checked = " ".join(_plain(c) for c in cells.get(CHECKED, ()))
     out: dict[str, str] = {}
     for column in (copy.linkedin[0], copy.message) if copy.linkedin else ():
@@ -128,22 +128,27 @@ def held(copy: Copy, cells: Mapping[str, set[str]]) -> dict[str, str]:
         if left:
             out[column] = (f'held, since LinkedIn opens with value and not a pitch: "{", ".join(left)}". Rewrite it, '
                            f"or if it is fine, type those words in a {CHECKED} column and import again")  # fmt: skip
+    for column in filter(None, (*(copy.linkedin or ())[:1], copy.message, copy.second_message,
+                                *(copy.phone or ())[:1])):  # fmt: skip
+        if why := humanizer.held(cells.get(column, ()), (*copy.wording_ok, name)):
+            out[column] = "; ".join(filter(None, (out.get(column), why)))
     return out
 
 
 def report(copy: Copy, cells: Mapping[str, Mapping[str, set[str]]], contacts: Mapping[str, str],
-           say: Callable[[str], None]) -> None:  # fmt: skip
-    """Say which people's LinkedIn texts are held, the first `NAMED` for each reason and then how many more.
-    `contacts`: id by address hash."""
+           say: Callable[[str], None], names: Mapping[str, str]) -> None:  # fmt: skip
+    """Say which people's texts for LinkedIn and calls are held, the first `NAMED` for each reason and then how many
+    more. `contacts`: id by address hash. `names`: each one's company, by contact id."""
     counts = Counter[tuple[str, str]]()
     for person, contact_id in contacts.items():
-        for column, why in held(copy, cells.get(person, {})).items():
-            counts[column, why] += 1
-            if counts[column, why] <= NAMED:
+        for column, why in held(copy, cells.get(person, {}), names.get(contact_id, "")).items():
+            kind = why.partition(': "')[0]  # the words themselves differ from person to person
+            counts[column, kind] += 1
+            if counts[column, kind] <= NAMED:
                 say(f"  contact {contact_id}: {column}: {why}")
-    for (column, why), n in counts.items():
+    for (column, kind), n in counts.items():
         if n > NAMED:
-            say(f"  {n - NAMED} more contacts: {column}: {why}")
+            say(f"  {n - NAMED} more contacts: {column}: {kind}")
     if copy.linkedin and not copy.products:
         say("  check: [linkedin] has no products list, so a note that names what you sell isn't noticed. Add products "
             '= ["Your Product"]')

@@ -42,7 +42,7 @@ from gtm_stack.cli import run_health
 from gtm_stack.core.client import Monitor, Transport, UrllibTransport
 from gtm_stack.crm import csv_send, sync
 from gtm_stack.data import briefs, lifecycle, warehouse
-from gtm_stack.outbound import by_hand, lists, own_copy, pitch, sequences
+from gtm_stack.outbound import by_hand, humanizer, lists, own_copy, pitch, sequences
 from gtm_stack.outbound import names as people
 from gtm_stack.quality import plausible
 
@@ -115,8 +115,9 @@ class LeftOut:
         self.say, self.name, self.counts = say, name, Counter[str]()
 
     def __call__(self, lead: outbound.Lead, why: str) -> None:
-        self.counts[why] += 1
-        if self.counts[why] <= pitch.NAMED:
+        kind = why.partition(': "')[0]  # the words a text is held for differ from person to person
+        self.counts[kind] += 1
+        if self.counts[kind] <= pitch.NAMED:
             self.say(f"  left out: {self.name(lead)}: {why}")
 
     def rest(self) -> None:
@@ -129,7 +130,7 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
                data: Mapping[str, list[dict[str, Any]]], conn: sqlite3.Connection, tenant: str,
                now: datetime, known: people.Names) -> tuple[outbound.Result, dict[str, str], set[str]]:  # fmt: skip
     """The leads with their own emails and test version, and why some are left out, by contact id, and which of
-    those only wait for their day. A lead someone has
+    those only wait for their day or for new wording, so can still be written to or called by hand. A lead someone has
     already contacted (its `[after]` date has come) has its version kept here, for good."""
     names = {a["account_id"]: a["name"] for a in data["accounts"]}
     hashes = {c["contact_id"]: c["email_hash"] for c in data["contacts"]}
@@ -139,7 +140,7 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
         person = hashes[lead.contact_id]
         w = copy.write(cells.get(person, {}), names[lead.account_id], lead.role, now,
                        by_hand.noted_at(conn, tenant, person) if copy.after_note else None)
-        own: dict[str, Any] = {"steps": w.steps, "test": copy.test, "version": w.version,
+        own: dict[str, Any] = {"steps": w.steps, "test": copy.test, "version": w.version, "wording_ok": copy.wording_ok,
                                "signal_kind": outbound.OWN if copy.per_lead else lead.signal_kind}  # fmt: skip
         lead = outbound.Lead(**(vars(lead) | own))
         leads.append(lead)
@@ -154,6 +155,10 @@ def own_emails(copy: own_copy.Copy, result: outbound.Result, cells: Mapping[str,
                     sequences.version_fits(conn, tenant, person, lead))  # fmt: skip
             if not fits:
                 reason = sequences.VERSION_CHANGED
+        if (reason is None or (w.waiting and reason == w.why)) and (ai := humanizer.held(
+                texts, (*copy.wording_ok, names[lead.account_id]))):
+            reason = ai
+            waiting.add(lead.contact_id)  # their LinkedIn note and call have their own check
         if reason:
             why[lead.contact_id] = reason
             if w.waiting and reason == w.why:
@@ -289,6 +294,11 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     for p in plan["leads"]:
         if "confirmed" in cells.get(contacts[p["contact_id"]]["email_hash"], {}).get(csv_send.SITE, ()):
             say(f"  check: contact {p['contact_id']}: its address is on another domain, as confirmed in the file")
+    first = [x.steps[0]["body"] for x in result.leads if x.steps] if copy else []  # of everyone, left out or not
+    for part, n in Counter(m for body in first for m in humanizer.missing(body)).items():
+        say(f"  check: {n} first emails have no {part} (docs/email.md, \"What a first email looks like\")")
+    if copy and copy.per_lead and (n := humanizer.shared(first)):
+        say(f"  check: {n} sentences of the first email are word for word the same for most people")
     if copy and copy.test:
         split = Counter(p["version"] for p in plan["leads"])
         say(f"  test {copy.test}: " + ", ".join(f"{v} {split[v]}" for v in own_copy.VERSIONS))
@@ -300,7 +310,8 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     left.rest()
     run_health.record(args.out, job, ok=True, monitor=monitor)
     if copy:
-        pitch.report(copy, cells, {hashes[x.contact_id]: x.contact_id for x in result.leads}, say)
+        pitch.report(copy, cells, {hashes[x.contact_id]: x.contact_id for x in result.leads}, say,
+                     {x.contact_id: names[x.account_id] for x in result.leads})
     say(f"outbound-run: plan written to {run_dir / 'plan.json'} (and {folder / 'plan.json'})")
     return 0
 

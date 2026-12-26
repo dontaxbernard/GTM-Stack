@@ -38,6 +38,7 @@ looked for.**
     says so earlier. A person's yes names the words it covers. After `messaged`, two days pass before the second
     message is listed. A reply ends the written messages and hands the person over. Messages are counted with their
     note, not as new contacts.
+    All of a person's texts, call notes too, are also held when they sound like AI (`outbound.humanizer`).
 11. An import never drops people part way through without saying so (`outbound.unfinished`). It compares with the last
     import only, so a person let go once is not raised again. The earlier files are added only when unchanged, read with
     the same mapping, and with nobody in both; otherwise it refuses and names people by company and row.

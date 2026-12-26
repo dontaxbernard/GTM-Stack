@@ -44,6 +44,10 @@ Two more name text a person uses by hand, from the daily list of `make by-hand`.
     [phone]
     column = "Call Notes"
     number = "Phone"
+
+A text that sounds like AI is held (`humanizer`). To keep a phrase you wrote on purpose, put it at the top of the file:
+
+    wording_ok = ["here's the thing"]
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ from typing import Any
 from gtm_stack import evals as ev
 from gtm_stack import outbound
 from gtm_stack.crm import csv_files, csv_send
+from gtm_stack.outbound import humanizer
 from gtm_stack.quality import dedupe
 
 SAMPLE = "Birch Labs"
@@ -124,6 +129,7 @@ class Copy:
     products: tuple[str, ...] = ()  # what the business sells, which LinkedIn never opens with
     phone: tuple[str, str] | None = None  # the columns of what to say and of the phone number
     after_note: bool = False  # `after_days` count from the recorded LinkedIn note, not from a column
+    wording_ok: tuple[str, ...] = ()  # phrases the writer keeps, whatever `humanizer` says
 
     @property
     def text_columns(self) -> list[str]:
@@ -220,6 +226,14 @@ def load(path: Path) -> Copy:
     except (KeyError, TypeError, AttributeError, UnicodeDecodeError):
         raise BadCopy(f"{path.name} needs three [[email]] tables, each with day, subject and body, or two or three, "
                       "each with day, subject_column and body_column") from None  # fmt: skip
+    kept = doc.get("wording_ok", [])
+    tables = [t for v in doc.values() for t in (v if isinstance(v, list) else [v]) if isinstance(t, dict)]
+    if any("wording_ok" in t for t in tables):
+        raise BadCopy(f"{path.name}: wording_ok is inside a table, where it does nothing: move that line to the top of "
+                      "the file, above the first [[email]]")  # fmt: skip
+    if not (isinstance(kept, list) and all(isinstance(w, str) and w.strip() for w in kept)):
+        raise BadCopy(f'{path.name}: wording_ok is a list of the phrases you keep, like ["here\'s the thing"], at the '
+                      "top of the file")  # fmt: skip
     if per_lead:
         days = [day for day, _, _ in emails]
         if not (len(days) in outbound.OWN_STEPS and all(type(d) is int for d in days) and days[0] == 0
@@ -231,6 +245,8 @@ def load(path: Path) -> Copy:
         for c in ev.deterministic(filled, case, outbound.COPY_CHECKS):
             if not c.passed:
                 raise BadCopy(f"{path.name}: {FIXES[c.name]}")
+        if why := humanizer.held([t for s in filled["steps"] for t in (s["subject"], s["body"])], kept):
+            raise BadCopy(f"{path.name}: {why}")
     try:
         test, after = doc.get("test"), doc.get("after")
         pairs = [None if (t := doc.get(k)) is None else (t["column"].strip(), t[other].strip())
@@ -249,7 +265,7 @@ def load(path: Path) -> Copy:
                     test["column"].strip() if test is not None else "",
                     after["column"].strip() if after is not None and not after_note else "",
                     after["days"] if after is not None else 0, pairs[0],
-                    first, second, products, pairs[1], after_note)  # fmt: skip
+                    first, second, products, pairs[1], after_note, tuple(kept))  # fmt: skip
         ok = (fits and (test is None or bool(NAME.fullmatch(copy.test or "") and copy.version_column))
               and (after is None or bool((copy.after_column or after_note) and type(copy.after_days) is int
                                     and 0 <= copy.after_days <= MAX_WAIT)))
@@ -266,8 +282,8 @@ def load(path: Path) -> Copy:
     if not all(keys) or len(set(keys)) != len(keys):
         raise BadCopy(f"{path.name}: each column it names must be a different one, with a letter or digit in its name")
     # A misspelled [test] or [after] must not be ignored. A shared text's file may hold other plain settings.
-    if extra := sorted(k for k in set(doc) - {"email", "test", "after", "linkedin", "phone"}
+    if extra := sorted(k for k in set(doc) - {"email", "test", "after", "linkedin", "phone", "wording_ok"}
                        if copy.columns or isinstance(doc[k], dict | list)):  # fmt: skip
-        raise BadCopy(f"{path.name}: it doesn't know {', '.join(extra)} (only [[email]], [test], [after], [linkedin] "
-                      "and [phone])")  # fmt: skip
+        raise BadCopy(f"{path.name}: it doesn't know {', '.join(extra)} (only [[email]], [test], [after], [linkedin], "
+                      "[phone] and wording_ok)")  # fmt: skip
     return copy

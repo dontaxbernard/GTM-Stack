@@ -37,26 +37,61 @@ SENIORITY = {"vp": 0, "director": 1, "manager": 2}
 COUNTS = ("invalid_signal", "stale", "superseded", "unknown_account", "merged", "suppressed", "below_threshold",
           "not_enriched", "bad_enrichment", "recently_touched", "no_contact", "crowded", "qualified")  # fmt: skip
 
+# Each first email has five parts, in this order: what was seen, the problem that comes with it, what we do about it, a
+# case or study with its figure and source, and a question with an ask for 15 to 20 minutes (docs/email.md). The problem
+# is told in the reader's terms: pipeline and reps for a sales leader, revenue for whoever runs the company.
+# shortcut: nobody is greeted by name, since the warehouse holds no names; add it when it does. The cases are other
+# companies' results, named as theirs; use a customer's own once there is one.
+RUNS_IT = re.compile(r"^(?!.*\bassistant\b).*\b(?:ceo|chief executive|(?<!product )(?<!account )(?:co-?)?owner|"
+                     r"(?:co-?)?founder|(?:(?<!vice )(?<!vice-)(?<!sales )president|managing (?:director|partner))"
+                     r"(?!.*\bsales\b))\b")  # fmt: skip
+KEEP = "You keep the CRM you have"
+CLEAN = (f"We list the records that look like duplicates or have no owner. {KEEP}, and nothing in it changes until you "
+         "approve it.")  # fmt: skip
+WHO = "Do you look after the CRM, or does someone else?"
+ASK = " I can show you how it works in 15 to 20 minutes."
+# https://validity.com/customers/barbri
+BARBRI = ("Validity wrote up BARBRI, a legal education company whose salespeople sometimes worked the same prospect "
+          "as if it were new. It now merges 6,000 duplicate records a month.")  # fmt: skip
+# https://www.gong.io/blog/cold-call-stats
+GONG = "Gong found that reps who say why they're calling have a 2.1 times higher success rate on cold calls."
+# https://www.hubspot.com/case-studies/how-cyber-advisors-made-sure-no-business-in-crisis-got-ignored-with-hubspots-prospecting-agent
+CYBER = ("HubSpot wrote up Cyber Advisors, an IT services company that couldn't see what happened to a new lead. With "
+         "HubSpot's AI agent following up on every one, 22% of them replied.")  # fmt: skip
+
+# For each kind of signal: the subject, what was seen, the problem for a sales leader and for whoever runs the company,
+# and the rest.
 OPENERS = {
-    "funding": ("{account}: congrats on the round",
-                "Hi, I saw that {account} just raised a new round. Teams at this stage often find their account "
-                "data falls behind as they hire. As {role}, is clean account data on your list this quarter? "
-                "Happy to share how others handle it."),
-    "hiring": ("{account} is hiring",
-               "Hi, I noticed {account} is hiring. New reps ramp faster when they start with qualified accounts "
-               "instead of a cold list. As {role}, would a short look at how that works be useful?"),
-    "usage": ("More activity at {account}",
-              "Hi, your team at {account} has been more active in the product lately. As {role}, would it help to "
-              "see what similar teams set up next?"),
-    "onchain": ("Onchain activity at {account}",
-                "Hi, we saw new onchain activity linked to {account}. As {role}, are you looking at how that "
-                "activity turns into pipeline? Glad to share what we have seen work."),
+    "funding": (
+        "{account}: congrats on the round", "I saw {account} raised a new round.",
+        "When a sales team grows fast after a raise, two reps often end up calling the same customer, because the CRM "
+        "holds that customer twice.",
+        "A raise usually comes with a bigger revenue target, and it's hard to see where you stand when the CRM holds "
+        "the same customer twice.",
+        (CLEAN, BARBRI, WHO + ASK)),
+    "hiring": (
+        "{account} is hiring", "I saw {account} is hiring.",
+        "If any of them are sales reps, they need people to call in their first week, and most get a cold list.",
+        "If any of them are sales reps, you pay for every week before their first deal, and most start on a cold list.",
+        (f"We give each rep a list of companies with a fresh reason to call written next to the name. {KEEP}.", GONG,
+         "Who decides who your new reps call first?" + ASK)),
+    "usage": (
+        "More activity at {account}", "Your team at {account} has been using our product more lately.",
+        "As more people join in, the same customer often goes into the CRM twice, and two reps end up working it.",
+        "As more people join in, the same customer often goes into the CRM twice, and it gets harder to trust the "
+        "revenue you see there.",
+        (CLEAN, BARBRI, WHO + ASK)),
+    "onchain": (
+        "Onchain activity at {account}", "I saw new onchain activity linked to {account}.",
+        "Sales teams often hear about activity like that weeks later, when it's too late to turn into pipeline.",
+        "Activity like that is often revenue nobody follows up on, because sales hears about it weeks later.",
+        (f"We match it to the company and its owner in your CRM, and the rep gets a list to follow up. {KEEP}.", CYBER,
+         "Who follows up on that activity today?" + ASK)),
 }  # fmt: skip
 FOLLOW_UPS = (
-    (3, "Following up: {account}", "Hi, following up on my last note. If now is not the right time for {account}, just "
-                                   "say so and I will check back later."),
-    (7, "Closing the loop", "Hi, I will close this out for now. If it becomes a priority for {account}, reply here "
-                            "and I will pick it up."),
+    (3, "Following up: {account}", "Hi, did you get a chance to read my last note? If {account} has this covered, tell "
+                                   "me and I'll leave it there."),
+    (7, "My last note", "Hi, this is my last note. If you want to look at it later, reply here and I'll pick it up."),
 )  # fmt: skip
 
 
@@ -73,6 +108,7 @@ class Lead:
     steps: tuple[dict[str, Any], ...]
     test: str | None = None  # the named test it is in, and which version it gets (`own_copy`)
     version: str | None = None
+    wording_ok: tuple[str, ...] = ()  # phrases its writer keeps, so the send doesn't hold them (`humanizer`)
 
 
 @dataclass(frozen=True)
@@ -126,7 +162,10 @@ def write_sequence(inp: Mapping[str, Any]) -> dict[str, Any]:
     """Plain replacement, so a template typo such as {acount} stays visible to the copy checks instead of crashing."""
     # shortcut: an account name over about 40 characters can push a subject past 70 and fail copy_shape; trim or
     # use a short name field once real CRM names arrive.
-    return {"steps": list(fill([(0, *OPENERS[inp["kind"]]), *FOLLOW_UPS], str(inp["account"]), inp.get("role")))}
+    subject, seen, for_sales, for_owner, rest = OPENERS[inp["kind"]]
+    problem = for_owner if RUNS_IT.search(str(inp.get("role") or "").lower()) else for_sales
+    first = "\n\n".join(("Hi,", f"{seen} {problem}", *rest))
+    return {"steps": list(fill([(0, subject, first), *FOLLOW_UPS], str(inp["account"]), inp.get("role")))}
 
 
 def fill(emails: Sequence[tuple[int, str, str]], account: str, role: str | None) -> tuple[dict[str, Any], ...]:

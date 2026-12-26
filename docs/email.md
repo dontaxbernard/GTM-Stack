@@ -240,9 +240,15 @@ typed yes are the same.
    day = 0
    subject = "A question for {account}"
    body = """
-   Hi, do you still handle the vans at {account} yourselves?
+   Hi,
 
-   As {role}, you would know."""
+   I saw {account} is hiring drivers. A van that breaks down then costs you two people's day.
+
+   We look after the vans at night, so nobody waits for one.
+
+   Birch Bakery, one of our customers, had 9 breakdowns a year and now has 2.
+
+   As {role}, do you look after the vans? I can show you how it works in 15 to 20 minutes."""
 
    [[email]]
    day = 3
@@ -266,6 +272,40 @@ typed yes are the same.
 Three kinds of row are left out of the plan and named: a machine's address (`no-reply@`), a company that looks like a
 test record, and an address on another domain than its row's `Website` (if it is right, type the address's domain in a
 `Confirmed Email Domain` column).
+
+### What a first email looks like
+
+Five short parts, in this order:
+
+1. **What you saw.** Something true and recent about the person or their company.
+2. **The problem** that usually comes with it, in the words of their job.
+3. **What you do about it**, and what they get to keep.
+4. **A figure from a real case or study**, with its source named in the sentence.
+5. **An easy question, and an ask for 15 to 20 minutes.**
+
+GTM Stack's own first emails are written this way. They tell a CEO or owner about revenue and a sales leader about their
+reps. They start with "Hi," and no name, because the database never keeps names. For yours, the plan prints a `check:` line that counts the first emails
+with no figure, no question or no ask in minutes, and one when most people would get the same sentences word for word. A
+check line holds nothing back. Code can see only a figure, a question and an ask in minutes: whether the first three parts
+are there, and good, is yours to read.
+
+### Emails that sound like AI are held
+
+Every subject and email in your file, every LinkedIn text and every call note is read for the signs in
+[humanizer](https://github.com/blader/humanizer), an open guide to AI-sounding writing. One clear sign ("here's the thing",
+"it's not just X, it's Y", "in today's fast-paced world") holds the text. A weak sign, such as one dash or the word "robust",
+only counts next to another one.
+
+- A held text isn't sent or listed, and the plan names the words. With one text for everyone, the plan is refused. A person
+  whose email is held can still get their LinkedIn note and call.
+- The words are read again when you send, follow-ups too, so a text written before this check can't slip out. A
+  phrase you kept stays kept for the plans and follow-ups made with it, even if you take it off the list later.
+- **Nothing is reworded for you.** Change the text and import again. If you wrote it that way on purpose, keep it by adding
+  the words at the top of `emails.toml`: `wording_ok = ["here's the thing"]`. Only that exact phrase is let through. A
+  company's own name never counts. For a follow-up that is already running, use
+  `make outbound-send ... ARGS="--follow-ups --wording-ok 'the words'"`.
+- **Still read them.** The check knows phrases, and most new AI wording gets past: on 20 invented AI texts it had never seen it held 7,
+  and it held none of 20 that a person would write. It can't tell that a text is dull.
 
 ### Each lead's own emails, and A/B tests
 

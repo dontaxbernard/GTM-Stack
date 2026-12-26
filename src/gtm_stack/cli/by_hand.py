@@ -195,7 +195,7 @@ def _list(conn: sqlite3.Connection, args: Any, env: Mapping[str, str], now: date
             why = _problem(channel, text, where, owners, person, known)
             if why is None and companies.other([text], names[lead.account_id]):
                 why = "its text names another company on the list"
-            why = why or pitch.held(copy, cells[person]).get(columns[0])
+            why = why or pitch.held(copy, cells[person], names[lead.account_id]).get(columns[0])
             strangers[channel] += why in (people.OTHER_TEXT, people.OTHER_PAGE)
             shown = {channel: known.greeting(person, text)} if known.greets(person, text) else {}
             if channel != "phone" and person in known.by_person and (key := profile_key(where)):

@@ -15,6 +15,10 @@ owner merges, one pull request at a time; no live email send, CRM write or paid 
 review is a one-page verdict that lists only blockers and their evidence. Test each check by planting known errors
 and counting how many it catches (`tests/cli/test_planted_rows.py`).
 
+Anything a prospect will read or hear is written with the `humanizer` skill (`.claude/skills/humanizer/`, an exact copy of
+blader/humanizer 5.0.2) and passes `outbound/humanizer.py`; first emails follow the five parts in `docs/email.md`. Text the owner
+wrote is never reworded: show the change you suggest.
+
 ## How the checks are kept honest
 
 - Every check has at least one **planted-violation test**: it writes a real violation into a copy of the repo and
