@@ -507,6 +507,43 @@ def test_salesforce_recipients_refuse_a_bad_id_or_an_unknown_opt_out() -> None:
         sf_recipients([{"Id": SF_ID, "Email": "ana@birch.test"}], SF_ID)
 
 
+# --- names, numbers and owners, for a list a person works from --------------------------------------------------------
+
+READ: dict[str, Any] = {"audit": g.ListAudit(), "monitor": c.Monitor(), "sleep": lambda s: None}
+
+
+def test_hubspot_people_come_with_their_name_number_and_do_not_call() -> None:
+    mapped = fieldmap.parse({"hubspot": {"fields": {"do_not_call": ["no_calls"]}}}, "hubspot")
+    fake = Fake(lambda path, q: reply(200, {"properties": {
+        "email": None, "hs_email_optout": None, "firstname": " Ana ", "lastname": "Fern", "phone": "415 555 0101",
+        "no_calls": "true"}}))  # fmt: skip
+    found = hubspot.recipients(TOKEN, ["1"], transport=fake, mapping=mapped, people=True, **READ)
+    assert found == {"1": crm.Recipient("", False, "Ana Fern", "Ana", "415 555 0101", True)}
+    assert "no_calls" in fake.sent[0].url
+
+
+def test_hubspot_owners_are_named_and_one_that_is_gone_is_left_out() -> None:
+    who = {"7": {"firstName": "Sam", "lastName": "Reed"}, "8": {"firstName": "", "lastName": None}}
+    fake = Fake(lambda path, q: reply(200, who[path[-1]]) if path[-1] in who else reply(404, {}))
+    assert hubspot.owners(TOKEN, ["7", "8", "9", "../1"], transport=fake, **READ) == {"7": "Sam Reed"}
+    assert [r.method for r in fake.sent] == ["GET"] * 3
+
+
+@pytest.mark.parametrize("answer, message", [(reply(403, {}), "hubspot owners: token refused"),
+                                             (reply(200, b"<html>"), "not JSON")])
+def test_hubspot_owners_refuse_with_what_went_wrong(answer: c.Response, message: str) -> None:
+    with pytest.raises(crm.ImportFailed, match=message):
+        hubspot.owners(TOKEN, ["7"], transport=Fake(lambda path, q: answer), **READ)
+
+
+def test_salesforce_owners_are_named_and_only_whole_ids_join_the_query() -> None:
+    fake = Fake(lambda path, q: reply(200, {"records": [{"Id": SF_ID, "Name": "Sam Reed"}, {"Id": "x", "Name": None}],
+                                            "done": True, "totalSize": 2}))  # fmt: skip
+    assert salesforce.owners(SF, "at", [SF_ID, "1' OR Id != '"], transport=fake, **READ) == {SF_ID: "Sam Reed"}
+    assert parse_qs(urlsplit(fake.sent[0].url).query)["q"] == [f"SELECT Id, Name FROM User WHERE Id IN ('{SF_ID}')"]
+    assert salesforce.owners(SF, "at", ["queue"], transport=fake, **READ) == {} and len(fake.sent) == 1
+
+
 def test_a_lead_is_kept_only_when_someone_could_reach_them_and_see_how_long_they_waited() -> None:
     imp = crm.Import("x")
 

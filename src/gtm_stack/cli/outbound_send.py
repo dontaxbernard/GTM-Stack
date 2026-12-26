@@ -60,6 +60,7 @@ from gtm_stack.outbound import by_hand, humanizer, sequences
 ROOT = Path(__file__).resolve().parents[3]
 MAX_AGE = timedelta(hours=24)  # for the plan and the sync
 ANSWER_WITHIN = timedelta(hours=1)  # an approval left open longer is refused: opt-outs may have come in
+WIN_BACK = "win_back"  # the kind of a lead `make win-back` made: a customer, not a prospect
 ANSWERED = "the contact replied, or an email to them bounced"
 AT_ONCE = 50  # people whose address is read from the CRM at a time: a day's limit comes long before a big list ends
 ONE_MESSAGE = ("HTTP 400", "HTTP 422")  # the provider refused this message, not the account: go on with the next
@@ -323,7 +324,8 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, 
         return True
     for k, e in enumerate(batch, 1):
         shown = json.loads(mail.preview_text(e.message, c.settings))
-        what = f"follow-up, day {e.lead.steps[e.step]['day']}" if e.step else "first email"
+        what = f"follow-up, day {e.lead.steps[e.step]['day']}" if e.step else (
+            "win-back email" if e.lead.signal_kind == WIN_BACK else "first email")
         test = f", test {e.lead.test} version {e.lead.version}" if e.lead.test else ""
         say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}{test}")
         logo = f"\nLogo beside the signature: {shown['logo']}\n" if shown["logo"] else ""
@@ -363,7 +365,7 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, 
             done.append((e, mail.Outcome(e.message.message_id, "unknown", "interrupted: may have been sent")))
             out = mailer.send(e.message)
             done[-1] = (e, out)
-            if out.status == "sent" and e.step == 0:
+            if out.status == "sent" and e.step == 0 and len(e.lead.steps) > 1:  # one email has no follow-up
                 sequences.start(mailer.conn, c.tenant, name, e.lead, e.message.to, now)
             say(f"  {out.status}: account {e.account_id}" + ("" if out.status in ("sent", "drafted") else
                                                               f": {out.detail}"))  # fmt: skip

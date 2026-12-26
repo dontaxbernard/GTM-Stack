@@ -92,15 +92,27 @@ def pull(
 
 
 def recipients(name: str, env: Mapping[str, str], ids: Sequence[str], transport: Transport, audit: guard.AuditSink,
-               monitor: Monitor, *, mapping: fieldmap.Mapping_ | None = None,
+               monitor: Monitor, *, mapping: fieldmap.Mapping_ | None = None, people: bool = False,
+               calls: bool = False,
                sleep: Callable[[float], None] = time.sleep) -> dict[str, crm.Recipient]:  # fmt: skip
-    """Contacts' current addresses and opt-outs by CRM id, with the same settings in `env` as `pull`."""
+    """Contacts' current addresses and opt-outs by CRM id, with the same settings in `env` as `pull`. `people` and
+    `calls`: their names and numbers too."""
     if name == "hubspot":
         return hubspot.recipients(env.get("HUBSPOT_TOKEN", ""), ids, transport=transport, audit=audit,
-                                  monitor=monitor, mapping=mapping, sleep=sleep)  # fmt: skip
+                                  monitor=monitor, mapping=mapping, people=people, sleep=sleep)  # fmt: skip
     url, token, _ = salesforce_access(env, transport, audit, monitor, sleep=sleep)
     return salesforce.recipients(url, token, ids, transport=transport, audit=audit, monitor=monitor,
-                                 mapping=mapping, sleep=sleep)  # fmt: skip
+                                 mapping=mapping, people=people, calls=calls, sleep=sleep)  # fmt: skip
+
+
+def owners(name: str, env: Mapping[str, str], ids: Sequence[str], transport: Transport, audit: guard.AuditSink,
+           monitor: Monitor, *, sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:  # fmt: skip
+    """The names of record owners by their id in the CRM."""
+    if name == "hubspot":
+        return hubspot.owners(env.get("HUBSPOT_TOKEN", ""), ids, transport=transport, audit=audit, monitor=monitor,
+                              sleep=sleep)  # fmt: skip
+    url, token, _ = salesforce_access(env, transport, audit, monitor, sleep=sleep)
+    return salesforce.owners(url, token, ids, transport=transport, audit=audit, monitor=monitor, sleep=sleep)
 
 
 def salesforce_access(env: Mapping[str, str], transport: Transport, audit: guard.AuditSink, monitor: Monitor, *,

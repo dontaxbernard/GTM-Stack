@@ -47,8 +47,9 @@ The row says which.
 Everyone else is counted at the end of the page with why: buying as usual, too few orders, too new, stopped over 18 months
 ago, credits that cancel their billing, or a name for many buyers such as Cash Sale. So are the rows that were not counted.
 
-Read a name against what you know before anyone calls. The list does not know who asked not to be called, who owns the
-account, or that a customer closed.
+Read a name against what you know before anyone calls. This list does not know who asked not to be called, who owns the
+account, or that a customer closed. `make win-back` finds the first two in your CRM, with whom to contact and an email to
+send ([docs/win-back.md](win-back.md)).
 
 ## When it refuses
 

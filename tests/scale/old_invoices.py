@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import random
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -73,7 +73,9 @@ def _days(r: random.Random, first: int, last: int, gap: int, jitter: float) -> l
     return out
 
 
-def make(seed: int, customers: int, end: date, style: str = "") -> Made:
+def make(seed: int, customers: int, end: date, style: str = "", names: Sequence[str] = (),
+         stopped: Collection[str] = ()) -> Made:  # fmt: skip
+    """`names`: what the first customers are called, when a CRM knows them too; `stopped`: those of them who stopped."""
     r = random.Random(f"invoices {seed}")  # nosec B311: test data
     style = style or STYLES[seed % 3]
     kinds, weights = zip(*KINDS, strict=True)
@@ -81,7 +83,9 @@ def make(seed: int, customers: int, end: date, style: str = "") -> Made:
     buyers: list[Buyer] = []
     for n in range(customers):
         kind = "steady" if n == 0 else r.choices(kinds, weights)[0]
-        b = Buyer(kind, _name(n), f"C{10_000 + n}")
+        if n < len(names) and names[n] in stopped:
+            kind = "stopped"
+        b = Buyer(kind, names[n] if n < len(names) else _name(n), f"C{10_000 + n}")
         gap, size = r.choice((7, 14, 30, 30, 30, 60, 60, 91, 91, 91)), r.randrange(5_000, 900_000)
         first, last = r.randrange(0, 40), SPAN - 1
         if kind in ("stopped", "big"):  # "big" has a slip of the keys in the last one
