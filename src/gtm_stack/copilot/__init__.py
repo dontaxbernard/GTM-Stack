@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from gtm_stack import core as guard
 from gtm_stack import evals as ev
 from gtm_stack.copilot import judge
+from gtm_stack.core import days
 from gtm_stack.data import sample_data, warehouse
 from gtm_stack.quality import checks as dq
 
@@ -152,15 +153,15 @@ def build_corpus(tables: Mapping[str, Sequence[Mapping[str, Any]]], lessons: Seq
             dropped["stale_signals"].append(str(s["signal_id"]))
             continue
         add(str(s["signal_id"]), "signal", s, str(s["seen_at"]),
-            f"showed a {s['kind']} signal (strength {s['strength']}) on {str(s['seen_at'])[:10]}.")  # fmt: skip
+            f"showed a {s['kind']} signal (strength {s['strength']}) on {days.shown(str(s['seen_at']))}.")  # fmt: skip
     for t in tables["touches"]:
         role = contacts.get(str(t["contact_id"]), {}).get("role") or "contact"
         add(str(t["touch_id"]), "touch", t, str(t["at"]),
-            f"was emailed: the {role}, step {t['sequence_step']}, on {str(t['at'])[:10]}.")  # fmt: skip
+            f"was emailed: the {role}, step {t['sequence_step']}, on {days.shown(str(t['at']))}.")  # fmt: skip
     for o in tables["opportunities"]:
         # A real CRM leaves any of these empty: what isn't there isn't said.
         deal = "deal" if o["amount"] is None else f"${o['amount']:,} deal"
-        on = f" on {str(o['closed_at'])[:10]}" if o["closed_at"] else ""
+        on = f" on {days.shown(str(o['closed_at']))}" if o["closed_at"] else ""
         if o["outcome"] == "won":
             kind, text = "won", f"won a {deal}{on}."
         elif o["outcome"] == "lost":
@@ -168,7 +169,7 @@ def build_corpus(tables: Mapping[str, Sequence[Mapping[str, Any]]], lessons: Seq
             kind, text = "lost", f"lost a {deal}{on}." + (f" Loss reason {why}." if why else "")
         else:
             stage = f" in {o['stage']}" if o["stage"] else ""
-            kind, text = "open", f"has an open {deal}{stage}, created {str(o['created_at'])[:10]}."
+            kind, text = "open", f"has an open {deal}{stage}, created {days.shown(str(o['created_at']))}."
         add(str(o["opp_id"]), kind, o, str(o["closed_at"] or o["created_at"]), text)
     for les in lessons:
         verticals = tuple(sample_data.segment_id(v) for v in (les.get("applies_to") or {}).get("verticals") or ())

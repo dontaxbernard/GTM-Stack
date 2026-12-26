@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from gtm_stack import crm_writeback as wb
+from gtm_stack.core import days
 from gtm_stack.core.client import CallFailed, Client
 from gtm_stack.crm import person_ids
 from gtm_stack.crm_writeback import cleanup
@@ -293,7 +294,7 @@ def _deal_of(rid: str, r: Mapping[str, str], look: Look, company: str,
     where, named = at(company)
     state = ("open" if _first(r, look.closed).lower() != "true" else
              "won" if _first(r, look.won).lower() == "true" else "lost")  # fmt: skip
-    amount, currency, day = _first(r, look.amount), _first(r, look.currency), _first(r, look.closes)[:10]
+    amount, currency, day = _first(r, look.amount), _first(r, look.currency), days.shown(_first(r, look.closes))
     told = [f"at {named}" if named else "", f"{amount} {currency}".strip(), state, f"stage {_first(r, look.stage)}",
             f"closes {day}" if day else ""]  # fmt: skip
     return One(rid, cleanup.title(cleanup.Snapshot(r, {}), obj), where,

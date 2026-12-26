@@ -26,6 +26,7 @@ from typing import Any
 from gtm_stack import connections as ig
 from gtm_stack import crm
 from gtm_stack import email_sending as mail
+from gtm_stack.core import days
 from gtm_stack.crm import csv_send, person_ids
 from gtm_stack.email_sending import health
 from gtm_stack.email_sending import suppression as sup
@@ -148,17 +149,12 @@ def show(conn: sqlite3.Connection, tenant: str, person: str, channel: str, test:
         _insert(conn, tenant, person, channel, "shown", at, sequences.Arm(test, version))
 
 
-def local_day(at: datetime) -> str:
-    """The date where GTM Stack runs: a call at 5 PM in California belongs to that day, not to UTC's next one."""
-    return at.astimezone().strftime("%Y-%m-%d")
-
-
 def _insert(conn: sqlite3.Connection, tenant: str, person: str, channel: str, event: str, at: datetime,
             arm: sequences.Arm) -> bool:  # fmt: skip
     return conn.execute("INSERT INTO outreach_log (tenant, to_sha256, channel, event, day, at, logged_at, test, "
                         "version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                        (tenant, person, channel, event, local_day(at) if event == "no_answer" else "", sup.stamp(at),
-                         sup.stamp(datetime.now(UTC)), arm.test, arm.version)).rowcount > 0  # fmt: skip
+                        (tenant, person, channel, event, days.local_day(at) if event == "no_answer" else "",
+                         sup.stamp(at), sup.stamp(datetime.now(UTC)), arm.test, arm.version)).rowcount > 0  # fmt: skip
 
 
 def _keep_answer(conn: sqlite3.Connection, tenant: str, person: str, channel: str, event: str, at: datetime) -> bool:
@@ -197,7 +193,7 @@ def record(conn: sqlite3.Connection, tenant: str, channel: str, event: str, addr
     if event == "messaged_again" and "messaged" not in have:
         raise NotLogged("no first message is recorded: record it as messaged first")
     first = email if channel == "email" else have.get("sent")
-    if first and local_day(at) < local_day(datetime.fromisoformat(first["at"])):
+    if first and days.local_day(at) < days.local_day(datetime.fromisoformat(first["at"])):
         raise NotLogged("that day is before the first contact")
     if "meeting" in have and event == "not_interested":
         raise NotLogged("they have a meeting recorded: undo it first if that was a mistake")

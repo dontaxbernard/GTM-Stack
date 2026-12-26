@@ -1,7 +1,6 @@
 """The owner's monthly results: every number tied to our work, with wrong credit planted one case at a time."""
 
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -19,15 +18,6 @@ from tests.data import engine_folder
 from tests.outbound.monthly_world import MONTH, NOW, World, at, credited, days
 
 ANA, BEN = "ana@birch.example", "ben@birch.example"
-
-
-@pytest.fixture
-def los_angeles(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TZ", "America/Los_Angeles")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()
 
 
 # --- deals we may take credit for ------------------------------------------------------------------------------------
@@ -55,7 +45,7 @@ def _answers(w: World, change: str) -> None:
 
 
 WRONG: dict[str, Callable[[World], Any]] = {
-    "opened the same day they said yes": lambda w: _only(w, created_at=at("12-05", 20)),
+    "opened the same day they said yes": lambda w: _only(w, created_at=at("12-05", 14)),
     "opened before they said yes": lambda w: _only(w, created_at=at("12-03")),
     "opened 91 days after": lambda w: _event(w, at("09-08")),
     "yes came before we reached out": lambda w: w.conn.execute("UPDATE email_sends SET at = ?", (at("12-06"),)),
@@ -221,11 +211,11 @@ def test_deals_follow_a_merged_company_even_round_in_a_circle_or_to_one_that_is_
     assert str(w.report().new_deals) == "1"
 
 
-def test_a_stale_crm_copy_or_unread_answers_make_the_count_at_least_and_never_zero() -> None:
+def test_a_stale_crm_copy_or_unread_answers_make_the_count_at_least_and_never_zero(los_angeles: None) -> None:
     w = credited()
-    w.read = datetime(2026, 12, 25, tzinfo=UTC)
+    w.read = datetime(2026, 12, 25, tzinfo=UTC)  # 4 PM on December 24 in Los Angeles, where this report is made
     r = w.report()
-    assert str(r.new_deals) == "At least 1" and r.new_deals.why == "the CRM was last read on December 25, 2026"
+    assert str(r.new_deals) == "At least 1" and r.new_deals.why == "the CRM was last read on December 24, 2026"
     assert str(r.meetings) == "0"
     w = credited()
     w.conn.execute("DELETE FROM integration_events WHERE event = 'replies checked'")
@@ -622,17 +612,10 @@ def test_money_in_two_currencies_is_never_added_together() -> None:
 # --- days -----------------------------------------------------------------------------------------------------------
 
 
-def test_days_are_local_but_a_crm_date_with_no_time_keeps_its_day(los_angeles: None) -> None:
+def test_days_and_months_are_local(los_angeles: None) -> None:
     assert monthly.local_day("2027-01-01T05:00:00.000Z") == date(2026, 12, 31)
-    assert monthly.crm_day("2027-01-01T05:00:00Z") == date(2026, 12, 31)
-    assert monthly.crm_day("2027-01-01T00:00:00Z") == date(2027, 1, 1)
     assert MONTH.end == datetime(2027, 1, 1, 8, tzinfo=UTC)
     assert not MONTH.over(datetime(2027, 1, 1, 7, 59, tzinfo=UTC)) and MONTH.over(datetime(2027, 1, 1, 8, tzinfo=UTC))
-
-
-@pytest.mark.parametrize("text", [None, "", "soon", "0001-01-01T05:00:00Z", "9999-12-31T00:00:00Z"])
-def test_a_date_that_cannot_be_used_is_no_date(text: str | None, los_angeles: None) -> None:
-    assert monthly.crm_day(text) is None
 
 
 def test_the_month_asked_for() -> None:

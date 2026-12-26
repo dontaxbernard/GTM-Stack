@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from gtm_stack.core import days
 from gtm_stack.quality import dedupe, plausible
 from gtm_stack.quality.review_lists import LABELS, WHY
 
@@ -304,10 +305,11 @@ def rows(state: State, today: Scan, start: str, *, accounts: Rows, found: dedupe
     for key, day in dupes:
         i = today.ids["company"][key]
         other, kind = twin[i]
-        said[day[:10], "company", i].append(f"may be the same company as {other} {by_id[other]['name']} ({WHY[kind]})")
+        said[days.shown(day), "company", i].append(
+            f"may be the same company as {other} {by_id[other]['name']} ({WHY[kind]})")  # fmt: skip
     for record, key, problem, day, blanked in fixes:
         i = today.fixes[record, key, problem]
-        said[day[:10], record, i].append(problem + " (it was filled in before)" * blanked)
+        said[days.shown(day), record, i].append(problem + " (it was filled in before)" * blanked)
     out = [(day, record, i, by_id[i]["name"] if record == "company" else "", people.get(i, 0) if record == "company"
             else "", money.get(i, 0) if record == "company" else "", "; ".join(why))
            for (day, record, i), why in said.items()]  # fmt: skip
