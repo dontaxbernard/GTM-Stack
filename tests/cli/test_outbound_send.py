@@ -185,6 +185,15 @@ def test_preview_mode_and_the_kill_switch_show_but_never_ask(tmp_path: Path, mod
     assert "To: rep@acme.example" in text and why in text
 
 
+def test_the_signature_and_the_logo_are_on_screen_before_the_yes(tmp_path: Path) -> None:
+    world(tmp_path, mode="live", at=NOW, people=None, **tm.SIGNATURE)
+    fake = Fake()
+    code, text, _ = run(tmp_path, fake, "--only", "hubspot:2", answer="yes 1")
+    assert code == 0 and len(fake.writes()) == 1
+    assert "Ana & Co\nFounder, <Acme>\nsdr@acme.example | acme.example\n\n--\n1 Main St" in text
+    assert "Logo beside the signature: https://acme.example/logo.png" in text
+
+
 def test_draft_mode_puts_them_in_drafts(tmp_path: Path) -> None:
     world(tmp_path, mode="draft")
     fake = Fake()

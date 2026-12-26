@@ -15,9 +15,9 @@ where GTM Stack runs.
 | `live` | GTM Stack sends the message itself, after a person approves it. | all |
 
 **Approvals.** In draft and live mode every message waits for a person's yes before it leaves GTM Stack, and the
-person sees the message exactly as the recipient will. That yes is typed at the terminal, for `outbound-send` (one
-yes for the batch on screen) and for `email-test`. Start with draft mode: the person then also presses Send in Gmail
-or Outlook.
+person sees every word the recipient will, and the logo's address. That yes is typed at the terminal, for
+`outbound-send` (one yes for the batch on screen) and for `email-test`. Start with draft mode: the person then also
+presses Send in Gmail or Outlook.
 
 ## Before you start
 
@@ -122,6 +122,9 @@ Mailgun: the same, with `connect mailgun`, `--secret api_key=env:GTM_ACME_MAILGU
 | `unsubscribe` | where opt-out requests go | required for draft and live |
 | `unsubscribe_url` | a web page that unsubscribes in one click (https) | none |
 | `postal_address` | your business's mailing address, on one line | required for draft and live |
+| `signature_role` | the line under your name in the signature, such as `Founder, Acme` | none |
+| `signature_website` | your web address in the signature, without `https://` | none |
+| `signature_logo` | the https address of your logo, a square png, jpg or gif | none |
 | `daily_limit` | most messages per day from this sender | 50 |
 | `domain_daily_limit` | most messages per day to one recipient domain (one company) | 3 |
 | `domain`, `region` | Mailgun only | `region` = `us` |
@@ -131,8 +134,33 @@ The test is read-only and free. It checks the account can send as `from`: for Gm
 signed-in mailbox is `from`; for SendGrid, that the key has Mail Send; for Mailgun, that the domain is verified and
 `from` is on it. It never sends an email or makes a draft.
 
+**To add your signature,** run `connect` again with any of the three `signature_` settings and `from_name`, which it
+starts with. `connect` replaces every setting, so repeat all the ones you use (limits too): any you leave out is lost.
+
+```
+make integrations ARGS="--tenant acme connect gmail \
+  --secret client_id=env:GTM_ACME_MAIL_CLIENT_ID --secret client_secret=env:GTM_ACME_MAIL_CLIENT_SECRET \
+  --secret refresh_token=env:GTM_ACME_MAIL_REFRESH_TOKEN \
+  --setting from=sdr@acme.example --setting 'from_name=Ana Diaz' --setting mode=draft \
+  --setting unsubscribe=optout@acme.example --setting 'postal_address=1 Main St, Springfield, IL 62701' \
+  --setting 'signature_role=Founder, Acme' --setting signature_website=acme.example \
+  --setting signature_logo=https://acme.example/logo.png"
+```
+
+Then `test`, `enable` and `email-test`, and look at the draft before you send anything. Each email ends with your name,
+role, `from` address and website, with the logo on the left, above your postal address and opt-out line. It goes out
+laid out (HTML) with a plain text copy; without these settings it stays plain text. Before you approve, you read the
+words and the logo's address, not the layout.
+
+- The logo is loaded from your website when someone opens the email, so keep the file there. GTM Stack can't check that
+  it loads, and some mail apps hide pictures until the reader allows them. Use a square one: it is shown 72 by 72.
+- Everyone gets the same logo address, and SendGrid's and Mailgun's open and click tracking stay off.
+- Write web addresses in your emails with `https://` so they can be clicked in every mail app.
+- If your emails already end with your full name and title, take those lines out.
+
 **To change mode,** run `connect` again with the same secrets and the new `--setting mode=...`, then `test` and
-`enable` again. The change turns email off until then, so going live is always a deliberate step.
+`enable` again. Repeat every other setting too, your signature included. The change turns email off until then, so
+going live is always a deliberate step.
 
 A business sends from one email provider at a time: turn one off before turning another on.
 

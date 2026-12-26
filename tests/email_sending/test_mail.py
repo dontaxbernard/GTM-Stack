@@ -1,5 +1,6 @@
 import base64
 import email
+import html
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -25,6 +26,9 @@ LIVE = {"mode": "live", **FOOT}
 DRAFT = {"mode": "draft", **FOOT}
 BASE = {"gmail": {"from": "sdr@acme.example"}, "outlook_mail": {"from": "sdr@acme.example", "directory_id": "dir-1"},
         "sendgrid": {"from": "sdr@acme.example"}, "mailgun": {"from": "sdr@acme.example", "domain": "mg.acme.example"}}  # fmt: skip
+SIGNATURE = {"from_name": "Ana & Co", "signature_role": "Founder, <Acme>", "signature_website": "acme.example",
+             "signature_logo": "https://acme.example/logo.png"}  # fmt: skip
+SIGNED = {"from": "sdr@acme.example", **SIGNATURE}
 REFS = {"gmail": OAUTH, "outlook_mail": OAUTH, "sendgrid": KEY, "mailgun": KEY}
 MSG = mail.Message("acc-1.con-1.0", "Prospect@Example.com", "Quick idea for Alder", "Hi Ana,\nShort note.")
 
@@ -91,6 +95,25 @@ def mailer(conn: sqlite3.Connection, fake: Fake, *, yes: bool = True) -> mail.Ma
     ("gmail", {"from": "a@acme.example", "from_name": "Ana\r\nBcc: x@y.example"}, "one line"),
     ("mailgun", {"from": "a@acme.example", "domain": "bad domain"}, "sending domain"),
     ("mailgun", {"from": "a@acme.example", "domain": "mg.acme.example", "region": "asia"}, "us or eu"),
+    ("gmail", {"from": "a@acme.example", "signature_role": "Founder, Acme"}, "signature_role needs from_name"),
+    ("gmail", {**SIGNED, "from_name": " "}, "needs from_name"),
+    ("gmail", {**SIGNED, "from_name": "Ana\u2028Diaz"}, "needs from_name.*on one line"),
+    ("gmail", {**SIGNED, "signature_website": "-.-"}, "without https://"),
+    ("sendgrid", {**SIGNED, "signature_role": " "}, "one line of 1 to 100"),
+    ("gmail", {**SIGNED, "signature_role": "x" * 101}, "one line of 1 to 100"),
+    ("gmail", {**SIGNED, "signature_role": "Founder\nBcc: x@y.example"}, "one line of 1 to 100"),
+    ("gmail", {**SIGNED, "signature_role": "Founder\u2028Acme"}, "one line of 1 to 100"),
+    ("gmail", {**SIGNED, "signature_website": ""}, "without https://"),
+    ("gmail", {**SIGNED, "signature_website": "https://acme.example"}, "without https://"),
+    ("gmail", {**SIGNED, "signature_website": 'acme.example/" onclick="x'}, "without https://"),
+    ("gmail", {**SIGNED, "signature_website": "acme.example\n"}, "without https://"),
+    ("gmail", {**SIGNED, "signature_logo": ""}, "https address ending in .png"),
+    ("outlook_mail", {**SIGNED, "signature_logo": "http://acme.example/logo.png"}, "https address ending in .png"),
+    ("gmail", {**SIGNED, "signature_logo": "https://acme.example/logo.svg"}, "https address ending in .png"),
+    ("mailgun", {**SIGNED, "signature_logo": 'https://acme.example/a"b.png'}, "https address ending in .png"),
+    ("gmail", {**SIGNED, "signature_logo": "https://acme.example/logo.png\n"}, "https address ending in .png"),
+    ("gmail", {**SIGNED, "signature_logo": "https://acme.example/logo.png?v=2"}, "https address ending in .png"),
+    ("gmail", {**SIGNED, "signature_logo": "https://../logo.png"}, "https address ending in .png"),
 ])  # fmt: skip
 def test_bad_settings_are_refused(conn: sqlite3.Connection, name: str, settings: dict[str, str], reason: str) -> None:
     with pytest.raises(ig.IntegrationError, match=reason):
@@ -267,7 +290,7 @@ def test_live_sends_for_the_other_providers(conn: sqlite3.Connection, name: str,
         assert body["tracking_settings"]["open_tracking"]["enable"] is False and body["from"]["name"] == "Ana"
     else:
         form = parse_qs((req.body or b"").decode())
-        assert form["to"] == [MSG.to] and form["h:List-Unsubscribe"] and out.detail == "<m-1@mg.acme.example>"
+        assert form["o:tracking"] == ["no"] and form["to"] == [MSG.to] and form["h:List-Unsubscribe"] and out.detail == "<m-1@mg.acme.example>"
         assert req.headers["Authorization"].startswith("Basic ")
 
 
@@ -312,6 +335,125 @@ def test_no_provider_on_is_an_error(conn: sqlite3.Connection) -> None:
 def test_preview_text_shows_what_the_recipient_sees() -> None:
     text = json.loads(mail.preview_text(MSG, {**BASE["gmail"], **LIVE}))
     assert text["subject"] == MSG.subject and "62701" in text["body"] and "List-Unsubscribe" in text["headers"]
+
+
+# --- the signature ----------------------------------------------------------------------------------------------
+
+
+def both(name: str, req: Request) -> tuple[str, str | None]:
+    """The plain words and the HTML that this provider was given."""
+    if name == "mailgun":
+        form = parse_qs((req.body or b"").decode())
+        return form["text"][0], form["html"][0] if "html" in form else None
+    body = json.loads(req.body or b"{}")
+    if name == "sendgrid":
+        kinds = [c["type"] for c in body["content"]]
+        assert kinds == ["text/plain", "text/html"][: len(kinds)]  # SendGrid refuses any other order
+        return body["content"][0]["value"], body["content"][1]["value"] if len(kinds) > 1 else None
+    if name == "outlook_mail":
+        content = body["message"]["body"]
+        assert content["contentType"] in ("Text", "HTML")
+        return content["content"], content["content"] if content["contentType"] == "HTML" else None
+    parsed = email.message_from_bytes(base64.urlsafe_b64decode(body["raw"]))
+    parts = parsed.get_payload() if parsed.is_multipart() else [parsed]
+    assert isinstance(parts, list) and (len(parts) == 1 or parsed.get_content_type() == "multipart/alternative")
+    words = [bytes(p.get_payload(decode=True)).decode() for p in parts]  # type: ignore[union-attr]
+    return words[0], words[1] if len(words) > 1 else None
+
+
+@pytest.mark.parametrize("name", list(BASE))
+def test_every_provider_sends_the_signature_with_its_logo(conn: sqlite3.Connection, name: str) -> None:
+    on(conn, name, **LIVE, **SIGNATURE)
+    fake = Fake()
+    body = "Hi <b>Ana</b>,\nSee https://acme.example/a?b=1&c=2.\nBest,\nAna\n"
+    assert mailer(conn, fake).send(mail.Message("m1", MSG.to, "Hello", body)).status == "sent"
+    text, page = both(name, fake.writes()[0])
+    assert page is not None
+    assert '<img src="https://acme.example/logo.png" width="72" height="72"' in page
+    assert "Ana &amp; Co</div>" in page and "Founder, &lt;Acme&gt;</div>" in page and "<Acme>" not in page
+    assert '<a href="mailto:sdr@acme.example"' in page and '<a href="https://acme.example" ' in page
+    assert "Hi &lt;b&gt;Ana&lt;/b&gt;,<br>" in page  # words in a body can't act as markup
+    assert '<a href="https://acme.example/a?b=1&amp;c=2">https://acme.example/a?b=1&amp;c=2</a>.<br>' in page
+    assert "1 Main St, Springfield, IL 62701" in page
+    assert 'unsubscribe at <a href="mailto:optout@acme.example">' in page
+    if name != "outlook_mail":  # Microsoft writes the plain text copy itself
+        assert "Ana\n\nAna & Co\nFounder, <Acme>\nsdr@acme.example | acme.example\n\n--\n1 Main St" in text
+
+
+@pytest.mark.parametrize("name", list(BASE))
+def test_without_a_signature_email_stays_plain_text(conn: sqlite3.Connection, name: str) -> None:
+    on(conn, name, **LIVE, from_name="Ana")
+    fake = Fake()
+    assert mailer(conn, fake).send(MSG).status == "sent"
+    text, page = both(name, fake.writes()[0])
+    assert page is None and text.strip() == (f"{MSG.body}\n\n--\n{FOOT['postal_address']}\n"
+                                             f"To stop these emails, unsubscribe at {FOOT['unsubscribe']}.")  # fmt: skip
+
+
+@pytest.mark.parametrize(("key", "there", "not_there"), [
+    ("signature_role", "Founder, &lt;Acme&gt;", ("<img", "https://acme.example")),
+    ("signature_website", 'href="https://acme.example"', ("<img", "Founder")),
+    ("signature_logo", "<img", ("Founder", 'href="https://acme.example"')),
+])  # fmt: skip
+def test_one_signature_setting_is_enough(key: str, there: str, not_there: tuple[str, ...]) -> None:
+    settings = {"from": "sdr@acme.example", **LIVE, "from_name": "Ana", key: SIGNATURE[key]}
+    raw = email.message_from_bytes(mail.rfc822(MSG, settings)).get_payload()
+    page = bytes(raw[1].get_payload(decode=True)).decode()  # type: ignore[index, union-attr]
+    assert there in page and "Ana</div>" in page and not any(word in page for word in not_there)
+
+
+@pytest.mark.parametrize(("setting", "value", "href"), [
+    ("unsubscribe", "o'brien@acme.example", "mailto:o%27brien@acme.example"),
+    ("unsubscribe", "stop&go?x@acme.example", "mailto:stop%26go%3Fx@acme.example"),
+    ("unsubscribe", "https-stop@acme.example", "mailto:https-stop@acme.example"),
+    ("unsubscribe_url", "https://acme.example/u?t=ab~", "https://acme.example/u?t=ab~"),
+    ("unsubscribe_url", "https://acme.example/u?a=1&b=2", "https://acme.example/u?a=1&amp;b=2"),
+])  # fmt: skip
+def test_the_opt_out_link_goes_exactly_where_the_setting_says(setting: str, value: str, href: str) -> None:
+    page = mail._html(MSG, {**SIGNED, **LIVE, setting: value})
+    assert page is not None and page.endswith(f'unsubscribe at <a href="{href}">{html.escape(value)}</a>.</div>')
+
+
+@pytest.mark.parametrize(("body", "href"), [
+    ("(see https://acme.example/x_(y)).", "https://acme.example/x_(y)"),
+    ("Read https://acme.example/café, then", "https://acme.example/café"),
+    ("“https://acme.example/a”", "https://acme.example/a"),
+    ("https://acme.example/a’s page", "https://acme.example/a"),
+    ("Old http://acme.example/a", "http://acme.example/a"),
+    ("https://acme.example/a–it", "https://acme.example/a"),
+    ("Is it https://acme.example/a?", "https://acme.example/a"),
+    ("Write to httpteam@acme.example.", "mailto:httpteam@acme.example"),
+    ("Write to 'o'neil@acme.example'", "mailto:o%27neil@acme.example"),
+])  # fmt: skip
+def test_an_address_in_a_body_is_linked_whole(body: str, href: str) -> None:
+    assert f'<a href="{href}">' in mail._as_html(body)
+
+
+def test_a_signature_in_preview_mode_has_no_footer_yet() -> None:
+    page = mail._html(MSG, SIGNED)
+    assert page is not None and "Ana &amp; Co</div>" in page and "unsubscribe" not in page
+
+
+def test_an_uppercase_picture_name_is_fine(conn: sqlite3.Connection) -> None:
+    ig.connect(conn, "acme", "gmail", OAUTH, settings={**SIGNED, "signature_logo": "https://acme.example/LOGO.PNG"})
+
+
+def test_a_draft_carries_the_signature_and_the_approver_reads_it_first(conn: sqlite3.Connection) -> None:
+    on(conn, "gmail", **DRAFT, **SIGNATURE)
+    fake = Fake()
+    assert mailer(conn, fake).send(MSG).status == "drafted"
+    assert json.loads(fake.writes()[0].body or b"{}")["message"]["raw"]
+    shown = json.loads(mail.preview_text(MSG, {**SIGNED, **DRAFT}))
+    assert "Ana & Co\nFounder, <Acme>\nsdr@acme.example | acme.example" in shown["body"]
+    assert shown["logo"] == "https://acme.example/logo.png"
+    assert json.loads(mail.preview_text(MSG, {**BASE["gmail"], **DRAFT}))["logo"] == ""
+
+
+def test_the_longest_body_is_laid_out_at_once() -> None:
+    started = datetime.now(UTC)
+    for body in ("a" * mail.MAX_BODY, "https://" * 2_500, "a@" * 10_000, "a.a-" * 5_000, "https://(" * 2_200):
+        assert mail.rfc822(mail.Message("m", MSG.to, "s", body), {**SIGNED, **LIVE})
+    assert datetime.now(UTC) - started < timedelta(seconds=5)
 
 
 # --- command line ---------------------------------------------------------------------------------------------
