@@ -753,6 +753,13 @@ class Trial:
         got = {r["Customer"].casefold().replace(", inc.", "").strip(): r for r in rows}
         missing = [b.name for b in made.buyers if b.kind == "stopped" and len(b.orders) >= 4 and b.name.casefold() not in got]
         self.need(not missing and len(got) == len(rows), f"{crm} win-back: everyone who stopped is there once", len(missing), missing[:2])
+        sites = {c.id: c.site for c in self.made.companies}
+        phones: dict[str, set[str]] = defaultdict(set)
+        for address, number in ((r["Email"], r["Phone Number"]) for r in self.contacts):
+            phones[address.strip().lower()] |= {number} - {""}
+        for x in self.made.tables["expo-leads.csv"][1:]:
+            phones[x[4]] |= {x[5]} - {""}
+        off = {n for a in self.stopped for n in phones[a]}
         good = Counter[str]()
         for name, r in got.items():
             who, sure = by_name.get(name, set()), r["Status"] in ("Email ready", "Call them")
@@ -770,14 +777,15 @@ class Trial:
             there = [p for c in who for p in staff[c]]
             one = self.by_address.get(r["Email"].strip().lower())
             self.need(not r["Email"] or (one in there if one else r["Email"].strip().lower().split("@")[-1] in {
-                p.company.site for p in there}), f"{crm} win-back: the contact works there", name, r["Email"])  # fmt: skip
+                sites[c] for c in who}), f"{crm} win-back: the contact works there", name, r["Email"])  # fmt: skip
             self.need(r["Email"].strip().lower() not in self.stopped, f"{crm} win-back: nobody who opted out is given for email", name)
             called = [p for p in there if p == one or (not r["Email"] and " ".join(p.name) == r["Contact"])]
             self.need(not r["Phone"] or (crm != "hubspot" and not (called and all(p.no_calls for p in called))),
                       f"{crm} win-back: nobody who said not to call is given for a call", name)  # fmt: skip
             buys = ("Buyer", "Director, Procurement")
             if one and one.title not in buys and crm == "csv":  # the two others had some titles changed since
-                buyers = [p for p in there if p.title in buys and not p.no_mail]
+                # One who shares a number with somebody who said no is left alone, on purpose.
+                buyers = [p for p in there if p.title in buys and not p.no_mail and not phones[p.email] & off]
                 self.need(not buyers, f"{crm} win-back: whoever buys there comes first", name, r["Job Title"])
         known = sum(len(by_name.get(name, ())) == 1 for name in got)
         self.need(good["Email ready"] * 3 >= known > 0, f"{crm} win-back: a third of those the CRM knows have an email", good, known)

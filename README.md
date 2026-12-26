@@ -161,6 +161,13 @@ file yet):
   Missed: a payment typed as an invoice, one invoice under two numbers, a customer under a whole new name or initials,
   an invoice written off, and our own company as a customer.
 
+**On winning customers back** (`make win-back`, `tests/revenue/`, `tests/scale/`; made-up customers, no live CRM yet):
+
+- 60 of 60 planted mistakes kept from being ready to contact (12 kinds, 5 of each: another company with the same name, a no on
+  another record of the same person, an only contact who left). In 25 of 25 messy but good records it still found the buyer.
+- Three made-up CRMs of 40,000 leads (one each through CSV, HubSpot and Salesforce), checked by separate code: no contact
+  from the wrong company, and nobody given for email who opted out.
+
 What catching bad rows in files costs in rows that are right:
 
 - **Signals.** News about another company of the same name looks like news about yours, so every signal that names a
