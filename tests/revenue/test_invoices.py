@@ -228,11 +228,11 @@ def test_shopify_orders_with_cancellations_and_refunds(tmp_path: Path) -> None:
 
 def test_a_folder_with_a_file_that_would_be_passed_over_is_refused(tmp_path: Path) -> None:
     files(tmp_path, a="Customer,Date,Total\nElm,2026-03-01,5\n")
-    (tmp_path / ".hidden.xlsx").touch()
+    (tmp_path / ".hidden.xls").touch()
     (tmp_path / "read me.txt").touch()
     assert len(read([tmp_path], today=TODAY).invoices) == 1
-    (tmp_path / "Dec.xlsx").touch()
-    with pytest.raises(crm.ImportFailed, match=r"Dec.xlsx: is in the folder but is no CSV file"):
+    (tmp_path / "Dec.xls").touch()
+    with pytest.raises(crm.ImportFailed, match=r"Dec.xls: is in the folder but is no CSV or .xlsx file"):
         read([tmp_path], today=TODAY)
 
 

@@ -148,6 +148,19 @@ def test_who_moves_to_a_new_account_bit_by_bit_is_to_check_first() -> None:
     assert r.kind == LESS and "“Birch Labs West” may be the same customer" in r.check[0]
 
 
+@pytest.mark.parametrize("other", ["Birhc Dental Labs", "The Birch Dental Labs", "Birch Dental", "Birch Dental Labs Holdings"])
+def test_orders_that_moved_to_a_record_they_already_had_are_a_doubt(other: str) -> None:
+    before = every(other, 60)
+    r = only(every("Birch Dental Labs", 30, stop=150), before, every(other, 30, start=135))
+    assert r.kind == STOPPED and r.check == (f"“{other}” may be the same customer, and has ordered more since this one slipped",)
+    r = only(every("Birch Dental Labs", 10, stop=181), every("Birch Dental Labs", 10, start=180, cents=4_000), before,
+             every(other, 10, start=180, cents=6_000))  # fmt: skip
+    assert r.kind == LESS and "has ordered more since" in r.check[0]
+    assert only(every("Birch Dental Labs", 30, stop=150), before).check == ()  # it orders as it always did
+    both = run(every("Birch Dental Labs", 30, stop=150), every(other, 60, stop=200)).rows
+    assert len(both) == 2 and not any(r.check for r in both)  # it stopped too
+
+
 def test_a_credit_after_the_last_order_is_taken_off() -> None:
     assert only(every("Birch", 30, stop=150), [bill("Birch", 140, -60_000)]).cents == 70_000
 

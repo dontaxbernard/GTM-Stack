@@ -1,6 +1,6 @@
 # Slipping customers: who stopped or orders less, from the invoices
 
-Status: built. Run on made-up invoices only. The guide is [docs/slipping.md](../slipping.md).
+Status: built. Run on made-up invoices, and on the report QuickBooks Online exports from its own practice company. The guide is [docs/slipping.md](../slipping.md).
 
 ## Problem
 
@@ -34,10 +34,18 @@ customers is thrown away after one look, so a doubt keeps a row out of the total
 - **Equal rows on one invoice.** Two hours of the same labor and a row pasted twice look the same. A column of things sold,
   or an invoice with two amounts, says the rows are lines, so they are added. With neither, the second is left out and the
   customer is marked "check first".
+- **A customer with two records.** Old books often hold one customer twice, under two spellings, and the orders move from one to
+  the other. A twelve-year test showed them listed as stopped. A nearly equal name is a doubt when it is new, or when it was
+  billed at least 30% more since the other one slipped. Two similar names that both go on as before are left alone.
+- **Excel read as it is.** QuickBooks exports Excel, and asking someone to open it and save it as CSV is a step they get wrong. The
+  reader (`revenue/excel.py`) uses only Python's own zip and XML parts, so there is no new package. People report
+  QuickBooks files whose amounts are formulas that show 0 until Excel works them out; the ones read here had plain numbers. A formula
+  that is only a number is read as that number, and any other one with no answer is refused.
+- **On the page, the copy goes.** The invoices are deleted once the list is made. The list stays, as the command's does.
 - **No database.** The files are read, the list is written, nothing is kept. So there is nothing to migrate or to leak.
 - **Nothing estimated.** No "revenue at risk next year": the amounts are what was billed.
 
 ## Not built
 
-A button on the page, the account's owner and "do not call" from the CRM, and a run each month on its own. Each needs the
-invoice's customer matched to the CRM's company.
+The account's owner and "do not call" from the CRM, and a run each month on its own. Each needs the invoice's customer matched to
+the CRM's company. Reading QuickBooks directly, with no file, is next.

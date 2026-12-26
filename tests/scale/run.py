@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import csv
 import html
+import io
 import json
 import re
 import resource
@@ -21,7 +22,7 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,7 @@ from gtm_stack.data.sample_data import email_hash
 from gtm_stack.email_sending import REPLIES_CHECKED, health
 from gtm_stack.quality import dedupe
 from tests.cli.page_browser import Person as Browser
+from tests.cli.page_browser import upload
 from tests.cli.test_outbound_send import CONTACTS, ENV, Fake, sent_to
 from tests.crm_writeback.load_desk import NAMES, Office
 from tests.email_sending import test_mail as tm
@@ -113,8 +115,8 @@ class Stopped(Exception):
 class Trial:
     """One made-up company against every part."""
 
-    def __init__(self, seed: int, leads: int, out: Path) -> None:
-        self.made, self.out, self.seed, self.leads = old_crm.make(seed, leads), out, seed, leads
+    def __init__(self, seed: int, leads: int, out: Path, years: int = 3) -> None:
+        self.made, self.out, self.seed, self.leads, self.years = old_crm.make(seed, leads), out, seed, leads, years
         self.wrong: list[str] = []
         self.asked: dict[str, tuple[int, int]] = {}  # rows of a load a person has to answer, and all of them
         self.later = 0  # duplicates that only the next cleanup would list
@@ -696,18 +698,47 @@ class Trial:
         self.need(not astray, f"{crm} load: everyone is at their own company", len(astray), astray[:2])
 
     def invoices(self) -> None:
-        """Three years of invoices for as many customers as there are leads, and who among them is slipping."""
+        """Years of invoices for as many customers as there are leads, and who among them is slipping."""
         end = datetime.now(UTC).date() - timedelta(days=1)
-        made = old_invoices.make(self.seed, self.leads, end)
+        made = old_invoices.make(self.seed, self.leads, end, years=self.years)
         files = made.write(self.out / "invoices")
         self.step("find the slipping customers", lambda say: slipping.main(
             ["--tenant", "acme", "--out", str(self.out), "--files", *map(str, files)], say=say))  # fmt: skip
         with (self.out / slipping.FOLDER / slipping.LIST).open(encoding="utf-8-sig", newline="") as f:
-            wrong, on = old_invoices.check(made, list(csv.DictReader(f)))
+            listed = list(csv.DictReader(f))
+        wrong, on = old_invoices.check(made, listed)
         self.need(not wrong, "slipping: every customer is where their invoices put them", len(wrong), wrong[:2])
         steady = sum(n for k, n in on.items() if k.startswith("steady: "))
         self.need(on["steady: ready"] * 100 <= steady, "slipping: fewer than 1 steady customer in 100 is called slipping",
                   on["steady: ready"], steady)  # fmt: skip
+        two = [sum(n for k, n in on.items() if k.startswith(("two records", "other record")) and k.endswith(how))
+               for how in (": ready", ": check")]  # fmt: skip
+        self.need(two[0] * 10 <= two[1], "slipping: 9 in 10 customers whose orders moved to their other record are to check", *two)
+        self.slipping_page(files, listed)
+
+    def slipping_page(self, files: Sequence[Path], listed: Sequence[Mapping[str, str]]) -> None:
+        """The same files given to the page, whose list has to be the command's."""
+        out = self.out / "slipping-page"
+        out.mkdir()
+        work = page_work.Work("acme", out, out / "warehouse.db", {})
+        me = Browser(page.App(work))
+
+        def choose(_: Say) -> None:
+            kind, body = upload({f.name: f.read_bytes() for f in files}, {})
+            self.need(len(body) <= page.INVOICE_BYTES, "slipping page: the files are small enough to choose", len(body))
+            self.need(me.post("/slipping/files", body, kind).status == 303, "slipping page: takes the files")
+            while work.running():
+                time.sleep(0.05)
+            self.need(not work.bad, "slipping page: makes the list", work.said)
+
+        self.step("slipping page: find them", choose, code=None)
+        seen, whole = me.get("/slipping"), me.get("/slipping/csv")
+        self.need(whole.status == 200 and list(csv.DictReader(io.StringIO(whole.body.decode("utf-8-sig")))) == listed,
+                  "slipping page: its list is the command's")  # fmt: skip
+        ready = [r for r in listed if not r["Check First"]]
+        shown = [f"{sum(r['What Happened'] == k for r in ready):,}</b>" for k in slipping.NAMES.values()]
+        self.need(seen.status == 200 and all(x.encode() in seen.body for x in shown), "slipping page: says how many")
+        self.need(not [f for f in (out / "page-files").rglob("*") if f.is_file()], "slipping page: keeps no invoices")
 
     def people_erased(self) -> None:
         """Backed up, one person erased, and the whole business offboarded."""
@@ -740,9 +771,9 @@ def yes(question: str) -> str:
     return question.removeprefix("Type ").split(" to ")[0]
 
 
-def trial(seed: int, leads: int, only: Sequence[str] = ()) -> Trial:
+def trial(seed: int, leads: int, only: Sequence[str] = (), years: int = 3) -> Trial:
     with tempfile.TemporaryDirectory(prefix="gtm-scale-") as folder:
-        t = Trial(seed, leads, Path(folder))
+        t = Trial(seed, leads, Path(folder), years)
         for name, part in PARTS.items():
             if not only or name in only:
                 try:
@@ -757,10 +788,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seeds", type=int, nargs="+", default=[1])
     ap.add_argument("--leads", type=int, default=LEADS)
     ap.add_argument("--only", nargs="+", choices=PARTS, default=[], help="files comes first: the others need it")
+    ap.add_argument("--years", type=int, default=3, help="of invoices, for the invoices part")
     args = ap.parse_args(argv)
     wrong: list[str] = []
     for seed in args.seeds:
-        t = trial(seed, args.leads, args.only)
+        t = trial(seed, args.leads, args.only, args.years)
         p = t.made.planted
         print(f"seed {seed}: {args.leads:,} leads over {p['years']} years: {p['companies']:,} companies with "
               f"{p['company copy']:,} copies, {p['people']:,} people with {p['contact copy']:,} copies")  # fmt: skip

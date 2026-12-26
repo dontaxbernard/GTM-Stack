@@ -33,6 +33,7 @@ th, td { text-align: left; vertical-align: top; padding: .35rem .5rem; border-to
   overflow-wrap: anywhere; }
 label { display: block; margin: .8rem 0 .2rem; font-weight: 600; }
 input, select, textarea { font: inherit; padding: .5rem; width: 100%; max-width: 32rem; }
+input[type=checkbox] { width: auto; }
 button, .button { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid #8791a3; background: #fff;
   color: var(--ink); cursor: pointer; display: inline-block; margin: .3rem .4rem .3rem 0; text-decoration: none; }
 button.go { background: var(--go); border-color: var(--go); color: #fff; }

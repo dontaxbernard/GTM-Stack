@@ -18,6 +18,7 @@ subprocessors beyond those.
 | Accounts, deals, owners from the CRM | `out/crm/<crm>/`: the warehouse, the two review lists and the missed revenue list | As in the CRM | Replaced on each import; deleted at offboarding |
 | CSV files the business imports | Wherever the business saved them | As exported, with names and addresses. GTM Stack reads them and never copies them; `out/crm/csv/import.json` keeps their paths and SHA-256, to read addresses again when a person sends | The business deletes them; `erase` and `offboard` don't reach them |
 | CSV files given to the page (`make page`) | `out/page-files/<business>/` | As exported, with names and addresses | Erasing anyone, or offboarding, deletes all of them |
+| Invoice files given to the page | `out/page-files/<business>/` | As exported, with customers' names and amounts | Deleted once the list is made, when another file is chosen, or when the page closes; erasing anyone, or offboarding, deletes any left |
 | Contact and lead email addresses | Warehouse | SHA-256 hash only, never the address | Erasure or offboarding |
 | The first time each deal or lead was on the missed revenue list | Warehouse | Record id, stage, value, date; a lead's address as a SHA-256 hash | Erasure (a lead's) or offboarding |
 | Leads' phone numbers and LinkedIn pages | Warehouse | SHA-256 hashes, to match people who asked not to be contacted | Replaced on each import; deleted at offboarding |
