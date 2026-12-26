@@ -211,6 +211,8 @@ What catching bad rows in files costs in rows that are right:
   the reason, and "Not measured" for what nobody checked. It has run on made-up data only ([docs/results.md](docs/results.md)).
 - `make crm-watch` compares one read of the CRM with the last. It has run only on made-up records so far, and refuses
   rather than guess when a read failed or too much changed at once ([docs/crm-watch.md](docs/crm-watch.md)).
+- `make regular-check` looks on a schedule and saves a key that can only read. A computer that is off can't email anyone. It has run
+  only on made-up CRMs, on Linux and with stand-ins for a Mac's programs ([docs/regular-check.md](docs/regular-check.md)).
 - `make lead-check` reads the proof a person collected; it doesn't open the pages, so made-up proof passes. It can't stop
   someone from buying a lookup in the provider's own app without running it ([docs/lead-check.md](docs/lead-check.md)).
 - `make triggers` (internal, not part of what customers buy) ranks what a person wrote down; it doesn't open the
@@ -284,6 +286,8 @@ a cleanup of them: you get a clean copy of each file, and your own files are nev
 
 `make crm-watch CRM=hubspot` after a sync or import lists only the duplicates, missing details and wrong-looking values
 that are new since the last check ([docs/crm-watch.md](docs/crm-watch.md)). It reads and reports, and changes nothing.
+`make regular-check` does the reading, the check and the lists by itself on a schedule, and can email your own people a
+summary ([docs/regular-check.md](docs/regular-check.md)).
 
 `make missed-revenue TENANT=acme CRM=hubspot` turns that copy into a call list: open deals gone quiet, lost deals worth
 another try and leads nobody followed up with, each deal with its own value from the CRM, the biggest first

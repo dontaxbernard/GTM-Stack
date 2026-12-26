@@ -15,6 +15,7 @@ import argparse
 import csv
 import html
 import json
+import os
 import re
 import resource
 import sys
@@ -43,12 +44,15 @@ from gtm_stack.cli import (
     outbound_send,
     page,
     page_work,
+    regular_check,
+    regular_state,
     results,
     slipping,
     triggers,
 )
 from gtm_stack.cli import connect as integrations
 from gtm_stack.core.client import Monitor
+from gtm_stack.crm import key_check
 from gtm_stack.crm_writeback import csv_desk, load_run, worklist
 from gtm_stack.data import warehouse
 from gtm_stack.data.sample_data import email_hash
@@ -89,6 +93,7 @@ number = "Phone"
 """
 NICKNAME = 100  # one note in this many greets by a nickname, which on a long list is always someone else's first name
 AI_TEXT = " Here's the thing: vans break."  # planted in one first email in 40
+SF = "https://acme-dev.my.salesforce.com"
 Say = Callable[[str], None]
 
 
@@ -104,6 +109,30 @@ class Mailbox(Fake):
             self.reads += 1
             return self.crm.send(request, timeout)
         return super().send(request, timeout)
+
+
+class ReadOnly:
+    """A CRM whose key only reads, and a mailbox, on one wire. Keeps every call to the CRM that isn't a read."""
+
+    def __init__(self, crm: fake_crm.Crm | None) -> None:
+        self.crm, self.box, self.wrote, self.mail = crm, tm.Fake(), list[str](), list[bytes]()
+
+    def send(self, request: Any, timeout: float) -> Any:
+        url = urlsplit(request.url)
+        if url.path == key_check.KEY_SCOPES:
+            return fake_crm.reply({"scopes": [f"crm.objects.{k}.read" for k in ("companies", "contacts", "deals")]})
+        if url.path == key_check.OBJECTS:
+            may = {"createable": False, "updateable": False, "deletable": False}
+            return fake_crm.reply({"sobjects": [{"name": n, **may} for n in key_check.LOOKED_AT]})
+        if url.path == "/services/oauth2/token":
+            return fake_crm.reply({"access_token": "t", "instance_url": SF})
+        if self.crm is None or "googleapis" in request.url:
+            if request.url.endswith("/messages/send"):
+                self.mail.append(request.body or b"")
+            return self.box.send(request, timeout)
+        if request.method != "GET" and not url.path.endswith(("/search", "/batch/read")):
+            self.wrote.append(f"{request.method} {url.path}")
+        return self.crm.send(request, timeout)
 
 
 class Stopped(Exception):
@@ -709,6 +738,59 @@ class Trial:
         self.need(on["steady: ready"] * 100 <= steady, "slipping: fewer than 1 steady customer in 100 is called slipping",
                   on["steady: ready"], steady)  # fmt: skip
 
+    def regular(self) -> None:
+        """The check a timer makes, on a whole CRM each time: the first, and the next one a month later."""
+        yes_and = {"HUBSPOT_TOKEN": "t", "SALESFORCE_INSTANCE_URL": SF, "SALESFORCE_CLIENT_ID": "c",
+                   "SALESFORCE_CLIENT_SECRET": "s", **tm.ENV}  # fmt: skip
+        for name, crm in (("hubspot", fake_crm.HubSpot(self.made)), ("salesforce", fake_crm.Salesforce(self.made)), ("csv", None)):
+            out = self.out / f"regular-{name}"
+            out.mkdir()
+            self.mail_on(out)
+            wire = ReadOnly(crm)
+            base = ["--tenant", "acme", "--crm", name, "--out", str(out), "--db", str(out / "warehouse.db")]
+
+            def go(*do: str, base: Sequence[str] = base, wire: ReadOnly = wire) -> Callable[[Say], object]:
+                return lambda say: regular_check.main([*base, *do], env=yes_and, transport=wire, say=say, ask=lambda _: "yes")
+
+            self.step(f"{name}: set up the regular check", go("--every", "month", "--email", "ana@acme.example"))
+            drop = out / regular_state.FILES / "acme"
+            if crm is None:
+                self.made.write(drop)
+            self.step(f"{name}: the first regular check", go("--run"))
+            made = out / "cleanup" / "acme" / name
+            listed = worklist.proposals(made)
+            merges = sum(p.kind == "merge" for p in listed)
+            first = regular_state.state(regular_state.home(out, "acme", name))["found"]
+            self.need(merges > self.leads / 20 and (first["merges"], first["details"]) == (merges, len(listed) - merges),
+                      f"{name}: the summary counts what is on the lists", merges, first)  # fmt: skip
+            # A month goes by, 50 companies with a website (two with only a name in common may be two companies) are
+            # typed in again, and someone said no to a pair.
+            worklist.answer(made, {listed[0].id: worklist.Answer("no")})
+            for answered in (made / worklist.MERGES, made / worklist.FIXES):
+                os.utime(answered, (0, 0))
+            for file in (regular_state.SCHEDULE, regular_state.STATE):
+                path = regular_state.home(out, "acme", name) / file
+                path.write_text(re.sub(r"\d{4}-\d\d-\d\dT[\d:]{8}Z", lambda m: (datetime.fromisoformat(m[0]) - timedelta(
+                    days=40)).strftime(regular_check.STAMP), path.read_text(encoding="utf-8")), encoding="utf-8")  # fmt: skip
+            header = self.made.tables["companies.csv"][0]
+            extra = [dict(zip(header, r, strict=True)) for r in self.made.tables["companies.csv"][1:]
+                     if r[0] in {c.id for c in self.made.companies[:50]} and r[2]]  # fmt: skip
+            if crm is None:
+                rows = [[*r.values()] for r in extra]
+                with (drop / "more.csv").open("w", encoding="utf-8", newline="") as f:
+                    csv.writer(f).writerows([header, *([str(900_000_000 + n), *r[1:]] for n, r in enumerate(rows))])
+            for n, r in enumerate(extra if crm else []):
+                assert crm is not None
+                crm.put("companies", {**r, header[0]: str(900_000_000 + n)}, datetime.now(UTC))
+            self.step(f"{name}: the next month's regular check", go("--run"))
+            found = regular_state.state(regular_state.home(out, "acme", name))["found"]
+            self.need(not found["look"] and len(extra) <= found["dupes"] <= 2 * len(extra),
+                      f"{name}: each new copy of a company is in the summary, and nothing old", len(extra), found)  # fmt: skip
+            self.need(any(p.id == listed[0].id and p.decision == "no" for p in worklist.proposals(made)),
+                      f"{name}: an answer from last month is kept")  # fmt: skip
+            self.need(len(wire.mail) == 2 and all(len(m) < 4000 for m in wire.mail), f"{name}: one short email a check", len(wire.mail))
+            self.need(not wire.wrote, f"{name}: nothing in the CRM is changed", wire.wrote[:2])
+
     def people_erased(self) -> None:
         """Backed up, one person erased, and the whole business offboarded."""
         base, one = ["--out", str(self.out)], next(iter(self.by_address))
@@ -732,6 +814,7 @@ PARTS: dict[str, Callable[[Trial], None]] = {
     "files": Trial.files, "cleanup": Trial.cleanup, "outreach": Trial.outreach, "hand": Trial.hand, "paid": Trial.paid,
     "changed": Trial.changed, "hubspot": Trial.hubspot, "salesforce": Trial.salesforce, "sign-ups": Trial.sign_ups, "opt-outs": Trial.opt_outs,
     "page": Trial.page, "load": Trial.loads, "invoices": Trial.invoices,
+    "regular": Trial.regular,
     "erase": Trial.people_erased}  # fmt: skip
 
 

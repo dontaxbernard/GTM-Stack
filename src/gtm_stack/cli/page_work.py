@@ -272,7 +272,9 @@ class Work:
             accounts, contacts, deals = self.tables(crm).values()
             rows = review_lists.merge_rows(accounts, contacts, deals,
                                            review_lists.duplicates(accounts, contacts, deals))  # fmt: skip
-            worklist.save(folder, worklist.companies(rows), [], worklist.said_no(folder, ()))
+            answered = [(p.decision, p.record, p.record_id, p.name, p.field, p.value_now, p.change_to, p.why)
+                        for p in old if p.kind == "correct" and p.decision]  # fmt: skip
+            worklist.save(folder, worklist.companies(rows), answered, worklist.said_no(folder, ()))
         new = {_same(p): p for p in worklist.proposals(folder)}
         kept = {n.id: worklist.Answer(p.decision, p.change_to if p.kind == "correct" else None,
                                       swap=p.record_id != n.record_id)

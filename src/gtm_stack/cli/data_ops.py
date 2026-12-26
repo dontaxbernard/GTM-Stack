@@ -6,13 +6,15 @@
                                                   came from, which the backup records
     erase --tenant T [--db PATH ...]              remove one person everywhere (warehouses, a sync's .bak copy and
                                                   rep packets), the lead-check and trigger lists and the
-                                                  files given to the page (`make page`); their hash
+                                                  files given to the page (`make page`) and the regular check, whose
+                                                  summary no longer goes to them; their hash
                                                   stays on do-not-email
     offboard --tenant T [--db PATH ...]           list keys to revoke, delete the business's rows, imported CRM
                                                   folders and their inbound and outbound runs, the lead-check and
                                                   trigger lists,
                                                   monthly results, saved write-back and cleanup files,
-                                                  files given to the page, and write a receipt
+                                                  files given to the page, the regular check's schedule and files,
+                                                  and write a receipt
 
 Without `--db`, every command but `restore` works on `out/warehouse.db` and every imported CRM warehouse
 (`out/crm/*/warehouse.db`).
@@ -33,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gtm_stack.cli import crm_watch
+from gtm_stack.cli import crm_watch, regular_state
 from gtm_stack.crm import sync
 from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
@@ -135,9 +137,12 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     leads = out / "lead-check"  # names of people looked into before buying (`make lead-check`)
     seen = out / "triggers"  # what changed at each company, maybe with the page of someone who left (`make triggers`)
     uploads = out / "page-files" / args.tenant  # the CSV files given to the page, with the addresses in them
+    drop = out / regular_state.FILES / args.tenant  # the exports left for the regular check
     slips = out / "slipping"  # customers' names, from the business's invoices (`make slipping`)
-    if not dbs and not any(p.is_dir() for p in (leads, uploads, slips, seen)):
+    if not dbs and not any(p.is_dir() for p in (leads, uploads, drop, slips, seen)):
         raise lifecycle.LifecycleError("no warehouse found")
+    if regular_state.running(out, args.tenant):
+        raise lifecycle.LifecycleError("the regular check is at work: try again in a few minutes")
     if args.cmd == "erase":
         address = ask("Address of the person to erase (not stored, not printed): ")
         if "@" not in address:
@@ -184,6 +189,12 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         if uploads.is_dir():  # whole files, so the next import has to be given ones without this person
             lifecycle.delete_folder(uploads)
             say(f"data: removed {uploads}; take the person out of your own files, then give them to the page again")
+        if drop.is_dir():
+            lifecycle.delete_folder(drop)
+            say(f"data: removed {drop}; take the person out of your own files, then export again before the next "
+                "regular check")
+        if gone := regular_state.forget(out, args.tenant, h):
+            say(f"data: {gone} regular check(s) changed: no summary goes to this person")
         if held := len(list((out / "cleanup").glob("*/*/runs/*"))):
             say(f"data: {held} CRM cleanup(s) in {out / 'cleanup'} are the only record of what was changed, so they "
                 "are kept; their files may still name this person until you delete them")
@@ -210,8 +221,9 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
     crm_dirs += [p for d in list(crm_dirs) for p in (out / "inbound" / d.name, out / "outbound" / d.name)
                  if p.exists()]  # fmt: skip
     # What write-back and cleanups saved, which holds the CRM's own values.
+    timed = out / "regular-check" / args.tenant
     crm_dirs += [p for p in (out / "writeback" / args.tenant, out / "cleanup" / args.tenant,
-                              out / "load" / args.tenant, uploads) if p.is_dir()]
+                              out / "load" / args.tenant, uploads, drop, timed) if p.is_dir()]
     if not args.db:  # the whole folder is this business's: sign-up runs whose CRM folder is gone go too
         crm_dirs += [p for p in sorted((out / "inbound").glob("*")) if p.is_dir() and p not in crm_dirs]
         crm_dirs += [p for p in (leads, slips, seen, out / "results") if p.is_dir()]
@@ -243,6 +255,8 @@ def _locked(args: argparse.Namespace, out: Path, ask: Callable[[str], str], say:
         say("data: now revoke these keys at each provider (the values were never stored here):")
         for item in revoke:
             say(f"  {item['provider']}: {item['setting']} (kept in {item['kept_in']})")
+    if timed in crm_dirs:
+        say("data: leave this computer on for an hour: the regular check then removes its timer and the keys it saved")
     say("data: also revoke the CRM token (HUBSPOT_TOKEN or the Salesforce integration user) and delete backups "
         f"in {out / 'backups'}")
     return 0

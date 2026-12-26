@@ -30,6 +30,8 @@ subprocessors beyond those.
 | Erasure markers | `out/erased.json` | SHA-256 address hashes | Retain while imports, retries or restores can replay contacts |
 | Inbound submissions | Warehouse | Address hash, domain, topic; never the message text | Erasure or offboarding |
 | Provider keys | The scheduler's secret store or Keychain | Never in GTM Stack; settings keep only a reference such as `env:GTM_ACME_APOLLO_KEY` | Revoked by the business |
+| Keys of the regular check, where it is turned on | Mac: Keychain. Linux: `~/.config/gtm-stack/`, readable only by that user, not encrypted beyond the disk | The CRM key, which the CRM confirms can only read; the mailbox's key if a summary is emailed, which can send | Turned off, offboarded, or found able to write |
+| The regular check's schedule, last result and exports | `out/regular-check/<business>/`, `out/regular-files/<business>/` | Counts and the addresses that get the summary; exports as the business saved them | Turned off (the schedule); erasing anyone (exports); offboarding (all) |
 | Backups | `out/backups/` | Copies of the warehouse, with SHA-256 | Newest 14, or deleted at offboarding |
 | Run health, receipts | `out/health/`, `out/receipts/` | Counts, names, hashes | The business's own policy |
 
@@ -44,7 +46,7 @@ treated as personal data.
 | Encryption at rest | **Required:** full-disk encryption on the host (FileVault, BitLocker or LUKS), and on wherever backups are copied |
 | Least privilege | CRM connectors declare reads only, so a write is refused before it is sent. Tokens need read scopes only |
 | Approvals | Every write to a CRM, calendar or mailbox waits for a person's yes. A CRM merge waits for the business's named manager, who signs with a passcode ([what that proves](designs/21-manager-approval.md#what-the-signature-proves)), after both records are saved to disk. Live sending is off by default |
-| Secrets | Keys are never stored, logged or accepted on the command line. gitleaks scans the full history on every PR |
+| Secrets | Keys are never logged or accepted on the command line, and never stored except for the [regular check](regular-check.md#what-a-saved-key-means), whose CRM key is refused if it can write. gitleaks scans the full history on every PR |
 | Privacy requests | `make data ARGS="erase ..."` removes one person and writes a receipt. `offboard` deletes a business's data and writes a receipt |
 | Email compliance | Opt-out and postal address in every message, one-click unsubscribe header, suppression, automatic pause at 2% bounces or 0.1% complaints |
 | AI | The business's own model must pass the golden set before it is turned on, and the approval expires after 30 days. It gets only the sources for the account asked about |

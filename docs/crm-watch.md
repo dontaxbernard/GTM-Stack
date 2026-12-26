@@ -25,6 +25,9 @@ Take the first check right after a cleanup: what is there then is the starting p
 
 ## Run it on a schedule
 
+[The regular check](regular-check.md) does this for a business that uses the page: it reads, checks and makes the lists
+by itself, and can email a summary. To schedule only this command:
+
 Put it after the sync in the schedule from [the runbook](runbook.md#2b-keep-it-in-sync-on-a-schedule), in place of
 `make crm-sync CRM=hubspot`. In cron, put both commands in brackets so the log gets both: `(make crm-sync CRM=hubspot &&
 make crm-watch CRM=hubspot) >> watch.log 2>&1`. In a launchd file, write `&&` as `&amp;&amp;`. How often it runs doesn't matter: a problem stays on the list for 7 days from the day it

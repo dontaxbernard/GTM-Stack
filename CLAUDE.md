@@ -11,7 +11,8 @@ reads a whole list to `tests/scale/run.py`. `make stress-lists` runs them; CI ru
 `make stress-merges` cleans a whole CRM of that size and checks every record afterwards; CI runs it for both CRMs (jobs `big merges`).
 
 Project rules that sit outside the tests: ask the owner before adding any tool, library, service or GitHub App; the
-owner merges, one pull request at a time; no live email send, CRM write or paid lookup without a person's yes. Every
+owner merges, one pull request at a time; no live email send, CRM write or paid lookup without a person's yes (the regular
+check's summary to the business's own people has one standing yes, typed or ticked when it is set up). Every
 review is a one-page verdict that lists only blockers and their evidence. Test each check by planting known errors
 and counting how many it catches (`tests/cli/test_planted_rows.py`).
 

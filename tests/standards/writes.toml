@@ -44,6 +44,7 @@ post_reads = [
     "hubspot-write.read_companies",
     "hubspot-write.read_contacts",
     "hubspot-write.read_deals",
+    "hubspot.key_scopes",
     "hubspot.links_contacts",
     "hubspot.links_deals",
     "hubspot.search_companies",
