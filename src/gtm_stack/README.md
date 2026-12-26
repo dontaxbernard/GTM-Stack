@@ -67,6 +67,8 @@ In `cli`, one line each, in alphabetical order. Add a new one in its place.
 - `outbound_run`: `make outbound-run`
 - `outbound_send`: `make outbound-send`
 - `page`: the buttons over the commands, in the browser: [page](../../docs/page.md)
+- `regular_check`: `make regular-check`, and what `scripts/regular_check.sh` runs every hour
+- `regular_state`: what the regular check keeps, and its clearing up
 - `results`: `make results`
 - `run_health`: a health record after each run
 - `slipping`: `make slipping`
@@ -74,7 +76,8 @@ In `cli`, one line each, in alphabetical order. Add a new one in its place.
 - `triggers`: `make triggers`
 - `win_back`: `make win-back`
 
-`scripts/` holds developer tools only (engine pin check, dependency audit, fixture makers, CI summary gate).
+`scripts/` holds developer tools (engine pin check, dependency audit, fixture makers, CI summary gate) and one thing customers
+run, `regular_check.sh`, which turns the regular check on and off.
 
 ## Where each build moved
 

@@ -173,15 +173,16 @@ def read_only_client(
     audit: guard.AuditSink, monitor: Monitor, sleep: Callable[[float], None] = time.sleep,
 ) -> Client:
     """A Client whose policy has reads only, each bound to its URL prefix. There is no approver, so even a write
-    someone declared later would be refused. The only reads that may go as POST are HubSpot's searches and
-    association lookups, which its API takes only as POST (GG8, listed in writes.toml); every other read sent as
-    POST is denied (GG4)."""
+    someone declared later would be refused. The only reads that may go as POST are HubSpot's searches,
+    association lookups and the question what a key may do, which its API takes only as POST (GG8, listed in
+    writes.toml); every other read sent as POST is denied (GG4)."""
     if not token.strip():
         raise ImportFailed("no_token", f"{system}: no token given")
     policy = guard.Policy(reads={system: frozenset(operations)},
                           targets={f"{system}.{op}": base_url.rstrip("/") + path for op, path in operations.items()},
                           post_reads={"hubspot": frozenset({"search_companies", "search_contacts", "search_deals",
-                                                            "links_contacts", "links_deals"})})  # fmt: skip
+                                                            "links_contacts", "links_deals",
+                                                            "key_scopes"})})  # fmt: skip
     # More patient than Client's default: HubSpot's limit is a rolling 10 s window, often with no Retry-After.
     return Client(system, base_url, policy, transport=transport, audit=audit, monitor=monitor, sleep=sleep,
                   attempts=6, backoff=guard.Backoff(base=2.0, max_delay=30.0),

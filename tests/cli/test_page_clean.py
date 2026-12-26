@@ -374,7 +374,7 @@ def test_the_cleaning_key_is_asked_for_held_and_never_saved(tmp_path: Path) -> N
     b = Business(tmp_path, key=False)
     b.lists()  # no key yet: duplicates only
     seen = b.p.see()
-    assert "Fill in details" not in seen.text and "never saved" in seen.text
+    assert "Fill in details" not in seen.text and "which never saves it" in seen.text
     assert refused(b.p.press(seen.form("/key"), token="  "), 400, "Paste the key first")
     assert b.p.press(seen.form("/key"), token="wrong").status == 303
     b.answer("yes")
@@ -409,6 +409,30 @@ def test_details_that_cannot_be_looked_up_do_not_stop_the_duplicates(
     monkeypatch.setattr(desk.Desk, "make_lists", _raise(wb.WritebackError("no luck")))
     assert biz.work._lists("hubspot") == "Missing details could not be looked up: no luck."
     assert len(biz.p.see().questions()) == 2 and "Fill in details" not in biz.p.see().text
+
+
+def test_an_answered_detail_is_kept_when_details_cannot_be_looked_up(
+        biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    biz.answer(c3="Elko")
+    before = next(p for p in worklist.proposals(biz.work.folder("hubspot")) if p.id == CITY)
+    monkeypatch.setattr(desk.Desk, "make_lists", _raise(wb.WritebackError("no luck")))
+    biz.lists()
+    (left,) = [p for p in worklist.proposals(biz.work.folder("hubspot")) if p.kind == "correct"]
+    assert left == before and (left.decision, left.change_to) == ("yes", "Elko")
+    # The manager is still told that a person typed it, not that our lists back it up.
+    (change,) = worklist.read(biz.work.folder("hubspot"), "hubspot")[2]
+    assert (change.value, change.why, change.sure) == ("Elko", "typed by whoever answered the list", False)
+
+
+def test_an_answer_whose_row_was_mixed_up_in_a_spreadsheet_is_not_carried_over(
+        biz: Business, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    biz.answer(c3="Elko")
+    file = biz.work.folder("hubspot") / worklist.FIXES
+    name = next(p.name for p in worklist.proposals(file.parent) if p.id == CITY)
+    file.write_text(file.read_text(encoding="utf-8-sig").replace(name, "Someone Else"), encoding="utf-8")
+    monkeypatch.setattr(desk.Desk, "make_lists", _raise(wb.WritebackError("no luck")))
+    biz.lists()
+    assert not [p for p in worklist.proposals(file.parent) if p.kind == "correct"]
 
 
 def test_answers_outlive_a_new_list_when_nothing_about_them_changed(biz: Business) -> None:

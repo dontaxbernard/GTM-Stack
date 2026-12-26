@@ -293,14 +293,31 @@ def _decision(path: str, n: int, row: Mapping[str, str]) -> bool | None:
     return True if said in YES else None if said in BLANK else False
 
 
-def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change]]:
-    """The merges a person said yes to, the ones they typed no to, and the corrections they said yes to."""
+def _made(folder: Path) -> tuple[list[tuple[str, ...]], dict[tuple[str, ...], list[str]]]:
+    """The pairs as they were listed, and what was proposed for each field."""
     try:
         made = json.loads((folder / MADE).read_text(encoding="utf-8"))
         known, listed = [tuple(r) for r in made["merges"]], [tuple(r) for r in made["fixes"]]
-        offers = dict(zip(listed, made.get("offers") or [["", "", ""]] * len(listed), strict=True))
+        return known, dict(zip(listed, made.get("offers") or [["", "", ""]] * len(listed), strict=True))
     except (OSError, ValueError, KeyError, TypeError):
         raise wb.WritebackError(NO_LIST) from None
+
+
+def answered(folder: Path) -> list[tuple[object, ...]]:
+    """The corrections with an answer, as `save` takes them: with what we proposed and not what a person typed, or the
+    manager would be told that our lists back up a typed value."""
+    offers = _made(folder)[1]
+    out: list[tuple[object, ...]] = []
+    for row in _read(folder / FIXES, FIX_HEADER):
+        if _said(row) and (offer := offers.get(tuple(_pick(row, FIX_KEY)))) is not None:
+            r = {k: _unquote(v) for k, v in row.items()} | dict(zip(OFFER, offer, strict=True))
+            out.append(tuple(r[k] for k in FIX_HEADER))
+    return out
+
+
+def read(folder: Path, crm: str) -> tuple[list[Pair], list[Pair], list[wb.Change]]:
+    """The merges a person said yes to, the ones they typed no to, and the corrections they said yes to."""
+    known, offers = _made(folder)
     # The other record may be the better one to keep: a person can swap the two sides of a row.
     pairs_known = {*known, *((what, c, d, a, b) for what, a, b, c, d in known)}
     yes: list[Pair] = []

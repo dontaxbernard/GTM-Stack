@@ -69,6 +69,10 @@ someone, print it or save it as a PDF: the buttons are left out.
 that may be someone your CRM has, read what is added and what changes, and confirm on the same two screens. The last page
 gives you a list of every row with its record id, or why it was left out ([how](runbook.md#3g-load-a-file-into-the-crm)).
 
+**Have it look by itself.** *Regular check* sets a day and hour for GTM Stack to read your CRM, find what is new and have the
+list ready, with a summary by email if you want one. It changes nothing in the CRM ([how](regular-check.md)). While a check is
+at work, the page takes no answers for a few minutes.
+
 If a cleanup or a load is cut off, the page says so and offers *Check what happened* before anything else. If the CRM never
 answered, wait ten minutes first. The next month, read your customers in again: answers to pairs that haven't changed
 are kept.
@@ -78,7 +82,9 @@ Press *Close* when done. The page also closes after an hour with nobody using it
 ## Keys
 
 A pasted key is held in memory and never written to disk. A key that only reads is used for that one read. Where
-cleaning is turned on, the key is held until the page closes. You paste it again next time.
+cleaning is turned on, the key is held until the page closes. You paste it again next time. The [regular
+check](regular-check.md#what-a-saved-key-means) keeps a key of its own on this computer, one that can only read. The page
+never sees that one: the file you double-click asks for it.
 
 ## Who can open it
 

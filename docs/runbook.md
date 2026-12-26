@@ -203,6 +203,9 @@ monitor, which exits 1 when either is true:
 .venv/bin/python -c 'import json,sys,datetime as d; s=json.load(open("out/crm/hubspot/status.json")); at=d.datetime.fromisoformat(s["at"].replace("Z","+00:00")); sys.exit(s["stale"] or s.get("deletes_stale", False) or d.datetime.now(d.UTC)-at>d.timedelta(hours=2))'
 ```
 
+To have the check for new problems made too, on a day you choose and with a summary by email, use
+[the regular check](regular-check.md) instead. It keeps its own key and its own timer.
+
 ## 2c. Import CSV files
 
 For a business with no CRM connection, or a lead list from anywhere. It needs `make setup-crm` once (section 2), no
@@ -847,7 +850,8 @@ Type the address at the prompt (it is hashed at once and never stored, printed o
 removes the person from contacts, touches, inbound leads and email history in every warehouse, keeps their hash on
 the do-not-email list, and the hashes of the phone numbers and LinkedIn pages seen beside it, so they are never contacted
 again, and writes a receipt to `out/receipts/`. It also drops what `make crm-watch` keeps about their contact record, and
-deletes the files given to the page (`out/page-files/`), the lists in `out/lead-check/`, `out/slipping/` and `out/win-back/`, which hold names, the lists
+deletes the files given to the page (`out/page-files/`) and to the regular check (`out/regular-files/`), whose summary no longer
+goes to this person, the lists in `out/lead-check/`, `out/slipping/` and `out/win-back/`, which hold names, the lists
 in `out/triggers/`, any change the trigger database holds from the person's own LinkedIn page, and the missed revenue lists; the next
 `make lead-check`, `make slipping`, `make win-back`, `make triggers` and `make missed-revenue` write them again. Also delete them in the CRM itself, which
 GTM Stack only reads, and in your lead, proof and invoice files.
@@ -868,6 +872,9 @@ imported CRM folders, the files given to the page, the `lead-check`, `slipping`,
 If you cleaned this business's CRM, give it a copy of `out/cleanup/<business>/` before you confirm: it
 holds the only record of the companies that were merged, and offboarding deletes it. The same goes for
 `out/load/<business>/`, which lists what was added from its files.
+
+If a [regular check](regular-check.md) was on, leave its computer on for an hour afterwards: the timer finds its schedule gone,
+and removes itself and the keys it saved.
 
 Then revoke the listed keys and the CRM token at each provider, and delete the `backups` folder in the
 same place.

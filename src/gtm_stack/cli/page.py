@@ -8,7 +8,8 @@ file to double-click instead.
 
 Who can reach it: it listens on 127.0.0.1 only, and answers only the browser that opened its one-time link. A request
 must name this address (so another site can't point its own name here), and one that changes anything must come from
-this page. Pasted keys are never saved. It stops when closed, or after an idle hour, but not while it is working.
+this page. The page never saves a pasted key (`page_regular` says what the regular check keeps). It stops when
+closed, or after an idle hour, but not while it is working.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import unicodedata
 import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -36,11 +37,20 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from gtm_stack import connections as ig
 from gtm_stack import crm_writeback as wb
-from gtm_stack.cli import campaign_metrics, page_load, page_results, page_review
+from gtm_stack.cli import (
+    campaign_metrics,
+    page_load,
+    page_regular,
+    page_results,
+    page_review,
+    regular_check,
+    regular_state,
+)
 from gtm_stack.cli import page_view as view
 from gtm_stack.cli.page_work import KEYS, NAMES, Work, plain, ready
 from gtm_stack.crm_writeback import cleanup, csv_desk, desk, load_run, worklist
 from gtm_stack.data import warehouse
+from gtm_stack.email_sending import MailError
 from gtm_stack.quality import review_lists
 from gtm_stack.revenue import listed
 
@@ -94,7 +104,7 @@ class App:
             "/load": self._load, "/load/confirm": self._load_confirm, "/load/sure": self._load_sure,
             "/load/file": self._load_file, "/copy": self._copy, "/review/request": self._review_request,
             "/review/here": self._review_here, "/approvals": self._approvals, "/approvals/file": self._approvals_file,
-            "/results": self._results, "/results/list": self._results_list,
+            "/results": self._results, "/results/list": self._results_list, "/regular": self._regular,
             **{f"/file/{n}": self._download(n) for n in FILES}}  # fmt: skip
         self.post: dict[str, Callable[[Mapping[str, str]], Reply]] = {
             "/read": self._read, "/answer": self._answer, "/answer-all": self._answer_all, "/key": self._key,
@@ -103,7 +113,8 @@ class App:
             "/go-on": self._go_on, "/review/ask": self._review_ask, "/review/answer": self._review_answer,
             "/load/answer": self._load_answer, "/load/again": self._load_again, "/load/approve": self._load_approve,
             "/load/go": self._load_go, "/load/check": self._load_check,
-            "/results/look": self._results_look}  # fmt: skip
+            "/results/look": self._results_look, "/regular/save": self._regular_save,
+            "/regular/off": self._regular_off, "/regular/again": self._regular_again}  # fmt: skip
 
     def done(self) -> bool:
         """Whether to stop: closed, or idle for an hour, but never while something is going on."""
@@ -160,6 +171,8 @@ class App:
             raise Refused(404, "There is no such page.")
         if self.work.running():
             raise Refused(409, "GTM Stack is still working. Wait for that to finish.")
+        if path != "/close" and regular_state.running(self.work.out, self.work.tenant):
+            raise Refused(409, "The regular check is at work on these lists. Try again in a few minutes.")
         if path in UPLOADS:
             fields, folder = self._saved(headers.get("content-type", ""), body)
             return (self._files if path == "/files" else self._load_files)(fields, folder)
@@ -215,7 +228,7 @@ class App:
                  "See the results</a></div>") if crm else ""  # fmt: skip
         return _page(200, "GTM Stack", said + spoiled + _numbered(steps) + worth
                      + (f'<div class="step"><p>Have a list that belongs in your CRM?</p>{into}</div>' if into else "")
-                     + trail)
+                     + self._regular_box(crm) + trail)
 
     def _steps(self, crm: str, query: Mapping[str, str]) -> list[tuple[str, str, bool]]:
         w, last, (names, key) = self.work, self.work.last(crm), self.work.keys(crm)
@@ -486,6 +499,67 @@ class App:
     def _approvals_file(self, query: Mapping[str, str]) -> Reply:
         path, _ = self.work.trail(self._cleans())
         return _file(path.read_bytes(), path.name)
+
+    # --- the regular check ---
+
+    def _regular_box(self, crm: str | None) -> str:
+        """The way to it, and what is wrong with it if something is."""
+        if not crm:
+            return ""
+        w, bad = self.work, ""
+        try:
+            for name in NAMES:
+                folder = regular_state.home(w.out, w.tenant, name)
+                if s := regular_state.schedule(folder):
+                    now = datetime.now(UTC)
+                    bad += view.message(regular_check.trouble(s, regular_state.state(folder), now), bad=True)
+        except regular_state.Failed as err:
+            bad = view.message(f"{err}.", bad=True)
+        return (f'<div class="step">{bad}<p>Have GTM Stack look for new problems by itself.</p>'
+                f'<a class="button" href="/regular?crm={crm}">Regular check</a></div>')  # fmt: skip
+
+    def _regular_crm(self, given: Mapping[str, str]) -> str:
+        crm = given.get("crm") or self._crm()
+        if crm not in NAMES:
+            raise Refused(400, "Choose HubSpot, Salesforce or a file.")
+        return crm
+
+    def _regular(self, query: Mapping[str, str]) -> Reply:
+        if busy := self._working():
+            return busy
+        crm = self._regular_crm(query)
+        try:
+            shown = page_regular.screen(self.work, crm)
+        except regular_state.Failed as err:  # damaged: turning it off and setting it up again puts it right
+            shown = (view.message(f"{err}.", bad=True)
+                     + view.button("/regular/off", "Turn it off", crm=crm))  # fmt: skip
+        return _page(200, "Regular check", '<p class="screen"><a href="/">Back to the first page</a></p>' + self._said()
+                     + shown)  # fmt: skip
+
+    def _regular_save(self, form: Mapping[str, str]) -> Reply:
+        crm = self._regular_crm(form)
+        try:
+            self.work.said, self.work.bad = page_regular.save(self.work, crm, form), False
+        except (regular_state.Failed, MailError) as err:
+            raise Refused(400, f"Not saved: {err}.") from None
+        return Reply(303, b"", {"Location": f"/regular?crm={crm}"})
+
+    def _regular_off(self, form: Mapping[str, str]) -> Reply:
+        crm = self._regular_crm(form)
+        self.work.said, self.work.bad = page_regular.off(self.work, crm), False
+        return Reply(303, b"", {"Location": f"/regular?crm={crm}"})
+
+    def _regular_again(self, form: Mapping[str, str]) -> Reply:
+        crm, w = self._regular_crm(form), self.work
+
+        def run() -> str:
+            log: list[str] = []
+            if regular_check.start_over(w, crm, log.append, datetime.now(UTC)):
+                raise wb.WritebackError(log[-1].removeprefix("crm-watch: REFUSED: "))
+            return "Today is the new starting point"
+
+        w._go("Starting again from today", run)
+        return Reply(303, b"", {"Location": f"/regular?crm={crm}"})
 
     # --- the results ---
 

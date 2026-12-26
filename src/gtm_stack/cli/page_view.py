@@ -33,6 +33,7 @@ th, td { text-align: left; vertical-align: top; padding: .35rem .5rem; border-to
   overflow-wrap: anywhere; }
 label { display: block; margin: .8rem 0 .2rem; font-weight: 600; }
 input, select, textarea { font: inherit; padding: .5rem; width: 100%; max-width: 32rem; }
+input[type=checkbox] { width: auto; }
 button, .button { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid #8791a3; background: #fff;
   color: var(--ink); cursor: pointer; display: inline-block; margin: .3rem .4rem .3rem 0; text-decoration: none; }
 button.go { background: var(--go); border-color: var(--go); color: #fff; }
@@ -113,8 +114,8 @@ def field(name: str, label: str, *, secret: bool = False, hint: str = "") -> str
             f'placeholder="{html.escape(hint)}">')  # fmt: skip
 
 
-KEYS_NOTE = ('<p class="soft">This only reads. Nothing in your CRM changes. {} It is never saved, so you paste it '
-             "again next time.</p>")  # fmt: skip
+KEYS_NOTE = ('<p class="soft">This only reads. Nothing in your CRM changes. {} This page never saves it, so you '
+             "paste it again next time.</p>")  # fmt: skip
 ONCE, KEPT = "The key is used for this one read.", "The key is held until you close this page, to clean with later."
 
 
@@ -313,7 +314,8 @@ def key_box(crm: str, asked: Iterable[str], *, load: bool = False) -> str:
     where = f'<input type="hidden" name="load" value="{crm}">' if load else ""
     return (f'<form method="post" action="/key" autocomplete="off">{where}{boxes}'
             f'<p class="soft">{"Loading files" if load else "Cleaning"} needs the {work.NAMES[crm]} key that may make '
-            "changes. It is held until you close this page, and never saved.</p><button>Use this key</button></form>")
+            "changes. It is held until you close this page, which never saves it.</p><button>Use this key</button>"
+            "</form>")  # fmt: skip
 
 
 def result(crm: str, last: work.Last, *, key: bool, asked: Iterable[str] = ()) -> str:

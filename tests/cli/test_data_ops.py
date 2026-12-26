@@ -6,13 +6,15 @@ import json
 import shutil
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from gtm_stack.cli import data_ops
-from gtm_stack.crm import person_ids
-from gtm_stack.data import lifecycle, warehouse
+from gtm_stack.cli import data_ops, regular_check, regular_state
+from gtm_stack.cli.page_work import Work
+from gtm_stack.crm import person_ids, sync
+from gtm_stack.data import briefs, lifecycle, warehouse
 from gtm_stack.data.sample_data import email_hash
 
 ANN = email_hash("ann@acme.test")
@@ -135,6 +137,34 @@ def test_files_whose_import_failed_can_still_be_erased(tmp_path: Path, command: 
     (given / "contacts.csv").write_text("Email\nann@acme.test\n")
     code, _ = _run(tmp_path / "out", command, "--tenant", "acme", answers=(typed,))
     assert code == 0 and not given.exists()
+
+
+def test_the_regular_check_forgets_a_person_and_a_business(tmp_path: Path) -> None:
+    out = _out(tmp_path)
+    w = Work("acme", out, out / "warehouse.db", {})
+    regular_check.set_up(w, "csv", datetime.now(UTC), every="month", day=1, hour=9)
+    folder, drop = regular_state.home(out, "acme", "csv"), regular_check.files(w)
+    (drop / "contacts.csv").write_text("Email\nann@acme.test\n")
+    s = regular_state.schedule(folder) or {}
+    briefs.write(folder / regular_state.SCHEDULE, s | {"emails": ["Ann@acme.test", "ray@acme.test"]})
+    briefs.write(folder / regular_state.STATE, {"done_at": "x", "mail": {"to": ["ann@acme.test", "ray@acme.test"]}})
+    damaged = regular_state.home(out, "acme", "hubspot")
+    damaged.mkdir()
+    (damaged / regular_state.SCHEDULE).write_text('{"emails": ["ann@acme.test"')
+    with sync.lock(folder / regular_state.LOCK):
+        code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+        assert code == 1 and "regular check is at work" in said[-1]
+    code, said = _run(out, "erase", "--tenant", "acme", answers=("ann@acme.test",))
+    assert code == 0 and "2 regular check(s) changed" in " ".join(said) and not drop.exists()
+    assert (regular_state.schedule(folder) or {})["emails"] == ["ray@acme.test"]
+    assert regular_state.state(folder) == {"done_at": "x", "mail": {"to": ["ray@acme.test"]}}
+    assert regular_state.schedule(damaged) is None
+    left = [p for p in (out / "regular-check").rglob("*") if p.is_file() and "ann@" in p.read_text().lower()]
+    assert left == [] and "ann@" not in " ".join(said).lower()
+    drop.mkdir()
+    code, said = _run(out, "offboard", "--tenant", "acme", answers=("acme",))
+    assert code == 0 and "leave this computer on for an hour" in " ".join(said)
+    assert not folder.parent.exists() and not drop.exists() and regular_state.schedule(folder) is None
 
 
 def test_the_trigger_list_goes_too(tmp_path: Path) -> None:

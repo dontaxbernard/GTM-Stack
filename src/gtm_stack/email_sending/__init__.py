@@ -562,7 +562,7 @@ def _update(conn: sqlite3.Connection, c: ig.Connection, m: Message, status: str,
                      (status, detail[:200], c.tenant, m.message_id))  # fmt: skip
 
 
-def _definite(err: Exception) -> bool:
+def definite(err: Exception) -> bool:
     """The provider certainly did not take the message: a clear 4xx answer, or a failure before any call."""
     if isinstance(err, CallFailed):
         return 400 <= err.status < 500 and err.status != 408
@@ -667,7 +667,7 @@ class Mailer:
         except (CallFailed, ig.IntegrationError, OSError, ValueError) as err:  # ValueError: a reply that isn't JSON
             detail = (f"HTTP {err.status}" if isinstance(err, CallFailed) else
                       str(err) if isinstance(err, ig.IntegrationError) else type(err).__name__)  # fmt: skip
-            status = "failed" if _definite(err) else "unknown"
+            status = "failed" if definite(err) else "unknown"
             if claimed:
                 _update(self.conn, c, m, status, detail + ("" if status == "failed" else ": may have been sent"))
             else:

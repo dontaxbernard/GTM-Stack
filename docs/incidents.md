@@ -17,7 +17,8 @@ What to do when something goes wrong in production. The first rule: stop the har
 | Email going out that shouldn't | `make integrations ARGS="--tenant <business> disable <provider>"` | That mailbox stops sending at once, for every run |
 | A key may have leaked | Revoke it at the provider first, then `disable <provider>` | The key stops working everywhere |
 | Bad data from an import | `make data ARGS="restore out/backups/..."` ([steps](runbook.md#8-back-up-and-restore)) | The warehouse that backup came from goes back to it |
-| Any doubt about live sending | Set `GTM_SENDING_MODE=mock` (or remove it) where the runs start | Every email provider acts as if in preview mode: nothing is drafted or sent. Calendar holds aren't covered: `disable` the calendar |
+| Any doubt about live sending | Set `GTM_SENDING_MODE=mock` (or remove it) where the runs start | Every email provider acts as if in preview mode: nothing is drafted or sent. Calendar holds aren't covered: `disable` the calendar. Nor is the [regular check](regular-check.md)'s summary to the business's own people, which its timer sends: `disable` the mailbox |
+| A computer with a regular check is lost, or its saved key may have leaked | Cancel the key in the CRM (delete the HubSpot private app, or turn off the Salesforce app) and the mailbox's key, then *Turn it off* on the page | Whoever has the key can't use it |
 
 Sending stays paused after a bounce or complaint pause until a person runs `resume`. Don't resume until the list
 that caused it has been cleaned.

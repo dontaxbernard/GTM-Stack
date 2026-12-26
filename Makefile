@@ -103,6 +103,12 @@ crm-sync:
 crm-watch:
 	$(PY) -m gtm_stack.cli.crm_watch --crm $(CRM) $(ARGS)
 
+# Look a CRM over on a schedule, by itself: set it with ARGS="--every month --day 1 --hour 9", then turn the timer on with
+# scripts/regular_check.sh. It lists fixes and can email a summary; it changes nothing. See docs/regular-check.md.
+.PHONY: regular-check
+regular-check:
+	$(PY) -m gtm_stack.cli.regular_check --tenant $(TENANT) --crm $(CRM) $(ARGS)
+
 # Write scores, owners and enrichment back to the CRM: a preview first (nothing sent), then ARGS='--apply <run>' after
 # a typed yes; ARGS='--undo <run>' puts it back. Off until connected and turned on. See src/gtm_stack/cli/crm_writeback.py.
 # Example: make crm-writeback TENANT=acme CRM=hubspot ARGS='--from-outbound out/outbound/hubspot/plan.json'
