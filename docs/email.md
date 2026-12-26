@@ -310,7 +310,7 @@ only counts next to another one.
 ### Each lead's own emails, and A/B tests
 
 If every person has their own text, put it in the CSV and name the columns in `emails.toml` instead of writing the text
-there. Two or three emails, sent exactly as written. Bodies go up to 1,000 characters; everything else is checked as
+there. Two to five emails, sent exactly as written. Bodies go up to 1,000 characters; everything else is checked as
 above, and the first email must name the company as the file's company column writes it.
 
 ```toml
