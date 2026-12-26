@@ -93,7 +93,10 @@ UNCHARGED = {"402be05a2c9647fb": "2026-12-25T19:20"}
 VALID = "valid, on the company's domain"
 FREE_DAILY = 30  # the seller's free email lookups a day, and its free email checks
 # Lists whose phones Donta asked for without the research, by the file's fingerprint: a changed list is closed again.
-PHONE_LISTS = {"f350bd79b44352c1"}  # 11 people, December 26, 2026: $2.20 at most
+PHONE_LISTS = {
+    "f350bd79b44352c1",  # 11 people, December 26, 2026: $2.20 at most
+    "f079ed437c011efb",  # 2 people at one company, December 26, 2026: $0.40 at most
+}
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
                         r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
