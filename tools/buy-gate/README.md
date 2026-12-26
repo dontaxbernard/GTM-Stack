@@ -1,9 +1,24 @@
 # The buy gate
 
-Stops anyone paying for a lead's email or phone before the research is done. It runs on Donta's Mac, inside Claude Code,
-where every Treg purchase starts. It is our own tool, not part of what customers buy.
+Stops anyone paying for a lead's phone before the research is done. It runs on Donta's Mac, inside Claude Code, where every
+Treg purchase starts. It is our own tool, not part of what customers buy.
 
-A purchase needs all of this, in order. One miss blocks the whole batch.
+## Emails: no research, any tier
+
+Donta's rule, December 25, 2026: "I shouldn't have to go through a gate just to get emails."
+
+- `gate.py free <list.csv>` uses the seller's 30 free lookups a day. It asks nothing.
+- `gate.py emails <list.csv>` pays for the ones still missing. The Allow prompt shows the names and the most it can cost
+  ($0.06 each).
+
+The list needs the columns Website, Contact Name and Contact LinkedIn URL (the link may be blank). Results go to
+`<list>-found.csv`, one line per person. An address is marked valid only when the seller checked it and it is on the
+company's domain; otherwise it says "not confirmed: don't send". It stops at a charge over the limit, an answer it can't
+read, or three refusals in a row, and never pays for someone twice.
+
+## Phones: research first
+
+A purchase through `check` and `run` needs all of this, in order. One miss blocks the whole batch.
 
 1. **Every company passes every check** below, on pages looked at in the last 7 days.
 2. **The council's final verdict is "buy"**, with no open holds, on exactly this research. If the research changes, it
@@ -26,10 +41,6 @@ gate couldn't confirm, if Clay's records agree. The Allow prompt says so.
 **It pays only for people who can move a deal forward:** an owner, founder, president or CEO, or the head of sales (a VP or
 director of sales, or a chief sales, revenue or commercial officer). It goes by title, not by who really signs. A regional
 or assistant title doesn't count. Anyone else in `leads.csv` is research, never bought.
-
-**Free email lookups.** The seller gives away 30 email lookups a day. `gate.py free <list.csv>` uses them for a list Donta
-opened by name: its fingerprint goes in `FREE_LISTS`, 30 people at most, each looked up once. It uses only the free lookup,
-never a phone or a paid one, and stops at the first charge. The Tier 1 checks don't apply, because no money is spent.
 
 ## The checks
 
