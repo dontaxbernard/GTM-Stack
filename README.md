@@ -220,9 +220,11 @@ What catching bad rows in files costs in rows that are right:
   no activity date is marked to check first. HubSpot has no standard "do not call" field: map yours, or it warns. Lost
   reasons and lead statuses are read as common English words. It hasn't run on a live CRM yet
   ([docs/missed-revenue.md](docs/missed-revenue.md)).
-- `make slipping` knows only the invoices it is given: not the CRM, the owner of the account, or who asked not to be called.
-  Check that before anyone calls. It has read no real accounting system's export yet; the column names come from what
+- `make slipping` knows only the invoices it is given; `make win-back` adds the CRM. It has read no real accounting system's export yet; the column names come from what
   each system documents ([docs/slipping.md](docs/slipping.md)).
+- `make win-back` matches customers to the CRM by name, reads English job titles, and sends one email with no follow-ups from
+  the one connected mailbox, not each account owner's. HubSpot shows no numbers until its "do not call" field is mapped. It
+  hasn't run on a live CRM yet ([docs/win-back.md](docs/win-back.md)).
 - It runs from the command line on a Mac or Linux machine, not Windows; there is no hosted app yet.
 
 ## Lessons from building it
@@ -292,6 +294,10 @@ another try and leads nobody followed up with, each deal with its own value from
 `make slipping TENANT=acme FILES=invoices.csv` reads the invoices your accounting system exports and lists the customers who
 stopped ordering or order less than they did, in dollars, the biggest of each kind first ([docs/slipping.md](docs/slipping.md)). It
 needs no CRM, sends nothing and changes nothing.
+
+`make win-back TENANT=acme CRM=hubspot FILES=invoices.csv NAME="Acme Supply"` adds whom to contact at each of them, who owns
+the account, and an email ready to send ([docs/win-back.md](docs/win-back.md)). Anything unsure is marked to check first, whoever
+asked to be left alone is never put forward, and nothing is sent without `--send` and a typed yes.
 
 To keep the warehouse current, schedule `make crm-sync CRM=hubspot` (hourly, say): it reads only what
 changed since the last good run, marks deleted records once a day (it never removes a row), records every run and writes

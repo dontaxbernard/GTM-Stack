@@ -18,6 +18,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -258,21 +259,73 @@ def people(path: Path, fields: fieldmap.Mapping_) -> set[str]:
     return {str(crm.hashed_email(email)) for email in found if email is not None}
 
 
+def _named(f: csv_files.File) -> Callable[[Sequence[str]], str]:
+    """How to read a person's name off this file's rows."""
+    keys = [csv_files.squash(h) for h in f.header]
+    whole = [i for n in NAMES for i, k in enumerate(keys) if k == n and i not in f.columns.get("name", ())]
+    parts = [keys.index(k) for k in ("firstname", "lastname") if k in keys]
+
+    def name(row: Sequence[str]) -> str:
+        said = [row[i].strip() for i in whole if i < len(row)]
+        said.append(" ".join(row[i].strip() for i in parts if i < len(row)).strip())
+        return next(filter(None, said), "")
+
+    return name
+
+
 def names(folder: Path) -> dict[str, set[str]]:
     """Each person's name in the last import's files, by their address's hash, to check that a text or a LinkedIn page
     is theirs (`outbound.names`). Read when it is needed and never kept: the warehouse holds no names of people."""
     out: dict[str, set[str]] = defaultdict(set)
     for f in imported(folder):
-        keys = [csv_files.squash(h) for h in f.header]
-        whole = [i for n in NAMES for i, k in enumerate(keys) if k == n and i not in f.columns.get("name", ())]
-        parts = [keys.index(k) for k in ("firstname", "lastname") if k in keys]
+        named = _named(f)
         for number, row in f.rows:
             email = csv_files.first_email(csv_files.Row(f, number, row))
-            said = [row[i].strip() for i in whole if i < len(row)]
-            said.append(" ".join(row[i].strip() for i in parts if i < len(row)).strip())
-            if email is not None and (name := next(filter(None, said), "")):
+            if email is not None and (name := named(row)):
                 out[str(crm.hashed_email(email))].add(name)
     return dict(out)
+
+
+@dataclass
+class People:
+    """What the last import's files say about the people in them, for a list a person works from. Read when it is
+    needed and never kept."""
+
+    known: dict[str, crm.Recipient] = field(default_factory=dict)  # by the hash of their address, or of a number
+    # The hashes of the address and numbers on each row that says not to contact them, in any column. One that only
+    # says not to email is not here: they may be called.
+    stopped: set[str] = field(default_factory=set)
+    closed: set[str] = field(default_factory=set)  # names and websites of companies whose own row says so
+
+
+def everyone(folder: Path) -> People:
+    out = People()
+    for f in imported(folder):
+        keys, named = [csv_files.squash(h) for h in f.header], _named(f)
+        firsts = [keys.index("firstname")] if "firstname" in keys else []
+        phones = [i for i, k in enumerate(keys) if person_ids.PHONE.search(k) and not person_ids.MAIN_LINE.search(k)]
+        out.stopped |= _hashes([c for cells in f.left for c in cells])  # rows that couldn't be read, as in `recipients`
+        for number, cells in f.rows:
+            row = csv_files.Row(f, number, cells)
+            said_no = opted_out(f.header, cells)
+            if f.has == ("companies",):
+                if said_no:
+                    out.closed |= {dedupe.split_name(row.company() or "")[0], dedupe.base_domain(row.site()) or ""}
+                continue
+            email = csv_files.first_email(row) or ""
+            numbers = {person_ids.digest(i) for i in _ids(f, cells) if i[0] == "phone"}
+            ids = {str(crm.hashed_email(email))} if email else numbers
+            if said_no and (row.said_no("do_not_call") or not row.said_no("email_opt_out")):
+                out.stopped |= ids | numbers
+            phone = next((cells[i].strip() for i in phones if i < len(cells) and person_ids.phone_keys(cells[i])), "")
+            now = crm.Recipient(email, False, named(cells), "".join(cells[i].strip() for i in firsts if i < len(cells)),
+                                phone)  # fmt: skip
+            for i in ids:  # someone listed twice: the first row that says each thing
+                old = out.known.get(i, now)
+                out.known[i] = crm.Recipient(old.email, False, old.name or now.name, old.first or now.first,
+                                             old.phone or now.phone)  # fmt: skip
+    out.closed.discard("")
+    return out
 
 
 def recipients(folder: Path, wanted: Sequence[Mapping[str, Any]], accounts: Sequence[Mapping[str, Any]], *,
