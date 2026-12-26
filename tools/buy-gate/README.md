@@ -13,6 +13,11 @@ A purchase needs all of this, in order. One miss blocks the whole batch.
 Then the gate makes the lookups itself: emails first, phones only if every email at that company came back valid, never
 over the approved amount, and never the same person's detail twice.
 
+If a run stops partway, run `check` on the same batch again: it offers only what is left, for the smaller amount, and Donta is
+asked again. A lookup the seller refused without charging can be tried again. One whose cost isn't known can't, until the
+Treg balance shows it wasn't charged (`UNCHARGED` in `gate.py`). Answers the gate couldn't use are saved in `unread.jsonl`
+beside it, on this Mac only.
+
 **Buying is locked for now.** `LOCKED` at the top of `gate.py` refuses every purchase until Donta has seen the test results.
 `ONCE`, below it, names the batches Donta opened anyway, by the digest `check` prints. Change one word of that research and
 its digest changes, so it is closed again. In those batches only, a new sales leader or another sign may rest on a page the

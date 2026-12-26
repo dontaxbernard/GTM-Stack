@@ -46,6 +46,7 @@ HOME = Path(os.environ.get("BUY_GATE_HOME") or Path.home())  # tests point it at
 BASE = HOME / ".hilkane" / "buy-gate"
 SELF, REAL, PASSED = BASE / "gate.py", BASE / "treg-real", BASE / "passed.json"
 LEDGER, SEEN = BASE / "ledger.jsonl", BASE / "seen.json"
+UNREAD = BASE / "unread.jsonl"  # what the seller sent back when it wasn't an answer; stays on this computer
 TREG, SETTINGS = HOME / ".local" / "bin" / "treg", HOME / ".claude" / "settings.json"
 
 # ---- The settings: the Tier 1 rule Donta picked on December 25, 2026. Only Donta changes one. ----
@@ -84,6 +85,8 @@ LOCKED = "Buying is locked until Donta has seen the gate's test results and says
 # Batches Donta opened by name, by research digest: a changed file closes them again. In these only, a sign whose page
 # the gate can't confirm may rest on that page plus Clay agreeing (the card Donta answered on December 25, 2026).
 ONCE = {"402be05a2c9647fb"}
+# Batches where a lookup before this time had no readable answer, and the Treg balance showed no charge or hold for it.
+UNCHARGED = {"402be05a2c9647fb": "2026-12-25T19:20"}
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
                         r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
@@ -111,6 +114,10 @@ HOLD, FAIL, PASS = "HOLD", "FAIL", "PASS"
 
 class Refused(Exception):
     """Said to the person as it is. Nothing was bought when this is raised before a run starts."""
+
+
+class TurnedDown(Refused):
+    """The seller refused a lookup and charged nothing, so it can be asked for again."""
 
 
 # ---- reading a batch ----
@@ -472,8 +479,12 @@ def needs(lead: Row) -> list[str]:
             if decides(lead) and not lead[column]]
 
 
-def most(leads: Sequence[Row]) -> float:
-    return round(sum(MAX[i] for x in leads for i in needs(x)), 2)
+def left(lead: Row, had: set[tuple[str, str]]) -> list[str]:
+    return [i for i in needs(lead) if (profile(lead["Contact LinkedIn URL"]), i) not in had]
+
+
+def most(leads: Sequence[Row], had: set[tuple[str, str]]) -> float:
+    return round(sum(MAX[i] for x in leads for i in left(x, had)), 2)
 
 
 def judge(batch: Path, today: date, opener: Opener = open_page
@@ -490,11 +501,13 @@ def judge(batch: Path, today: date, opener: Opener = open_page
     pages = [profile(x["Contact LinkedIn URL"]) for x in data["leads.csv"]]
     if len(set(pages) - {""}) < len([p for p in pages if p]):
         whole.append("the same person is in leads.csv twice")
+    had = looked_up()
     wanted = {(profile(x["Contact LinkedIn URL"]), i) for x in data["leads.csv"] for i in needs(x)}
-    if bought := {e["who"] for e in ledger() if (e["who"], e["item"]) in wanted}:
+    # A batch that stopped partway may buy the rest of its own list. Anything else already looked up blocks it.
+    if bought := {who for who, i in wanted & had.keys() if had[who, i] != digest or wanted <= had.keys()}:
         whole.append(f"already paid for before: {len(bought)} person(s) ({sorted(bought)[0]}). Use what we have")
-    if most(data["leads.csv"]) > BATCH_MAX:
-        whole.append(f"it could cost ${most(data['leads.csv']):.2f}; one batch may not pass ${BATCH_MAX:.2f}")
+    if (cost := most(data["leads.csv"], set(had))) > BATCH_MAX:
+        whole.append(f"it could cost ${cost:.2f}; one batch may not pass ${BATCH_MAX:.2f}")
     known = {(c["Account"], words(x["Contact Name"])) for c in data["companies.csv"] for x in data["leads.csv"]
              if site(c["Website"]) == site(x["Website"])}  # fmt: skip
     for n, p in enumerate(data["proof.csv"], 2):  # one that fits nobody may be the one that disagrees
@@ -525,6 +538,17 @@ def ledger() -> list[dict[str, Any]]:
     except (OSError, ValueError):
         raise Refused(f"the list of past purchases ({LEDGER}) can't be read, so I can't tell what was already "
                       "bought") from None  # fmt: skip
+
+
+def looked_up() -> dict[tuple[str, str], str]:
+    """Each detail already looked up, with its batch. One the seller refused without charging can be asked for again."""
+    had: dict[tuple[str, str], str] = {}
+    for e in ledger():
+        if e["state"] == "refused" or (e["state"] == "started" and e["at"] < UNCHARGED.get(e["batch"], "")):
+            had.pop((e["who"], e["item"]), None)
+        else:
+            had[e["who"], e["item"]] = e["batch"]
+    return had
 
 
 def note(**entry: object) -> None:
@@ -587,14 +611,17 @@ def check(batch: Path, say: Say = print, opener: Opener | None = None) -> int:
         say(f"BLOCKED: {len(good)} of {len(found)} companies pass. Nothing can be bought until every one does. Fix it, "
             "or take the company out of the batch.")  # fmt: skip
         return 1
-    if not most(data["leads.csv"]):
+    had = set(looked_up())
+    cost = most(data["leads.csv"], had)
+    if not cost:
         say("Nothing to buy: we already hold every email and phone.")
         return 1
-    people = [f"{x['Contact Name']} ({x['Account']})" for x in data["leads.csv"] if needs(x)]
-    say(f"PASSED: {', '.join(good)}. The most it can cost: ${most(data['leads.csv']):.2f}.")
+    people = [f"{x['Contact Name']} ({x['Account']}): {' and '.join(left(x, had))}"
+              for x in data["leads.csv"] if left(x, had)]
+    say(f"PASSED: {', '.join(good)}. The most it can cost: ${cost:.2f}.")
     if SELF.is_file():
         save(PASSED, {"digest": digest, "at": time.time(), "companies": good, "people": people,
-                      "most": most(data["leads.csv"]), "shown": 0})  # fmt: skip
+                      "most": cost, "shown": 0})
         folder = shlex.quote(str(batch.resolve()))
         say(f"Next, on its own line, with a 10-minute limit: python3 {SELF} run {folder} {digest}")
     else:
@@ -616,8 +643,8 @@ def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) 
     data, now = load(batch)
     if now != digest:
         raise Refused("the batch's files changed after it passed: run check again")
-    done, spent = {(e["who"], e["item"]) for e in ledger()}, 0.0
-    results: dict[tuple[str, str], str | None] = {}
+    had, spent = set(looked_up()), 0.0
+    results = kept(batch)
     buyer = buyer or buy
     for home in dict.fromkeys(site(x["Website"]) for x in data["leads.csv"]):
         leads = [x for x in data["leads.csv"] if site(x["Website"]) == home and decides(x)]
@@ -628,12 +655,17 @@ def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) 
                 continue
             for x in leads:
                 who = profile(x["Contact LinkedIn URL"])
-                if item not in needs(x) or (who, item) in done:
+                if item not in left(x, had):
                     continue
                 if spent + MAX[item] > record["most"] + 1e-9:
                     raise Refused(f"stopped at ${spent:.2f}: the next lookup could pass what Donta approved")
                 note(who=who, item=item, state="started", batch=digest, most=MAX[item])
-                value, cost = buyer(item, x)
+                try:
+                    value, cost = buyer(item, x)
+                except TurnedDown as no:
+                    note(who=who, item=item, state="refused", batch=digest, cost=0)
+                    say(f"{x['Contact Name']}, {item}: {no}")
+                    continue
                 spent += MAX[item] if cost is None else cost
                 note(who=who, item=item, state="found" if value else "not found", batch=digest, cost=cost)
                 if cost is not None and cost > MAX[item] + 1e-9:
@@ -643,6 +675,15 @@ def run(batch: Path, digest: str, say: Say = print, buyer: Buyer | None = None) 
                 keep(batch, data["leads.csv"], results)
     say(f"Spent ${spent:.2f} of the ${record['most']:.2f} approved.")
     return 0
+
+
+def kept(batch: Path) -> dict[tuple[str, str], str | None]:
+    """What an earlier run of this batch already bought, when it stopped partway."""
+    if not (batch / "bought.csv").is_file():
+        return {}
+    with (batch / "bought.csv").open(encoding="utf-8", newline="") as f:
+        return {(profile(x["Contact LinkedIn URL"]), i): x[column] or None for x in csv.DictReader(f)
+                for i, column in (("email", "Work Email"), ("phone", "Phone"))}
 
 
 def keep(batch: Path, leads: Sequence[Row], results: Mapping[tuple[str, str], str | None]) -> None:
@@ -658,21 +699,36 @@ def keep(batch: Path, leads: Sequence[Row], results: Mapping[tuple[str, str], st
     os.replace(part, batch / "bought.csv")
 
 
+def unread(item: str, sent: Mapping[str, object]) -> None:
+    with UNREAD.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "item": item, **sent}) + "\n")
+
+
 def buy(item: str, lead: Row) -> tuple[str | None, float]:
     """One paid lookup: what it found (None unless every check on it holds) and what it cost in dollars."""
     asked = {"linkedin_url": lead["Contact LinkedIn URL"], "full_name": lead["Contact Name"],
              "domain": site(lead["Website"])}  # fmt: skip
     command = [str(REAL), "--json", "call", f"treg.people.{item}.find", "--data", json.dumps(asked),
-               "-H", f"X-Treg-Route-Max-Cost: {MAX[item]}", "-H", "X-Treg-Route-Domain-Match: strict"]  # fmt: skip
+               "-H", f"X-Treg-Route-Max-Cost: {MAX[item]}"]  # fmt: skip
+    if item == "email":  # the seller turns down a phone lookup that carries this one
+        command += ["-H", "X-Treg-Route-Domain-Match: strict"]
+    sent: dict[str, object] = {}
     try:
         ran = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)  # nosec B603
+        sent = {"exit": ran.returncode, "out": ran.stdout, "err": ran.stderr}
         said = json.loads(ran.stdout)
+        if 400 <= (said["_treg"].get("http_status") or 0) < 500 and said["_treg"].get("charged_micro") == 0:
+            raise TurnedDown(f"the seller turned down this lookup and charged nothing. What it said is in {UNREAD}")
         cost = said["_treg"]["charged_micro"] / 1_000_000
         found, about = said["result"].get("output") or {}, said["result"]["_treg"]
         proof = about.get("verification") or {}
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+    except TurnedDown:
+        unread(item, sent)
+        raise
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as err:
+        unread(item, sent or {"failed": type(err).__name__})
         raise Refused("stopped: the seller's answer to a lookup couldn't be read, so its cost isn't known. That person "
-                      "won't be looked up again. Check the Treg balance") from None  # fmt: skip
+                      f"won't be looked up again. Its answer is in {UNREAD}. Check the Treg balance") from None
     good = about.get("outcome") == "hit" and proof.get("checked") is True
     if item == "email":
         good = good and proof.get("verdict") == "valid" and about.get("domain_match") is True
@@ -687,7 +743,7 @@ SELLER = re.compile(r"(?<![\w-])treg(?![\w-]|\.(?:csv|md|txt|xlsx)\b)|x-treg-", 
 FREE_WORDS = {("balance",), ("catalog", "search"), ("catalog", "get"), ("--version",), ("--help",)}
 # Two free looks at whether a detail is on file at all. They don't show that someone still works there.
 FREE_LOOKS = {"contactout.people.phone.available", "contactout.people.work_email.available"}
-FREE_TOOLS = {"balance", "catalog_search", "catalog_get", "my_tools", "resources_list"}
+FREE_TOOLS = {"balance", "call_result", "catalog_search", "catalog_get", "my_tools", "resources_list"}
 CLAY_PAID = re.compile(r"(?i)clay.*__(add-(company|contact)-data-points|run_subroutine(_direct)?)\Z")
 RUNNERS = re.compile(r"(?:.*/)?(?:python[\d.]*|bash|sh|zsh|dash|node|deno|bun|ruby|perl|osascript|uv|source|\.|env|"
                      r"nohup|time|xargs|exec|command|sudo)\Z")  # fmt: skip

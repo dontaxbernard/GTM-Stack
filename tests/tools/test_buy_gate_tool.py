@@ -424,6 +424,86 @@ def test_a_lookup_sends_the_cap_and_keeps_only_checked_answers(g: Any) -> None:
             g.buy("email", lead)
 
 
+def test_a_phone_lookup_leaves_out_the_email_only_option(g: Any) -> None:
+    seller(g, reply("phone", "match"))
+    g.buy("phone", good()["leads.csv"][0])
+    assert "Domain-Match" not in (g.BASE / "args").read_text()
+    seller(g, reply("email", "valid"))
+    g.buy("email", good()["leads.csv"][0])
+    assert "X-Treg-Route-Domain-Match: strict" in (g.BASE / "args").read_text()
+
+
+def test_an_answer_that_cant_be_read_is_saved(g: Any) -> None:
+    lead = good()["leads.csv"][0]
+    seller(g, "oops")
+    with pytest.raises(g.Refused, match="cost isn't known"):
+        g.buy("email", lead)
+    assert json.loads(g.UNREAD.read_text())["out"] == "oops\n"
+    g.REAL.unlink()
+    with pytest.raises(g.Refused, match="cost isn't known"):
+        g.buy("email", lead)
+    assert json.loads(g.UNREAD.read_text().splitlines()[1])["failed"] == "FileNotFoundError"
+
+
+def test_a_refusal_that_cost_nothing_can_be_tried_again(g: Any, tmp_path: Any) -> None:
+    no = {"result": {"message": "unknown option"}, "_treg": {"http_status": 422, "charged_micro": 0}}
+    seller(g, json.dumps(no))
+    with pytest.raises(g.TurnedDown, match="charged nothing"):
+        g.buy("phone", good()["leads.csv"][0])
+    assert "unknown option" in g.UNREAD.read_text()
+    for unsure in ({**no, "_treg": {"http_status": 422, "charged_micro": None}},
+                   {**no, "_treg": {"http_status": 202, "charged_micro": None}},
+                   {**no, "_treg": {"http_status": 422, "charged_micro": 9000}}):
+        seller(g, json.dumps(unsure))
+        with pytest.raises(g.Refused, match="cost isn't known") as err:
+            g.buy("phone", good()["leads.csv"][0])
+        assert err.type is g.Refused
+
+    b, digest = approved(g, tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[str, float]:
+        calls.append((item, x["Contact Name"]))
+        if item == "phone" and len(calls) == 3:
+            raise g.TurnedDown("charged nothing")
+        return f"{item}-found", 0.02
+    heard: list[str] = []
+    assert g.run(b, digest, heard.append, buyer) == 0
+    assert "Sam Reed, phone: charged nothing" in heard and calls[3] == ("phone", "Kim Lott")  # the rest carries on
+    code, said = check(g, b)  # only Sam's phone is left, for a smaller amount and with a new prompt
+    assert code == 0 and "The most it can cost: $0.20" in said
+    line = f"python3 {g.SELF} run {b} {digest}"
+    with pytest.raises(g.Refused, match="Donta wasn't asked"):
+        g.run(b, digest, print, buyer)
+    asked = ask(g, line)
+    assert "Sam Reed (Acme): phone." in asked[1] and "Kim" not in asked[1] and "$0.20" in asked[1]
+    assert g.run(b, digest, lambda _: None, buyer) == 0
+    assert calls[4:] == [("phone", "Sam Reed")]
+    assert (b / "bought.csv").read_text().count("email-found,phone-found") == 2
+    assert "already paid for before" in check(g, b)[1]
+
+
+def test_a_lookup_with_an_unknown_cost_is_never_repeated(g: Any, tmp_path: Any, monkeypatch: Any) -> None:
+    b, digest = approved(g, tmp_path)
+
+    def buyer(item: str, x: dict[str, str]) -> tuple[str, float]:
+        if item == "phone":
+            raise g.Refused("stopped: cost isn't known")
+        return "email-found", 0.02
+    with pytest.raises(g.Refused):
+        g.run(b, digest, lambda _: None, buyer)
+    assert "The most it can cost: $0.20" in check(g, b)[1]  # Kim's phone only: Sam's may have been charged
+    monkeypatch.setattr(g, "UNCHARGED", {digest: "2999"})  # the balance showed Sam's wasn't
+    assert "The most it can cost: $0.40" in check(g, b)[1]
+    monkeypatch.setattr(g, "UNCHARGED", {digest: "2000"})  # a later one isn't covered by it
+    assert "The most it can cost: $0.20" in check(g, b)[1]
+
+
+def test_someone_looked_up_in_another_batch_blocks_this_one(g: Any, tmp_path: Any) -> None:
+    g.note(who="samreed", item="email", state="found", batch="another", cost=0.01)
+    assert "already paid for before: 1 person(s)" in check(g, write(g, tmp_path / "b", good()))[1]
+
+
 def test_a_run_stops_when_the_gate_is_out_of_place(g: Any, tmp_path: Any) -> None:
     b, digest = approved(g, tmp_path)
     g.TREG.write_text("#!/bin/sh\necho updated\n")  # what an update of the command would do
@@ -542,7 +622,7 @@ def test_connected_tools(g: Any) -> None:
     for name in ("mcp__treg__call", "mcp__treg__call_media", "mcp__claude_ai_Treg__call", "mcp__treg__new_thing",
                  "mcp__Clay__add-contact-data-points", "mcp__claude_ai_Clay__run_subroutine"):
         assert ask(g, "", name)[0] == "deny"
-    for name in ("mcp__treg__balance", "mcp__treg__catalog_get", "mcp__Clay__search-contacts", "mcp__github__call"):
+    for name in ("mcp__treg__balance", "mcp__treg__call_result", "mcp__treg__catalog_get", "mcp__Clay__search-contacts", "mcp__github__call"):
         assert ask(g, "", name) is None
     assert ask(g, "", "WebFetch", url="https://treg.to/call/x")[0] == "deny"
     assert ask(g, "", "WebFetch", url="https://treg.to/llms.txt") is None
