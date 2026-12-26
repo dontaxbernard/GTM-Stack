@@ -122,6 +122,9 @@ Mailgun: the same, with `connect mailgun`, `--secret api_key=env:GTM_ACME_MAILGU
 | `unsubscribe` | where opt-out requests go | required for draft and live |
 | `unsubscribe_url` | a web page that unsubscribes in one click (https) | none |
 | `postal_address` | your business's mailing address, on one line | required for draft and live |
+| `signature_role` | the line under your name in the signature, such as `Founder, Acme` | none |
+| `signature_website` | your web address in the signature, without `https://` | none |
+| `signature_logo` | the https address of your logo, a square png, jpg or gif | none |
 | `daily_limit` | most messages per day from this sender | 50 |
 | `domain_daily_limit` | most messages per day to one recipient domain (one company) | 3 |
 | `domain`, `region` | Mailgun only | `region` = `us` |
@@ -130,6 +133,19 @@ Mailgun: the same, with `connect mailgun`, `--secret api_key=env:GTM_ACME_MAILGU
 The test is read-only and free. It checks the account can send as `from`: for Gmail and Outlook, that the
 signed-in mailbox is `from`; for SendGrid, that the key has Mail Send; for Mailgun, that the domain is verified and
 `from` is on it. It never sends an email or makes a draft.
+
+**To add your signature,** set any of the three `signature_` settings. Every email then ends with `from_name`, the
+settings you gave and the `from` address, with the logo on the left, above your postal address and opt-out line. The
+email goes out laid out (HTML) with a plain text copy; without these settings it stays plain text, as before. You read
+the words and the logo's address before you approve. The logo is loaded from your website when someone opens the email,
+so keep the file there: GTM Stack can't check that it loads. Everyone gets the same address, so it tracks nobody, and
+some mail apps hide pictures until the reader allows them. If your email texts already end with your name and title,
+take those lines out.
+
+```
+  --setting 'signature_role=Founder, Acme' --setting signature_website=acme.example \
+  --setting signature_logo=https://acme.example/logo.png
+```
 
 **To change mode,** run `connect` again with the same secrets and the new `--setting mode=...`, then `test` and
 `enable` again. The change turns email off until then, so going live is always a deliberate step.

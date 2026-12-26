@@ -309,7 +309,8 @@ def _send(mailer: mail.Mailer, batch: Sequence[Email], name: str, folder: Path, 
         what = f"follow-up, day {e.lead.steps[e.step]['day']}" if e.step else "first email"
         test = f", test {e.lead.test} version {e.lead.version}" if e.lead.test else ""
         say(f"\n--- {k} of {n}: {what}, account {e.account_id}, contact {e.contact_id}{test}")
-        show(f"From: {shown['from']}\nTo: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n")
+        logo = f"\nLogo beside the signature: {shown['logo']}\n" if shown["logo"] else ""
+        show(f"From: {shown['from']}\nTo: {e.message.to}\nSubject: {shown['subject']}\n\n{shown['body']}\n{logo}")
     if how == "preview":
         say(f"outbound-send: nothing sent: {mailer.held() or f'{c.provider.name} is in preview mode'}")
         return True

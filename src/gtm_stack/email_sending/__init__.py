@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import html
 import json
 import os
 import re
@@ -48,6 +49,7 @@ DOMAIN_DAILY_LIMIT = 3  # messages per company per 24 hours (`domain_daily_limit
 LISTS_FRESH = timedelta(hours=24)  # a live sender with bounce lists must have read them this recently
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+")
 MAX_SUBJECT, MAX_BODY = 200, 20_000
+SIGNATURE = ("signature_role", "signature_website", "signature_logo")  # any of them turns the signature on
 GOOGLE_SIGNIN = "https://oauth2.googleapis.com/token"
 MICROSOFT_SIGNIN = "https://login.microsoftonline.com/{directory_id}/oauth2/v2.0/token"
 
@@ -117,8 +119,24 @@ def _check(drafts: bool) -> Callable[[Mapping[str, str]], None]:
         for key in ("from_name", "postal_address"):
             if any(ch in s.get(key, "") for ch in "\r\n"):
                 raise ig.IntegrationError(f"{key} must be one line")
+        _check_signature(s)
 
     return check
+
+
+def _check_signature(s: Mapping[str, str]) -> None:
+    on = [key for key in SIGNATURE if key in s]
+    if on and not s.get("from_name", "").strip():
+        raise ig.IntegrationError(f"{on[0]} needs from_name, the name the signature starts with")
+    role = s.get("signature_role", "Founder")
+    if not role.strip() or len(role) > 100 or not role.isprintable():
+        raise ig.IntegrationError("signature_role must be one line of 1 to 100 characters, such as Founder, Acme")
+    if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._~/-]*)?",
+                        s.get("signature_website", "a.example")):  # fmt: skip
+        raise ig.IntegrationError("signature_website must be a web address without https://, such as acme.example")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~/-]+\.(png|jpg|jpeg|gif)",
+                        s.get("signature_logo", "https://a.example/logo.png")):  # fmt: skip
+        raise ig.IntegrationError("signature_logo must be the https address of a png, jpg or gif picture")
 
 
 def _mailgun_check(s: Mapping[str, str]) -> None:
@@ -148,6 +166,61 @@ def _footer(s: Mapping[str, str]) -> str:
     return f"\n\n--\n{s['postal_address'].strip()}\nTo stop these emails, unsubscribe at {where}."
 
 
+def _signature(s: Mapping[str, str]) -> list[str]:
+    """The signature's lines of text, or none when the business hasn't set one up."""
+    if not any(key in s for key in SIGNATURE):
+        return []
+    links = " | ".join([s["from"], *([s["signature_website"]] if "signature_website" in s else [])])
+    return [s["from_name"].strip(), *([s["signature_role"].strip()] if "signature_role" in s else []), links]
+
+
+def _text(m: Message, s: Mapping[str, str]) -> str:
+    """The words of the message: the body, the signature and the footer."""
+    signature = _signature(s)
+    return (f"{m.body.rstrip()}\n\n" + "\n".join(signature) if signature else m.body) + _footer(s)
+
+
+# Web and email addresses. The length limits keep a long body with no address in it quick to read.
+LINK = re.compile(r"(https?://[^\s<>\"]{0,2000}[A-Za-z0-9/_=&#-]|"
+                  r"[A-Za-z0-9.+_-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)")  # fmt: skip
+
+
+def _as_html(text: str) -> str:
+    """Plain text as HTML: nothing in it can act as markup, and addresses can still be clicked."""
+    out = []
+    for i, part in enumerate(LINK.split(text)):  # every second part is an address
+        safe = html.escape(part)
+        to = "" if part.startswith("http") else "mailto:"
+        out.append(f'<a href="{to}{safe}">{safe}</a>' if i % 2 else safe.replace("\n", "<br>\n"))
+    return "".join(out)
+
+
+def _html(m: Message, s: Mapping[str, str]) -> str | None:
+    """The same words with the signature laid out beside the logo, or None: without a signature, email is plain text.
+    Tables and inline styles, because Outlook and Gmail drop the rest."""
+    signature = _signature(s)
+    if not signature:
+        return None
+    font, blue = "font-family:Arial,Helvetica,sans-serif;", "color:#1d47c4;text-decoration:none"
+    name, *role, _ = map(html.escape, signature)
+    links = f'<a href="mailto:{html.escape(s["from"])}" style="{blue}">{html.escape(s["from"])}</a>'
+    if site := s.get("signature_website"):
+        links += f' &nbsp;|&nbsp; <a href="https://{site}" style="{blue}">{site}</a>'
+    # alt is empty because the company's name is in the text beside the logo
+    logo = (f'<td style="padding-right:14px;vertical-align:middle"><img src="{s["signature_logo"]}" width="72" '
+            'height="72" alt="" style="display:block;border:0;width:72px;height:72px"></td>'
+            if "signature_logo" in s else "")  # fmt: skip
+    who = f'<div style="{font}font-size:16px;line-height:22px;font-weight:bold;color:#141f3a">{name}</div>'
+    who += "".join(f'<div style="{font}font-size:14px;line-height:20px;color:#141f3a">{line}</div>' for line in role)
+    who += f'<div style="{font}font-size:13px;line-height:20px;color:#8a93ab;padding-top:4px">{links}</div>'
+    words = f"{font}font-size:14px;line-height:21px;color:#222222"
+    small = f"{font}font-size:12px;line-height:18px;color:#5b6478"
+    return (f'<div style="{words}">{_as_html(m.body.rstrip())}</div>\n<br>\n'
+            '<table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse"><tr>'
+            f'{logo}<td style="vertical-align:middle">{who}</td></tr></table>\n'
+            f'<div style="{small}">{_as_html(_footer(s))}</div>')  # fmt: skip
+
+
 def _headers(s: Mapping[str, str]) -> dict[str, str]:
     """List-Unsubscribe (RFC 2369), plus one-click (RFC 8058) when the business has an unsubscribe web address."""
     if not _sends(s):
@@ -168,7 +241,9 @@ def rfc822(m: Message, s: Mapping[str, str]) -> bytes:
     msg["From"], msg["To"], msg["Subject"] = _sender(s), m.to, m.subject
     for key, value in _headers(s).items():
         msg[key] = value
-    msg.set_content(m.body + _footer(s))
+    msg.set_content(_text(m, s))
+    if page := _html(m, s):
+        msg.add_alternative(page, subtype="html")
     return msg.as_bytes()
 
 
@@ -183,7 +258,9 @@ def _gmail(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
 
 def _outlook(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
     # Graph only takes custom X- headers, so an Outlook message carries its opt-out in the footer alone.
-    message: dict[str, Any] = {"subject": m.subject, "body": {"contentType": "Text", "content": m.body + _footer(s)},
+    page = _html(m, s)  # Graph takes one body, and makes the plain text copy of an HTML one itself
+    body = {"contentType": "HTML", "content": page} if page else {"contentType": "Text", "content": _text(m, s)}
+    message: dict[str, Any] = {"subject": m.subject, "body": body,
                                "toRecipients": [{"emailAddress": {"address": m.to}}]}  # fmt: skip
     if s.get("from_name"):
         message["from"] = {"emailAddress": {"address": s["from"], "name": s["from_name"]}}
@@ -196,16 +273,21 @@ def _outlook(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
 
 def _sendgrid(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
     sender = {"email": s["from"], **({"name": s["from_name"]} if s.get("from_name") else {})}
+    content = [{"type": "text/plain", "value": _text(m, s)}]
+    if page := _html(m, s):
+        content.append({"type": "text/html", "value": page})
     resp = c.call("send", "POST", "/v3/mail/send", body={
         "personalizations": [{"to": [{"email": m.to}]}], "from": sender, "subject": m.subject,
-        "content": [{"type": "text/plain", "value": m.body + _footer(s)}], "headers": _headers(s),
+        "content": content, "headers": _headers(s),
         "tracking_settings": {"click_tracking": {"enable": False}, "open_tracking": {"enable": False}}})  # fmt: skip
     return resp.headers.get("X-Message-Id", "")
 
 
 def _mailgun(c: Client, m: Message, s: Mapping[str, str], draft: bool) -> str:
-    form = {"from": _sender(s), "to": m.to, "subject": m.subject, "text": m.body + _footer(s),
+    form = {"from": _sender(s), "to": m.to, "subject": m.subject, "text": _text(m, s),
             **{f"h:{k}": v for k, v in _headers(s).items()}}  # fmt: skip
+    if page := _html(m, s):
+        form["html"] = page
     reply = c.call("send", "POST", f"/v3/{s['domain']}/messages", form=form).json()
     return str(reply.get("id", "")) if isinstance(reply, Mapping) else ""
 
@@ -260,7 +342,7 @@ def _mailgun_base(s: Mapping[str, str]) -> str:
 
 
 COMMON = ("from", "from_name", "mode", "unsubscribe", "unsubscribe_url", "postal_address", "daily_limit",
-          "domain_daily_limit")
+          "domain_daily_limit", *SIGNATURE)
 for _p in (
     ig.Provider("gmail", "email", "Gmail (Google Workspace)", "https://gmail.googleapis.com", ig.OAUTH_NEEDS,
                 reads={"profile": "/gmail/v1/users/me/profile"},
@@ -623,6 +705,7 @@ ig.ENABLE_GATES["email"] = _live_gate
 
 def preview_text(m: Message, settings: Mapping[str, str]) -> str:
     """The message as the recipient would see it, for a person to read before approving."""
-    return json.dumps({"from": _sender(settings), "subject": m.subject, "body": m.body + _footer(settings),
-                       "headers": _headers(settings)}, indent=2)  # fmt: skip
+    return json.dumps({"from": _sender(settings), "subject": m.subject, "body": _text(m, settings),
+                       "logo": settings.get("signature_logo", ""), "headers": _headers(settings)},
+                      indent=2)  # fmt: skip
 
