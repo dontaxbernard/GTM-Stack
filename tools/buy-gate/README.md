@@ -19,6 +19,10 @@ read, or three refusals in a row, and never pays for someone twice.
 
 ## Phones: research first
 
+One exception: Donta can ask for the phones on one list without the research. Its fingerprint goes in `PHONE_LISTS`, and
+`gate.py phones <list.csv>` then shows the names and the most it can cost ($0.20 each) before it buys. Change the list and
+it is closed again. Results go to `<list>-phones.csv`.
+
 A purchase through `check` and `run` needs all of this, in order. One miss blocks the whole batch.
 
 1. **Every company passes every check** below, on pages looked at in the last 7 days.
