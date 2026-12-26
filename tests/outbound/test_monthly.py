@@ -55,7 +55,7 @@ def _answers(w: World, change: str) -> None:
 
 
 WRONG: dict[str, Callable[[World], Any]] = {
-    "opened the same day they said yes": lambda w: _only(w, created_at=at("12-05", 20)),
+    "opened the same day they said yes": lambda w: _only(w, created_at=at("12-05", 14)),
     "opened before they said yes": lambda w: _only(w, created_at=at("12-03")),
     "opened 91 days after": lambda w: _event(w, at("09-08")),
     "yes came before we reached out": lambda w: w.conn.execute("UPDATE email_sends SET at = ?", (at("12-06"),)),
@@ -221,11 +221,11 @@ def test_deals_follow_a_merged_company_even_round_in_a_circle_or_to_one_that_is_
     assert str(w.report().new_deals) == "1"
 
 
-def test_a_stale_crm_copy_or_unread_answers_make_the_count_at_least_and_never_zero() -> None:
+def test_a_stale_crm_copy_or_unread_answers_make_the_count_at_least_and_never_zero(los_angeles: None) -> None:
     w = credited()
-    w.read = datetime(2026, 12, 25, tzinfo=UTC)
+    w.read = datetime(2026, 12, 25, tzinfo=UTC)  # 4 PM on December 24 in Los Angeles, where this report is made
     r = w.report()
-    assert str(r.new_deals) == "At least 1" and r.new_deals.why == "the CRM was last read on December 25, 2026"
+    assert str(r.new_deals) == "At least 1" and r.new_deals.why == "the CRM was last read on December 24, 2026"
     assert str(r.meetings) == "0"
     w = credited()
     w.conn.execute("DELETE FROM integration_events WHERE event = 'replies checked'")

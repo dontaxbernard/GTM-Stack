@@ -83,11 +83,11 @@ def test_a_slow_or_wordy_part_is_noticed(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
 
 def test_a_part_that_stops_is_reported_and_the_rest_still_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("gtm_stack.cli.missed_revenue.main", lambda *a, **k: 1 // 0)
+    monkeypatch.setattr("gtm_stack.cli.missed_revenue.main", lambda *a, **k: int("planted"))
     monkeypatch.setattr("gtm_stack.cli.lead_check.main", lambda *a, **k: 2)
     t = run.trial(5, 200, ["files", "paid", "opt-outs"])
     assert [w.split(": ", 1)[1] for w in t.wrong] == [
-        "csv: missed revenue: stopped: ZeroDivisionError: integer division or modulo by zero",
+        "csv: missed revenue: stopped: ValueError: invalid literal for int() with base 10: 'planted'",
         "check leads before paying: stopped: []"]  # fmt: skip
     assert t.times[-1][0] == "read them again the next day"
 

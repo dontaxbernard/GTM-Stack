@@ -307,7 +307,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ends: Counter[str] = Counter()
     broken: list[str] = []
     with ProcessPoolExecutor(args.workers) as pool:
-        for got, bad in pool.map(batch, jobs):
+        # One worker runs here: on a Mac, and from Python 3.14, a new process does not see what a test has planted.
+        for got, bad in (map if args.workers == 1 else pool.map)(batch, jobs):
             ends += got
             broken += bad
     for k, n in sorted(ends.items()):
