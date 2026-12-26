@@ -420,6 +420,7 @@ def test_the_opt_out_link_goes_exactly_where_the_setting_says(setting: str, valu
     ("“https://acme.example/a”", "https://acme.example/a"),
     ("https://acme.example/a’s page", "https://acme.example/a"),
     ("Old http://acme.example/a", "http://acme.example/a"),
+    ("https://acme.example/a–it", "https://acme.example/a"),
     ("Is it https://acme.example/a?", "https://acme.example/a"),
     ("Write to httpteam@acme.example.", "mailto:httpteam@acme.example"),
     ("Write to 'o'neil@acme.example'", "mailto:o%27neil@acme.example"),

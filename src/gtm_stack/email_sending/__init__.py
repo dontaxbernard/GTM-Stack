@@ -183,7 +183,7 @@ def _text(m: Message, s: Mapping[str, str]) -> str:
 
 
 # Web and email addresses in a body, without the punctuation that follows them. Length limits keep long bodies fast.
-LINK = re.compile(r"(https?://(?:[^\s<>\"()“”‘’…—]|\([^\s<>\"()“”‘’…—]{0,200}\)){1,2000}(?<![.,;:!?'\]])|"
+LINK = re.compile(r"(https?://(?:[^\s<>\"()“”‘’…—–]|\([^\s<>\"()“”‘’…—–]{0,200}\)){1,2000}(?<![.,;:!?'\]])|"
                   r"[A-Za-z0-9][A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}"
                   r"@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)")  # fmt: skip
 
