@@ -5,7 +5,7 @@ pressed yes. Python 3.9+, nothing to install.
     gate.py check BATCH           judge a batch folder. Buys nothing.
     gate.py run BATCH DIGEST      buy a batch that passed. Claude Code shows Donta the companies and the most it can
                                   cost, and nothing is bought unless Donta allows it.
-    gate.py free LIST.csv         look up emails for anyone, any tier, with the seller's 30 free lookups a day
+    gate.py free LIST.csv         look up and check emails, any tier, with the seller's 30 free of each a day
     gate.py emails LIST.csv       pay for the emails still missing. Claude Code shows Donta the most it can cost.
     gate.py log                   what was bought through the gate
     gate.py status                is the gate on, and is every part of it in place
@@ -89,7 +89,8 @@ LOCKED = "Buying is locked until Donta has seen the gate's test results and says
 ONCE = {"402be05a2c9647fb"}
 # Batches where a lookup before this time had no readable answer, and the Treg balance showed no charge or hold for it.
 UNCHARGED = {"402be05a2c9647fb": "2026-12-25T19:20"}
-FREE_DAILY = 30  # the seller's free email lookups a day
+VALID = "valid, on the company's domain"
+FREE_DAILY = 30  # the seller's free email lookups a day, and its free email checks
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
                         r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
@@ -707,10 +708,12 @@ def unread(item: str, sent: Mapping[str, object]) -> None:
         f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "item": item, **sent}) + "\n")
 
 
-def ask_seller(item: str, tool: str, extra: Sequence[str], lead: Row) -> tuple[dict[str, Any], dict[str, Any], float]:
+def ask_seller(item: str, tool: str, extra: Sequence[str], lead: Row, address: str = ""
+               ) -> tuple[dict[str, Any], dict[str, Any], float]:
     """One lookup: what it found, what the seller says about it, and what it cost in dollars."""
     asked = {"linkedin_url": lead["Contact LinkedIn URL"], "full_name": lead["Contact Name"],
              "domain": site(lead["Website"])}  # fmt: skip
+    asked = {"email": address} if address else asked
     command = [str(REAL), "--json", "call", tool, "--data", json.dumps({k: v for k, v in asked.items() if v}), *extra]
     sent: dict[str, object] = {}
     try:
@@ -720,7 +723,7 @@ def ask_seller(item: str, tool: str, extra: Sequence[str], lead: Row) -> tuple[d
         if 400 <= (said["_treg"].get("http_status") or 0) < 500 and said["_treg"].get("charged_micro") == 0:
             raise TurnedDown(f"the seller turned down this lookup and charged nothing. What it said is in {UNREAD}")
         cost = said["_treg"]["charged_micro"] / 1_000_000
-        found, about = said["result"].get("output") or {}, said["result"]["_treg"]
+        found, about = said["result"].get("output") or {}, {} if address else said["result"]["_treg"]
         about = {**about, "verification": dict(about.get("verification") or {})}
     except TurnedDown:
         unread(item, sent)
@@ -765,19 +768,23 @@ def who_is(x: Row) -> str:
     return profile(x["Contact LinkedIn URL"]) or f"{words(x['Contact Name'])} at {site(x['Website'])}"
 
 
+def states(item: str) -> dict[str, str]:
+    """How each person's latest lookup of this kind ended."""
+    return {e["who"]: e["state"] for e in ledger() if e["item"] == item}
+
+
 def settled(x: Row, paid: bool) -> bool:
-    """Whether there is nothing left to look up. A free lookup that confirmed no email may be followed by a paid one."""
+    """Whether there is nothing left to look up. A paid lookup may follow a free one that gave no working email."""
     who, had = who_is(x), looked_up()
-    free = {e["who"]: e["state"] for e in ledger() if e["item"] == "free email"}
-    return bool(x.get("Work Email")) or (who, "email") in had or (
-        free.get(who) == "found" if paid else (who, "free email") in had)
+    works = states("free check").get(who, states("free email").get(who)) in ("valid", "found")
+    return bool(x.get("Work Email")) or (who, "email") in had or (works if paid else (who, "free email") in had)
 
 
-def free_used() -> int:
-    """Free lookups in the last 24 hours: the seller doesn't say when its day starts."""
+def free_left(item: str) -> int:
+    """Free lookups left, over the last 24 hours: the seller doesn't say when its day starts."""
     since = (datetime.now() - timedelta(days=1)).isoformat()
-    states = [e["state"] for e in ledger() if e["item"] == "free email" and e["at"] > since]
-    return states.count("started") - states.count("refused")
+    done = [e["state"] for e in ledger() if e["item"] == item and e["at"] > since]
+    return FREE_DAILY - done.count("started") + done.count("refused")
 
 
 def emails(path: Path, paid: bool = False, say: Say = print) -> int:
@@ -797,10 +804,10 @@ def emails(path: Path, paid: bool = False, say: Say = print) -> int:
         if settled(x, paid):
             say(f"{x['Contact Name']}: already done")
             continue
-        if not paid and free_used() >= FREE_DAILY:
+        if not paid and free_left(item) < 1:
             say(f"Today's {FREE_DAILY} free lookups are used. {sum(not settled(y, paid) for y in rows[n:])} people are "
                 "left: run this again tomorrow, or run `emails` to pay for them now")
-            return 0
+            break
         if paid and spent + MAX["email"] > record["most"] + 1e-9:
             raise Refused(f"stopped at ${spent:.2f}: the next lookup could pass what Donta approved")
         note(who=who, item=item, state="started", batch=mark, most=MAX["email"] if paid else 0)
@@ -817,16 +824,40 @@ def emails(path: Path, paid: bool = False, say: Say = print) -> int:
         spent += cost
         email, proof = found.get("email") or "", about["verification"]
         sure = proof.get("checked") is True and proof.get("verdict") == "valid" and about.get("domain_match") is True
-        result = "valid, on the company's domain" if sure else "not confirmed: don't send"
+        result = VALID if sure else "not confirmed: don't send"
         result = result if email else "nothing found"
         state = "not found" if not email else "found" if sure else "not confirmed"
         note(who=who, item=item, state=state, batch=mark, cost=cost)
-        write_found(path, {**x, "Work Email": email, "Email Check": result})
+        write_found(path, {**x, "Work Email": email, "Email Check": result, "Check Verdict": ""})
         say(f"{x['Contact Name']}: {result}")
         if cost > (MAX["email"] + 1e-9 if paid else 0):
             raise Refused(f"stopped: the seller charged ${cost:.4f}, more than this lookup should cost")
+    check_emails(path, mark, say)
     say(f"Done, for ${spent:.2f}. The emails are in {path.with_name(path.stem + '-found.csv')}")
     return 0
+
+
+def check_emails(path: Path, mark: str, say: Say) -> None:
+    """The seller's free check on every address found but not confirmed. Its own verdict is kept beside ours."""
+    out, item = path.with_name(path.stem + "-found.csv"), "free check"
+    for x in people(out)[0] if out.is_file() else []:
+        who, email = who_is(x), x["Work Email"]
+        if not email or x["Email Check"] == VALID or states(item).get(who, "refused") not in ("refused", "started"):
+            continue
+        if free_left(item) < 1:
+            say(f"Today's {FREE_DAILY} free checks are used. Run this again tomorrow for the rest")
+            return
+        note(who=who, item=item, state="started", batch=mark, most=0)
+        found, _, cost = ask_seller(item, "treg.people.email.verify:free", (), x, email)
+        verdict = str(found.get("status") or "no verdict")
+        good = found.get("valid") is True and not re.search(r"(?i)accept.?all|catch|unknown|risky|invalid", verdict)
+        at_home = email.rsplit("@", 1)[-1].casefold() == site(x["Website"])
+        result = (VALID if at_home else "valid, but not on the company's domain: look twice") if good else "don't send"
+        note(who=who, item=item, state="valid" if good else "not valid", batch=mark, cost=cost)
+        write_found(path, {**x, "Email Check": result, "Check Verdict": verdict})
+        say(f"{x['Contact Name']}: {result} ({verdict})")
+        if cost:
+            raise Refused(f"stopped: the seller charged ${cost:.4f} for a check that should be free")
 
 
 def write_found(path: Path, row: Row) -> None:

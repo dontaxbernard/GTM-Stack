@@ -896,7 +896,7 @@ def test_free_emails_stop_at_30_a_day(on: Any, tmp_path: Any, monkeypatch: Any) 
     path, heard = email_list(tmp_path, 32), list[str]()
     seller(on, reply("email", "valid", cost=0))
     assert on.emails(path, say=heard.append) == 0
-    assert "2 people are left: run this again tomorrow" in heard[-1]
+    assert "2 people are left: run this again tomorrow" in heard[-2]
     assert (on.BASE / "args").read_text().count("--json call") == 30
     monkeypatch.setattr(on, "timedelta", lambda days: on.date(2030, 1, 2) - on.date(2030, 1, 2))  # a day later
     assert on.emails(path, say=heard.append) == 0 and len(found_in(tmp_path)) == 32
@@ -910,7 +910,7 @@ def test_paid_emails_ask_for_the_price_once_and_only_buy_what_is_missing(on: Any
         "Held Already,Owner,", "Held Already,Owner,,held@shop9.example"))  # fmt: skip
     seller(on, reply("email", "unknown", cost=0))
     on.emails(path, say=print)
-    assert found_in(tmp_path)[1] == ("Pat Number1", "it", "not confirmed: don't send")
+    assert found_in(tmp_path)[1] == ("Pat Number1", "it", "don't send")  # the free check gave no verdict
     command = f"python3 {on.SELF} emails {path}"
     with pytest.raises(on.Refused, match="wasn't asked about this price"):
         on.emails(path, paid=True)
@@ -920,7 +920,7 @@ def test_paid_emails_ask_for_the_price_once_and_only_buy_what_is_missing(on: Any
     heard: list[str] = []
     assert on.emails(path, paid=True, say=heard.append) == 0 and heard[-1].startswith("Done, for $0.02")
     assert [x[2] for x in found_in(tmp_path)] == [VALID] * 3
-    bought = (on.BASE / "args").read_text().split("--json call")[4:]
+    bought = (on.BASE / "args").read_text().split("--json call")[7:]
     assert len(bought) == 3 and all("Max-Cost: 0.06" in b and ":free" not in b for b in bought)
     with pytest.raises(on.Refused, match="wasn't asked"):  # one yes, one run
         on.emails(path, paid=True)
@@ -959,7 +959,7 @@ def test_free_emails_stop_at_a_charge_or_refusals(on: Any, tmp_path: Any) -> Non
     path, heard = email_list(tmp_path), list[str]()
     seller(on, TURNED_DOWN)
     assert on.emails(path, say=heard.append) == 0
-    assert "Pat Number0: the seller turned down this lookup and charged nothing" in heard[0] and on.free_used() == 0
+    assert "Pat Number0: the seller turned down this lookup and charged nothing" in heard[0] and on.free_left("free email") == 30
     with pytest.raises(on.Refused, match="3 in a row"):
         on.emails(email_list(tmp_path, 9))
     seller(on, NOTHING)
@@ -974,3 +974,46 @@ def test_phones_and_raw_paid_calls_stay_blocked(on: Any, tmp_path: Any) -> None:
     for paid in ("treg call treg.people.email.find --data '{}'", "treg call treg.people.phone.find --data '{}'",
                  f"python3 {on.SELF} free {tmp_path}/a.csv; treg call x"):
         assert ask(on, paid)[0] == "deny"
+
+
+def checked(valid: bool, status: str, cost: int = 0) -> str:
+    return json.dumps({"result": {"output": {"valid": valid, "status": status}}, "_treg": {"charged_micro": cost}})
+
+
+def found_before(g: Any, folder: Any, people: int = 1, email: str = "pat@shop0.example") -> Any:
+    """A list whose emails an earlier run found but nobody checked."""
+    path = email_list(folder, people)
+    for n, x in enumerate(g.people(path)[0]):
+        g.note(who=g.who_is(x), item="free email", state="found", batch="b", cost=0)
+        g.write_found(path, {**x, "Work Email": email.replace("0", str(n)), "Email Check": "not confirmed: don't send"})
+    return path
+
+
+@pytest.mark.parametrize("valid,status,email,want", [
+    (True, "deliverable", "pat@shop0.example", VALID),
+    (True, "valid", "pat@other.example", "valid, but not on the company's domain: look twice"),
+    (True, "accept_all", "pat@shop0.example", "don't send"), (False, "invalid", "pat@shop0.example", "don't send")])  # fmt: skip
+def test_found_emails_get_the_free_check(on: Any, tmp_path: Any, valid: bool, status: str, email: str, want: str) -> None:
+    path = found_before(on, tmp_path, email=email)
+    seller(on, checked(valid, status))
+    assert on.emails(path, say=print) == 0
+    sent = (on.BASE / "args").read_text()
+    assert "treg.people.email.verify:free" in sent and email in sent and "full_name" not in sent
+    assert found_in(tmp_path) == [("Pat Number0", email, want)]
+    assert next(csv.DictReader((tmp_path / "people-found.csv").open()))["Check Verdict"] == status
+    assert on.emails(path, say=print) == 0 and (on.BASE / "args").read_text() == sent  # checked once
+    assert ask(on, f"python3 {on.SELF} emails {path}")[0] == ("ask" if want == "don't send" else "deny")
+
+
+def test_free_checks_stop_at_a_charge_30_a_day_or_an_unreadable_answer(on: Any, tmp_path: Any) -> None:
+    path = found_before(on, tmp_path, 32, "pat@shop0.example")
+    seller(on, "not json")
+    with pytest.raises(on.Refused, match="couldn't be read"):
+        on.emails(path, say=print)
+    seller(on, checked(True, "valid", cost=4000))
+    with pytest.raises(on.Refused, match=r"charged \$0.0040 for a check"):  # the unreadable one can be tried again
+        on.emails(path, say=print)
+    seller(on, checked(True, "valid"))
+    heard: list[str] = []
+    assert on.emails(path, say=heard.append) == 0 and "30 free checks are used" in heard[-2]
+    assert (on.BASE / "args").read_text().count("--json call") == 30
