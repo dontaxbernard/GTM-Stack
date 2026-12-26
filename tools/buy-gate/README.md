@@ -1,9 +1,25 @@
 # The buy gate
 
-Stops anyone paying for a lead's email or phone before the research is done. It runs on Donta's Mac, inside Claude Code,
-where every Treg purchase starts. It is our own tool, not part of what customers buy.
+Stops anyone paying for a lead's phone before the research is done. It runs on Donta's Mac, inside Claude Code, where every
+Treg purchase starts. It is our own tool, not part of what customers buy.
 
-A purchase needs all of this, in order. One miss blocks the whole batch.
+## Emails: no research, any tier
+
+Donta's rule, December 25, 2026: "I shouldn't have to go through a gate just to get emails."
+
+- `gate.py free <list.csv>` uses the seller's 30 free lookups a day, then its 30 free checks a day on the addresses it
+  found. It asks nothing. Run it again to finish what is left.
+- `gate.py emails <list.csv>` pays for the ones still missing. The Allow prompt shows the names and the most it can cost
+  ($0.06 each).
+
+The list needs the columns Website, Contact Name and Contact LinkedIn URL (the link may be blank). Results go to
+`<list>-found.csv`, one line per person. An address is marked valid only when the seller checked it and it is on the
+company's domain. `Check Verdict` keeps the seller's own word; an address that accepts everything counts as "don't send". It stops at a charge over the limit, an answer it can't
+read, or three refusals in a row, and never pays for someone twice.
+
+## Phones: research first
+
+A purchase through `check` and `run` needs all of this, in order. One miss blocks the whole batch.
 
 1. **Every company passes every check** below, on pages looked at in the last 7 days.
 2. **The council's final verdict is "buy"**, with no open holds, on exactly this research. If the research changes, it

@@ -5,6 +5,8 @@ pressed yes. Python 3.9+, nothing to install.
     gate.py check BATCH           judge a batch folder. Buys nothing.
     gate.py run BATCH DIGEST      buy a batch that passed. Claude Code shows Donta the companies and the most it can
                                   cost, and nothing is bought unless Donta allows it.
+    gate.py free LIST.csv         look up and check emails, any tier, with the seller's 30 free of each a day
+    gate.py emails LIST.csv       pay for the emails still missing. Claude Code shows Donta the most it can cost.
     gate.py log                   what was bought through the gate
     gate.py status                is the gate on, and is every part of it in place
     gate.py install | uninstall   switch it on or off for Claude Code on this computer
@@ -29,7 +31,7 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -87,6 +89,8 @@ LOCKED = "Buying is locked until Donta has seen the gate's test results and says
 ONCE = {"402be05a2c9647fb"}
 # Batches where a lookup before this time had no readable answer, and the Treg balance showed no charge or hold for it.
 UNCHARGED = {"402be05a2c9647fb": "2026-12-25T19:20"}
+VALID = "valid, on the company's domain"
+FREE_DAILY = 30  # the seller's free email lookups a day, and its free email checks
 LEADER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|president|ceo|chief executive officer|managing partner)\b")
 SALES_HEAD = re.compile(r"\b(vice president( global)? sales|(sales|revenue) director|director sales|head sales|"
                         r"chief (revenue|sales|commercial) officer)\b")  # as words() writes a title: no "of" or "and"
@@ -704,14 +708,13 @@ def unread(item: str, sent: Mapping[str, object]) -> None:
         f.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "item": item, **sent}) + "\n")
 
 
-def buy(item: str, lead: Row) -> tuple[str | None, float]:
-    """One paid lookup: what it found (None unless every check on it holds) and what it cost in dollars."""
+def ask_seller(item: str, tool: str, extra: Sequence[str], lead: Row, address: str = ""
+               ) -> tuple[dict[str, Any], dict[str, Any], float]:
+    """One lookup: what it found, what the seller says about it, and what it cost in dollars."""
     asked = {"linkedin_url": lead["Contact LinkedIn URL"], "full_name": lead["Contact Name"],
              "domain": site(lead["Website"])}  # fmt: skip
-    command = [str(REAL), "--json", "call", f"treg.people.{item}.find", "--data", json.dumps(asked),
-               "-H", f"X-Treg-Route-Max-Cost: {MAX[item]}"]  # fmt: skip
-    if item == "email":  # the seller turns down a phone lookup that carries this one
-        command += ["-H", "X-Treg-Route-Domain-Match: strict"]
+    asked = {"email": address} if address else asked
+    command = [str(REAL), "--json", "call", tool, "--data", json.dumps({k: v for k, v in asked.items() if v}), *extra]
     sent: dict[str, object] = {}
     try:
         ran = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)  # nosec B603
@@ -720,8 +723,8 @@ def buy(item: str, lead: Row) -> tuple[str | None, float]:
         if 400 <= (said["_treg"].get("http_status") or 0) < 500 and said["_treg"].get("charged_micro") == 0:
             raise TurnedDown(f"the seller turned down this lookup and charged nothing. What it said is in {UNREAD}")
         cost = said["_treg"]["charged_micro"] / 1_000_000
-        found, about = said["result"].get("output") or {}, said["result"]["_treg"]
-        proof = about.get("verification") or {}
+        found, about = said["result"].get("output") or {}, {} if address else said["result"]["_treg"]
+        about = {**about, "verification": dict(about.get("verification") or {})}
     except TurnedDown:
         unread(item, sent)
         raise
@@ -729,12 +732,145 @@ def buy(item: str, lead: Row) -> tuple[str | None, float]:
         unread(item, sent or {"failed": type(err).__name__})
         raise Refused("stopped: the seller's answer to a lookup couldn't be read, so its cost isn't known. That person "
                       f"won't be looked up again. Its answer is in {UNREAD}. Check the Treg balance") from None
+    return found, about, cost
+
+
+def buy(item: str, lead: Row) -> tuple[str | None, float]:
+    """One paid lookup: what it found (None unless every check on it holds) and what it cost in dollars."""
+    # The seller turns down a phone lookup that carries the email option.
+    extra = ["-H", f"X-Treg-Route-Max-Cost: {MAX[item]}"]
+    extra += ["-H", "X-Treg-Route-Domain-Match: strict"] if item == "email" else []
+    found, about, cost = ask_seller(item, f"treg.people.{item}.find", extra, lead)
+    proof = about["verification"]
     good = about.get("outcome") == "hit" and proof.get("checked") is True
     if item == "email":
         good = good and proof.get("verdict") == "valid" and about.get("domain_match") is True
     else:
         good = good and proof.get("verdict") == "match" and found.get("line_type") != "switchboard"
     return (found.get(item) or None) if good else None, cost
+
+
+def people(path: Path) -> tuple[list[Row], str]:
+    """The people on a list, and the file's fingerprint."""
+    try:
+        raw = path.read_bytes()
+        rows = list(csv.DictReader(raw.decode().splitlines()))
+    except (OSError, UnicodeDecodeError, csv.Error):
+        rows = []
+    if not rows:
+        raise Refused(f"{path.name} can't be read, or it names nobody")
+    if any(not r.get(c) for r in rows for c in ("Website", "Contact Name")) or "Contact LinkedIn URL" not in rows[0]:
+        raise Refused("a person on the list has no name or company website, or the LinkedIn column is missing")
+    return rows, hashlib.sha256(raw).hexdigest()[:16]
+
+
+def who_is(x: Row) -> str:
+    return profile(x["Contact LinkedIn URL"]) or f"{words(x['Contact Name'])} at {site(x['Website'])}"
+
+
+def states(item: str) -> dict[str, str]:
+    """How each person's latest lookup of this kind ended."""
+    return {e["who"]: e["state"] for e in ledger() if e["item"] == item}
+
+
+def settled(x: Row, paid: bool) -> bool:
+    """Whether there is nothing left to look up. A paid lookup may follow a free one that gave no working email."""
+    who, had = who_is(x), looked_up()
+    works = states("free check").get(who, states("free email").get(who)) in ("valid", "found")
+    return bool(x.get("Work Email")) or (who, "email") in had or (works if paid else (who, "free email") in had)
+
+
+def free_left(item: str) -> int:
+    """Free lookups left, over the last 24 hours: the seller doesn't say when its day starts."""
+    since = (datetime.now() - timedelta(days=1)).isoformat()
+    done = [e["state"] for e in ledger() if e["item"] == item and e["at"] > since]
+    return FREE_DAILY - done.count("started") + done.count("refused")
+
+
+def emails(path: Path, paid: bool = False, say: Say = print) -> int:
+    """Emails for anyone on a list: no tier, no research. Only a paid lookup needs Donta's yes, on the price."""
+    rows, mark = people(path)
+    if problems := faults():
+        raise Refused(f"part of the gate is out of place ({problems[0]}). Run install again first")
+    item, tool, extra, record = "free email", "treg.people.email.find:free", [], passed()
+    if paid:
+        if record.get("digest") != mark or not 0 <= time.time() - record.get("shown", 0) < ASK_MINUTES * 60:
+            raise Refused("Donta wasn't asked about this price. Run it directly from Claude Code, on its own line")
+        save(PASSED, {})  # one yes, one run
+        item, tool, extra = "email", "treg.people.email.find", ["-H", f"X-Treg-Route-Max-Cost: {MAX['email']}"]
+    spent, no_in_a_row = 0.0, 0
+    for n, x in enumerate(rows):
+        who = who_is(x)
+        if settled(x, paid):
+            say(f"{x['Contact Name']}: already done")
+            continue
+        if not paid and free_left(item) < 1:
+            say(f"Today's {FREE_DAILY} free lookups are used. {sum(not settled(y, paid) for y in rows[n:])} people are "
+                "left: run this again tomorrow, or run `emails` to pay for them now")
+            break
+        if paid and spent + MAX["email"] > record["most"] + 1e-9:
+            raise Refused(f"stopped at ${spent:.2f}: the next lookup could pass what Donta approved")
+        note(who=who, item=item, state="started", batch=mark, most=MAX["email"] if paid else 0)
+        try:  # a free lookup carries no options: it stops itself at a cent, and may turn down one it doesn't know
+            found, about, cost = ask_seller("email", tool, extra, x)
+        except TurnedDown as no:
+            note(who=who, item=item, state="refused", batch=mark, cost=0)
+            say(f"{x['Contact Name']}: {no}")
+            no_in_a_row += 1
+            if no_in_a_row == 3:
+                raise Refused("stopped: the seller turned down 3 in a row") from None
+            continue
+        no_in_a_row = 0
+        spent += cost
+        email, proof = found.get("email") or "", about["verification"]
+        sure = proof.get("checked") is True and proof.get("verdict") == "valid" and about.get("domain_match") is True
+        result = VALID if sure else "not confirmed: don't send"
+        result = result if email else "nothing found"
+        state = "not found" if not email else "found" if sure else "not confirmed"
+        note(who=who, item=item, state=state, batch=mark, cost=cost)
+        write_found(path, {**x, "Work Email": email, "Email Check": result, "Check Verdict": ""})
+        say(f"{x['Contact Name']}: {result}")
+        if cost > (MAX["email"] + 1e-9 if paid else 0):
+            raise Refused(f"stopped: the seller charged ${cost:.4f}, more than this lookup should cost")
+    check_emails(path, mark, say)
+    say(f"Done, for ${spent:.2f}. The emails are in {path.with_name(path.stem + '-found.csv')}")
+    return 0
+
+
+def check_emails(path: Path, mark: str, say: Say) -> None:
+    """The seller's free check on every address found but not confirmed. Its own verdict is kept beside ours."""
+    out, item = path.with_name(path.stem + "-found.csv"), "free check"
+    for x in people(out)[0] if out.is_file() else []:
+        who, email = who_is(x), x["Work Email"]
+        if not email or x["Email Check"] == VALID or states(item).get(who, "refused") not in ("refused", "started"):
+            continue
+        if free_left(item) < 1:
+            say(f"Today's {FREE_DAILY} free checks are used. Run this again tomorrow for the rest")
+            return
+        note(who=who, item=item, state="started", batch=mark, most=0)
+        found, _, cost = ask_seller(item, "treg.people.email.verify:free", (), x, email)
+        verdict = str(found.get("status") or "no verdict")
+        good = found.get("valid") is True and not re.search(r"(?i)accept.?all|catch|unknown|risky|invalid", verdict)
+        at_home = email.rsplit("@", 1)[-1].casefold() == site(x["Website"])
+        result = (VALID if at_home else "valid, but not on the company's domain: look twice") if good else "don't send"
+        note(who=who, item=item, state="valid" if good else "not valid", batch=mark, cost=cost)
+        write_found(path, {**x, "Email Check": result, "Check Verdict": verdict})
+        say(f"{x['Contact Name']}: {result} ({verdict})")
+        if cost:
+            raise Refused(f"stopped: the seller charged ${cost:.4f} for a check that should be free")
+
+
+def write_found(path: Path, row: Row) -> None:
+    """One line per person in LIST-found.csv, saved whole after every lookup."""
+    out = path.with_name(path.stem + "-found.csv")
+    rows = {who_is(x): x for x in (people(out)[0] if out.is_file() else [])}
+    rows[who_is(row)] = row
+    part = out.with_name(out.name + ".part")
+    with part.open("w", encoding="utf-8", newline="") as f:
+        sheet = csv.DictWriter(f, list(row), extrasaction="ignore")
+        sheet.writeheader()
+        sheet.writerows(rows.values())
+    os.replace(part, out)
 
 
 # ---- the hook ----
@@ -756,8 +892,9 @@ QUIET = {"__future__", "collections", "csv", "dataclasses", "datetime", "functoo
          "json", "math", "pathlib", "re", "statistics", "string", "sys", "time", "typing", "unicodedata"}  # fmt: skip
 LOUD = {"exec", "eval", "compile", "__import__", "getattr", "globals", "locals", "vars", "__builtins__", "modules",
         "__dict__", "__loader__", "breakpoint"}  # fmt: skip
-NO = ("Lead buying is blocked. Put the research in a batch folder and run `python3 %s check <folder>`; the README "
-      "beside the gate says what it needs. Don't look for a way around this: tell Donta what is missing.")  # fmt: skip
+NO = ("For emails, any tier, run `python3 %s free <list.csv>`, then `emails <list.csv>`. Phones are blocked until the "
+      "research is in a batch folder and `check <folder>` passes; the README beside the gate says what it needs. Don't "
+      "look for a way around this: tell Donta what is missing.")  # fmt: skip
 
 
 def deny(why: str) -> tuple[str, str]:
@@ -889,14 +1026,14 @@ def bad_script(command: str, cwd: str | None, seen: set[Path] | None = None) -> 
 
 
 def own_command(command: str) -> list[str] | None:
-    """`python3 <gate> check|run|log|status ...` and nothing else on the line."""
+    """`python3 <gate> check|run|free|emails|log|status ...` and nothing else on the line."""
     if re.search(r"[;|&`$<>\n()]", command):
         return None
     try:
         tokens = shlex.split(command)
     except ValueError:
         return None
-    shapes = {"check": 1, "run": 2, "log": 0, "status": 0}
+    shapes = {"check": 1, "run": 2, "free": 1, "emails": 1, "log": 0, "status": 0}
     if len(tokens) < 3 or tokens[1].replace("~", str(HOME), 1) != str(SELF) or shapes.get(tokens[2]) != len(tokens) - 3:
         return None
     if not re.fullmatch(r"(?:/usr/bin/|/opt/homebrew/bin/|/usr/local/bin/)?python3", tokens[0]):
@@ -917,6 +1054,22 @@ def ask_run(digest: str, mode: str) -> tuple[str, str]:
                    f"The most it can cost: ${record['most']:.2f}. It can't be refunded. Every company passed the "
                    "research checks and the council's final verdict."
                    + (" Some signs rest on two databases agreeing, as you allowed." if digest in ONCE else ""))
+
+
+def ask_emails(path: Path, mode: str) -> tuple[str, str]:
+    """The price of the emails still missing, for Donta to allow."""
+    try:
+        rows, mark = people(path)
+    except Refused as why:
+        return deny(str(why))
+    names = [x["Contact Name"] for x in rows if not settled(x, paid=True)]
+    if not names:
+        return deny("Everyone on this list already has an email or was already looked up.")
+    if mode not in ("default", "acceptEdits", "auto", "plan"):
+        return deny("This session can't show Donta the price, so it can't buy.")
+    cost = len(names) * MAX["email"]
+    save(PASSED, {"digest": mark, "shown": time.time(), "most": cost})
+    return "ask", f"BUY {len(names)} EMAILS? The most it can cost: ${cost:.2f}. No phones. People: {', '.join(names)}."
 
 
 GUARDED = (str(BASE), ".hilkane/buy-gate", "hilkane/buy-gate")
@@ -940,6 +1093,8 @@ def decide(event: dict[str, Any]) -> Answer:
         return deny("This calls the lead seller.") if "treg.to/call" in str(given.get("url")) else None
     command = str(given.get("command") or "")
     if own := own_command(command):
+        if own[0] == "emails":
+            return ask_emails(Path(event.get("cwd") or ".", os.path.expanduser(own[1])), mode)
         return ask_run(own[2], mode) if own[0] == "run" else None
     plain = re.sub(r"['\"\\]", "", command)
     if change := re.fullmatch(r"(?:/usr/bin/)?python3 [\w./~ -]*gate\.py (install|uninstall)", plain.strip()):
@@ -1095,6 +1250,8 @@ def main(argv: list[str]) -> int:
             return stand_in(argv[1:])
         if len(argv) == 2 and argv[0] == "check":
             return check(Path(argv[1]))
+        if len(argv) == 2 and argv[0] in ("free", "emails"):
+            return emails(Path(argv[1]), argv[0] == "emails")
         if len(argv) == 3 and argv[0] == "run":
             return run(Path(argv[1]), argv[2])
         if argv == ["log"]:
